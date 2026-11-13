@@ -27,8 +27,8 @@
     // Compact windows scroll rather than shrinking eleven instruments below readable size.
     const rows = isWidescreen ? 3 : Math.ceil(widgetCount / cols)
     const statusH = isWidescreen
-      ? Math.max(76, Math.min(104, Math.floor(height * 0.075)))
-      : Math.max(72, Math.min(88, Math.floor((REF.barIcon + 12) * fit + 8.5)))
+      ? 64
+      : Math.max(64, Math.min(88, Math.floor((REF.barIcon + 12) * fit + 0.5)))
     // Vertical budget available for grid rows below the State Bar.
     const availableV = height - statusH - 3 * gutter
     const maxCellH = Math.max(24, Math.floor((availableV - (rows - 1) * gutter) / rows))
@@ -67,13 +67,13 @@
 
   function computeDesk(width, height, viewportWidth, viewportHeight, widgetCount = 6, deskHeight, minCell = 200, canvasRows) {
     // State Bar and theme metrics still belong to the whole Shell. Only the
-    // Widget grid is measured from the right pane, including its scroll rails.
+    // The Widget grid is measured from the desk pane, including its scroll rails.
     const metrics = compute(width, height, widgetCount)
     const widgetGap = 16
     const availableWidth = Math.max(24, viewportWidth - 2 * widgetGap - (width < 640 ? 32 : 0))
     const cols = Math.max(1, Math.min(3, Math.floor((availableWidth + widgetGap) / (minCell + widgetGap))))
     const widthCell = Math.floor((availableWidth - (cols - 1) * widgetGap) / cols)
-    // Home has one full-width Overview card above two square Widget rows.
+    // The desk has one full-width Overview above two square Widget rows.
     // Desktop panels show the complete canvas. Single-cell Widgets use their
     // compact composition when the display height is below their full-size minimum.
     const rows = Math.max(2, Math.ceil(widgetCount / cols))

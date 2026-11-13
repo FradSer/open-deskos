@@ -24,7 +24,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | Variable | Layer | Owner | Consumer | Default | Purpose |
 | --- | --- | --- | --- | --- | --- |
 | `ALIYUNCS_TOKEN` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/transcribe.mjs | — | DashScope bearer credential. Only the aliyun provider reads it. OpenAI uses ODK_PERSONAL_AGENT_STT_KEY_FILE. |
-| `DISPLAY` | Environment | Graphical session | runtime/shell/src/main.js | — | The graphical session imports this value into the user systemd environment. |
+| `DISPLAY` | Environment | Graphical session | runtime/shell/src/gpu-config.js | — | The graphical session imports this value into the user systemd environment. |
 | `FUTU_HOST` | External tool | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | 10.10.0.195 | Futu gateway address. |
 | `FUTU_INTERVAL` | External tool | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | 60 | Poll interval in seconds. |
 | `FUTU_PORT` | External tool | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | 11111 | Futu gateway port. |
@@ -40,7 +40,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_MCP_GMAIL_SOCKET` | L3 device (sensitive) | Gmail bridge binding | integrations/gmail/src/socket-bridge.mjs, integrations/gmail/src/manifest.mjs | Unset | Select the private service socket for the Agent bridge. The bridge receives no credential path or token. |
 | `ODK_PRIVATE_RECOMMENDATIONS_FILE` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/recommendations/private-recommendation-sources.mjs | Unset | Select private background sources and [Gmail calendar conflicts](../../../integrations/personal-agent/docs/CONTRACT.md#gmail-calendar-conflicts). An absent selection gives no background connector access. |
 | `HOME` | Environment | Login session | runtime/shell/src/opencode-go.js, runtime/shell/src/plugin-config.js | — | Find host configuration and credentials. |
-| `LIBGL_ALWAYS_SOFTWARE` | Environment | Operator | runtime/shell/src/main.js | — | Force software rendering for diagnosis. |
+| `LIBGL_ALWAYS_SOFTWARE` | Environment | Operator | runtime/shell/src/gpu-config.js | — | Force software rendering for diagnosis. |
 | `ODK_AGENT_BROWSER_PROBE_TIMEOUT` | L2 install | Installer override | runtime/shell/scripts/cm5-agent-browser.sh | 120 | Deadline in seconds for each browser verification command. |
 | `ODK_AGENT_BROWSER_SHA256` | L2 install | Installer override | runtime/shell/scripts/cm5-agent-browser.sh | Pinned in consumer | SHA-256 digest for the CLI archive. A version override requires its matching reviewed digest. |
 | `ODK_AGENT_BROWSER_VERSION` | L2 install | Installer override | runtime/shell/scripts/cm5-agent-browser.sh | 0.39.1 | Pinned CLI release. Change the version and archive digest together. |
@@ -52,13 +52,13 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_DATA_SOCKET` | Test | Test process | integrations/personal-agent/src/odk-data.mjs | Host Open DeskOS Data socket (Windows: `\\.\pipe\odk-data`) | Test override only. Production uses the host endpoint. A missing Unix runtime directory makes Open DeskOS Data unavailable; do not guess a listener path. |
 | `ODK_LINK_SOCKET` | Internal | Shell | runtime/shell/src/odk-link-client.js | Host Open DeskOS Link socket | Shell client override for the local Open DeskOS Link socket. |
 | `ODK_DISABLED_PLUGINS` | L3 device | Operator | runtime/shell/src/main.js | — | Additional disabled plugin IDs. Saved enable preferences cannot override this list. |
-| `ODK_DISABLE_GPU` | L3 device | Operator | runtime/shell/src/main.js | — | Disable GPU acceleration. |
+| `ODK_DISABLE_GPU` | L3 device | Operator | runtime/shell/src/gpu-config.js | — | Disable GPU acceleration. |
 | `ODK_FUTU_SOCKET` | L3 device | runtime.env (Listener owner) | runtime/shell/src/plugins/desk-runtime.js, integrations/futu-poller/poller.py | — | Shared absolute socket path for the poller and local Shell. Historical form; ODK_FUTU_ENDPOINT takes priority. |
 | `ODK_FUTU_ENDPOINT` | L3 device | runtime.env / `.env.local` (Listener owner) | runtime/shell/src/plugins/desk-runtime.js | — | Service Plugin listener: socket path, named pipe or tcp://host:port. Pipes and TCP require the channel token. The plugin declares remote targets in its own target file. |
 | `ODK_FUTU_CONTROL` | L3 device | Optional poller environment | integrations/futu-poller/poller.py | Host default | Python management endpoint. Empty disables management. The [Python guide](../../../integrations/futu-poller/README.md#local-component-plugins) owns defaults and authentication. |
 | `ODK_FUTU_PLUGIN_CONFIG` | L3 device | Optional poller environment | integrations/futu-poller/poller.py | — | Optional Python component preference file. No setting is required. CLI paths take priority. |
 | `ODK_FUTU_TARGETS_FILE` | L3 device | futu-poller.env | integrations/futu-poller/poller.py | `~/.config/odk/futu-targets.json` | Desk targets with an endpoint and optional token file per entry. If absent, use the single ODK_FUTU_SOCKET endpoint. |
-| `ODK_GPU_BACKEND` | L3 device | Operator | runtime/shell/src/main.js | Auto-detect | GPU backend selection. |
+| `ODK_GPU_BACKEND` | L3 device | Operator | runtime/shell/src/gpu-config.js | Auto-detect | GPU backend selection. |
 | `ODK_PI_REASONING` | L3 device | runtime.env | runtime/shell/src/main.js | Hidden (`hidden`) | Only shown displays reasoning bodies. All other values keep the hidden default. Do not restate that default in host configuration. |
 | `ODK_REMOTE_BRIDGE_SOCKET` | Internal | Shell | runtime/shell/src/remote-bridge-client.js | Host Remote Bridge socket | Shell client override for the Remote Bridge socket. |
 | `ODK_REMOTE_ESPNOW_CONFIG` | L3 device (sensitive) | Operator | integrations/remote-bridge/lib/main.js | Unset | Absolute private ESP-NOW configuration path. The `--esp-now-config` argument takes precedence. Selecting this profile disables USB Remote fallback. |
@@ -72,6 +72,8 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_SURFACE_MATRIX` | Test | Full-matrix gate | runtime/shell/tests/helpers/surface-matrix.js | Representative combination | Set `full` to render every Cell, theme, size, and reading state. Revision acceptance uses one representative combination by default. |
 | `ODK_SURFACE_MATRIX_CI` | Test | Nightly CI runner | runtime/shell/tests/helpers/hydra-surface-selection.js | Unset | Set `1` to give software-rendered CI runners the CM5 reference-host rendering budget. |
 | `ODK_STAGE_MIN_FREE_MB` | L2 install | Deployment | runtime/shell/scripts/cm5-stage-release.sh, runtime/shell/scripts/cm5-install.sh | 2500 | Minimum free root space in MiB before staging or installing a CM5 release. Both scripts fail closed when the measured value is lower. |
+| `ODK_DEPLOYMENT_BACKUP_CONFIG` | L2 install | Deployment | runtime/shell/scripts/update-runtime.js | Runtime root/state/deployment-backup/config.json | Select the required SSD backup configuration before activation. |
+| `ODK_BACKUP_PROGRESS` | Test | Deployment diagnostics | runtime/shell/scripts/lib/deployment-backup.js | Unset | Set `1` to log manifest entry counts. |
 | `ODK_SKIP_GPU_USERSPACE` | L2 install | Installer override | runtime/shell/scripts/cm5-install.sh | 0 | Skip the Mali userspace install. |
 | `ODK_SMOKE_RESULT_FILE` | Test | Smoke run | runtime/shell/src/main.js | — | Smoke result file. |
 | `ODK_TAILSCALE_BIN` | L3 device | Operator | runtime/shell/scripts/provision-tailscale.sh | /usr/bin/tailscale | Override a nonstandard Tailscale executable path. Reuse an existing host installation. |
@@ -156,7 +158,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `SystemRoot` | Environment | Windows user session | integrations/personal-agent/src/candidate-checks.mjs | — | Pass through SystemRoot and WINDIR in the minimal Windows coding_check child environment. They are session values, not host configuration. |
 | `WINDIR` | Environment | Windows user session | integrations/personal-agent/src/candidate-checks.mjs | — | Pass through with SystemRoot so Windows child processes can resolve system directories. |
 | `SERVICE_ID` | External tool | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | futu-poller | Service identity. The Shell registry uses this same protocol identity. |
-| `WAYLAND_DISPLAY` | Environment | Graphical session | runtime/shell/src/main.js | — | Select the Ozone platform hint for a Wayland session. |
+| `WAYLAND_DISPLAY` | Environment | Graphical session | runtime/shell/src/gpu-config.js | — | Select the Ozone platform hint for a Wayland session. |
 | `WEREAD_API_KEY` | L3 device (sensitive) | runtime.env | runtime/shell/src/weread-source.js | — | WeRead synchronization credential. |
 | `XDG_RUNTIME_DIR` | Environment | Login session | runtime/shell/src/platform/index.js, runtime/shell/src/main.js, runtime/shell/src/remote-bridge-client.js, integrations/remote-bridge/lib/remote-bridge.js, integrations/personal-agent/src/runtime-channel.mjs, integrations/personal-agent/src/host-paths.mjs | — | Unix IPC/runtime root. The platform names local endpoints; Windows uses token-authenticated named pipes. |
 | `XDG_STATE_HOME` | Environment | Login session | runtime/shell/src/platform/index.js, integrations/personal-agent/src/host-paths.mjs | ~/.local/state | Persistent state directory. |

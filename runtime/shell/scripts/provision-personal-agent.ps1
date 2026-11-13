@@ -21,6 +21,7 @@ param(
   [string]$RuntimeRoot = (Join-Path $PSScriptRoot '..'),
   [switch]$Report,
   [switch]$InstallFfmpeg,
+  [switch]$Prepare,
   [switch]$Start
 )
 
@@ -54,11 +55,34 @@ function Test-Command([string]$name) {
 
 $problems = @()
 
+if ($Prepare -and -not $Report) {
+  $active = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  if ($active -and $active.Actions[0].WorkingDirectory -and
+      [IO.Path]::GetFullPath($active.Actions[0].WorkingDirectory) -ieq [IO.Path]::GetFullPath($RuntimeRoot)) {
+    throw 'Install dependencies in an inactive candidate; do not modify the active release'
+  }
+  Push-Location -LiteralPath $personalAgentRoot
+  try {
+    & pnpm install --prod --frozen-lockfile --ignore-scripts --force --config.optional=true
+    if ($LASTEXITCODE -ne 0) { throw 'Target-host Personal Agent dependency installation failed' }
+  } finally { Pop-Location }
+}
+
 if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) { $problems += "Personal Agent entry point missing: $entryPoint" }
 if (-not (Test-Path -LiteralPath $launcher)) { $problems += "Personal Agent launcher missing: $launcher" }
 if (-not (Test-Command 'ssh.exe')) { $problems += 'ssh.exe is required for the central Personal Agent' }
 if (-not (Test-Command 'node.exe')) { $problems += 'node.exe is not on PATH' }
 if (-not (Test-Command 'ffmpeg.exe')) { $problems += 'ffmpeg is not on PATH; Windows capture needs it for DirectShow input' }
+$captureReady = $false
+if ((Test-Path -LiteralPath $entryPoint -PathType Leaf) -and (Test-Command 'node.exe')) {
+  $strict = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & node.exe $entryPoint --check-capture
+    $captureReady = $LASTEXITCODE -eq 0
+  } finally { $ErrorActionPreference = $strict }
+}
+if (-not $captureReady) { $problems += 'capture dependencies are unavailable; install frozen dependencies on Windows in an inactive candidate' }
 # Read only the fixed central alias; do not import provider configuration.
 $mainSsh = ''
 foreach ($file in @($runtimeEnv, (Join-Path $configDir 'voice-agent.env'), (Join-Path $configDir 'perosnal-agent.env'))) {
@@ -72,12 +96,16 @@ foreach ($file in @($runtimeEnv, (Join-Path $configDir 'voice-agent.env'), (Join
 }
 if ($mainSsh -cne 'odk-cm5-agent') { $problems += 'configure ODK_PERSONAL_AGENT_MAIN_SSH=odk-cm5-agent; no local agent fallback is available' }
 $listening = Test-Path -LiteralPath '\\.\pipe\odk-personal-agent'
-"personal-agent: node=$((Test-Command 'node.exe')) ffmpeg=$((Test-Command 'ffmpeg.exe')) pipe=$listening token=$([bool](Test-Path -LiteralPath $token))"
+"personal-agent: node=$((Test-Command 'node.exe')) ffmpeg=$((Test-Command 'ffmpeg.exe')) capture=$captureReady pipe=$listening token=$([bool](Test-Path -LiteralPath $token))"
 foreach ($problem in $problems) { "needs: $problem" }
 
 if ($Report) { exit 0 }
+if ($Prepare) {
+  if (-not $captureReady -or -not (Test-Command 'ffmpeg.exe')) { exit 1 }
+  exit 0
+}
 
-if ($problems | Where-Object { $_ -notlike 'ffmpeg*' }) { 'nothing was installed or registered; fix the items above first'; exit 1 }
+if ($problems | Where-Object { $_ -notlike 'ffmpeg*' -and $_ -notlike 'capture dependencies*' }) { 'nothing was installed or registered; fix the items above first'; exit 1 }
 
 if (-not (Test-Command 'ffmpeg.exe') -and $InstallFfmpeg) {
   'installing ffmpeg for this host (machine scope)'
@@ -93,7 +121,7 @@ if (-not (Test-Command 'ffmpeg.exe') -and $InstallFfmpeg) {
   'ffmpeg is missing; microphone capture is unavailable; display and keyboard input remain available'
 }
 
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`""
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`"" -WorkingDirectory ([IO.Path]::GetFullPath($RuntimeRoot))
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 # A handheld on battery suspends and drops Wi-Fi, which is what interrupts a long
 # capture; the same settings the panel task uses.

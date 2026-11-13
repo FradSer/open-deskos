@@ -30,6 +30,7 @@ async function fixture(t, failDisconnect = false) {
   let box = { width: 186, height: 400 }
   element.getBoundingClientRect = () => box
   const operations = []
+  const dataListeners = new Set()
   const ticks = new Set()
   const staleTicks = []
   const observers = []
@@ -40,7 +41,8 @@ async function fixture(t, failDisconnect = false) {
   }
   const root = { odkPluginHost: { createPluginHost }, document: { querySelector: () => ({}),
     createElement: () => ({}), head: { appendChild() {} } },
-    odkPlatform: { getHydraStatus() { return new Promise((resolve, reject) => operations.push({ resolve, reject })) } } }
+    odkPlatform: { getHydraStatus() { return new Promise((resolve, reject) => operations.push({ resolve, reject })) },
+      onDataChanged(callback) { dataListeners.add(callback); return () => dataListeners.delete(callback) } } }
   const context = vm.createContext({ window: root, structuredClone, document: root.document, console, AbortController, ResizeObserver: Observer })
   for (const file of ['core/registry.js', 'plugins/hydra.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/renderer', file), 'utf8'), context)
@@ -64,10 +66,26 @@ async function fixture(t, failDisconnect = false) {
     operations.forEach(operation => operation.resolve(live))
     await settle()
   })
-  return { root, element, definition, ui, operations, ticks, staleTicks, observers, settle,
+  return { root, element, definition, ui, operations, dataListeners, ticks, staleTicks, observers, settle,
     resize(value) { box = value }, snapshot: () => JSON.stringify(encode(element)),
     read: selector => element.querySelector(selector) }
 }
+
+if (!independent) test('source notifications update Hydra before the next Tick and reject older reads', async t => {
+  const f = await fixture(t)
+  const callbacks = [...f.dataListeners]
+  callbacks[0](['odk.tile.hydra'])
+  f.operations[1].resolve({ ...live, env: { ...live.env, humidity: 90 } })
+  await f.settle()
+  assert.equal(f.read('#hydra-env-humidity .hydra-env-value').textContent, '90')
+  f.operations[0].resolve(live)
+  await f.settle()
+  assert.equal(f.read('#hydra-env-humidity .hydra-env-value').textContent, '90')
+  await f.root.odkPlugins.deactivate(f.definition, f.element)
+  callbacks[0](['odk.tile.hydra'])
+  assert.equal(f.operations.length, 2)
+  assert.equal(f.dataListeners.size, 0)
+})
 
 for (const outcome of ['resolve', 'reject']) {
   test(`released Hydra ${outcome} cannot change a remounted Widget`, async t => {
@@ -254,7 +272,7 @@ nodeTest('Desk declares the three-by-one Hydra card with the same App continuati
   const root = {}
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/config/desktop_layout.js'), 'utf8'), { window: root })
   const desk = root.DESKTOP_LAYOUT.pages.find(page => page.id === 'desk')
-  assert.equal(desk.gridRows, 3)
+  assert.equal(desk.gridRows, 2)
   assert.equal(desk.widgets.length, 1)
   assert.equal(desk.widgets[0].id, 'odk.tile.hydra')
   assert.equal(desk.widgets[0].col, '1 / 4')

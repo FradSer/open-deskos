@@ -1,14 +1,14 @@
-Feature: Widget continuations in the right desk pane
+Feature: Widget continuations in the desk pane
   Scenario: Every Widget opens its App
     Given a populated Home, Desk, or Reading page
     When the user clicks a Widget or presses Enter or Space on it
-    Then its App opens in the right pane
+    Then its App opens in the desk pane
     And the resident Agent and State Bar remain visible and usable
     And an upward swipe from the bottom handle restores the source page and Widget focus
     And a paging drag does not open an App
 
   Scenario: Pi Sessions opens only through its Home Widget
-    Given the desktop contains Home, Desk, Pre-order, and Reading
+    Given the desktop contains Home, Desk, and Reading
     Then no Pi Sessions App page is mounted in the desktop pager
     And the Home Pi Sessions Widget remains display-only
     When the user activates that Widget
@@ -34,16 +34,16 @@ Feature: Widget continuations in the right desk pane
     When the user opens the Futu Widget
     Then the App retains visible separators between holding rows
     And the App shows every position with symbol, price, and daily change
-    And the list scrolls vertically inside the right pane
+    And the list scrolls vertically inside the desk pane
     And refresh preserves scroll position
     And stale, empty, unauthorized, malformed, and unavailable data have explicit states
     And recovery does not require closing the App
 
   Scenario: Reading canvas and consistent outlines
-    Given three square columns fit the right pane
+    Given three square columns fit the desk pane
     When the Reading page opens
-    Then WeRead occupies three columns and three rows
-    And the Pre-order Widget remains reachable on Desk
+    Then WeRead occupies three columns and two rows below Overview
+    And the Hydra Widget remains reachable on Desk
     And every Widget has an outline in every supported theme
     And Overview has no outline
     And a compact layout keeps every Widget and full App content reachable
@@ -211,3 +211,9 @@ Feature: Widget continuations in the right desk pane
     When the user retries and the request is accepted
     Then the status states that the App started or the action was accepted
     And it never claims that the action completed or that a request proves completion
+
+  Scenario: Cancelling a paging drag cannot activate a Widget
+    Given a primary pointer has moved beyond the paging drag threshold
+    When capture is lost or the pager cancels the drag
+    Then the remaining click cannot open an App
+    And the next fresh tap can open its App

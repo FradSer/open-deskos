@@ -42,7 +42,7 @@ function loadPreload(invoke) {
 test('exposes platform actions and only narrow remote state APIs to the sandboxed renderer', async () => {
   const { exposed, listeners, invokes } = loadPreload()
 
-  assert.deepEqual(Object.keys(exposed.odkPlatform).sort(), ['deviceGatewayAction', 'dispatchIntent', 'getAppState', 'getCameraFrame', 'getDeviceGateway', 'getFutuHoldings', 'getHydraDevice', 'getHydraStatus', 'getOpenCodeGoStatus', 'getPiSessionEvents', 'getPiSessions', 'getWeReadHighlight', 'getWeatherStatus', 'hydraDeviceAction', 'listApps'])
+  assert.deepEqual(Object.keys(exposed.odkPlatform).sort(), ['deviceGatewayAction', 'dispatchIntent', 'getAppState', 'getCameraFrame', 'getDeviceGateway', 'getFutuHoldings', 'getHydraDevice', 'getHydraStatus', 'getOpenCodeGoStatus', 'getPiSessionEvents', 'getPiSessions', 'getWeReadHighlight', 'getWeatherStatus', 'hydraDeviceAction', 'listApps', 'onDataChanged'])
   await exposed.odkPlatform.getOpenCodeGoStatus()
   assert.deepEqual(invokes[0], ['odk-opencode-go-status', undefined])
   await exposed.odkPlatform.getCameraFrame()
@@ -76,6 +76,21 @@ test('exposes platform actions and only narrow remote state APIs to the sandboxe
   assert.equal(listeners.has('odk-remote-link-state'), false)
   assert.equal(listeners.has('odk-remote-navigation'), false)
   assert.equal(listeners.has('odk-remote-input'), false)
+})
+
+test('source notifications use one read-only channel and retain independent subscription cleanup', async () => {
+  const { exposed, listeners, invokes } = loadPreload()
+  const seen = []
+  const first = exposed.odkPlatform.onDataChanged(ids => seen.push(ids))
+  listeners.get('odk-data-changed')(null, ['futu-poller'])
+  const second = exposed.odkPlatform.onDataChanged(ids => seen.push(ids))
+  first()
+  listeners.get('odk-data-changed')(null, ['odk.page.quota'])
+  assert.deepEqual(seen, [['futu-poller'], ['odk.page.quota']])
+  second()
+  assert.equal(listeners.has('odk-data-changed'), false)
+  await exposed.odkPlatform.getOpenCodeGoStatus({ force: true })
+  assert.deepEqual(invokes, [['odk-opencode-go-status', { force: true }]])
 })
 
 

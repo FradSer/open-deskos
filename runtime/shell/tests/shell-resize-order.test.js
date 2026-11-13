@@ -16,7 +16,7 @@ test('resize repositions Widgets after applying the new geometry without an obse
   let frame
   const observed = []
   const window = { location: { search: '' }, innerWidth: 960, innerHeight: 640,
-    DESKTOP_LAYOUT: { pages: [{ id: 'desk', kind: 'grid', gridRows: 3, widgets: [{}] }] },
+    DESKTOP_LAYOUT: { pages: [{ id: 'desk', kind: 'grid', gridRows: 2, widgets: [{}] }] },
     addEventListener(name, callback) { assert.equal(name, 'resize'); resize = callback } }
   vm.runInNewContext(source, { window, URLSearchParams, odkLayout: layout,
     document: { documentElement: { dataset: {}, style: { setProperty(name, value) { properties.set(name, value) } } },

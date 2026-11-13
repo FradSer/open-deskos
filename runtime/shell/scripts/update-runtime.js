@@ -168,6 +168,13 @@ function main() {
   const result = withLock(runtime.lockPath, () => activateRelease({
     runtime,
     candidatePath,
+    backup: () => {
+      const config = process.env.ODK_DEPLOYMENT_BACKUP_CONFIG || path.join(root, 'state', 'deployment-backup', 'config.json')
+      if (!fs.existsSync(config)) return { ok: true }
+      const result = spawnSync(process.execPath, [path.join(__dirname, 'deployment-backup.js'), 'create', '--config', config],
+        { stdio: 'inherit', timeout: 1200000 })
+      return result.status === 0 ? { ok: true } : { ok: false, reason: 'required SSD deployment backup failed' }
+    },
     preflight: (releasePath) => {
       const composition = validateRuntimeComposition(releasePath)
       if (!composition.ok) return composition

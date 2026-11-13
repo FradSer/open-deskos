@@ -117,8 +117,8 @@ Feature: Independent instrument refinement
   Scenario: Reading follows Hydra in a three-column three-row area
     Given the default desktop shows Home and Hydra
     When the user moves to the page after Hydra
-    Then WeRead occupies three columns and three rows
-    And Overview keeps its first Home row
+    Then WeRead occupies three columns and two rows
+    And Overview keeps its fixed row above the Widget pages
 
   Scenario: Retired views have no installed entry
     Given Clock, Calendar, and Pre-order are retired

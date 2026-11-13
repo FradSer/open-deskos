@@ -54,7 +54,7 @@ test('Widget harness retains declared spans and the original Home with Overview'
   const original = [
     { id: 'home', name: 'Home', kind: 'grid', widgets: [{ id: ids[2], col: '1', row: '1' }, { id: ids[3], col: '2 / 4', row: '1' }] },
     { id: 'desk', name: 'Desk', kind: 'grid', widgets: [{ id: ids[0], col: '1 / 4', row: '1' }] },
-    { id: 'reading', name: 'Reading', kind: 'grid', widgets: [{ id: ids[1], col: '1', row: '1' }] },
+    { id: 'reading', name: 'Reading', kind: 'grid', widgets: [{ id: ids[1], col: '1 / 4', row: '1 / 3' }] },
     { id: 'large', name: 'Large', kind: 'grid', widgets: [{ id: ids[4], col: '1 / 4', row: '1 / 3' }] },
   ]
   const before = JSON.stringify(original)
@@ -63,11 +63,12 @@ test('Widget harness retains declared spans and the original Home with Overview'
   const pages = window.DESKTOP_LAYOUT.pages.filter(page => window.__odkWidgetGridPages.includes(page.id))
   assert.equal(pages.length, 6)
   assert.deepEqual(pages.slice(0, 4).map(page => page.id), ['home', 'desk', 'reading', 'large'])
-  assert.deepEqual(pages.slice(4).map(page => page.widgets.length), [9, 3])
+  assert.deepEqual(pages.slice(4).map(page => page.widgets.length), [6, 6])
+  assert.ok(pages.slice(4).every(page => page.gridRows === 2))
   assert.deepEqual(pages.flatMap(page => page.widgets.map(widget => widget.id)).sort(), ids.slice().sort())
   assert.equal(pages[1].widgets[0].col, '1 / 4')
   assert.equal(pages[1].widgets[0].row, '1')
-  assert.equal(pages[2].widgets[0].col, '1')
-  assert.equal(pages[2].widgets[0].row, '1')
+  assert.equal(pages[2].widgets[0].col, '1 / 4')
+  assert.equal(pages[2].widgets[0].row, '1 / 3')
   assert.equal(pages[3].widgets[0].row, '1 / 3')
 })

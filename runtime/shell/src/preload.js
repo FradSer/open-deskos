@@ -14,7 +14,12 @@ contextBridge.exposeInMainWorld('odkRendererPluginBridge', {
 })
 
 contextBridge.exposeInMainWorld('odkPlatform', {
-  getOpenCodeGoStatus: () => ipcRenderer.invoke('odk-opencode-go-status'),
+  getOpenCodeGoStatus: request => ipcRenderer.invoke('odk-opencode-go-status', request),
+  onDataChanged(listener) {
+    const handler = (_event, readingIds) => listener(readingIds)
+    ipcRenderer.on('odk-data-changed', handler)
+    return () => ipcRenderer.removeListener('odk-data-changed', handler)
+  },
   getCameraFrame: () => ipcRenderer.invoke('odk-camera-frame'),
   getDeviceGateway: () => ipcRenderer.invoke('odk-device-gateway', { type: 'status' }),
   deviceGatewayAction: (request) => ipcRenderer.invoke('odk-device-gateway', request),
@@ -35,7 +40,8 @@ contextBridge.exposeInMainWorld('odkUserApps', {
   deviceRequest: (appId, revision, frameToken, request) => ipcRenderer.invoke('odk-user-apps-device', { appId, revision, frameToken, request }),
   reportGeometry: pages => ipcRenderer.send('odk-user-apps-geometry', pages),
   list: () => ipcRenderer.invoke('odk-user-apps-list'),
-  readApi: (appId, revision, sourceId, frameToken) => ipcRenderer.invoke('odk-user-apps-api', { appId, revision, sourceId, frameToken }),
+  readApi: (appId, revision, sourceId, frameToken, invocation) => ipcRenderer.invoke('odk-user-apps-api', { appId, revision, sourceId, frameToken,
+    ...(invocation === undefined ? {} : { invocation }) }),
   dispatch: (request) => ipcRenderer.invoke('odk-user-apps-dispatch', request),
   // Declared Data: a package publishes what its manifest declared, and the Shell
   // decides what of that is a reading. Publishing is not an authority to change

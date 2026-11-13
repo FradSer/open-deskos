@@ -7,7 +7,49 @@ const { createQuotaSource } = require('../src/quota-source')
 const { fetchOpenCodeGo } = require('../src/opencode-go')
 const http = require('node:http')
 
+test('quota readers share a source measurement and publish only after the cache changes', async t => {
+  let now = 1000, calls = 0, finish
+  const updates = [], completions = []
+  const source = createQuotaSource({ now: () => now, onUpdate: () => updates.push(calls),
+    read: () => { calls++; return new Promise(resolve => { finish = resolve; completions.push(resolve) }) } })
+  t.after(async () => { for (const complete of completions) complete({ state: 'unavailable' }); await source.stop() })
+  const first = source.read(), second = source.read()
+  await new Promise(setImmediate)
+  assert.equal(calls, 1, 'Widget and Overview must not start separate provider reads')
+  const value = { state: 'available', snapshot: { fetchedAt: new Date(now).toISOString(), accounts: [] } }
+  finish(value)
+  assert.deepEqual(await first, value)
+  assert.deepEqual(await second, value)
+  assert.deepEqual(await source.read(), value)
+  assert.deepEqual(updates, [1])
+  const forced = source.read({ force: true })
+  await new Promise(setImmediate)
+  assert.equal(calls, 2)
+  const next = { ...value, snapshot: { ...value.snapshot, fetchedAt: new Date(++now).toISOString() } }
+  finish(next)
+  assert.deepEqual(await forced, next)
+  assert.deepEqual(await source.read(), next)
+  now += 60000
+  const expired = source.read()
+  await new Promise(setImmediate)
+  assert.equal(calls, 3)
+  finish(next); await expired
+})
+
+test('a failed forced quota refresh cannot restore an earlier cached result as live', async t => {
+  let calls = 0
+  const source = createQuotaSource({ read: async () => {
+    if (++calls === 2) throw Error('Provider unavailable')
+    return { state: 'available', snapshot: { accounts: [], fetchedAt: String(calls) } }
+  } })
+  t.after(() => source.stop())
+  await source.read()
+  await assert.rejects(source.read({ force: true }), /Provider unavailable/)
+  assert.equal((await source.read()).snapshot.fetchedAt, '3')
+})
+
 test('quota disable cancels and waits for the actual pending read before restart', async () => {
+  const updates = []
   let finish
   const pending = new Promise(resolve => { finish = resolve })
   let entered
@@ -17,7 +59,7 @@ test('quota disable cancels and waits for the actual pending read before restart
   const handlers = new Map()
   const host = createPluginHost({ capabilities: {
     ipc: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) },
-    'source.quota': { read: options => { calls++; signal = options?.signal; entered(); return pending } },
+    'source.quota': { read: options => { calls++; signal = options?.signal; entered(); return pending }, onUpdate: () => updates.push('published') },
   } })
   host.register(createDataSourcePlugins().find(plugin => plugin.manifest.id === 'odk.source.quota'))
   await host.start()
@@ -36,6 +78,7 @@ test('quota disable cancels and waits for the actual pending read before restart
     assert.equal(calls, 1)
   } finally { finish({ state: 'available', snapshot: { accounts: [] } }) }
   assert.equal((await reading).state, 'unavailable')
+  assert.deepEqual(updates, [])
   await Promise.all([disabling, enabling])
   assert.notEqual(host.get(DATA_PORTS.quota), source)
   await host.stop()

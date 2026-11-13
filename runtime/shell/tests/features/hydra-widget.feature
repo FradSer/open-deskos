@@ -208,7 +208,7 @@ Feature: Hydra plant and environment Widget on the Desk page
     And a plant below the dry threshold shows its meter in the dry color
 
   Scenario: Hydra keeps its three-by-one Desk card
-    Given the Desk page uses a three-by-three grid
+    Given the Desk page uses a three-column by two-row grid
     When the desktop composer places Hydra
     Then Hydra spans columns 1 to 4 and one row
     And both plants and all four environment readings remain visible
@@ -338,9 +338,11 @@ Feature: Hydra plant and environment Widget on the Desk page
   Scenario: A display host with no local Hydra source shows the central reading
     Given Windows has no local ESP-NOW gateway or legacy MQTT source
     And the resident Personal Agent reads a live Hydra reading on the reference host
+    And the Shell supplies the read-only projection to its Hydra source
     When the Hydra Widget refreshes on Windows
     Then the Widget shows the two plant percentages and the four environment readings
     And the Hydra App shows the same current values
+    And an installed Hydra replacement keeps its existing plugin contract
     And a live local Hydra source keeps precedence over the central projection
 
   Scenario: A missing central Hydra projection states the local truth
@@ -349,3 +351,8 @@ Feature: Hydra plant and environment Widget on the Desk page
     When the Hydra Widget refreshes on Windows
     Then the Widget shows an unavailable state instead of invented numbers
     And a malformed projection cannot become a live reading
+
+  Scenario: The composition fixture releases the current plugin ports
+    Given Hydra subscribes to data changes in the isolated composition fixture
+    When the fixture releases a mounted tile
+    Then every owned observer and subscription is released once

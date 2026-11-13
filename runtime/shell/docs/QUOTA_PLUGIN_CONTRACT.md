@@ -10,7 +10,7 @@ The replacement retains the `service` kind and these provided ports:
 
 | Port | Value |
 | --- | --- |
-| `odk:source/quota/v1` | An object with asynchronous `read()` and `stop()` methods |
+| `odk:source/quota/v1` | An object with asynchronous `read({ force })` and `stop()` methods |
 | `odk:desk-reading/quota/v1` | An array with the Quota reading declaration |
 
 The factory receives `ctx.signal`, `ctx.onCleanup(callback)`, and declared capabilities through `ctx.capability(name)`.
@@ -22,6 +22,11 @@ The `source.quota` capability supplies `read({ signal })`.
 This operation returns the configured provider response or rejects with its provider error.
 The response uses `state` and an optional `snapshot` containing `fetchedAt` and `accounts`.
 Each account can contain identity fields, groups, reset credits, and provider errors.
+The source retains one measurement for 60 seconds and shares pending provider requests.
+Normal Widget, App, and Overview reads use this measurement on the same Shell Host.
+An explicit `read({ force: true })` checks the provider again.
+The optional capability callback `onUpdate()` notifies consumers after the source stores a response.
+Cancellation prevents late storage and notification.
 The Quota IPC channel is `odk-opencode-go-status`.
 Normalized windows keep the provider's short or long horizon.
 Antigravity names its windows `5h` and `weekly`.
@@ -30,13 +35,13 @@ Codex Plus and Team responses keep their 5h and weekly windows.
 The reading projection drops horizons.
 
 The `ipc` capability supplies `handle(channel, handler)` and `removeHandler(channel)`.
-The Quota handler returns the source's `read()` result without changing provider fields.
+The Quota handler passes the optional `force` flag to `read()` without changing provider fields.
 Cleanup removes the owned handler.
 
 ## Reading declaration
 
 The reading has ID `odk.page.quota`, label `API quota`, and kind `page`.
-Its home declaration has mode `optional`, priority `40`, icon `quota`, and fields `['accounts']`.
+Its home declaration has mode `optional`, priority `0`, icon `quota`, and fields `['accounts']`.
 Its asynchronous `read()` method returns `{ state, value }`.
 [Open DeskOS Data](ODK_DATA_SPEC.md) owns registry transport, reading metadata, and overall availability rules.
 

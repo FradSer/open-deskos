@@ -147,12 +147,10 @@ test('voice status checks consume the flat release integration', { skip: posixOn
   require(client)
   copyModule(require.cache[client])
   fs.mkdirSync(path.join(release, 'peripherals/esp32-p4-camera'), { recursive: true })
-  for (const name of ['service.mjs', 'errors.mjs']) {
-    const relative = `personal-agent/src/${name}`
-    const target = path.join(release, 'integrations', relative)
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.copyFileSync(integrationPath(relative, __dirname), target)
-  }
+  const agent = path.join(release, 'integrations', 'personal-agent')
+  fs.mkdirSync(agent, { recursive: true })
+  fs.cpSync(integrationPath('personal-agent/src', __dirname), path.join(agent, 'src'), { recursive: true })
+  fs.symlinkSync(fs.realpathSync(integrationPath('personal-agent/node_modules', __dirname)), path.join(agent, 'node_modules'), 'dir')
   const ambient = path.join(root, 'integrations/personal-agent/src/service.mjs')
   fs.mkdirSync(path.dirname(ambient), { recursive: true })
   fs.writeFileSync(ambient, 'throw Error("Ambient resident service must not run")\n')

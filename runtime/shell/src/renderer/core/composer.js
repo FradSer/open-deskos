@@ -172,7 +172,7 @@
         placeTile(page, tile, widgetDef, root.odkPlugins.get(widgetDef.id))
       }
       for (const tile of grid.querySelectorAll('[data-user-app-id]')) {
-        placeTile({ ...page, widgets: [] }, tile, { col: tile.dataset.col, row: tile.dataset.row }, {})
+        placeTile({ gridRows: page.placementRows || page.gridRows, widgets: [] }, tile, { col: tile.dataset.col, row: tile.dataset.row }, {})
       }
     }
     reportDesktopGeometry(track)
@@ -188,7 +188,7 @@
       const page = root.DESKTOP_LAYOUT.pages.find(page => page.id === id)
       if (!page || page.kind !== 'grid') return { id, index: index + 1, columns: 0, rows: 0, occupied: [] }
       const grid = track.querySelector(`.page[data-page-id="${page.id}"] .widget-grid`)
-      const rows = page.gridRows || defaultRows
+      const rows = page.placementRows || page.gridRows || defaultRows
       const occupied = []
       if (!grid) return { id: page.id, index: index + 1, columns: 0, rows: 0, occupied }
       const origin = grid.getBoundingClientRect()

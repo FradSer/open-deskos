@@ -57,15 +57,20 @@ function bindPackageApi(scope, token) {
     for (const request of pending.values()) { clearTimeout(request.timer); request.resolve(failure('frame-closed')) }
     pending.clear()
   }, { once: true })
-  scope.odkPackageApi = Object.freeze({ read(sourceId) {
+  function request(sourceId, invocation) {
     if (typeof sourceId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(sourceId) || pending.size >= 8) return Promise.resolve(failure('invalid-api-request'))
     return new Promise(resolve => {
       const requestId = ++sequence
       const timer = setTimeout(() => { pending.delete(requestId); resolve(failure('api-timeout')) }, 12000)
       pending.set(requestId, { timer, resolve })
-      scope.parent.postMessage({ type: 'odk-user-app-api-read', token, requestId, sourceId }, '*')
+      scope.parent.postMessage({ type: 'odk-user-app-api-read', token, requestId, sourceId,
+        ...(invocation === undefined ? {} : { invocation }) }, '*')
     })
-  } })
+  }
+  scope.odkPackageApi = Object.freeze({
+    read: sourceId => request(sourceId),
+    invoke: (sourceId, action, input) => request(sourceId, { action, input }),
+  })
 }
 
 // The handshake also keeps the package's appearance attribute current: the frame

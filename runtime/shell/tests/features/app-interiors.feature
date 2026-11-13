@@ -1,7 +1,7 @@
 Feature: Built-in App interiors
 
   Scenario: Widget continuations retain their source material
-    Given a display-only Widget opens its App in the right pane
+    Given a display-only Widget opens its App in the desk pane
     Then the outer App card uses the same background, shadow, border, and corner radius
     And Liquid Glass uses the same SDK material or accessibility fallback
     And App controls retain their focus and recovery behavior
@@ -136,6 +136,13 @@ Feature: Built-in App interiors
     And the focused control remains inside the viewport
     And selected views preserve the default focus styles and control dimensions
     And removing the Back focus marker fails the same check
+
+  Scenario: An open App keeps the Page Controller and Agent reachable
+    Given an App is open in the left pane
+    When keyboard focus moves back from Back
+    Then it reaches the active page control
+    When focus moves forward through the App controls
+    Then it reaches Personal Agent in the right pane
 
   Scenario: Hidden App view comparisons retain declared rendering inputs
     Given a hidden host window has different native bounds or display scaling

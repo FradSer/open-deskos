@@ -124,8 +124,7 @@ test('Shell fixtures provide explicit empty development discovery', () => {
 })
 
 test('standalone Shell fixtures provide current Remote Link state', () => {
-  for (const file of ['e2e.js', 'page-indicator.cjs', 'personal-agent-status.cjs', 'personal-agent-floating-panel.cjs',
-    'pi-sessions-states.cjs', 'pi-overview-markdown.cjs', 'pixel-font.cjs',
+  for (const file of ['e2e.js', 'page-indicator.cjs', 'pi-sessions-states.cjs', 'pi-overview-markdown.cjs', 'pixel-font.cjs',
     'user-app-desktop.cjs', 'pi-sessions-interaction.cjs', 'session-tabs-style.cjs', 'proactive-panel.cjs',
     'widget-sequential-refinement.cjs', 'user-app-context.cjs', 'voice-input-ui.cjs', 'widget-app-styles.cjs', 'weather-layout.cjs']) {
     assert.match(fs.readFileSync(path.join(__dirname, file), 'utf8'),
@@ -238,7 +237,7 @@ function agentHomeWatchdog(platform, arch, args = []) {
     setTimeout(fn, timeout) { callback = fn; budget = timeout; return 1 },
     clearTimeout(timer) { assert.equal(timer, 1); cleared = true },
     console: { error(message) { errors.push(message) } },
-    app: { exit(code) { exits.push(code) } }, win: undefined, profile: 'owned-profile',
+    app: { exit(code) { exits.push(code) } }, win: undefined, nativeGpu: null, profile: 'owned-profile',
     fs: { rmSync() {} },
   })
   return { budget, expire() { callback(); return { errors, exits, cleared } } }
@@ -300,7 +299,7 @@ test('Home fixture establishes its requested viewport and settles geometry after
     calls.push('resize')
   } }
   await vm.runInNewContext(`(async () => { ${source.slice(helperStart, helperEnd)} ${source.slice(start, end)} })()`, {
-    __dirname, path, assert, setTimeout,
+    __dirname, path, assert, setTimeout, nativeGpu: null,
     win: {
       async loadFile() { renderer.innerWidth = renderer.innerHeight = 1; calls.push('load') },
       setContentSize(w, h) { width = w; height = h; calls.push('size') },
@@ -558,7 +557,7 @@ for (const [name, file] of [['Weather layout', 'weather-layout.cjs'], ['Weather'
       assert.ok(statement, 'Software rendering must be selected before readiness')
       assert.ok(source.indexOf(statement) < source.indexOf('app.whenReady()'))
       let calls = 0
-      vm.runInNewContext(statement, { process: { platform }, app: { disableHardwareAcceleration() { calls++ } } })
+      vm.runInNewContext(statement, { nativeGpu: null, process: { platform }, app: { disableHardwareAcceleration() { calls++ } } })
       assert.equal(calls, platform === 'linux' ? 1 : 0)
     })
   }
@@ -784,3 +783,44 @@ test('native End readiness rejects lost focus or an unfinished scroll', async ()
     await assert.rejects(adviceEndWait()(async () => incomplete, 0), /Native End did not reach/)
   }
 })
+
+for (const [platform, arch, backend, args, hardware, software] of [
+  ['linux', 'arm64', 'mali', [], 1, 0],
+  ['linux', 'arm64', 'default', [], 0, 1],
+  ['linux', 'x64', 'default', [], 0, 1],
+  ['darwin', 'arm64', 'default', [], 0, 0],
+  ['win32', 'x64', 'default', ['--native-gpu'], 1, 0],
+]) test(`Agent fixture selects native graphics on ${platform}/${arch}/${backend}/${args}`, () => {
+  const source = fs.readFileSync(path.join(__dirname, 'agent-home.cjs'), 'utf8')
+  const prefix = source.slice(0, source.indexOf("const assert = "))
+  let nativeCalls = 0, softwareCalls = 0
+  const app = { disableHardwareAcceleration() { softwareCalls++ } }
+  vm.runInNewContext(prefix, {
+    process: { platform, arch, argv: ['electron', ...args] },
+    require(name) {
+      if (name === 'electron') return { app }
+      if (name === '../src/gpu-config') return { resolveGpuBackend: () => backend }
+      assert.equal(name, './helpers/native-gpu')
+      return { nativeGpuCheck(target) { assert.equal(target, app); nativeCalls++; return async () => {} } }
+    },
+  })
+  assert.equal(nativeCalls, hardware)
+  assert.equal(softwareCalls, software)
+})
+
+for (const platform of ['linux', 'win32', 'darwin']) {
+  test(`installed App touch checks paint their hidden surface on ${platform}`, () => {
+    const source = fs.readFileSync(path.join(__dirname, 'user-app-desktop.cjs'), 'utf8')
+    const start = source.indexOf('  win = new BrowserWindow(')
+    const end = source.indexOf('  await win.loadFile(', start)
+    assert.ok(start > 0 && end > start)
+    let options
+    vm.runInNewContext(source.slice(start, end), {
+      __dirname, path, process: { platform }, BrowserWindow: function(value) { options = value },
+    })
+    assert.equal(options.show, false)
+    assert.equal(options.webPreferences.offscreen, true)
+    assert.equal(options.webPreferences.backgroundThrottling, false)
+    assert.equal(options.webPreferences.sandbox, true)
+  })
+}

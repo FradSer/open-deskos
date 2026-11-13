@@ -1,5 +1,6 @@
 const { parseConversation } = require('./conversation-frame')
 const { parseReplyTo } = require('./personal-agent-reply-reference')
+const { validOpenUITree, parseReplyPresentation } = require('./openui-frame')
 /**
  * The Personal Agent frame the Android Shell Host receives.
  *
@@ -21,52 +22,6 @@ const PERSONAL_AGENT_STATES = new Set([
   'unavailable',
   'error',
 ])
-
-// Same bounds as the service-side proposal state (proactive-state.mjs). The Shell
-// frame is CJS and cannot import the ESM service module, so the contract is
-// mirrored here; both ends must agree on what a renderable OpenUI tree is.
-const UI_MAX_BYTES = 16384
-const UI_MAX_DEPTH = 8
-const plainObject = value => {
-  const prototype = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
-}
-
-/** Bounded plain-JSON component tree; props/children containers do not add depth. */
-function validOpenUITree(node) {
-  if (!node || typeof node !== 'object' || Array.isArray(node) || !plainObject(node) || typeof node.type !== 'string' || !node.type) return false
-  let serialized
-  try { serialized = JSON.stringify(node) } catch { return false }
-  if (typeof serialized !== 'string' || Buffer.byteLength(serialized, 'utf8') > UI_MAX_BYTES) return false
-  const stack = [[node, 1]]
-  while (stack.length) {
-    const [value, depth] = stack.pop()
-    const kind = typeof value
-    if (['function', 'symbol', 'bigint', 'undefined'].includes(kind)) return false
-    if (value === null) continue
-    if (kind === 'number') { if (!Number.isFinite(value)) return false; continue }
-    if (kind !== 'object') { if (kind !== 'string' && kind !== 'boolean') return false; continue }
-    const isNode = !Array.isArray(value) && typeof value.type === 'string'
-    if (!Array.isArray(value) && !plainObject(value)) return false
-    if (isNode && depth > UI_MAX_DEPTH) return false
-    // A component's children container must be an array of nodes, not a scalar.
-    if (isNode && Object.hasOwn(value, 'children')) {
-      if (!Array.isArray(value.children) || value.children.some(child => !child || typeof child !== 'object' || Array.isArray(child) || typeof child.type !== 'string')) return false
-    }
-    if (isNode && value.props !== undefined && value.props !== null && (typeof value.props !== 'object' || Array.isArray(value.props) || !plainObject(value.props))) return false
-    for (const child of Object.values(value)) stack.push([child, isNode ? depth + 1 : depth])
-  }
-  return true
-}
-
-function parseReplyPresentation(status) {
-  const presentation = status.replyPresentation
-  if (status.state !== 'idle' || status.replyTo || !status.message || typeof presentation?.text !== 'string'
-      || !presentation.text.trim() || presentation.text.length > 180
-      || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(presentation.text)
-      || presentation.ui?.type !== 'Suggestion' || !validOpenUITree(presentation.ui)) return undefined
-  return { text: presentation.text, ui: presentation.ui }
-}
 
 const VOICE_FAILURES = new Set(['microphone','timeout','unavailable','protocol','invalid_audio','cleanup'])
 function parseVoiceFailure(status) {
@@ -167,7 +122,8 @@ function projectPersonalAgentFrame(status) {
     if (!ownerOnly && typeof status[key] === 'string' && (key === 'threadId' ? /^[a-f0-9]{64}$/.test(status[key]) : /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(status[key]))) frame[key] = status[key]
   }
   if (!ownerOnly && status.replyTo !== undefined && parseReplyTo(status.replyTo)) frame.replyTo = parseReplyTo(status.replyTo)
-  if (status.conversation && parseConversation(status.conversation)) frame.conversation = parseConversation(status.conversation)
+  const conversation = parseConversation(status.conversation)
+  if (conversation) frame.conversation = conversation
   for (const key of ['textInput', 'replyInput']) if (typeof status[key] === 'boolean') frame[key] = status[key]
   if (status.judgment && typeof status.judgment === 'object') {
     frame.judgment = {}
@@ -194,15 +150,20 @@ function projectPersonalAgentFrame(status) {
     frame.proposalRecovery = readable && status.proposalRecovery === true
     frame.proposalHiddenCount = Number.isSafeInteger(status.proposalHiddenCount) && status.proposalHiddenCount >= 0 ? status.proposalHiddenCount : 0
   }
+  const fits = () => Buffer.byteLength(JSON.stringify(frame), 'utf8') <= MAX_PERSONAL_AGENT_FRAME_BYTES
   const replyPresentation = parseReplyPresentation(status)
+  if (replyPresentation) frame.replyPresentation = replyPresentation
+  if (fits()) return frame
+  for (const turn of conversation?.turns ?? []) {
+    if (!turn.replyPresentation) continue
+    delete turn.replyPresentation
+    if (fits()) return frame
+  }
   if (replyPresentation) {
-    const presented = { ...frame, replyPresentation }
-    if (Buffer.byteLength(JSON.stringify(presented), 'utf8') <= MAX_PERSONAL_AGENT_FRAME_BYTES) return presented
+    delete frame.replyPresentation
+    if (fits()) return frame
   }
-  if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > MAX_PERSONAL_AGENT_FRAME_BYTES) {
-    return personalAgentUnavailable('Personal Agent state exceeded its bound')
-  }
-  return frame
+  return personalAgentUnavailable('Personal Agent state exceeded its bound')
 }
 
 module.exports = {

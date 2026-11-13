@@ -24,7 +24,7 @@ function stubNode() {
   }
 }
 
-function createTile({ snapshot, reject = false, platform = true, delay = 0 } = {}) {
+function createTile({ snapshot, reject = false, platform = true, delay = 0, read } = {}) {
   const nodes = new Map()
   const el = {
     dataset: {},
@@ -38,6 +38,7 @@ function createTile({ snapshot, reject = false, platform = true, delay = 0 } = {
   }
   const ticks = []
   const calls = []
+  const listeners = new Set(), cleanups = []
   const root = {
     odkPlugins: { register(definition) { root.registration = definition } },
     odkIcons: { apply() {} },
@@ -48,19 +49,23 @@ function createTile({ snapshot, reject = false, platform = true, delay = 0 } = {
     odkPlatform: platform ? {
       getWeatherStatus: (request) => {
         calls.push(request)
+        if (read) return read(request)
         if (reject) return Promise.reject(new Error('channel down'))
         return delay ? new Promise((resolve) => setTimeout(() => resolve(snapshot), delay)) : Promise.resolve(snapshot)
       },
+      onDataChanged(callback) { listeners.add(callback); return () => listeners.delete(callback) },
     } : undefined,
     setTimeout,
     clearTimeout,
   }
   vm.runInNewContext(pluginSource, { window: root, globalThis: root, document: root.document, setTimeout, clearTimeout, URLSearchParams, Promise, console, Object, Math, String, Number, Array, JSON, Date, Boolean })
-  root.registration.mount(el, { trackCleanup() {}, onTick: (callback) => { ticks.push(callback); return () => {} } })
+  root.registration.mount(el, { trackCleanup(callback) { if (typeof callback === 'function') cleanups.push(callback) }, onTick: (callback) => { ticks.push(callback); return () => {} } })
   return {
     el,
     nodes,
     calls,
+    listeners,
+    release() { for (const cleanup of cleanups) cleanup() },
     registration: root.registration,
     update(nextSnapshot) { snapshot = nextSnapshot },
     refs: {
@@ -86,6 +91,28 @@ const live = {
   current: { temperature: 25, unit: '°C', condition: 'Clear sky', sky: 'sun', code: 0 },
   daily: { high: 31, low: 24 },
 }
+
+test('weather updates immediately on a push and ignores an older pending response', async () => {
+  const operations = []
+  const tile = createTile({ read: () => new Promise(resolve => operations.push(resolve)) })
+  const callbacks = [...tile.listeners]
+  callbacks[0](['odk.tile.weather'])
+  const next = { ...live, current: { ...live.current, temperature: 42 } }
+  operations[1](next)
+  await tile.settle()
+  assert.equal(tile.refs.value.textContent, '42')
+  operations[0](live)
+  await tile.settle()
+  assert.equal(tile.refs.value.textContent, '42')
+  assert.equal(operations.length, 3, 'startup force refresh remains independent')
+  tile.release()
+  callbacks[0](['odk.tile.weather'])
+  operations[2]({ status: 'unconfigured' })
+  await tile.settle()
+  assert.equal(tile.refs.value.textContent, '42')
+  assert.equal(operations.length, 3)
+  assert.equal(tile.listeners.size, 0)
+})
 
 test('the header leads with the place, while the reading holds its own row above the supporting group', async () => {
   const tile = createTile({ snapshot: live })

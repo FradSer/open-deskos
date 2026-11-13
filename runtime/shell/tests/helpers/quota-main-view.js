@@ -75,7 +75,7 @@ function prepareQuotaMainView(BrowserWindow, mode) {
       measuring(true)
       const observations = []
       for (let index = 0; index < responses.length; index++) {
-        const status = await js('odkServices.subscription.refresh()')
+        const status = await js('odkServices.subscription.refresh({ force: true })')
         assert.deepEqual(status, responses[index])
         const view = await js(`(()=>{const page=quotaMainPage;
           for(const meter of page.querySelectorAll('[role=meter]')){

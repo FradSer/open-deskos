@@ -61,7 +61,7 @@
     stale: 'Previous briefing. Personal Agent could not confirm current desk state.',
   }
 
-  // Generic state words use the same shared status tokens as numeric values.
+  // Generic state words use the same Widget and App accents as numeric values.
   // This is a vocabulary-to-tier mapping, never a per-source colour rule.
   const STATE_TONES = {
     critical: new Set(['failed', 'blocked', 'interrupted', 'needs_review', 'needs_input']),

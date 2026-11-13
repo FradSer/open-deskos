@@ -90,6 +90,7 @@ function assertMatrixGate(scripts, io, file) {
   assert.match(workflow, /-screen 0 1920x1280x24/)
   assert.match(workflow, /ODK_SURFACE_MATRIX_CI: '1'/)
   assert.match(workflow, /pnpm styles/)
+  assert.match(workflow, /for attempt in 1 2 3; do[\s\S]*if node "\$installer"; then[\s\S]*exit 1[\s\S]*sleep 10/)
   assert.match(workflow, /node_modules\/\.pnpm\/electron@.*chrome-sandbox/)
   assert.match(workflow, /chmod 4755/)
   assert.match(workflow, /chown root/)

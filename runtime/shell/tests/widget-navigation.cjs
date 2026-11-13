@@ -388,7 +388,7 @@ app.whenReady().then(async () => {
         await until(() => !document.getElementById('app-view').hidden && odkAppPlatform.active()?.sourceWidget === tile.dataset.widget);
         const pane = document.getElementById('desk-content').getBoundingClientRect();
         const frame = document.getElementById('app-view').getBoundingClientRect();
-        if (frame.left < pane.left || frame.right > pane.right || frame.width >= pane.width || frame.top < document.getElementById('status-bar').getBoundingClientRect().bottom - 1) throw Error('App card must remain inside the right pane');
+        if (frame.left < pane.left || frame.right > pane.right || frame.width >= pane.width || frame.top < document.getElementById('status-bar').getBoundingClientRect().bottom - 1) throw Error('App card must remain inside the desk pane');
         if (getComputedStyle(tile).visibility !== 'hidden') throw Error('Widget must stay hidden behind its App: ' + JSON.stringify({ theme: odkTheme.get(), widget: tile.dataset.widget, visibility: getComputedStyle(tile).visibility }));
         if (document.getElementById('personal-agent').inert || document.getElementById('status-bar').inert) throw Error('Resident surfaces must stay usable');
         if (document.getElementById('app-view').getAttribute('aria-modal') === 'true') throw Error('Pane App is not modal');
@@ -462,7 +462,7 @@ app.whenReady().then(async () => {
       await odkAppPlatform.closeApp();
       const reading = document.querySelector('[data-page-id="reading"] .widget-grid');
       const excerpt = reading.querySelector('.w-weread');
-      if (getComputedStyle(excerpt).gridColumn !== '1 / 4' || getComputedStyle(excerpt).gridRow !== '1 / 4') throw Error('WeRead must span 3x3');
+      if (getComputedStyle(excerpt).gridColumn !== '1 / 4' || getComputedStyle(excerpt).gridRow !== '1 / 3') throw Error('WeRead must span 3x2');
     })()`)
     await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type:'mouseMoved',x:0,y:0})
     // Compare every source and continuation after native launches, not just Futu.
@@ -506,7 +506,7 @@ app.whenReady().then(async () => {
     await capture(`${theme}-desk`)
     await js(`document.querySelectorAll('.dot')[0].click()`)
     await capture(`${theme}-home`)
-    console.log(`PASS ${theme}: native mouse and touch on all Widgets, pane bounds, focus, materials, complete scrolling holdings, 3x3 reading`)
+    console.log(`PASS ${theme}: native mouse and touch on all Widgets, pane bounds, focus, materials, complete scrolling holdings, 3x2 reading`)
   }
   }
   if (phase === 'responsive') {

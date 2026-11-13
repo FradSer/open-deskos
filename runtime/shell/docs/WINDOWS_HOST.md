@@ -2,6 +2,30 @@
 
 Windows 10/11 x64 is a supported Shell Host. Windows on ARM is not supported. CM5/Linux arm64 remains the reference host. Both use the same Shell. See [ADR-0023](ARCHITECTURE.md#adr-0023) and [Windows scenarios](../tests/features/windows-shell-host.feature).
 
+## Deployment backups
+
+Use [SSD deployment backups](../README.md#ssd-deployment-backups) for the archive format, retention policy, and recovery commands.
+The default Windows backup directory is `%LOCALAPPDATA%\odk\ssd-backup`.
+The private key stays under `%LOCALAPPDATA%\odk\deployment-backup` with a restricted ACL.
+
+Before an authorized deployment, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows-deployment-backup.ps1
+```
+
+After the candidate passes activation checks, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows-deployment-backup.ps1 -Finalize
+```
+
+Finalization moves legacy launchers into `%LOCALAPPDATA%\odk\launchers`.
+It preserves the scheduled task settings and restarts only the affected Shell and Link tasks.
+It checks the Personal Agent connection before it removes unreferenced legacy deployment backups.
+The permanent launcher stays outside the rotating archive directory.
+Finalization retains the verified backup from before activation when it contains the previous release.
+
 Run deployment, service installation, firewall changes and live microphone checks only after operator authorization. Local tests do not establish device acceptance.
 
 ## Install and start
@@ -205,6 +229,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\provision-personal-a
 
 `-Report` makes no changes. `-InstallFfmpeg` permits the dependency installation.
 Registration requires the display entry, `ssh.exe`, and the exact central alias setting.
+Prepare each inactive candidate on Windows before activation:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\provision-personal-agent.ps1 -Prepare
+node scripts\validate-release.js .
+```
+
+Preparation installs frozen dependencies with optional packages enabled. It does not register or start tasks.
+Do not copy Personal Agent dependencies from another host platform.
+Windows validation loads the native privacy adapter and local voice classifier without opening the microphone.
+Missing native dependencies fail validation before activation.
 The task runs in the logged-on interactive session; Session 0 has no microphone endpoint.
 Logs use `%LOCALAPPDATA%\odk\personal-agent.log`.
 A missing entry or invalid alias stops startup without a local fallback.

@@ -9,8 +9,6 @@ const { createPiSessionReadings } = require('./readings/pi-sessions')
 const { createQuotaReadings } = require('./readings/quota')
 const { createQuotaSource } = require('../quota-source')
 const { SYSTEM_PORTS } = require('./system-channels')
-const { READING_PORT } = require('./personal-agent-readings')
-const { readCentralHydraSnapshot, normalizeHydraSnapshot } = require('../hydra-projection')
 
 const DATA_PORTS = Object.freeze({
   odkLink: 'odk:source/link/v1',
@@ -92,15 +90,7 @@ function createDataSourcePlugins() {
         'odk-hydra-status': (source, _request, _event, ctx) => {
           const local = source.snapshot()
           if (local?.configured !== false && local?.connected === true && local?.mainOnline !== false) return local
-          // The resident status frame already reaches a display-only host.
-          const statusProjection = (() => {
-            try { return normalizeHydraSnapshot(ctx?.get?.(SYSTEM_PORTS.personalAgent)?.snapshot?.()?.hydra) } catch { return null }
-          })()
-          if (statusProjection) return statusProjection
-          let port
-          try { port = ctx?.get?.(READING_PORT) } catch { return local }
-          if (!port) return local
-          return readCentralHydraSnapshot(port).then(projection => projection ?? local)
+          return ctx.capability('source.hydra').project?.(local) ?? local
         },
         'odk-hydra-device': (source, action, event) => source.dispatchDevice?.(event, action) ?? { ok: false, error: 'unsupported-transport' },
       }, stop: source => source.stop(),
@@ -126,9 +116,9 @@ function createDataSourcePlugins() {
     }),
     sourcePlugin({
       id: 'quota', createReadings: createQuotaReadings, name: 'AI usage and quotas', port: DATA_PORTS.quota,
-      construct: (config, ctx) => createQuotaSource({ read: config.read, signal: ctx.signal }),
+      construct: (config, ctx) => createQuotaSource({ read: config.read, signal: ctx.signal, onUpdate: config.onUpdate }),
       stop: source => source.stop(),
-      channels: { 'odk-opencode-go-status': source => source.read() },
+      channels: { 'odk-opencode-go-status': (source, request) => source.read({ force: request?.force === true }) },
     }),
   ]
 }

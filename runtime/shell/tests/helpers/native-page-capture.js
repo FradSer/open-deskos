@@ -4,7 +4,8 @@ let sequence = 0
 
 async function capturePaintedPage(win, rect, timeoutMs = 5000) {
   const contents = win.webContents
-  const [width, height] = win.getContentSize()
+  // Fixtures use 1:1 rendering. The viewport can exceed WM-clamped bounds.
+  let width, height
   const markerId = `odk-native-capture-${++sequence}`
   const colors = [17, 239, 83 + sequence % 32, 173 - sequence % 32]
   const removeScript = `document.getElementById(${JSON.stringify(markerId)})?.remove()`
@@ -77,10 +78,14 @@ async function capturePaintedPage(win, rect, timeoutMs = 5000) {
         marker.append(cell)
       }
       document.documentElement.append(marker)
+      return { width: innerWidth, height: innerHeight }
     })()`
     try {
-      Promise.resolve(contents.executeJavaScript(installScript)).then(() => {
+      Promise.resolve(contents.executeJavaScript(installScript)).then(viewport => {
         if (settled) return removeMarker().catch(() => {})
+        if (!Number.isSafeInteger(viewport?.width) || viewport.width < 1 || !Number.isSafeInteger(viewport.height) || viewport.height < 1) throw Error('Invalid capture viewport')
+        width = viewport.width
+        height = viewport.height
         contents.invalidate()
       }).catch(fail)
     } catch (error) { fail(error) }

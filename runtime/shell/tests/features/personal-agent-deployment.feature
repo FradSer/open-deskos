@@ -12,6 +12,16 @@ Feature: Independent CM5 Personal Agent service deployment
     When the Personal Agent launcher imports the device environment
     Then the microphone name reaches the recorder unchanged
 
+  Scenario: Windows validates native capture dependencies before activation
+    Given a candidate copied dependencies from another host
+    And the Windows Koffi native module is missing
+    When Windows validates the candidate release
+    Then validation fails before scheduled tasks change
+    And the diagnostic identifies the missing capture dependency
+    And validation opens no microphone or central provider connection
+    When frozen dependencies are installed on Windows with optional packages enabled
+    Then the native privacy adapter and local voice classifier load successfully
+
   Scenario: Stage voice code without device credentials or host dependencies
     Given a development checkout containing the voice integration
     When a CM5 release is staged

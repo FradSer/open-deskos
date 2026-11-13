@@ -18,6 +18,7 @@ test('the composer keeps voice and keyboard controls while suggestions use the c
   assert.ok(form?.includes('class="agent-mic"') && form.includes('<textarea') && form.includes('class="agent-keys"'))
   assert.ok(!form.includes('agent-suggestions') && !form.includes('agent-composer-controls'), 'recommendations and extra wrappers stay out of the input')
   assert.ok(!form.includes('class="agent-command-toggle"') && !markup.includes('class="agent-pi-command"'), 'no command button or separate dropdown remains in the composer')
+  assert.ok(!markup.includes('agent-command-popup') && !markup.includes('aria-haspopup'), 'the composer contains no popup entry point')
 })
 
 class Element {
@@ -34,8 +35,10 @@ class Element {
   scrollBy() {}
   async click() { await this.events.click?.() }
 }
-function fixture({ readiness = false, hidden = false } = {}) {
-  let now = Date.now()
+function fixture({ readiness = false, hidden = false, startTime = Date.now() } = {}) {
+  let now = startTime
+  let timerId = 0
+  const timers = new Map()
   class Clock extends Date { static now() { return now } }
   const surface = new Element(); surface.hidden = true
   const content = new Element()
@@ -45,7 +48,12 @@ function fixture({ readiness = false, hidden = false } = {}) {
     odkPersonalAgentReply: { render: (target, message) => { markdown.push({ target, message }); target.textContent = message } } }
   if (readiness) window.odkPersonalAgent.consumerReady = id => { ready.push(id); return Promise.resolve({ accepted: true }) }
   let sequence = 0
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/core/personal-agent-suggestions.js'), 'utf8'), { window, document, crypto: { randomUUID: () => `11111111-1111-4111-8111-${String(++sequence).padStart(12, '0')}` }, console, Date: Clock, IntersectionObserver: class { constructor(callback) { this.callback = callback; this.nodes = new Set(); observers.push(this) } observe(node) { this.nodes.add(node) } disconnect() { this.nodes.clear() } unobserve(node) { this.nodes.delete(node) } } })
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/core/personal-agent-suggestions.js'), 'utf8'), {
+    window, document, crypto: { randomUUID: () => `11111111-1111-4111-8111-${String(++sequence).padStart(12, '0')}` }, console, Date: Clock,
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, at: now + delay }); return timerId },
+    clearTimeout(id) { timers.delete(id) },
+    IntersectionObserver: class { constructor(callback) { this.callback = callback; this.nodes = new Set(); observers.push(this) } observe(node) { this.nodes.add(node) } disconnect() { this.nodes.clear() } unobserve(node) { this.nodes.delete(node) } },
+  })
   // The identity capsule owns state text; record every report so tests can assert it.
   const states = []
   const record = value => { states.push(value || { caption: '', detail: '' }); return value }
@@ -56,7 +64,11 @@ function fixture({ readiness = false, hidden = false } = {}) {
 
   return { controller, surface, content, local, commands, ready, render, window, events, document, observers, states, markdown,
     state() { return states.at(-1) || { caption: '', detail: '' } },
-    advance(ms) { now += ms }, visible(node, ratio = 1, { height = 44, viewportHeight = 200 } = {}) { for (const observer of observers) if (observer.nodes.has(node)) observer.callback([{ target: node, isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect: { width: 100, height }, rootBounds: { width: 100, height: viewportHeight }, intersectionRect: { width: ratio > 0 ? 100 : 0, height: height * ratio } }]) } }
+    advance(ms) {
+      now += ms
+      for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.callback()
+    },
+    visible(node, ratio = 1, { height = 44, viewportHeight = 200 } = {}) { for (const observer of observers) if (observer.nodes.has(node)) observer.callback([{ target: node, isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect: { width: 100, height }, rootBounds: { width: 100, height: viewportHeight }, intersectionRect: { width: ratio > 0 ? 100 : 0, height: height * ratio } }]) } }
 }
 const proposal = () => ({ id: 'e311a280-c0b9-4411-96cd-4e1e92385349', ruleId: 'dry', status: 'pending', offered: true, presented: false, confirmation: '记住 watering：检查盆土', advice: '<script>不可信文本</script>', action: { tool: 'memory_update' }, evidence: [{ readingId: 'hydra', field: 'soil', value: 10, state: 'live', measuredAt: '2026-10-02T10:00:00Z' }] })
 const flatten = node => [node, ...node.children.flatMap(flatten)]
@@ -111,6 +123,65 @@ test('read-only Intent advice omits evidence disclosures and raw source identifi
   f.render({ state: 'idle', proposals: [{ ...p, presented: true }] })
   assert.equal(f.content.querySelector('.personal-agent-proposal-evidence'), null)
 })
+
+test('a generated scheduled ride has one next step with or without a fresh preview', async () => {
+  const f = fixture()
+  const nextStep = '查看前往健身房的最新行程方案。'
+  const p = { ...proposal(), ruleId: 'intent-f34352ab-094e-4efa-aa9e-cbe5ad904351',
+    ruleVersion: JSON.stringify({ scheduledRide: true }), action: null, confirmation: '',
+    advice: '午间健身计划可以查看。', nextStep,
+    ui: { type: 'Suggestion', props: {}, children: [
+      { type: 'Advice', props: { text: '午间健身计划可以查看。' }, children: [] },
+      { type: 'OwnerStep', props: { text: nextStep }, children: [] },
+    ] },
+    ridePreview: { handle: 'preview-handle', expiresAt: Date.now() + 60000, from: [], to: [],
+      items: [{ productName: 'Fixture ride', priceText: '20' }] },
+  }
+  f.render({ state: 'idle', proposals: [p] })
+  const nodes = flatten(f.content)
+  assert.deepEqual(nodes.filter(n => n.className === 'personal-agent-proposal-next-step').map(n => n.textContent), [nextStep])
+  assert.equal(f.content.querySelector('.personal-agent-ride-card'), null)
+  assert.equal(nodes.some(n => n.textContent === 'Get current quote'), false)
+
+  f.render({ state: 'idle', proposals: [{ ...p, status: 'expired', ridePreview: undefined, rideEstimateAvailable: true, rideEstimateLabel: '查询最新预估价' }] })
+  const steps = flatten(f.content).filter(node => node.className?.split(/\s+/).includes('personal-agent-proposal-next-step'))
+  assert.equal(steps.length, 1)
+  assert.equal(steps[0].tagName, 'BUTTON')
+  assert.equal(steps[0].textContent, '查询最新预估价')
+  await steps[0].click()
+  assert.deepEqual(JSON.parse(JSON.stringify(f.commands)), [{ type: 'proposal_respond', id: p.id, decision: 'ride_estimate' }])
+  assert.equal(f.content.querySelector('[data-proposal-action="confirm"]'), null)
+  assert.doesNotMatch(f.state().caption, /expired/i)
+})
+
+test('an owner-only estimate stays in its reminder, replaces earlier prices and expires locally', () => {
+  const now = Date.now(), f = fixture({ startTime: now })
+  f.window.odkOpenUIDOM = require('../src/renderer/core/openui-dom.js')
+  const p = { ...proposal(), ruleId: 'intent-f34352ab-094e-4efa-aa9e-cbe5ad904351',
+    ruleVersion: JSON.stringify({ scheduledRide: true }), action: null, confirmation: '',
+    status: 'expired', rideEstimateAvailable: true, nextStep: 'Check the estimate' }
+  const openUI = value => ({ text: 'Estimate', ui: { type: 'Suggestion', props: {},
+    children: [{ type: 'Readings', props: {}, children: [
+      { type: 'Reading', props: { label: 'Standard', value }, children: [] },
+    ] }] } })
+  const frame = { state: 'idle', ownerOnly: true, proposals: [p],
+    proposalReply: { id: p.id, expiresAt: now + 30000, validUntil: 'Valid until 12:00' } }
+  const price = () => f.content.querySelector('.personal-agent-proposal-reply')?.querySelector('.personal-agent-preview-value')?.textContent
+  f.render({ ...frame, replyPresentation: openUI('20') })
+  assert.equal(price(), '20')
+  f.render({ ...frame, replyPresentation: openUI('21') })
+  assert.equal(price(), '21')
+  assert.equal(flatten(f.content).filter(n => n.className === 'personal-agent-proposal-reply').length, 1)
+  f.render({ state: 'idle', proposals: [p] })
+  assert.equal(price(), '21', 'Another turn leaves the valid estimate attached')
+  f.advance(30001)
+  assert.equal(price(), undefined, 'Expiry clears the price without another status update')
+  assert.equal(f.content.querySelector('[data-proposal-action="ride-estimate"]').disabled, false)
+  assert.doesNotMatch(f.state().caption, /expired/i)
+  f.render({ state: 'unavailable' })
+  assert.equal(f.content.querySelector('.personal-agent-proposal-reply'), null)
+})
+
 for (const decision of ['ignore', 'mute']) test('read-only Intent ' + decision + ' sends one exact reminder response without conflicting commands', async () => {
   const f = fixture(), p = { ...proposal(), ruleId: 'intent-f34352ab-094e-4efa-aa9e-cbe5ad904351', action: null, confirmation: '' }
   const render = extra => f.render({ state: 'idle', proposals: [p], ...extra })
@@ -391,7 +462,7 @@ test('ride details are read-only and explicit endpoint selection enters the ordi
   assert.ok(refresh); await refresh.click(); assert.equal(turns.at(-1), '刷新行程 preview-handle')
 })
 
-test('actual service, private socket and Shell client deliver restored ride refresh into the renderer', { timeout: 10000 }, async t => {
+test('actual service, private socket and Shell client refresh a restored legacy ride preview', { timeout: 10000 }, async t => {
   const { integrationURL } = require('./helpers/repo-root')
   const { tmpdir } = require('node:os')
   const load = file => import(integrationURL(`personal-agent/src/${file}`, __dirname))
@@ -424,6 +495,13 @@ test('actual service, private socket and Shell client deliver restored ride refr
   }
   watch = make().watch; service.attachWatch(watch); service.setState('idle', 'Ready')
   await watch.tick(); const old = watch.list()[0].ridePreview; await watch.presented([watch.list()[0].id]); await watch.close()
+  const legacy = checkpoint.load()
+  const ruleVersion = JSON.parse(legacy.proposals[0].ruleVersion)
+  delete ruleVersion.scheduledRide
+  delete ruleVersion.intentCondition
+  legacy.proposals[0].ruleVersion = JSON.stringify(ruleVersion)
+  delete legacy.ridePublications
+  checkpoint.save(legacy)
   now += 20 * 60000 // Manual refresh remains possible outside the scheduled offer window.
   const restarted = make(); watch = restarted.watch; service.attachWatch(watch)
   t.after(() => watch.close())
@@ -521,26 +599,14 @@ test('visibility acknowledgement retries are bounded and recover after a lost co
   assert.equal(f.commands.length, 4, 'A resident-confirmed visible state never resends')
 })
 
-test('one primary business action stays separate from the More reminder menu', () => {
+test('reminder controls remain inline without a More menu', () => {
   const f = fixture()
   f.render({ state: 'idle', proposals: [proposal()] })
   const primary = flatten(f.content).filter(node => node.className === 'personal-agent-proposal-primary')
   assert.equal(primary.length, 1)
-  const menu = f.content.querySelector('.personal-agent-proposal-more')
-  assert.ok(menu)
-  assert.equal(menu.open, false)
-  const summary = flatten(menu).find(node => node.tagName === 'SUMMARY')
-  assert.equal(summary.textContent, 'More')
-  assert.deepEqual(flatten(menu).filter(node => node.tagName === 'BUTTON').map(node => node.textContent), ['Later'])
-  menu.open = true
-  let prevented = false
-  menu.events.keydown({ key: 'Escape', preventDefault() { prevented = true }, stopPropagation() {} })
-  assert.equal(menu.open, false)
-  assert.equal(summary.focused, true)
-  assert.equal(prevented, true)
-  menu.open = true
-  f.events.pointerdown({ target: f.local })
-  assert.equal(menu.open, false)
+  assert.equal(f.content.querySelector('.personal-agent-proposal-more'), null)
+  assert.equal(flatten(f.content).some(node => ['DETAILS','SUMMARY'].includes(node.tagName)), false)
+  assert.deepEqual(flatten(f.content).filter(node => node.tagName === 'BUTTON').map(node => node.textContent), ['Run action','Later'])
   assert.deepEqual(f.commands, [])
 })
 test('a recommendation offers its action and Later without rating controls', () => {
@@ -1106,4 +1172,21 @@ test('a stored legacy preview does not redraw advice as a second summary', () =>
   const text = flatten(bubble).map(node => node.textContent).join(' ')
   assert.equal(text.split(sentence).length - 1, 1, 'legacy preview.summary restating advice is suppressed')
   assert.ok(text.includes('缺口') && text.includes('22 分钟'), 'distinct readings still render')
+})
+
+test('an offered OpenUI ride reminder starts a ride through one primary button without submitting an order', async () => {
+  const f = fixture(), p = { ...proposal(), ruleId: 'intent-f34352ab-094e-4efa-aa9e-cbe5ad904351', ruleVersion: JSON.stringify({ scheduledRide: true }),
+    action: null, confirmation: '', advice: '午间健身出行提醒。', nextStep: '查看预估价', rideStartAvailable: true, rideStartLabel: '打车', rideEstimateAvailable: true }
+  f.render({ state: 'idle', proposals: [p], proposalCapabilities: { read: true, respond: true, acknowledge: false } })
+  const buttons = flatten(f.content).filter(node => node.tagName === 'BUTTON' && node.className?.split(/\s+/).includes('personal-agent-proposal-primary'))
+  assert.equal(buttons.length, 1)
+  assert.equal(buttons[0].textContent, '打车')
+  assert.equal(buttons[0].dataset.proposalAction, 'ride-start')
+  await buttons[0].click()
+  assert.deepEqual(JSON.parse(JSON.stringify(f.commands)), [{ type: 'proposal_respond', id: p.id, decision: 'ride_start' }])
+  assert.equal(flatten(f.content).some(node => ['DIALOG', 'DETAILS', 'SELECT'].includes(node.tagName)), false)
+  f.render({ state: 'idle', proposals: [{ ...p, rideStartLabel: undefined }], proposalCapabilities: { read: true, respond: true, acknowledge: false } })
+  assert.equal(f.content.querySelector('[data-proposal-action="ride-start"]').textContent, 'Ride')
+  f.render({ state: 'idle', proposals: [p], proposalCapabilities: { read: true, respond: false, acknowledge: false } })
+  assert.equal(f.content.querySelector('[data-proposal-action="ride-start"]'), null)
 })

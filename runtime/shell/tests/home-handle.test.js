@@ -40,10 +40,10 @@ for (const [name, dx, dy] of [['short', 0, -16], ['down', 0, 96], ['horizontal',
     assert.equal(f.calls(), 0); assert.equal(f.styles.size, 0); f.controller.destroy()
   })
 }
-for (const boundary of ['pointercancel', 'lostpointercapture', 'blur', 'resize', 'odk-personal-agent-visibility']) {
+for (const boundary of ['pointercancel', 'lostpointercapture', 'blur', 'resize']) {
   test(`${boundary} cancels return`, async () => {
     const f = fixture(); f.move(0, -96)
-    f.send(boundary, {}, ['blur', 'resize', 'odk-personal-agent-visibility'].includes(boundary) ? f.root : f.handle)
+    f.send(boundary, {}, ['blur', 'resize'].includes(boundary) ? f.root : f.handle)
     f.release(); await f.tick()
     assert.equal(f.calls(), 0); assert.equal(f.styles.size, 0); assert.equal(f.capture.size, 0); f.controller.destroy()
   })
@@ -107,9 +107,9 @@ function pagerFixture() {
   vm.runInNewContext(pagerCode + '\nthis.create = createPager', context)
   const pager = context.create(viewport, track, ['Home', 'Desk'], () => {})
   function send(type, x, target = handle) {
-    const event = new Event(type)
+    const event = new Event(type, { cancelable: true })
     Object.assign(event, { pointerId: 1, clientX: x, clientY: 100, isPrimary: true, button: 0, detail: 1 })
-    target.dispatchEvent(event)
+    target.dispatchEvent(event); return event
   }
   return { root, handle, track, pager, send }
 }
@@ -148,7 +148,7 @@ for (const [name, points] of [
   assert.equal(event.defaultPrevented, false); f.send('touchend', { touches: [] }, f.root)
   await f.tick(); assert.equal(f.calls(), 0); f.controller.destroy()
 })
-for (const boundary of ['touchcancel', 'blur', 'resize', 'odk-personal-agent-visibility', 'modal', 'closed', 'third touch', 'foreign touch', 'changed identity']) {
+for (const boundary of ['touchcancel', 'blur', 'resize', 'modal', 'closed', 'third touch', 'foreign touch', 'changed identity']) {
   test(`pinch ${boundary} cancels without rearming before all fingers lift`, async () => {
     const f = fixture(); pinch(f)
     if (boundary === 'modal') f.setBlocked(true)
@@ -196,5 +196,21 @@ for(const [start,contraction,expected] of [[79,48,true],[80,48,true],[48,48,true
     const move=f.send('touchmove',{touches:points(start-contraction)},f.root)
     assert.equal(move.defaultPrevented,expected)
     f.send('touchend',{touches:[]},f.root);await f.tick();assert.equal(f.calls(),expected?1:0);f.controller.destroy()
+  })
+}
+
+for (const boundary of ['pointercancel', 'lostpointercapture', 'blur', 'refresh']) {
+  test(`cancelled pager drag consumes its click after ${boundary} and permits a fresh tap`, () => {
+    const f = pagerFixture()
+    f.send('pointerdown', 100, f.root)
+    f.send('pointerdown', 100)
+    f.send('pointermove', 40)
+    if (boundary === 'refresh') f.pager.refresh()
+    else f.send(boundary, 40, boundary === 'blur' ? f.root : f.handle)
+    assert.equal(f.send('click', 40).defaultPrevented, true)
+    f.send('pointerdown', 100, f.root)
+    f.send('pointerdown', 100)
+    f.send('pointerup', 100)
+    assert.equal(f.send('click', 100).defaultPrevented, false)
   })
 }

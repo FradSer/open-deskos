@@ -7,6 +7,11 @@ class Element {
   constructor(tag) { this.tagName = tag; this.children = []; this.dataset = {}; this.style = {}; this.attributes = {}; this.textContent = '' }
   append(...nodes) { nodes.forEach(node => { node.parentNode = this; this.children.push(node) }) }
   appendChild(node) { this.append(node) }
+  before(node) {
+    node.parentNode = this.parentNode
+    const siblings = this.parentNode.children
+    siblings.splice(siblings.indexOf(this), 0, node)
+  }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(node => node !== this) }
   setAttribute(key, value) { this.attributes[key] = value }
   querySelector(selector) { return this.children.find(node => selector === '.widget-grid' && node.className === 'widget-grid') }
@@ -17,12 +22,14 @@ test('Shell creates the catalog notice inside Desk without an ambient content gl
   const start = source.indexOf("  const notice = document.createElement('aside')")
   const end = source.indexOf('  const desktopOptions =', start)
   assert.ok(start >= 0 && end > start, 'The actual Shell notice creation block is available')
-  const desk = new Element('section'), body = new Element('body')
-  const document = { body, createElement: tag => new Element(tag), getElementById: id => id === 'desk-content' ? desk : null }
+  const desk = new Element('section'), body = new Element('body'), pager = new Element('nav')
+  desk.append(pager)
+  const document = { body, createElement: tag => new Element(tag), getElementById: id => id === 'page-center' ? pager : null }
   vm.runInNewContext(source.slice(start, end), { document })
   assert.equal(body.children.length, 0)
-  assert.equal(desk.children.length, 1)
-  const notice = desk.children[0]
+  assert.equal(desk.children.length, 2)
+  const [notice, next] = desk.children
+  assert.equal(next, pager)
   assert.equal(notice.id, 'user-app-desktop-notice')
   assert.equal(notice.children[0].id, 'user-app-desktop-status')
   assert.equal(notice.children[0].attributes.role, 'status')

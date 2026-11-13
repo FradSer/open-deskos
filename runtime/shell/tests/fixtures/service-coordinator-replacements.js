@@ -10,6 +10,7 @@ const factories = {
   'odk.system.service-notifications': ctx => ({ ports: {
     [SYSTEM_PORTS.serviceNotifications]: { publish(ids) {
       if (ctx.signal.aborted) return
+      ctx.capability('broadcast')('odk-data-changed', ids)
       const destination = ctx.get(SYSTEM_PORTS.personalAgent)
       return destination?.servicePush(ids)
     } },

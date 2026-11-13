@@ -25,6 +25,20 @@ test('assistant update text stays short and nonblank while legacy reports remain
  delete input.messages[0].presentation;input.messages[0].text='x'.repeat(4000);assert.equal(parseRemoteConversation(input).messages[0].text.length,4000)
 })
 
+test('a reviewed task keeps its read-only card without granting a new action',()=>{
+ const input=frame(), item=input.messages[0]
+ item.presentation='assistant_update'
+ item.replyPresentation={text:'Document updated.',ui:{type:'Suggestion',props:{},children:[
+  {type:'Text',props:{value:'Independent check is pending.'},children:[]},
+ ]}}
+ item.text='Document updated.\nIndependent check is pending.'
+ const parsed=()=>parseRemoteConversation(input).messages[0]
+ assert.deepEqual(parsed().replyPresentation,item.replyPresentation)
+ item.replyPresentation.ui.children[0].type='ApprovedAction'
+ assert.equal(parsed().replyPresentation,undefined)
+ assert.equal(parsed().text,item.text)
+})
+
 test('session threads and durable owner replies retain only bounded references',()=>{
  const input=frame();const threadId='d'.repeat(64)
  input.messages[0].threadId=threadId;input.messages[0].sources[0].threadId=threadId

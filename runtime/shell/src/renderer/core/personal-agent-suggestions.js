@@ -119,11 +119,18 @@
     return candidate && typeof candidate === 'object' ? candidate : null
   }
 
+  function isScheduledRide(proposal) {
+    try { return JSON.parse(proposal.ruleVersion)?.scheduledRide === true } catch { return false }
+  }
+
   // The conversation owns placement; the resident owns proposal state and authority.
   root.odkPersonalAgentSuggestions = {
     mount(surface, { api = root.odkPersonalAgent ?? {}, focusInput = () => {}, createMessage, removeMessage, onState = () => {} } = {}) {
       const elements = { content: surface }
       const messages = new Map()
+      const proposalReplies = new Map()
+      let replyExpiry
+      let replyAnchor
       const create = createMessage ?? (() => {
         const article = document.createElement('article')
         article.className = 'agent-message agent-message-assistant'
@@ -205,10 +212,7 @@
         if (!document.hidden) for (const node of observedAdvice.keys()) { visibility?.unobserve(node); visibility?.observe(node) }
       }
       document.addEventListener('visibilitychange', recheckVisibility)
-      const dismissMenus = event => {
-        for (const entry of messages.values()) if (entry.more?.open && !entry.more.contains(event.target)) entry.more.open = false
-      }
-      document.addEventListener('pointerdown', dismissMenus)
+
 
 
 
@@ -256,8 +260,6 @@
           if (p.status === 'pending' && !p.action && !p.ridePreview && !proposalSources(p).length && !isReadOnlyIntent(p))
             notes.push({ rank: 7, caption: 'No executable action', detail: 'No executable action is available.' })
           if (preview?.sandbox === true) notes.push({ rank: 8, caption: 'Sandbox preview', detail: 'Sandbox preview, so no real trip.' })
-          if (Number.isFinite(preview?.expiresAt) && preview.expiresAt <= Date.now())
-            notes.push({ rank: 9, caption: 'Estimate expired', detail: 'Estimate expired.' })
           if (p.result) {
             const raw = String(p.result)
             // Technical receipts stay private; a structured or hashed result becomes
@@ -456,7 +458,7 @@
         actions.append(open, result)
       }
       function isReadOnlyIntent(proposal) {
-        return proposal.action === null && !storedRidePreview(proposal)
+        return proposal.action === null && (!storedRidePreview(proposal) || isScheduledRide(proposal))
           && /^intent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposal.ruleId)
       }
       function renderProposalUI(article, p) {
@@ -467,7 +469,7 @@
         }
         const ride = storedRidePreview(p)
         if (ride) {
-          renderLegacyRidePreview(article, p, ride, suggestionCapabilities.respond && typeof api.sendText === 'function')
+          if (!isScheduledRide(p)) renderLegacyRidePreview(article, p, ride, suggestionCapabilities.respond && typeof api.sendText === 'function')
           return
         }
         if (!renderer) return
@@ -476,19 +478,49 @@
         const rendered = renderer.renderOpenUI(ui, { button, document: root.document ?? globalDocument })
         appendRendered(article, rendered)
       }
+      function appendProposalReply(article, reply, expired) {
+        if (!reply || expired) return
+        const section = document.createElement('div')
+        section.className = 'personal-agent-proposal-reply'
+        section.setAttribute('role', 'status')
+        if (reply.state === 'thinking') section.textContent = 'Working…'
+        else {
+          const renderer = currentRenderer() ?? requestRenderer(refreshOpenUI)
+          const presentation = reply.presentation
+          const rendered = presentation && renderer?.renderOpenUI(presentation.ui, { document })
+          if (rendered) {
+            const header = document.createElement('div')
+            header.className = 'personal-agent-proposal-reply-header'
+            const title = document.createElement('p')
+            title.className = 'personal-agent-proposal-reply-title'
+            title.textContent = presentation.text
+            const validity = document.createElement('time')
+            validity.className = 'personal-agent-proposal-reply-validity'
+            validity.textContent = reply.validUntil
+            if (Number.isFinite(reply.expiresAt)) validity.dateTime = new Date(reply.expiresAt).toISOString()
+            header.append(title)
+            if (reply.validUntil) header.append(validity)
+            section.append(header, rendered)
+          } else root.odkPersonalAgentReply.render(section, reply.message)
+        }
+        article.append(section)
+      }
       function renderProposals(status) {
         lastStatus = status
         if (status.state === 'unavailable' || status.proposalCapabilities?.read === false) {
+          clearTimeout(replyExpiry)
           proposalEpoch++
           renderedProposalIds.clear()
           visibility?.disconnect(); observedAdvice.clear(); visibleAdvice.clear(); visibilityAttempts.clear()
           suggestionCapabilities = { read: false, respond: false, acknowledge: false }
           proposalError = ''; proposalCommandError = ''; errorProposalId = ''; visibilityFailure = false; feedbackFocus = undefined
           actionConfirmations.clear()
+          proposalReplies.clear(); replyAnchor = undefined
           for (const id of messages.keys()) removeEntry(id)
           return
         }
         if (!Array.isArray(status.proposals)) return
+        clearTimeout(replyExpiry)
         renderedProposalIds.clear()
         for (const p of status.proposals) if (p?.id) renderedProposalIds.add(p.id)
         for (const p of status.proposals) if (p && ['completed', 'unknown', 'ignored', 'expired'].includes(p.status)) executionAttempts.delete(p.id)
@@ -518,10 +550,22 @@
             && Number.isFinite(proposal.snoozedUntil))) intentResponses.delete(id)
         }
         const visible = status.proposals.filter(p => p && typeof p.id === 'string' && typeof p.advice === 'string' &&
-          !(isReadOnlyIntent(p) && ['ignored', 'expired'].includes(p.status)) &&
+          !(isReadOnlyIntent(p) && (p.status === 'ignored' || (p.status === 'expired' && p.rideEstimateAvailable !== true && p.rideStartAvailable !== true))) &&
           (p.status !== 'pending' || (p.offered === true && !(p.snoozedUntil > Date.now()))))
         const visibleIds = new Set(visible.map(p => p.id))
         for (const id of messages.keys()) if (!visibleIds.has(id)) removeEntry(id)
+        for (const id of proposalReplies.keys()) if (!visibleIds.has(id)) proposalReplies.delete(id)
+        const received = status.ownerOnly === true && status.proposalReply
+        if (received && visibleIds.has(received.id) && ['thinking', 'idle', 'error'].includes(status.state)) {
+          proposalReplies.set(received.id, { state: status.state, message: status.message, presentation: status.replyPresentation,
+            expiresAt: received.expiresAt, validUntil: received.validUntil })
+        }
+        const now = Date.now()
+        const nextExpiry = Math.min(...[...proposalReplies.values()].map(reply => reply.expiresAt).filter(at => at > now))
+        if (Number.isFinite(nextExpiry)) {
+          replyExpiry = setTimeout(() => renderProposals({ ...lastStatus, proposals: lastStatus.proposals ?? status.proposals }),
+            Math.min(nextExpiry - now, 2147483647))
+        }
         proposalCommandError = uncertainExecution ? uncertainActionWarning : ''
         for (const p of visible) {
             const current = p.status === 'pending'
@@ -532,14 +576,14 @@
               entry = { ...created, snapshot: '' }
               messages.set(p.id, entry)
             }
-            const snapshot = JSON.stringify([p, suggestionCapabilities])
+            const reply = proposalReplies.get(p.id)
+            const expiredReply = reply?.expiresAt <= now
+            const snapshot = JSON.stringify([p, suggestionCapabilities, reply, expiredReply])
             if (entry.snapshot === snapshot) continue
             entry.snapshot = snapshot
             if (entry.advice) { visibility?.unobserve(entry.advice); observedAdvice.delete(entry.advice); visibleAdvice.delete(entry.advice); entry.advice = undefined }
             releaseRideView(p.id)
             const proposals = entry.body
-            const moreWasOpen = entry.more?.open === true
-            entry.more = undefined
             proposals.replaceChildren()
             const article = document.createElement('section')
             article.className = 'personal-agent-proposal'
@@ -552,6 +596,10 @@
             const executableAction = Boolean(p.action && typeof p.confirmation === 'string' && p.confirmation.trim())
             const nextStep = typeof p.nextStep === 'string' && p.nextStep.length <= 240 && !/[\x00-\x1f\x7f]/.test(p.nextStep) && !technicalNext ? p.nextStep.trim() : ''
             const readOnlyStep = Boolean(nextStep) && (!suggestionCapabilities.respond || isReadOnlyIntent(p))
+            const rideStartAvailable = p.rideStartAvailable === true && isScheduledRide(p) && isReadOnlyIntent(p)
+              && suggestionCapabilities.respond
+            const estimateAvailable = (rideStartAvailable || p.rideEstimateAvailable === true) && isScheduledRide(p) && isReadOnlyIntent(p)
+              && suggestionCapabilities.respond
             // Advice is model text. Use the shared safe Markdown renderer so
             // strong/code/list emphasis shows, while HTML stays literal and
             // plain text still goes through textContent.
@@ -573,7 +621,28 @@
               })
             }
             article.append(advice)
-            if ((readOnlyStep || (executableAction && !current)) && nextStep && !technicalAdvice) {
+            if (estimateAvailable) {
+              article.dataset.compact = 'true'
+              if (p.ui || p.preview || p.ridePreview) renderProposalUI(article, p)
+            }
+            if (estimateAvailable && !technicalAdvice) {
+              const estimate = button(rideStartAvailable ? p.rideStartLabel || 'Ride' : p.rideEstimateLabel || 'Check current estimate', async () => {
+                if (closed || !surface.contains(estimate) || estimate.disabled || !suggestionCapabilities.respond
+                    || !['idle', 'error'].includes(lastStatus?.state)) return
+                estimate.disabled = true
+                replyAnchor = { id: p.id, scrollTop: elements.content.scrollTop }
+                try { await command({ type: 'proposal_respond', id: p.id, decision: rideStartAvailable ? 'ride_start' : 'ride_estimate' }) }
+                finally { estimate.disabled = false }
+              })
+              estimate.className = 'personal-agent-proposal-next-step personal-agent-proposal-primary'
+              estimate.dataset.proposalId = p.id
+              estimate.dataset.proposalAction = rideStartAvailable ? 'ride-start' : 'ride-estimate'
+              estimate.disabled = reply?.state === 'thinking'
+              const actions = document.createElement('div')
+              actions.className = 'personal-agent-proposal-actions'
+              actions.append(estimate)
+              article.append(actions)
+            } else if ((readOnlyStep || (executableAction && !current)) && nextStep && !technicalAdvice) {
               const next = document.createElement('div')
               next.className = 'personal-agent-proposal-next'
               const step = document.createElement('p')
@@ -582,33 +651,12 @@
               next.append(step)
               article.append(next)
             }
-            if (p.ui || p.preview || p.ridePreview) renderProposalUI(article, p)
+            if (!estimateAvailable && (p.ui || p.preview || p.ridePreview)) renderProposalUI(article, p)
+            if (estimateAvailable) appendProposalReply(article, reply, expiredReply)
             if (current && suggestionCapabilities.respond) {
               const actions = document.createElement('div')
               actions.className = 'personal-agent-proposal-actions'
               const feedbackControls = []
-              const more = (...controls) => {
-                const menu = document.createElement('details')
-                menu.className = 'personal-agent-proposal-more'
-                menu.open = moreWasOpen
-                const summary = document.createElement('summary')
-                summary.textContent = 'More'
-                summary.dataset.proposalId = p.id
-                summary.dataset.proposalAction = 'more'
-                summary.setAttribute('aria-label', 'More reminder controls')
-                const group = document.createElement('div')
-                group.className = 'personal-agent-proposal-more-controls'
-                group.append(...controls)
-                menu.append(summary, group)
-                menu.addEventListener('keydown', event => {
-                  if (event.key !== 'Escape' || !menu.open) return
-                  event.preventDefault(); event.stopPropagation()
-                  menu.open = false
-                  summary.focus({ preventScroll: true })
-                })
-                entry.more = menu
-                return menu
-              }
               const response = (label, decision) => {
                 const control = button(label, async () => {
                   if (closed || control.disabled || !surface.contains(control) || !suggestionCapabilities.respond
@@ -671,7 +719,7 @@
                   const later = response('Later', 'snooze')
                   later.className = 'personal-agent-proposal-secondary'
                   later.disabled = accept.disabled
-                  actions.append(accept, more(later))
+                  actions.append(accept, later)
                 }
               } else {
                 appendSourceAction(actions, p, sources)
@@ -689,7 +737,7 @@
                   pause.className = 'personal-agent-proposal-secondary'
                   controls.push(pause)
                 }
-                actions.append(more(...controls))
+                actions.append(...controls)
               }
               article.append(actions)
             }
@@ -704,6 +752,12 @@
           if (!restored) focusInput()
         }
         elements.content.scrollTop = previousScroll
+        if (replyAnchor && received?.id === replyAnchor.id && ['idle', 'error'].includes(status.state)) {
+          if (Math.abs(previousScroll - replyAnchor.scrollTop) <= 2) {
+            messages.get(received.id)?.body.querySelector('.personal-agent-proposal-reply')?.scrollIntoView?.({ block: 'nearest' })
+          }
+          replyAnchor = undefined
+        }
         for (const [node, p] of observedAdvice) acknowledgeVisible(node, p)
         proposalError = status.proposalError || ''
         stateSnapshot = { status, visible }
@@ -741,6 +795,8 @@
         async destroy() {
           if (closed) return
           closed = true
+          clearTimeout(replyExpiry)
+          proposalReplies.clear()
           rendererWaiters.delete(refreshOpenUI)
           proposalEpoch++
           actionConfirmations.clear()
@@ -749,7 +805,6 @@
           for (const id of messages.keys()) removeEntry(id)
           rideStatusNodes.clear()
           observedAdvice.clear(); visibleAdvice.clear(); visibilityAttempts.clear()
-          document.removeEventListener('pointerdown', dismissMenus)
           document.removeEventListener('visibilitychange', recheckVisibility)
           document.removeEventListener('visibilitychange', consumerVisibilityChanged)
           await announceConsumer(null)

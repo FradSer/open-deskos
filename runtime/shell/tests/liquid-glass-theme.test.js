@@ -52,12 +52,9 @@ test('Liquid Glass keeps Widgets and installed Apps visible while SDK clip paths
   assert.match(css, /html\[data-theme='liquid-glass'\] #home-desk :is\(\.widget, #app-view, \.installed-app-card\)\.lg-surface\s*\{[^}]*visibility:\s*inherit;/)
 })
 
-test('Liquid Glass states the Agent identity without a capsule frame', () => {
+test('Liquid Glass gives the read-only Agent identity the shared frame material', () => {
   const css = fs.readFileSync(path.join(renderer, 'themes/liquid-glass.css'), 'utf8')
-  assert.match(css, /html\[data-theme='liquid-glass'\] #personal-agent \.agent-capsule\s*\{[^}]*border:\s*1px solid transparent;/)
-  assert.match(css, /html\[data-theme='liquid-glass'\] #personal-agent \.agent-capsule\s*\{[^}]*background:\s*none;/)
-  assert.match(css, /html\[data-theme='liquid-glass'\] #personal-agent \.agent-capsule\s*\{[^}]*backdrop-filter:\s*none;/)
-  assert.match(css, /html\[data-theme='liquid-glass'\] #personal-agent \.agent-capsule\s*\{[^}]*border-radius:\s*0;/)
+  assert.match(css, /#personal-agent \.agent-capsule,\s*[^{}]+\{[^}]*background-image:\s*var\(--odk-glass-control-material\);/)
   assert.match(css, /html\[data-theme='liquid-glass'\] #personal-agent \.agent-capsule > \.agent-name\s*\{[^}]*font-weight:\s*300;/)
   assert.match(css, /html\[data-theme='liquid-glass'\] #personal-agent \.agent-capsule > \.agent-state\s*\{[^}]*color:\s*var\(--odk-secondary\);/)
   assert.doesNotMatch(css, /:is\([^)]*\.agent-capsule[^)]*\)\s*:not\(:where\([^)]*\)\)\s*\{/)

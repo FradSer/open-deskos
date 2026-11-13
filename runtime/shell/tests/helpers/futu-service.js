@@ -50,7 +50,7 @@ async function signedSelection(root) {
   return { env, config, store, invoke, load: () => loadNativePlugins(config(), { env }) }
 }
 
-async function fixture(t, signed, { replacementPlugins } = {}) {
+async function fixture(t, signed, { replacementPlugins, onUpdate } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-fsr-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const selection = signed ? await signedSelection(root) : null
@@ -73,7 +73,7 @@ async function fixture(t, signed, { replacementPlugins } = {}) {
   const host = createPluginHost({ disabled: composition.filter(plugin => !keep.has(plugin.manifest.id)).map(plugin => plugin.manifest.id), capabilities: {
     ipc: { handle(channel, callback) { assert.equal(handlers.has(channel), false); handlers.set(channel, callback) }, removeHandler: channel => handlers.delete(channel) },
     'desk.catalog': { create: () => ({ async list() { if (hold) { held(); await hold }; return installed } }) },
-    'desk.futu': { env: {}, report() {}, options: { runtimeDir: root, now: () => now },
+    'desk.futu': { env: {}, report() {}, options: { runtimeDir: root, now: () => now, onUpdate },
       create(options) { const source = createFutuSource(options); sources.push(source); return source } },
     'desk.data': { create: createShellOdkData, smokeMode: true },
   } })

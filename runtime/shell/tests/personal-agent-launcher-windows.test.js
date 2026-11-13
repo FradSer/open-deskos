@@ -9,6 +9,21 @@ const launcher = fs.readFileSync(path.join(scripts, 'windows-personal-agent.ps1'
 const provisioner = fs.readFileSync(path.join(scripts, 'provision-personal-agent.ps1'), 'utf8')
 const acceptance = fs.readFileSync(path.join(scripts, 'personal-agent-acceptance.mjs'), 'utf8')
 
+test('Windows release validation refuses missing native capture dependencies before activation', () => {
+  const { main } = require('../scripts/validate-release')
+  const calls = [], errors = []
+  const options = { platform: 'win32', validate: () => ({ ok: true }),
+    run: (...args) => { calls.push(args); return { status: 1 } }, stderr: { write: text => errors.push(text) } }
+  assert.equal(main(['/candidate'], options), 1)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][1].at(-1), '--check-capture')
+  assert.match(errors.join(''), /capture dependencies/)
+  calls.length = 0
+  assert.equal(main(['/candidate'], { ...options, run: () => ({ status: 0 }) }), 0)
+  assert.equal(main(['/candidate'], { ...options, platform: 'linux' }), 0)
+  assert.equal(calls.length, 0)
+})
+
 test('the voice launcher explicitly reads UTF-8 device configuration', () => {
   assert.match(launcher, /Get-Content -LiteralPath \$file -Encoding UTF8/)
 })

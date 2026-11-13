@@ -1,4 +1,12 @@
 Feature: Read AI quotas with clear provenance and recovery
+  Scenario: Overview and quota surfaces share one provider measurement
+    Given the Widget, App, and Overview read quota on the same Shell Host
+    When their reads overlap or occur within one refresh interval
+    Then they receive the same source-owned measurement
+    And a successful refresh notifies all consumers after storing the measurement
+    When the owner selects Refresh quotas
+    Then the source checks the provider again
+    And stopped sources cannot publish late measurements
   # Source: shared subscription snapshot; percentages mean remaining quota.
   # Keep quota plugin identities, App entry, spans, themes, and cleanup ownership.
   # Use provider headings without new icons; retain existing App provider icons.

@@ -3,9 +3,14 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const os = require('node:os')
 const fs = require('node:fs')
+const { capturePaintedPage } = require('./helpers/native-page-capture')
 
-app.commandLine.appendSwitch('ozone-platform', 'headless')
-app.disableHardwareAcceleration()
+const nativeGpu = (process.argv.includes('--native-gpu') || (process.platform === 'linux' && process.arch === 'arm64' && require('../src/gpu-config').resolveGpuBackend() === 'mali'))
+  ? require('./helpers/native-gpu').nativeGpuCheck(app) : null
+if (!nativeGpu) {
+  app.commandLine.appendSwitch('ozone-platform', 'headless')
+  app.disableHardwareAcceleration()
+}
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-agent-reply-presentation-'))
 app.setPath('userData', profile)
 app.on('will-quit', () => { try { fs.rmSync(profile, { recursive: true, force: true }) } catch {} })
@@ -36,6 +41,7 @@ app.whenReady().then(async () => {
   })
   win.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: /^https?:/.test(details.url) }))
   await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'))
+  if (nativeGpu) await nativeGpu(win)
   const run = script => win.webContents.executeJavaScript(script)
   await delay(700)
 
@@ -130,6 +136,196 @@ app.whenReady().then(async () => {
   assert.match(fallback.text, /仍需确认/)
   assert.equal(fallback.card, false)
 
+  const { projectPersonalAgentFrame } = require('../src/personal-agent-frame')
+  const shortTurnId = 'f1111111-1111-4111-8111-111111111111'
+  const repeated = { text: '', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Heading', props: { value: '验证场' }, children: [] },
+    { type: 'Reading', props: { label: '验证场', value: '验证场' }, children: [] },
+  ] } }
+  for (const retained of [false, true]) {
+    const frame = projectPersonalAgentFrame({ state: 'idle', ownerTurnId: shortTurnId, transcript: '以后请回复验证场。',
+      message: '验证场', replyPresentation: repeated,
+      ...(retained ? { conversation: { revision: 1, omittedCount: 0, turns: [{ id: shortTurnId, at: 1,
+        transcript: '以后请回复验证场。', message: '验证场', state: 'idle', replyPresentation: repeated }] } } : {}),
+    })
+    win.webContents.send('odk-personal-agent-status', frame)
+    await delay(150)
+    const short = await run(`(() => {
+      const body = [...document.querySelectorAll('.agent-message-body')].at(-1)
+      const text = body?.querySelector('.openui-text')
+      return { text: body?.textContent, card: Boolean(body?.querySelector('.agent-remote-detail')),
+        font: text && getComputedStyle(text).fontSize }
+    })()`)
+    assert.equal(short.text, '验证场', `${retained ? 'history' : 'live'} reply must show the phrase once`)
+    assert.equal(short.card, false)
+    assert.equal(short.font, '24px')
+  }
+  await run(`document.querySelector('.agent-latest')?.click()`)
+  await delay(150)
+  const shortVisible = await run(`(() => {
+    const body = [...document.querySelectorAll('.agent-message-body')].at(-1).getBoundingClientRect()
+    const view = document.querySelector('.agent-conversation').getBoundingClientRect()
+    return body.top >= view.top && body.bottom <= view.bottom + 1
+  })()`)
+  assert.equal(shortVisible, true, 'the single short reply is visible inside the conversation viewport')
+  console.log('PASS live and retained short reply: one phrase, no generated card, 24px body')
+  if (process.env.ODK_TEST_SCREENSHOT_DIR) {
+    fs.mkdirSync(process.env.ODK_TEST_SCREENSHOT_DIR, { recursive: true })
+    const image = await capturePaintedPage(win)
+    fs.writeFileSync(path.join(process.env.ODK_TEST_SCREENSHOT_DIR, 'reply-short-once.png'), image.toPNG())
+  }
+
+  const { parseRemoteConversation } = require('../src/remote-conversation-frame')
+  const task = {
+    id: 'a'.repeat(64), at: 2000, text: '文档已更新。\n独立验收待确认。',
+    presentation: 'assistant_update', verification: 'reported_unverified', synthesisVerification: 'passed',
+    sources: [{ key: 'b'.repeat(64), revision: 'c'.repeat(64), threadId: 'd'.repeat(64), machine: 'Synthetic Mac',
+      sessionId: 'synthetic-sdlc', project: '/synthetic', taskName: 'SDLC 文档', control: 'report_only' }],
+  }
+  const remoteCard = { text: '文档已更新。', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Text', props: { value: '独立验收待确认。' }, children: [] },
+  ] } }
+  const showTask = async item => {
+    const remote = parseRemoteConversation({ state: 'live', messages: [item] })
+    win.webContents.send('odk-personal-agent-status', { state: 'idle', remote })
+    await delay(150)
+    return run(`(() => {
+      const rows = document.querySelectorAll('[data-remote-id="${task.id}"]')
+      const body = rows[0]?.querySelector('.agent-message-body')
+      const card = body?.querySelector('.openui-suggestion')
+      const bubble = body.closest('.agent-message-bubble')
+      const bubbleBounds = bubble.getBoundingClientRect()
+      const reply = bubble.querySelector('.agent-session-reply').getBoundingClientRect()
+      const source = bubble.querySelector('.agent-session-name')
+      const lead = document.createRange()
+      lead.selectNodeContents(body.firstChild)
+      return { rows: rows.length, text: body?.textContent, lead: body?.firstChild?.textContent,
+        card: card?.textContent, cardControls: card?.querySelectorAll('button, input, select').length,
+        task: source.textContent, reply: bubble.querySelectorAll('.agent-session-reply').length,
+        replyInsets: [+(bubbleBounds.right - reply.right).toFixed(1), +(bubbleBounds.bottom - reply.bottom).toFixed(1)],
+        leadInset: +(lead.getClientRects()[0].left - bubbleBounds.left).toFixed(1),
+        sourceTaller: source.getBoundingClientRect().height > reply.height }
+    })()`)
+  }
+  const retainedTask = await showTask(task)
+  assert.match(retainedTask.text, /文档已更新。\s*独立验收待确认。/)
+  const presentedTask = await showTask({ ...task, replyPresentation: remoteCard })
+  assert.equal(presentedTask.rows, 1)
+  assert.equal(presentedTask.lead, remoteCard.text)
+  assert.equal(presentedTask.card, '独立验收待确认。')
+  assert.equal(presentedTask.cardControls, 0)
+  assert.equal(presentedTask.task, 'SDLC 文档')
+  assert.equal(presentedTask.reply, 1)
+  assert.deepEqual(presentedTask.replyInsets, [12, 12], 'the generated card keeps equal Reply insets')
+  assert.equal(presentedTask.text.match(/独立验收待确认。/g)?.length, 1)
+  await run(`window.retainedTaskNode=document.querySelector('[data-remote-id="${task.id}"]')`)
+  const composedCard = { text: '文档已更新。', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Readings', props: {}, children: [
+      { type: 'Reading', props: { label: '独立验收', value: '待确认' }, children: [] },
+    ] },
+  ] } }
+  await showTask({ ...task, replyPresentation: composedCard })
+  const replaced = await run(`(() => {
+    const row=document.querySelector('[data-remote-id="${task.id}"]');
+    return {same:row===window.retainedTaskNode,readings:row.querySelectorAll('.openui-reading').length,
+      value:row.querySelector('.personal-agent-preview-value')?.textContent,
+      reply:row.querySelectorAll('.agent-session-reply').length};
+  })()`)
+  assert.deepEqual(replaced,{same:true,readings:1,value:'待确认',reply:1},'a new generated layout replaces the existing Text echo in place')
+  win.setContentSize(320, 925)
+  const longTaskName = '软件交付流程文档与独立验收报告'.repeat(3).slice(0, 40)
+  const wrappedTask = await showTask({ ...task, replyPresentation: remoteCard,
+    sources: [{ ...task.sources[0], taskName: longTaskName }],
+  })
+  assert.equal(wrappedTask.task, longTaskName)
+  assert.equal(wrappedTask.sourceTaller, true, 'the source label wraps past the Reply height')
+  assert.equal(wrappedTask.leadInset, 18, 'generated prose keeps the reading inset at 320px')
+  assert.deepEqual(wrappedTask.replyInsets, [12, 12], 'the wrapped source label leaves Reply at the bottom edge')
+  console.log('PASS task update: one read-only card with its retained source and Reply control')
+
+  const alignmentTree = { type: 'Suggestion', props: {}, children: [
+    { type: 'Heading', props: { value: '文档位置' }, children: [] },
+    { type: 'Text', props: { value: '正文保留原有内容。\n\n| 名称 | 状态 |\n| :---: | ---: |\n| 文档 | 待确认 |' }, children: [] },
+    { type: 'Readings', props: {}, children: [
+      { type: 'Reading', props: { label: '目录', value: 'INTENT.md、SPEC.md、PLAN.md、HANDOFF.md 作为当前任务唯一可编辑副本。'.repeat(2) }, children: [] },
+      { type: 'Reading', props: { label: '日志', value: 'events.jsonl' }, children: [] },
+    ] },
+    { type: 'Metric', props: { label: '版本', value: '2.1' }, children: [] },
+    { type: 'Badge', props: { value: '待确认' }, children: [] },
+    { type: 'Stack', props: {}, children: [{ type: 'Text', props: { value: '嵌套正文。' }, children: [] }] },
+    { type: 'OptionSet', props: { label: '显示', mode: 'buttons' }, children: [
+      { type: 'Option', props: { label: '当前副本', value: 'current' }, children: [] },
+    ] },
+  ] }
+  for (const width of [320, 1280]) {
+    win.setContentSize(width, 925)
+    for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+      for (const recommendation of [false, true]) {
+        const aligned = await run(`(async()=>{
+          await odkTheme.set('${theme}');await document.fonts.ready;
+          document.querySelector('[data-alignment-fixture]')?.remove();
+          const host=document.createElement('article');host.dataset.alignmentFixture='true';
+          host.className='agent-message agent-message-assistant'+(${recommendation}?' agent-recommendation':'');
+          const bubble=document.createElement('div');bubble.className='agent-message-bubble';
+          const group=document.createElement('div');group.className=${recommendation}?'personal-agent-proposal':'agent-remote-detail';
+          if(${recommendation})group.dataset.compact='true';
+          group.style.textAlign='right';
+          group.append(odkOpenUIDOM.renderOpenUI(${JSON.stringify(alignmentTree)},{document,renderText:odkPersonalAgentReply.render}));
+          bubble.append(group);host.append(bubble);document.querySelector('.agent-conversation').append(host);
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const text=[...group.querySelectorAll('.openui-heading,.openui-text,.personal-agent-preview-label,.personal-agent-preview-value,.openui-badge,.openui-options-label,.openui-option,th,td')];
+          const left=node=>{const s=getComputedStyle(node);return s.textAlign==='left'||s.textAlign==='start'&&s.direction==='ltr'};
+          const values=[...group.querySelectorAll('.openui-reading .personal-agent-preview-value')];
+          const range=document.createRange();range.selectNodeContents(values[0]);
+          const lines=[...range.getClientRects()].filter(r=>r.width>0);
+          return {allLeft:text.length>=10&&text.every(left),
+            noLeadingMargin:values.every(node=>parseFloat(getComputedStyle(node).marginInlineStart)===0),
+            wrapped:lines.length>1,alignedLines:lines.every(r=>Math.abs(r.left-lines[0].left)<1)};
+        })()`)
+        assert.ok(aligned.allLeft && aligned.noLeadingMargin && aligned.wrapped && aligned.alignedLines,
+          `${theme} ${width}px ${recommendation?'recommendation':'reply'}: generated text must align left: ${JSON.stringify(aligned)}`)
+      }
+    }
+  }
+  await run(`document.querySelector('[data-alignment-fixture]')?.remove()`)
+  win.setContentSize(320, 925)
+  console.log('PASS OpenUI left alignment across four themes, two widths, replies and recommendations')
+
+  const code = 'const previewCount = 2;\n  console.log(previewCount);'
+  const source = ['检查 `previewCount`。', '', '```js', code, '```'].join('\n')
+  const ownerTurnId = '12345678-1234-4123-8123-123456789abc'
+  const codeProjection = { text: '', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Text', props: { value: source }, children: [] },
+  ] } }
+  win.webContents.send('odk-personal-agent-status', {
+    state: 'idle', ownerTurnId, transcript: 'Show a preview', message: source, replyPresentation: codeProjection,
+  })
+  for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+    await run(`(async()=>{await odkTheme.set('${theme}');await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`)
+    const actual = await run(`(() => {
+      const body = [...document.querySelectorAll('.agent-message-assistant .agent-message-body')].find(node => node.textContent.includes('previewCount'))
+      const inline = body.querySelector(':not(pre) > code')
+      const block = body.querySelector('pre > code')
+      const style = node => node && getComputedStyle(node)
+      return {
+        openui: Boolean(block?.closest('.openui-suggestion')),
+        inline: inline?.textContent, code: block?.textContent,
+        fonts: [style(inline)?.fontFamily, style(block)?.fontFamily],
+        sizes: [style(inline)?.fontSize, style(block)?.fontSize],
+        radii: [style(inline)?.borderRadius, style(block?.parentElement)?.borderRadius],
+        fits: body.scrollWidth <= body.clientWidth + 1,
+      }
+    })()`)
+    assert.ok(actual.openui && actual.fits, theme + ': code stays inside the generated OpenUI reply')
+    assert.equal(actual.inline, 'previewCount')
+    assert.equal(actual.code, code + '\n')
+    assert.deepEqual(actual.sizes, ['24px', '24px'])
+    assert.ok(actual.fonts.every(font => font.startsWith('ui-monospace')), theme + ': code uses the shared monospace stack')
+    assert.deepEqual(actual.radii, ['4px', '12px'], theme + ': code backgrounds have rounded corners')
+  }
+  console.log('PASS inline and fenced OpenUI code with rounded corners across four themes at 320px')
+
+  if (nativeGpu) await nativeGpu(win)
   clearTimeout(timer)
   win.destroy()
   app.exit(0)

@@ -52,4 +52,10 @@ async function readCentralHydraSnapshot(port) {
   } catch { return null }
 }
 
-module.exports = { HYDRA_PROJECTION_ID, readCentralHydraSnapshot, normalizeHydraSnapshot }
+function projectHydraForDisplay(local, agent, readings) {
+  const projected = normalizeHydraSnapshot(agent?.snapshot?.()?.hydra)
+  if (projected) return projected
+  return readings ? readCentralHydraSnapshot(readings).then(snapshot => snapshot ?? local) : local
+}
+
+module.exports = { HYDRA_PROJECTION_ID, readCentralHydraSnapshot, normalizeHydraSnapshot, projectHydraForDisplay }

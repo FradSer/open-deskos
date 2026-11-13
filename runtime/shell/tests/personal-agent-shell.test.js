@@ -38,215 +38,44 @@ test('voice preload exposes bounded control and status separately from monitorin
   assert.equal(listeners.size, 0)
 })
 
-function feedbackHarness(toggle = async () => ({ accepted: true })) {
-  let listener
-  let micListener
-  let toggles = 0
-  const documentListeners = new Map()
-  const elements = Object.fromEntries([
-    '.personal-agent-status-content',
-    '.personal-agent-status-heading',
-    '.personal-agent-status-input',
-    '.personal-agent-status-transcript',
-    '.personal-agent-status-stage',
-    '.personal-agent-status-icon',
-    '.personal-agent-status-title',
-    '.personal-agent-status-detail',
-    '.personal-agent-status-progress',
-    '.personal-agent-status-level',
-    '.personal-agent-status-level span',
-  ].map((selector) => [selector, { textContent: '', hidden: false, dataset: {}, setAttribute() {}, focus() {}, addEventListener(type, fn) { this[type] = fn }, style: { setProperty() {} } }]))
-  const node = {
-    hidden: true,
-    dataset: {},
-    setAttribute() {},
-    addEventListener() {},
-    querySelector(selector) {
-      return elements[selector]
-    },
-  }
-  const window = {
-    addEventListener() {}, dispatchEvent() {},
-    odkPersonalAgentReply: { render: (target, message) => { target.textContent = message } },
-    odkPersonalAgent: {
-      subscribe: (fn) => { listener = fn },
-      onMic: (fn) => { micListener = fn },
-      toggle: () => { toggles += 1; return toggle() },
-    },
-  }
-  vm.runInNewContext(fs.readFileSync('src/renderer/core/personal-agent-status.js', 'utf8'), {
-    document: { querySelector: () => null, getElementById: () => node, body: { children: [] }, hidden: false,
-      addEventListener: (type, handler) => documentListeners.set(type, handler),
-      removeEventListener: (type, handler) => { if (documentListeners.get(type) === handler) documentListeners.delete(type) },
-    },
-    CustomEvent: class {},
-    window,
+function inputHarness(toggle = async () => ({ accepted: true })) {
+  let listener,micListener,toggles=0,subscriptions=0;const events=new Map()
+  const window={addEventListener:(name,callback)=>events.set(name,callback),odkPersonalAgent:{
+    subscribe:callback=>{listener=callback;return()=>{subscriptions++}},onMic:callback=>{micListener=callback;return()=>{subscriptions++}},
+    toggle:()=>{toggles++;return toggle()},
+  }}
+  vm.runInNewContext(fs.readFileSync('src/renderer/core/personal-agent-status.js','utf8'),{
+    window,document:new Proxy({}, {get(){throw Error('The input controller must not create a popup or inspect focus')}}),
   })
-  return { window, node, elements, listener, mic: () => micListener(), toggles: () => toggles }
+  return {window,events,status:value=>listener(value),mic:()=>micListener(),toggles:()=>toggles,released:()=>subscriptions}
 }
 
-test('voice feedback reuses one structured instrument and safely renders service messages', async () => {
-  const { window, node, elements, listener } = feedbackHarness()
-  assert.equal(window.odkPersonalAgentStatus.close(), false, 'Hidden feedback must not consume Back')
-  for (const state of ['idle', 'unavailable', 'error']) {
-    listener({ state, message: 'Previous status' })
-    assert.equal(node.hidden, true, `${state} must not open background feedback`)
-  }
-  listener({ state: 'unavailable', activated: true })
-  assert.equal(node.hidden, false)
-  assert.equal(window.odkPersonalAgentStatus.close(), true)
-  assert.equal(node.hidden, true)
-  listener({ state: 'starting' })
-  assert.equal(elements['.personal-agent-status-stage'].textContent, 'Preparing')
-  assert.equal(elements['.personal-agent-status-icon'].dataset.stateIcon, 'microphone')
-  assert.equal(elements['.personal-agent-status-title'].hidden, true)
-  assert.equal(node.hidden, false)
-  listener({ state: 'recording' })
-  assert.equal(node.hidden, false)
-  assert.equal(elements['.personal-agent-status-stage'].textContent, 'Listening')
-  assert.equal(elements['.personal-agent-status-detail'].textContent, '')
-  assert.equal(elements['.personal-agent-status-detail'].hidden, true)
-  assert.equal(elements['.personal-agent-status-level'].hidden, false)
-  assert.equal(elements['.personal-agent-status-level span'].style.width, '0%')
-  listener({ state: 'recording', level: 0.04, message: 'Press MIC again' })
-  assert.equal(elements['.personal-agent-status-detail'].textContent, '')
-  assert.equal(elements['.personal-agent-status-level span'].style.width, '20%')
-  listener({ state: 'recording' })
-  assert.equal(elements['.personal-agent-status-level span'].style.width, '0%')
-  listener({ state: 'thinking' })
-  assert.equal(elements['.personal-agent-status-stage'].textContent, 'Working')
-  assert.equal(elements['.personal-agent-status-title'].hidden, true)
-  assert.equal(elements['.personal-agent-status-detail'].hidden, true)
-  assert.equal(elements['.personal-agent-status-progress'].hidden, false)
-  const transcript = '**Literal** <script>bad</script> 测试'
-  listener({ state: 'thinking', transcript, message: '**Partial** response' })
-  assert.equal(elements['.personal-agent-status-transcript'].textContent, transcript)
-  assert.equal(elements['.personal-agent-status-input'].hidden, false)
-  assert.equal(elements['.personal-agent-status-title'].textContent, '**Partial** response')
-  assert.equal(elements['.personal-agent-status-detail'].hidden, true)
-  listener({ state: 'error', transcript, message: '<script>bad</script>' })
-  assert.equal(elements['.personal-agent-status-transcript'].textContent, transcript)
-  assert.equal(elements['.personal-agent-status-title'].textContent, '')
-  assert.equal(elements['.personal-agent-status-title'].hidden, true)
-  assert.match(elements['.personal-agent-status-detail'].textContent, /^<script>bad<\/script>/)
-  assert.match(elements['.personal-agent-status-detail'].textContent, /configuration.*try again/i)
-  assert.equal(elements['.personal-agent-status-stage'].textContent, 'Needs attention')
-  assert.equal(elements['.personal-agent-status-icon'].dataset.stateIcon, 'alert-triangle')
-  listener({ state: 'unavailable', message: 'Personal Agent service unavailable' })
-  assert.match(elements['.personal-agent-status-detail'].textContent, /service.*configuration/i)
-  listener({ state: 'idle', transcript, message: 'Request complete' })
-  assert.equal(elements['.personal-agent-status-transcript'].textContent, transcript)
-  assert.equal(node.hidden, false)
-  assert.equal(elements['.personal-agent-status-title'].textContent, 'Request complete')
-  assert.equal(elements['.personal-agent-status-heading'].hidden, true)
-  assert.equal(elements['.personal-agent-status-stage'].textContent, '')
-  assert.equal(elements['.personal-agent-status-icon'].dataset.stateIcon, '')
-  assert.equal(elements['.personal-agent-status-progress'].hidden, true)
-  listener({ state: 'idle', transcript, message: 'Request complete', notifications: [{ id: 'ride-1', message: '司机已接单' }] })
-  assert.equal(elements['.personal-agent-status-title'].textContent, 'Request complete\n\n司机已接单', 'the voice surface preserves separate notification content')
-  window.odkPersonalAgentStatus.close()
-  listener({ state: 'idle', message: 'Request complete' })
-  assert.equal(node.hidden, true)
-  for (const state of ['starting', 'recording', 'transcribing']) {
-    listener({ state, transcript: 'Old input', message: 'Old response' })
-    assert.equal(elements['.personal-agent-status-input'].hidden, true)
-    assert.equal(elements['.personal-agent-status-transcript'].textContent, '')
-    assert.equal(elements['.personal-agent-status-title'].textContent, '')
-  }
-  assert.equal(node.hidden, false)
-  window.odkPersonalAgentStatus.close()
-  listener({ state: 'recording' })
-  listener({ state: 'thinking' })
-  listener({ state: 'unavailable' })
-  listener({ state: 'thinking' })
-  assert.equal(node.hidden, true, 'Reconnect must preserve dismissal')
-  listener({ state: 'idle', message: 'New result' })
-  assert.equal(node.hidden, true)
-  listener({ state: 'starting' })
-  listener({ state: 'idle' })
-  assert.equal(node.hidden, true)
+test('voice control never creates a dialog or captures App input',async()=>{
+ const f=inputHarness()
+ for(const state of ['idle','starting','recording','sending','transcribing','thinking','error','unavailable'])f.status({state,activated:true,message:'Actual reply'})
+ assert.equal(f.window.odkPersonalAgentStatus,undefined)
+ assert.equal(f.events.has('keydown'),false)
+ assert.equal(f.events.has('odk-personal-agent-visibility'),false)
+ assert.equal((await f.mic()).accepted,true);assert.equal(f.toggles(),1)
+ f.events.get('pagehide')();assert.equal(f.released(),2)
 })
 
-
-for (const state of ['starting', 'sending', 'transcribing', 'thinking', 'recording', 'idle', 'error']) {
-  test(`MIC restores hidden ${state} before applying visible policy`, async () => {
-    const { window, node, elements, listener, mic, toggles } = feedbackHarness()
-    listener({ state: 'starting' })
-    listener({ state, message: 'Latest **reply**', transcript: 'Recognized input' })
-    elements['.personal-agent-status-content'].scrollTop = 100
-    window.odkPersonalAgentStatus.close()
-    listener({ state, message: 'Latest **reply** update', transcript: 'Recognized input' })
-    assert.equal(node.hidden, true, 'Background snapshots never reopen dismissed feedback')
-    await mic()
-    assert.equal(node.hidden, false)
-    assert.equal(node.dataset.state, state)
-    assert.equal(elements['.personal-agent-status-content'].scrollTop, 100)
-    assert.equal(toggles(), 0, 'First MIC only restores')
-    if (['thinking', 'idle', 'error'].includes(state)) {
-      assert.equal(elements['.personal-agent-status-transcript'].textContent, 'Recognized input')
-    }
-    await window.odkPersonalAgentStatus.mic()
-    assert.equal(toggles(), ['recording', 'idle', 'error'].includes(state) ? 1 : 0)
-  })
-}
-
-test('idle reconnect during hidden startup cannot reopen subsequent recording', async () => {
-  const { window, node, listener, mic, toggles } = feedbackHarness()
-  listener({ state: 'starting' })
-  window.odkPersonalAgentStatus.close()
-  listener({ state: 'unavailable' })
-  listener({ state: 'idle', message: '' })
-  listener({ state: 'recording' })
-  assert.equal(node.hidden, true)
-  await mic()
-  assert.equal(node.hidden, false)
-  assert.equal(toggles(), 0)
+test('microphone control preserves pending and busy guards without popup state',async()=>{
+ let resolve;const f=inputHarness(()=>new Promise(done=>{resolve=done}));f.status({state:'idle'})
+ const pending=f.mic();assert.equal(f.toggles(),1)
+ assert.equal((await f.mic()).accepted,false);assert.equal(f.toggles(),1)
+ resolve({accepted:true});await pending
+ for(const state of ['starting','sending','transcribing','thinking']){f.status({state});assert.equal((await f.mic()).accepted,false)}
+ assert.equal(f.toggles(),1)
+ f.status({state:'recording'});const submitted=f.mic();assert.equal(f.toggles(),2);resolve({accepted:true});await submitted
 })
 
-for (const state of ['idle', 'error', 'unavailable']) {
-  test(`First MIC does not revive an unactivated ${state} snapshot`, async () => {
-    const { listener, mic, toggles, node } = feedbackHarness()
-    listener({ state, message: 'Historical result', transcript: 'Old input' })
-    await mic()
-    assert.equal(toggles(), 1)
-    assert.equal(node.hidden, true, 'Main status, not historical content, activates feedback')
-    listener({ state: state === 'unavailable' ? state : 'starting', activated: true })
-    assert.equal(node.hidden, false)
-  })
-}
-
-test('MIC ignores duplicates until invoke settles, handles rejection, and permits retry', async () => {
-  let reject
-  const { window, node, elements, listener, mic, toggles } = feedbackHarness(() => new Promise((_, fail) => { reject = fail }))
-  listener({ state: 'idle' })
-  const pending = mic()
-  await mic()
-  listener({ state: 'recording' })
-  await mic()
-  assert.equal(toggles(), 1)
-  reject(new Error('IPC unavailable'))
-  await pending
-  assert.equal(node.hidden, false)
-  assert.equal(node.dataset.state, 'error')
-  assert.match(elements['.personal-agent-status-detail'].textContent, /try again/i)
-  const retry = window.odkPersonalAgentStatus.mic()
-  assert.equal(toggles(), 2)
-  window.odkPersonalAgentStatus.close()
-  reject(new Error('IPC unavailable'))
-  await retry
-  assert.equal(node.hidden, true, 'A rejected pending command cannot undo Back')
-})
-
-
-test('refused MIC receipts preserve service failures and report refusals without a service frame', async () => {
-  for (const state of ['idle', 'error', 'unavailable']) {
-    const { window, node, elements, listener } = feedbackHarness(async () => ({ accepted: false }))
-    listener({ state, activated: true, message: state === 'error' ? 'Service failed' : '' })
-    assert.equal((await window.odkPersonalAgentStatus.mic()).accepted, false)
-    assert.equal(node.dataset.state, state === 'idle' ? 'error' : state)
-    const detail = elements['.personal-agent-status-detail'].textContent
-    assert.match(detail, state === 'unavailable' ? /service.*configuration/i : state === 'error' ? /Service failed/ : /Unable to control recording/)
-  }
+test('a refused or failed microphone toggle is recoverable without opening feedback',async()=>{
+ for(const toggle of [async()=>false,async()=>({accepted:false}),async()=>{throw Error('Offline')}]) {
+  const f=inputHarness(toggle);f.status({state:'idle'})
+  assert.equal((await f.mic()).accepted,false);assert.equal((await f.mic()).accepted,false)
+  assert.equal(f.toggles(),2);assert.equal(f.window.odkPersonalAgentStatus,undefined)
+ }
 })
 
 // This DOM surface only mounts the real plugin and dispatches public events.
@@ -256,7 +85,7 @@ function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
   const record = (name, handler) => { if (!shellListeners.has(name)) shellListeners.set(name, []); shellListeners.get(name).push(handler) }
   const forget = (name, handler) => { const list = shellListeners.get(name) || []; const index = list.indexOf(handler); if (index >= 0) list.splice(index, 1) }
   const document = { hidden: false, activeElement: null, addEventListener: record, removeEventListener: forget, getElementById() { return null } }
-  const initiallyHidden = new Set(['.agent-pi-form', '.agent-command-popup', '.agent-command-empty'])
+  const initiallyHidden = new Set(['.agent-pi-form', '.agent-pi-secret-label'])
   function element(key = '') {
     if (elements.has(key)) return elements.get(key)
     const handlers = new Map()
@@ -265,13 +94,20 @@ function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
       dataset: {}, childNodes: [], children: [], scrollHeight: 46, scrollTop: 0,
       style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
       setAttribute(name, value) { this[name] = value }, removeAttribute(name) { delete this[name] },
-      focus() { document.activeElement = this }, contains(target) { return target === this },
+      focus() { document.activeElement = this }, contains(target) { for (let node = target; node; node = node.parentElement) if (node === this) return true; return false },
       addEventListener(type, handler) { handlers.set(type, handler) },
       removeEventListener(type, handler) { if (handlers.get(type) === handler) handlers.delete(type) },
-      querySelector(selector) { return element(`${key} ${selector}`) }, querySelectorAll() { return [] },
-      replaceChildren(...children) { this.children = this.childNodes = children; this.value = children[0]?.value || '' },
-      append(...children) { this.children.push(...children) }, prepend(child) { this.children.unshift(child) },
-      remove() {}, scrollTo() {}, getBoundingClientRect() { return { top: 0, bottom: 46, width: 320, height: 46 } },
+      querySelector(selector) {
+        if (selector === 'input:checked') return this.querySelectorAll('input').find(child => child.checked) || null
+        const child = element(`${key} ${selector}`); child.parentElement = this; return child
+      },
+      querySelectorAll(selector) { return this.children.flatMap(child => [...(child.tagName === selector.toUpperCase() ? [child] : []), ...child.querySelectorAll(selector)]) },
+      closest(selector) { return this.tagName === selector.toUpperCase() ? this : this.parentElement?.closest(selector) || null },
+      replaceChildren(...children) { this.children = this.childNodes = []; this.append(...children) },
+      append(...children) { for (const child of children) { child.remove(); child.parentElement = this; this.children.push(child) } },
+      prepend(child) { child.remove(); child.parentElement = this; this.children.unshift(child) },
+      remove() { const siblings = this.parentElement?.children; if (siblings) siblings.splice(siblings.indexOf(this), 1); this.parentElement = null },
+      scrollTo() {}, getBoundingClientRect() { return { top: 0, bottom: 46, width: 320, height: 46 } },
       requestSubmit() { return this.fire('submit') },
       fire(type, extra = {}) {
         const event = { target: this, key: '', preventDefault() { this.defaultPrevented = true },
@@ -283,12 +119,13 @@ function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
     elements.set(key, node)
     return node
   }
-  document.createElement = tag => element(`created-${tag}-${elements.size}`)
+  document.createElement = tag => { const node = element(`created-${tag}-${elements.size}`); node.tagName = tag.toUpperCase(); return node }
   let plugin
   const window = {
     document, addEventListener: record, removeEventListener: forget,
     odkPlugins: { register(value) { plugin = value } },
     odkPersonalAgentAvatar: { mount: () => ({ engage() {}, destroy() {}, update() {}, intent: () => 'fixture-intent', fail() {} }), phaseFor: () => 'idle' },
+    odkPersonalAgentReply: { render(target, message) { target.textContent = message } },
     odkPersonalAgent: { supportsVoiceInput: false, configure, openAuthUrl,
       sendText: async text => { sent.push(text); return { accepted: true } },
       subscribe: () => () => {}, getStatus: () => new Promise(() => {}) },
@@ -310,7 +147,7 @@ function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
       return event
     },
     focused() { return document.activeElement },
-    open(mode) { return element(`.agent-command-option[data-command="${mode}"]`).fire('click') },
+    open(mode) { this.type(`/${mode}`); return element('.agent-composer').fire('submit') },
     close() { return element('.agent-pi-close').fire('click') },
     release() { for (const fn of [...cleanups].reverse()) fn() },
   }
@@ -366,99 +203,59 @@ test('native authentication navigation cannot publish stale results after a mode
   })
 })
 
-test('typing / opens and filters the command menu', async () => {
-  const f = nativeConfigPageHarness(async () => configSnapshot('current-model'))
-  try {
-    const popup = f.element('.agent-command-popup'), input = f.element('textarea')
-    assert.equal(popup.hidden, true, 'the menu starts closed')
-    f.type('/')
-    assert.equal(popup.hidden, false)
-    assert.equal(input['aria-expanded'], 'true')
-    assert.equal(input['aria-activedescendant'], 'agent-command-login')
-    assert.equal(input.value, '/', 'the slash query stays in the draft')
-    for (const mode of ['login', 'model', 'thinking']) assert.equal(f.element(`.agent-command-option[data-command="${mode}"]`).hidden, false)
-    f.type('/mo')
-    assert.equal(f.element('.agent-command-option[data-command="model"]').hidden, false)
-    assert.equal(f.element('.agent-command-option[data-command="login"]').hidden, true)
-    assert.equal(f.element('.agent-command-option[data-command="thinking"]').hidden, true)
-    assert.equal(input['aria-activedescendant'], 'agent-command-model')
-    f.type('/zz')
-    assert.equal(f.element('.agent-command-empty').hidden, false, 'an unmatched query states that no command matches')
-    assert.equal(f.element('.agent-command-option[data-command="model"]').hidden, true)
-    const escape = f.press('Escape')
-    assert.equal(escape.defaultPrevented, true)
-    assert.equal(popup.hidden, true)
-    assert.equal(input['aria-expanded'], 'false')
-    assert.equal(input.value, '/zz', 'Escape retains the draft')
-    assert.equal(f.focused(), input, 'Escape returns focus to the field')
-  } finally { f.release() }
-})
-
-test('keyboard selection from a slash query opens the matching Pi control', async () => {
-  const commands = []
-  const f = nativeConfigPageHarness(async command => { commands.push(command); return configSnapshot('current-model') })
-  try {
-    f.type('/')
-    const down = f.element('textarea').fire('keydown', { key: 'ArrowDown' })
-    assert.equal(down.defaultPrevented, true)
-    assert.equal(f.element('textarea')['aria-activedescendant'], 'agent-command-model')
-    const enter = f.element('textarea').fire('keydown', { key: 'Enter' })
-    assert.equal(enter.defaultPrevented, true, 'Enter selects the highlighted command instead of sending text')
-    assert.equal(f.element('.agent-command-popup').hidden, true)
-    assert.equal(f.element('.agent-pi-form').hidden, false)
-    assert.equal(f.element('textarea').value, '', 'the slash query leaves the draft')
-    await flushConfigPage()
-    assert.deepEqual(commands.map(command => command.action), ['list'])
-    assert.deepEqual(f.sent, [], 'a selected command does not become an owner message')
-  } finally { f.release() }
-})
-
-test('an ordinary draft never opens the command menu and no command button remains', async () => {
-  const f = nativeConfigPageHarness(async () => configSnapshot('current-model'))
+test('slash drafts do not open menus or intercept navigation keys', async () => {
+  const calls = []
+  const f = nativeConfigPageHarness(async command => { calls.push(command); return configSnapshot('current-model') })
   try {
     const input = f.element('textarea')
-    f.type('Keep this draft')
-    assert.equal(f.element('.agent-command-popup').hidden, true)
-    f.element('.agent-command-toggle').fire('click')
-    assert.equal(f.element('.agent-command-popup').hidden, true, 'no button can open the menu')
-    assert.equal(input.value, 'Keep this draft')
-    f.type('/')
-    assert.equal(f.element('.agent-command-popup').hidden, false, 'only a typed slash opens the menu')
-    for (const mode of ['login', 'model', 'thinking']) assert.equal(f.element(`.agent-command-option[data-command="${mode}"]`).hidden, false)
-    f.element('.agent-command-option[data-command="thinking"]').fire('click')
-    assert.equal(f.element('.agent-pi-form').hidden, false)
-    assert.equal(f.element('.agent-command-popup').hidden, true)
-    await flushConfigPage()
+    for (const value of ['/', '/mo', '/zz', 'Keep this draft', 'path/to/file', 'ask /model']) {
+      f.type(value)
+      for (const key of ['ArrowDown', 'ArrowUp', 'Tab', 'Escape']) {
+        const event = input.fire('keydown', { key })
+        assert.ok(!event.defaultPrevented, key + ' keeps its normal behavior')
+      }
+      assert.equal(input.value, value)
+      assert.equal(input['aria-haspopup'], undefined)
+      assert.equal(input['aria-activedescendant'], undefined)
+      assert.equal(f.element('.agent-pi-form').hidden, true)
+    }
+    assert.deepEqual(calls, [])
     assert.deepEqual(f.sent, [])
   } finally { f.release() }
 })
 
-test('ordinary text with a slash never opens the command menu', async () => {
+test('ordinary slash text submits without becoming configuration', async () => {
   const f = nativeConfigPageHarness(async () => configSnapshot('current-model'))
   try {
-    for (const value of ['path/to/file', '/model ', ' /login', 'ask /model', '/model/extra']) {
-      f.type(value)
-      assert.equal(f.element('.agent-command-popup').hidden, true, `${value} stays ordinary text`)
-    }
-    assert.equal(f.element('textarea').value, '/model/extra')
-    assert.equal(f.element('.agent-send').disabled, false, 'ordinary slash text stays sendable')
+    f.type('/model/extra')
     const enter = f.element('textarea').fire('keydown', { key: 'Enter' })
-    assert.equal(enter.defaultPrevented, true, 'Enter still submits ordinary text')
+    assert.equal(enter.defaultPrevented, true)
     await flushConfigPage()
     assert.deepEqual(f.sent, ['/model/extra'])
+    assert.equal(f.element('.agent-pi-form').hidden, true)
   } finally { f.release() }
 })
 
-test('a submitted exact slash command still opens its Pi control', async () => {
-  const f = nativeConfigPageHarness(async () => configSnapshot('current-model'))
+test('exact configuration commands use an ephemeral conversation row and inline choices', async () => {
+  const f = nativeConfigPageHarness(async () => ({ ...configSnapshot('current-model'), providers: [{ id: 'fixture', name: 'Fixture', methods: ['api_key'] }] }))
   try {
-    f.type('/login')
-    assert.equal(f.element('.agent-command-popup').hidden, false)
-    await f.element('.agent-composer').fire('submit')
-    assert.equal(f.element('.agent-pi-form').hidden, false)
-    assert.equal(f.element('textarea').value, '')
-    assert.equal(f.element('.agent-command-popup').hidden, true)
-    await flushConfigPage()
-    assert.deepEqual(f.sent, [])
+    for (const mode of ['login', 'model', 'thinking']) {
+      await f.open(mode)
+      const form = f.element('.agent-pi-form'), article = form.closest('article')
+      assert.equal(form.hidden, false)
+      assert.ok(article, 'configuration belongs to a conversation message')
+      assert.ok(f.element('.agent-conversation').contains(form))
+      const radios = f.element('.agent-pi-choice').querySelectorAll('input')
+      assert.ok(radios.length > 0)
+      assert.ok(radios.every(radio => radio.type === 'radio'))
+      assert.equal(f.element('textarea').value, '')
+      f.element('.agent-pi-value').value = 'synthetic-secret'
+      f.close()
+      assert.equal(form.hidden, true)
+      assert.equal(f.element('.agent-pi-value').value, '')
+      assert.equal(article.parentElement, null, 'closing removes the transient row')
+      assert.ok(!f.element('.agent-conversation').contains(form))
+    }
+    assert.deepEqual(f.sent, [], 'configuration never enters persisted chat')
   } finally { f.release() }
 })

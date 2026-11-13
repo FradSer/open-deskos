@@ -127,6 +127,20 @@ test('does not activate a candidate that fails preflight', () => {
   }
 })
 
+test('an unavailable required SSD backup preserves the active release before any restart', t => {
+  const runtime = makeRuntime()
+  t.after(() => fs.rmSync(runtime.root, { recursive: true, force: true }))
+  const stable = makeRelease(runtime, 'stable'), candidate = makeRelease(runtime, 'candidate')
+  fs.symlinkSync(stable, runtime.activeLink)
+  const result = activateRelease({ runtime, candidatePath: candidate, preflight: () => ({ ok: true }),
+    backup: active => { assert.equal(active, fs.realpathSync(stable)); return { ok: false, reason: 'SSD unavailable' } },
+    restart: () => assert.fail('Backup failure must not restart the active release'), verify: () => assert.fail('No cutover') })
+  assert.deepEqual(result, { ok: false, active: 'stable', reason: 'SSD unavailable' })
+  assert.equal(currentRelease(runtime), 'stable')
+  assert.equal(fs.existsSync(runtime.rollbackLink), false)
+  assert.deepEqual(readRuntimeState(runtime).lastUpdate, { ok: false, release: 'candidate', reason: 'SSD unavailable' })
+})
+
 test('restores the previous release when post-activation verification fails', () => {
   const runtime = makeRuntime()
   try {

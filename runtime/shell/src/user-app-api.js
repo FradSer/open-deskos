@@ -4,6 +4,7 @@ const https = require('node:https')
 const dns = require('node:dns/promises')
 const { isIP, BlockList } = require('node:net')
 const { grantedSnapshot, readSnapshot } = require('./user-app-local-source')
+const { parseServiceActions, grantedService, requestPackageService } = require('./user-app-service')
 
 const MAX_BYTES = 64 * 1024
 const ID = /^[a-z][a-z0-9-]{0,63}$/
@@ -39,8 +40,15 @@ function parseApiSources(api) {
   const parsed = {}
   for (const [id, source] of Object.entries(api)) {
     if (!ID.test(id) || forbidden.has(id) || !source || typeof source !== 'object' || Array.isArray(source)
-      || Object.keys(source).length !== 2 || !Object.hasOwn(source, 'refreshMs')
-      || !Number.isInteger(source.refreshMs) || source.refreshMs < 10000 || source.refreshMs > 86400000) throw Error('invalid-api-source')
+      || !Object.hasOwn(source, 'refreshMs') || !Number.isInteger(source.refreshMs)
+      || source.refreshMs < (source.service === true ? 2000 : 10000) || source.refreshMs > 86400000) throw Error('invalid-api-source')
+    if (source.service === true) {
+      if (Object.keys(source).some(key => !['service', 'refreshMs', 'actions'].includes(key))) throw Error('invalid-api-source')
+      const actions = parseServiceActions(source.actions)
+      parsed[id] = { service: true, refreshMs: source.refreshMs, ...(actions.length ? { actions } : {}) }
+      continue
+    }
+    if (Object.keys(source).length !== 2) throw Error('invalid-api-source')
     if (Object.hasOwn(source, 'local') && source.local === true) {
       parsed[id] = { local: true, refreshMs: source.refreshMs }
     } else {
@@ -49,8 +57,7 @@ function parseApiSources(api) {
       parsed[id] = { url: source.url, refreshMs: source.refreshMs }
     }
   }
-  const localCount = Object.values(parsed).filter(source => source.local).length
-  if (localCount && localCount !== Object.keys(parsed).length) throw Error('invalid-api-sources')
+  if (new Set(Object.values(parsed).map(source => source.service ? 'service' : source.local ? 'snapshot' : 'public')).size > 1) throw Error('invalid-api-sources')
   return parsed
 }
 
@@ -102,18 +109,51 @@ async function lookupPublicDns(host, { signal, request = requestPublicJson } = {
   return addresses
 }
 
-function createUserAppApi({ store, requestJson = requestPublicJson, now = Date.now, timeoutMs = 8000, publicDns = false, stateDir, isActive = () => false } = {}) {
+function createUserAppApi({ store, requestJson = requestPublicJson, now = Date.now, timeoutMs = 8000, publicDns = false, stateDir, runtimeDir, isActive = () => false } = {}) {
   let stopped = false
   const cache = new Map()
   const pending = new Set()
   const controllers = new Set()
+  const writes = new Set()
   const failure = error => ({ ok: false, state: 'unavailable', error })
   const current = async (id, revision) => {
     const result = await store.getContent(id)
     return result.ok && result.app.revision === revision ? result.app : null
   }
+  async function requestService(app, source, key, identity, invocation) {
+    if (!isActive(identity)) return failure('source-not-granted')
+    const grant = await grantedService(stateDir, key)
+    if (stopped) return failure('runtime-stopped')
+    if (!grant || !isActive(identity)) return failure('source-not-granted')
+    const write = invocation !== undefined
+    if (write && (app.kind !== 'app' || !invocation || Object.keys(invocation).length !== 2
+      || !source.actions?.includes(invocation.action) || !grant.actions.includes(invocation.action)
+      || !invocation.input || typeof invocation.input !== 'object' || Array.isArray(invocation.input))) return failure('action-not-granted')
+    if (controllers.size >= 16 || (write && writes.has(key))) return failure('api-busy')
+    const controller = new AbortController()
+    controllers.add(controller)
+    if (write) writes.add(key)
+    const operation = (async () => {
+      try {
+        const result = await requestPackageService(runtimeDir, grant.service, app.kind, write ? invocation.action : 'read',
+          write ? invocation.input : undefined, { signal: controller.signal, timeoutMs })
+        if (stopped) return failure('runtime-stopped')
+        if (!await current(app.id, app.revision)) return failure('revision-changed')
+        const latest = await grantedService(stateDir, key)
+        if (stopped) return failure('runtime-stopped')
+        if (latest?.service !== grant.service || !isActive(identity) || (write && !latest.actions.includes(invocation.action))) return failure('source-not-granted')
+        return result.ok ? { ok: true, state: 'live', data: result.body, retrievedAt: now() } : failure(result.error)
+      } catch { return failure(stopped ? 'runtime-stopped' : 'service-unavailable') }
+    })()
+    pending.add(operation)
+    try { return await operation } finally {
+      pending.delete(operation)
+      controllers.delete(controller)
+      if (write) writes.delete(key)
+    }
+  }
   return {
-    async read(appId, revision, sourceId, identity) {
+    async read(appId, revision, sourceId, identity, invocation) {
       if (stopped) return failure('runtime-stopped')
       if (!ID.test(appId) || !/^[a-f0-9]{32}$/.test(revision) || !ID.test(sourceId) || forbidden.has(sourceId)) return failure('invalid-api-request')
       const app = await current(appId, revision)
@@ -123,6 +163,8 @@ function createUserAppApi({ store, requestJson = requestPublicJson, now = Date.n
       if (!sources || !Object.hasOwn(sources, sourceId)) return failure('source-not-declared')
       const source = sources[sourceId]
       const key = `${appId}:${revision}:${sourceId}`
+      if (source.service) return requestService(app, source, key, identity, invocation)
+      if (invocation !== undefined) return failure('action-not-granted')
       if (source.local && !isActive(identity)) return failure('source-not-granted')
       const file = source.local ? await grantedSnapshot(stateDir, key) : null
       if (stopped) return failure('runtime-stopped')

@@ -238,7 +238,7 @@ const DRIVER_SCRIPT = `
   const piSurface = await openPiApp()
   const piAppRect = piSurface.getBoundingClientRect()
   const paneRect = $('#desk-content').getBoundingClientRect()
-  out.appSurfacesStayInRightPane =
+  out.appSurfacesStayInDeskPane =
     piAppRect.left >= paneRect.left && piAppRect.right <= paneRect.right &&
     piAppRect.top >= paneRect.top && piAppRect.bottom <= paneRect.bottom &&
     piAppRect.width < paneRect.width && !$('#personal-agent').inert &&
@@ -603,7 +603,7 @@ function check(results) {
     ['wide right grid has at most three columns', results.gridColumns === 3],
     ['home grid has two rows below Overview', results.gridRows === 2],
     ['grid flush to screen edges', results.gridFlushEdges],
-    ['Widget App stays in the right pane and keeps Personal Agent usable', results.appSurfacesStayInRightPane],
+    ['Widget App stays in the desk pane and keeps Personal Agent usable', results.appSurfacesStayInDeskPane],
     ['cards have no colored top or left state bars', results.cardsHaveNoStateEdgeBars],
     ['essential Widget and App text wraps without ellipsis', results.essentialTextDoesNotUseEllipsis && results.piRawIdentifiersHidden],
     ['all Widgets and direct App surfaces stay within their pages', results.monitoredSurfacesStayInBounds],
@@ -661,17 +661,23 @@ async function runGeometrySweep(win) {
     // The renderer recomputes geometry on resize via requestAnimationFrame;
     // a blind sleep races cold-start rAF throttling in hidden windows, so
     // poll until the applied metrics match the layout module (bounded).
-    const viewportSize = await win.webContents.executeJavaScript('({ width: document.getElementById("pages-viewport").clientWidth, height: document.getElementById("pages-viewport").clientHeight, deskHeight: document.getElementById("desk-content").clientHeight, minCell: window.__odkGrid.minCell })', true)
-    const expectedMetrics = layout.computeDesk(width, height, viewportSize.width - (width < 640 ? 8 : 0), viewportSize.height, layout.gridWidgetCount(desktopLayout), viewportSize.deskHeight, viewportSize.minCell)
-    const expectedCell = expectedMetrics.cellW
+    let expectedMetrics
     const deadline = Date.now() + 5000
     let settled = false
     let lastApplied = null
     while (Date.now() < deadline) {
-      lastApplied = await win.webContents.executeJavaScript('window.__odkGrid ? window.__odkGrid.cellW : 0', true)
-      if (lastApplied === expectedCell) { settled = true; break }
+      const viewport = await win.webContents.executeJavaScript(`(() => {
+        const viewport = document.getElementById('pages-viewport')
+        return { width: viewport.clientWidth, height: viewport.clientHeight,
+          deskHeight: document.getElementById('desk-content').clientHeight, metrics: window.__odkGrid }
+      })()`, true)
+      const { metrics } = viewport
+      expectedMetrics = layout.computeDesk(width, height, viewport.width - (width < 640 ? 8 : 0), viewport.height, layout.gridWidgetCount(desktopLayout), viewport.deskHeight, metrics.minCell)
+      lastApplied = metrics.cellW
+      if (metrics.width === width && metrics.height === height && lastApplied === expectedMetrics.cellW) { settled = true; break }
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
+    const expectedCell = expectedMetrics.cellW
     if (!settled) {
       const bounds = win.getContentBounds()
       const inner = await win.webContents.executeJavaScript('window.innerWidth', true)
@@ -980,11 +986,11 @@ async function main() {
   if (homeHandle.error) console.error(`FAIL  Home handle: ${homeHandle.error.message}`)
   const agentReference = runFixture('agent-home.cjs', ['--agent-reference-only'])
   if (agentReference.error) console.error(`FAIL  Agent reference: ${agentReference.error.message}`)
-  const composerRuns=['--composer-input-only','--composer-text-only','--slash-menu-only'].map(flag=>runFixture('agent-home.cjs',[flag]))
+  const composerRuns=['--composer-input-only','--composer-text-only','--no-popups-only'].map(flag=>runFixture('agent-home.cjs',[flag]))
   for(const result of composerRuns)if(result.error)console.error(`FAIL Agent input: ${result.error.message}`)
   const oneeFlow = runFixture('agent-home.cjs', ['--onee-flow-only'])
   if (oneeFlow.error) console.error(`FAIL  Agent animation flow: ${oneeFlow.error.message}`)
-  const lazyHistoryRuns = ['--lazy-history-only', '--lazy-history-retention-only', '--short-history-only'].map(flag => runFixture('agent-home.cjs', [flag]))
+  const lazyHistoryRuns = ['--lazy-history-only', '--lazy-history-retention-only', '--short-history-only', '--central-history-only'].map(flag => runFixture('agent-home.cjs', [flag]))
   for (const result of lazyHistoryRuns) if (result.error) console.error(`FAIL  Agent lazy history: ${result.error.message}`)
   // Two complete navigation phases each retain their original 60-second gate.
   const navigation = runFixture('widget-navigation.cjs', [], { timeout: 140000 })

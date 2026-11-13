@@ -10,16 +10,21 @@ app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 const { fixture, publisher } = require('./helpers/futu-service')
 const { installGeometryFixtures } = require('./helpers/live-fixtures')
+const { DESK_PORTS } = require('../src/plugins/desk-runtime')
+const { parseHomeBriefing } = require('../src/home-briefing-frame')
 
 let win
 let current
+let currentHome
 const scopes = []
 let finishing
 const timedOut = () => { void finish(1, Error('FUTU_SERVICE_TIMEOUT')) }
-const timeout = setTimeout(timedOut, 30000)
+const timeout = setTimeout(timedOut, 45000)
 installGeometryFixtures(ipcMain)
 ipcMain.removeHandler('odk-futu-holdings')
 ipcMain.handle('odk-futu-holdings', (event, request) => current.handlers.get('odk-futu-holdings')(event, request))
+ipcMain.removeHandler('odk-personal-agent-status')
+ipcMain.handle('odk-personal-agent-status', () => ({ state: 'idle', ...(currentHome ? { briefing: parseHomeBriefing(currentHome.frame) } : {}) }))
 app.on('window-all-closed', () => {})
 
 async function cleanup() {
@@ -43,14 +48,18 @@ function finish(code, error) {
 app.whenReady().then(async () => {
   const timeoutAfterConnect = process.argv.includes('--timeout-after-connect')
   if (!timeoutAfterConnect) win = new BrowserWindow({ show: false, width: 1920, height: 1280, useContentSize: true, webPreferences: {
-    preload: path.resolve(__dirname, '../src/preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false,
+    preload: path.resolve(__dirname, '../src/preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false, offscreen: true,
   } })
   const baseline = {}
   const js = source => win.webContents.executeJavaScript(source)
   for (const signed of timeoutAfterConnect ? [true] : [false, true]) {
     const scope = []
     scopes.push(scope)
-    current = await fixture({ after: callback => scope.push(callback) }, signed)
+    let home
+    current = await fixture({ after: callback => scope.push(callback) }, signed, { onUpdate: id => {
+      win?.webContents.send('odk-data-changed', [id])
+      home?.invalidate()
+    } })
     const peer = await publisher({ after: callback => scope.push(callback) }, current.endpoint)
     if (signed && timeoutAfterConnect) {
       assert.equal((await require('node:fs/promises').stat(current.capturedRoot)).isDirectory(), true)
@@ -59,8 +68,21 @@ app.whenReady().then(async () => {
       setImmediate(timedOut)
       await new Promise(() => {})
     }
+    const { HomeBriefing } = await import('../../../integrations/personal-agent/src/home-briefing.mjs')
+    const { homeFactVariables, compileHomeSelection } = await import('../../../integrations/personal-agent/src/home-template.mjs')
     const snapshot = { totals: { plRatio: 0.0123 }, positions: [{ code: 'US.TEST', price: 42.5, dayRatio: -0.0234 }] }
     await peer.send({ type: 'data', snapshot, updatedAt: current.now() })
+    let selections = 0
+    const data = current.host.get(DESK_PORTS.data)
+    home = new HomeBriefing({ requireBindings: true, now: current.now,
+      list: async () => data.registry.list(), read: async id => (await data.control.dispatch({ command: 'read', readingId: id })).reading,
+      generate: async ({ readings }) => {
+        selections++
+        return compileHomeSelection({ items: [{ sources: [0] }] }, homeFactVariables(readings, current.now()))
+      }, publish: briefing => win?.webContents.send('odk-personal-agent-status', { state: 'idle', briefing: parseHomeBriefing(briefing) }) })
+    currentHome = home
+    scope.push(() => home.close())
+    home.start(); await home.pending
     await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'))
     await js('window.odkShellReady')
     const refresh = () => js(`(async () => {
@@ -78,7 +100,15 @@ app.whenReady().then(async () => {
         interaction: tile.dataset.interaction,
         geometry: { width: box.width, height: box.height, font: style.fontFamily, size: style.fontSize } };
     })()`)
-    for (const theme of ['instrument', 'pixel', 'border-beam']) {
+    const sameMeasurement = percent => js(`(async () => {
+      const deadline = performance.now() + 3000;
+      while (document.querySelector('#futu-value')?.textContent !== ${JSON.stringify(percent)}
+        || !document.querySelector('#dash-narrative')?.textContent.includes(${JSON.stringify(percent)})) {
+        if (performance.now() > deadline) throw Error('Widget and Overview did not converge on the published measurement');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    })()`)
+    for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
       await js(`window.odkTheme.set('${theme}')`)
       await refresh()
       const value = await settled()
@@ -89,6 +119,22 @@ app.whenReady().then(async () => {
       assert.equal(value.interaction, 'display-only')
       if (signed) assert.deepEqual(value, baseline[theme])
       else baseline[theme] = value
+      await sameMeasurement('+1.23%')
+      current.advance(1)
+      await peer.send({ type: 'data', snapshot: { ...snapshot, totals: { plRatio: -0.0456 } }, updatedAt: current.now() })
+      await sameMeasurement('-4.56%')
+      assert.equal(home.frame.items[0].sources[0].updatedAt, current.now())
+      assert.equal((await current.read()).reading.value.todayChangePercent, -4.56)
+      assert.equal(selections, 1, 'a pushed numeric update must not rerun selection')
+      const evidence = process.env.ODK_OVERVIEW_SYNC_EVIDENCE
+      if (evidence && signed) {
+        const { capturePaintedPage } = require('./helpers/native-page-capture')
+        require('node:fs').mkdirSync(evidence, { recursive: true })
+        require('node:fs').writeFileSync(path.join(evidence, `overview-widget-${theme}.png`), (await capturePaintedPage(win)).toPNG())
+      }
+      current.advance(1)
+      await peer.send({ type: 'data', snapshot, updatedAt: current.now() })
+      await sameMeasurement('+1.23%')
     }
     current.advance(180001)
     await refresh()
@@ -107,5 +153,5 @@ app.whenReady().then(async () => {
     assert.equal(await js("document.querySelector('#futu-value').textContent"), '--')
     await current.host.stop()
   }
-  console.log(JSON.stringify({ ok: true, defaultAndSignedFutu: true, themes: 3, actualPublisher: true, capturedEntryAndProjection: true }))
+  console.log(JSON.stringify({ ok: true, defaultAndSignedFutu: true, themes: 4, actualPublisher: true, capturedEntryAndProjection: true, overviewWidgetPushParity: true }))
 }).then(() => finish(0)).catch(error => finish(1, error))

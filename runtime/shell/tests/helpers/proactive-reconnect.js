@@ -24,14 +24,14 @@ async function createProactiveReconnectFixture(options = {}) {
     import(integrationURL('personal-agent/src/socket.mjs')),
   ])
   const { createPersonalAgentClient } = require('../../src/personal-agent-client')
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-reconnect-channel-')))
-  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\odk-reconnect-fixture-${process.pid}` : path.join(directory, 'personal-agent.sock')
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-rc-')))
+  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\odk-reconnect-fixture-${process.pid}` : path.join(directory, 'pa.sock')
   const token = 'synthetic-reconnect-fixture-token-not-a-credential'
   const checkpoint = options.checkpoint ?? proposalStateStore(path.join(directory, 'checkpoint', 'proposals.json'))
   const measuredAt = new Date().toISOString()
   const memoryFile = path.join(directory, 'memory', 'notes.json')
-  const [{ createMemoryStore }, { createPersonalTools }] = await Promise.all([import(integrationURL('personal-agent/src/memory.mjs')), import(integrationURL('personal-agent/src/personal-tools.mjs'))])
-  const memory = createMemoryStore(memoryFile)
+  const [{ fixtureNotes }, { createPersonalTools }] = await Promise.all([import(integrationURL('personal-agent/tests/fixtures/mem0.mjs')), import(integrationURL('personal-agent/src/personal-tools.mjs'))])
+  const memory = fixtureNotes(memoryFile)
   const memoryTool = createPersonalTools({ memory, skillPaths: [] }).find(tool => tool.name === 'memory_update')
   const action = { id: 'save-reconnect-note', label: 'Save reconnect test note', tool: 'memory_update', params: { category: 'reconnect', value: 'The recovered suggestion was confirmed.' } }
   let executions = 0
@@ -47,7 +47,15 @@ async function createProactiveReconnectFixture(options = {}) {
     if (command.type === 'proposal_respond') completedFeedback.push(structuredClone(command))
     return result
   }
-  let generations = 0, judgments = 0
+  const { fixtureMem0 } = await import(integrationURL('personal-agent/tests/fixtures/mem0.mjs'))
+  const feedbackStore = fixtureMem0({ beforePut: async ({ metadata, signal }) => {
+    learningCalls++
+    assert.equal(signal.aborted, false)
+    const feedback = metadata.signals[0]
+    assert.ok(['useful', 'snooze', 'done'].includes(feedback.decision))
+    if (feedback.decision === 'useful') await learningGate
+  } }).scope('reconnect-fixture', 'feedback')
+  let generations = 0
   const watch = options.createWatch ? await options.createWatch({ service, checkpoint }) : new ProactiveWatch({
     config: { version: 2, pollMs: 3600000, maxAgeMs: 300000, cooldownMs: 60000,
       maxCandidates: 1, maxPush: 1, maxGenerationCalls: 1, generationIntervalMs: 3600000, attentionCooldownMs: 60000,
@@ -59,21 +67,11 @@ async function createProactiveReconnectFixture(options = {}) {
       if (state.feedbackMemory?.jobs.some(job => job.decision === 'useful' && job.status === 'queued')) committedUseful.push(checkpoint.load())
     },
     feedbackMemoryEnabled: true,
-    refineFeedbackMemory: async input => {
-      learningCalls++
-      assert.equal(input.signal.aborted, false)
-      if (input.feedback.decision === 'useful') await learningGate
-      const dimension = { useful: 'utility', snooze: 'timing', done: 'completion' }[input.feedback.decision]
-      assert.ok(dimension, 'The deterministic learning port accepts only the actual fixture decisions')
-      return { subject: 'recovered suggestion', dimension }
-    },
+    feedbackStore,
     read: async () => ({ id: 'fixture.reconnect', label: 'Synthetic reconnect fixture', state: 'live', value: { status: 'Unread fixture note', measured_at: measuredAt } }),
     generate: async ({ topics }) => {
       return { suggestions: topics.map(topic => ({ topicId: topic.id, key: 'inspect-reconnect-fixture',
         advice: 'Synthetic fixture: save a note confirming this recovered suggestion.', actionId: action.id, evidenceIds: [topic.evidence[0].id] })) }
-    },
-    judge: async ({ candidates }) => {
-      return { model: 'jev-reconnect-fixture', answers: Object.fromEntries(candidates.map(candidate => [candidate.id, { probability: 1, groundingProbability: 1, threshold: 0.8 }])) }
     },
     phrase: forbidden, canExecute: candidate => candidate.tool === memoryTool.name,
     execute: async (name, params, confirmation) => {
@@ -88,7 +86,7 @@ async function createProactiveReconnectFixture(options = {}) {
       } finally { memory.beginTurn('') }
     }, save: async () => {}, publish: frame => service.propose(frame),
   })
-  for (const [name, count] of [['generate', () => generations++], ['judge', () => judgments++]]) {
+  for (const [name, count] of [['generate', () => generations++]]) {
     const original = watch[name]
     assert.equal(typeof original, 'function', `Watch must expose ${name}`)
     watch[name] = function (...args) { count(); return original.apply(this, args) }
@@ -137,7 +135,7 @@ async function createProactiveReconnectFixture(options = {}) {
       const id = proposal.id
       assert.equal(received.filter(command => command.type === 'proposal_presented').length, 0)
       await reconnect()
-      await until(() => evaluate(`(() => { const advice = document.querySelector('.personal-agent-proposal-advice'); return !!advice?.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !advice.closest('.agent-composer') && document.getElementById('personal-agent-status').hidden && !document.querySelector('.personal-agent-proposal-sources, .personal-agent-ride-details') && advice.checkVisibility() && advice.textContent === ${JSON.stringify(proposal.advice)} && advice.closest('[data-proposal-id]')?.dataset.proposalId === ${JSON.stringify(id)} })()`),
+      await until(() => evaluate(`(() => { const advice = document.querySelector('.personal-agent-proposal-advice'); return !!advice?.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !advice.closest('.agent-composer') && !document.getElementById('personal-agent-status') && !document.querySelector('.personal-agent-proposal-sources, .personal-agent-ride-details') && advice.checkVisibility() && advice.textContent === ${JSON.stringify(proposal.advice)} && advice.closest('[data-proposal-id]')?.dataset.proposalId === ${JSON.stringify(id)} })()`),
         'Reconnected unread advice must become naturally visible without an explicit list request')
       assert.equal(await evaluate(`document.querySelector('.agent-composer textarea').value`), 'Keep reconnect draft.')
       assert.equal(await evaluate(`document.activeElement === document.querySelector('.agent-composer textarea')`), true, 'Reconnect cannot steal the existing draft focus')
@@ -175,8 +173,11 @@ async function createProactiveReconnectFixture(options = {}) {
         await until(() => checkpoint.load().proposals[0].feedbackLearning.status === 'applied', 'Related memory must apply through the actual persisted learning outbox')
         const applied = checkpoint.load()
         assert.deepEqual(applied.feedbackMemory.jobs, [])
-        assert.equal(applied.feedbackMemory.entries[0].ruleId, proposal.ruleId)
-        assert.deepEqual(applied.feedbackMemory.entries[0].signals.map(({ decision, dimension, subject }) => ({ decision, dimension, subject })), [{ decision: 'useful', dimension: 'utility', subject: 'recovered suggestion' }])
+        assert.deepEqual(applied.feedbackMemory.entries, [], 'Mem0 owns new feedback; the checkpoint keeps only the durable job')
+        const learned = await feedbackStore.list({ proposal_id: id })
+        assert.equal(learned.length, 1)
+        assert.equal(learned[0].metadata.rule_id, proposal.ruleId)
+        assert.deepEqual(learned[0].metadata.signals.map(({ decision, dimension, subject }) => ({ decision, dimension, subject })), [{ decision: 'useful', dimension: 'utility', subject: proposal.advice.slice(0, 120) }])
         if (!options.checkpoint) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'checkpoint', 'proposals.json'), 'utf8')).feedbackMemory, applied.feedbackMemory)
         assert.equal(applied.proposals[0].feedback, 'useful')
         assert.equal(learningCalls, 1)
@@ -201,7 +202,6 @@ async function createProactiveReconnectFixture(options = {}) {
         await until(() => checkpoint.load().proposals[0].status === 'completed', 'Confirmed action must complete through the real plugin')
         assert.equal(executions, options.createWatch ? 0 : 1, 'Repeated confirmation executes the default memory plugin only once')
         if (!options.createWatch) {
-          assert.equal(JSON.parse(fs.readFileSync(memoryFile, 'utf8')).reconnect, action.params.value)
           assert.equal(JSON.parse(await memory.read()).reconnect, action.params.value)
         }
         await until(() => evaluate(`![...document.querySelectorAll('.personal-agent-proposals button')].some(node => [${JSON.stringify(proposal.nextStep)}, ${JSON.stringify(proposal.confirmation)}].includes(node.textContent))`), 'Authoritative completion removes execution controls')
@@ -211,11 +211,12 @@ async function createProactiveReconnectFixture(options = {}) {
         assert.equal(checkpoint.load().proposals[0].feedback, 'done')
       }
       assert.equal(await evaluate(`document.querySelector('.agent-composer textarea').value`), 'Keep reconnect draft.')
-      assert.equal(await evaluate(`document.getElementById('personal-agent-status').hidden`), true, 'Reminder and execution remain in the conversation')
+      assert.equal(await evaluate(`!document.getElementById('personal-agent-status')`), true, 'Reminder and execution remain in the conversation')
       assert.equal(checkpoint.load().proposals[0].id, id)
-      assert.equal(generations, 1); assert.equal(judgments, 1)
+      assert.equal(generations, 1)
       assert.equal(received.some(command => command.type === 'proposal_list'), false, 'The test must not mask recovery with an explicit list request')
-      assert.deepEqual(received.filter(command => command.type === 'proposal_respond').map(command => [command.id, command.decision]), proposal.action ? [[id, 'snooze'], [id, 'accept']] : [[id, 'snooze']], 'the renderer submits only the controls it offers')
+      const expectedDecisions = [...(!options.createWatch || !proposal.action ? ['useful'] : []), 'snooze', proposal.action ? 'accept' : 'done']
+      assert.deepEqual(received.filter(command => command.type === 'proposal_respond').map(command => [command.id, command.decision]), expectedDecisions.map(decision => [id, decision]), 'the authenticated channel delivers each conversational decision and offered control once')
       console.log(`PROACTIVE_RECONNECT_E2E_PASS: real renderer/client/socket/service/Watch, offline generation, natural visible receipt, same UUID ${proposal.action ? 'Later/exact confirmation/plugin execution/readback' : 'Later + conversational done'}; ${options.createWatch ? 'injected inference adapter' : 'synthetic inference and deterministic gated feedback-memory port, zero models'}`)
     },
     async close() {

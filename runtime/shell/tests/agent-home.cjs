@@ -1,5 +1,7 @@
 const { app, BrowserWindow, ipcMain } = require('electron')
-if (process.platform === 'linux') app.disableHardwareAcceleration()
+const nativeGpu = (process.argv.includes('--native-gpu') || (process.platform === 'linux' && process.arch === 'arm64' && require('../src/gpu-config').resolveGpuBackend() === 'mali'))
+  ? require('./helpers/native-gpu').nativeGpuCheck(app) : null
+if (process.platform === 'linux' && !nativeGpu) app.disableHardwareAcceleration()
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -11,7 +13,14 @@ const { installGeometryFixtures, personalAgentIdentityScript } = require('./help
 if (process.platform === 'darwin') app.dock.hide()
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-agent-home-'))
 app.setPath('userData', profile)
-installGeometryFixtures(ipcMain)
+installGeometryFixtures(ipcMain, { state: process.argv.includes('--overview-synthesis-only') ? 'live' : 'unavailable' })
+if(process.argv.includes('--overview-synthesis-only')) {
+  const endpoint=require('../src/app-manager-endpoint').createAppManagerEndpoint()
+  for(const channel of ['odk-app-manager-list','odk-app-manager-state'])ipcMain.removeHandler(channel)
+  ipcMain.handle('odk-app-manager-list',()=>endpoint.list())
+  ipcMain.handle('odk-app-manager-state',(_event,id)=>endpoint.get(id))
+  ipcMain.handle('odk-app-manager-intent',(_event,intent)=>endpoint.dispatch(intent))
+}
 ipcMain.removeHandler('odk-personal-agent-status')
 let initial = { state: 'idle', jev: {status:'verified'}, briefing: { state: 'empty', items: [], generatedAt: Date.now(), omittedSources: 0 } }
 ipcMain.handle('odk-personal-agent-status', () => initial)
@@ -58,8 +67,11 @@ const evaluate = async script => {
   try { return await win.webContents.executeJavaScript(script) }
   catch (error) { console.error('Agent fixture script failed:', script); throw error }
 }
-function finish(code) {
+async function finish(code) {
   clearTimeout(timer)
+  if (nativeGpu && code === 0) {
+    try { await nativeGpu(win) } catch (error) { console.error(error); code = 1 }
+  }
   if (win && !win.webContents.isDestroyed() && win.webContents.debugger.isAttached()) win.webContents.debugger.detach()
   win?.destroy()
   try { fs.rmSync(profile, { recursive: true, force: true }) } catch {}
@@ -123,16 +135,18 @@ async function assertAllSourceOverview() {
     assert.equal(frame.coverage.readSources, 7)
     assert.equal(frame.coverage.selectedSources, 2)
     assert.ok(seen.size >= 7, 'All source facts reach analysis under anonymous identities')
-    assert.match(frame.items[0].text, /failed.*2%/)
+    assert.match(frame.items[0].text, /failed.*\b2\.00%/)
     assert.doesNotMatch(frame.items[0].text, /Futu|Weather/)
     await resize(1280, 800)
     for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
       await evaluate(`(async()=>{await odkTheme.set('${theme}');await document.fonts.ready})()`)
       await send(frame)
-      const result = await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return {text:n.textContent,coverage:n.getAttribute('aria-description'),overflow:n.scrollWidth>n.clientWidth+1}})()`)
+      const result = await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return {text:n.textContent,remaining:n.querySelector('.dash-remaining[data-level="critical"]')?.textContent,coverage:n.getAttribute('aria-description'),overflow:n.scrollWidth>n.clientWidth+1}})()`)
       assert.equal(result.text, frame.items[0].text)
+      assert.equal(result.remaining, '2.00%', theme)
       assert.match(result.coverage, /Read 7 of 7/)
       assert.equal(result.overflow, false, theme)
+      const captureDir=process.argv.find(arg=>arg.startsWith('--capture-dir='))?.slice('--capture-dir='.length)
       if (theme === 'pixel') fs.writeFileSync(path.join(os.tmpdir(), 'odk-overview-generated.png'), await capturePaintedFrame())
       const { compileHomeSelection, homeFactVariables, resolveHomeTemplate } = await import('../../../integrations/personal-agent/src/home-template.mjs')
       const report = source('odk.remote.audit', 'Remote Pi report', 'sessions', { report: '**Permission gap** needs repair', verification: 'reported_unverified' })
@@ -150,19 +164,32 @@ async function assertAllSourceOverview() {
       const plantBound = resolveHomeTemplate(plantRaw, [plant])
       await send({ state: 'live', generatedAt: Date.now(), omittedSources: 0, items: plantBound.items.map(item => ({ text: item.text, segments: item.segments, sources: [{ id: plant.id, label: plant.label, state: plant.state }] })) })
       const plantRender = await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return {text:n.textContent,overflow:n.scrollWidth>n.clientWidth+1}})()`)
-      assert.match(plantRender.text, /Plant 1 Soil moisture is OK at 55%/, theme)
+      assert.match(plantRender.text, /Plant 1 Soil moisture is OK at 54\.60%/, theme)
       assert.equal(plantRender.overflow, false, theme)
-      if (theme === 'instrument') {
-        await send({ state: 'live', generatedAt: Date.now(), omittedSources: 0, items: [{ text: 'API quota Main 6% remaining, Spare account 88% remaining, Plant 1 dry at 8%, Plant 2 OK at 54%, Plant 3 wet at 85%, Plant 4 low at 25%, Greenhouse humidity percent: 71%, Greenhouse humidity percent: 50%, +1.20% today.',
+      if(captureDir) {
+        const facts=homeFactVariables(sources)
+        const selected=[facts.findIndex(fact=>fact.icon==='portfolio'),facts.findIndex(fact=>fact.factId.endsWith(':plants.0.soilPercent')),
+          facts.findIndex(fact=>fact.icon==='quota'&&fact.factId.endsWith(':accounts.0.remainingPercent'))]
+        assert.ok(selected.every(index=>index>=0),'The populated palette preview keeps its source facts')
+        const bound=resolveHomeTemplate(compileHomeSelection({items:[{sources:selected}]},facts),sources)
+        await send({state:'live',generatedAt:Date.now(),omittedSources:0,items:bound.items.map(item=>({text:item.text,segments:item.segments,sources:item.readingIds.map(id=>{const source=sources.find(source=>source.id===id);return {id,label:source.label,state:source.state}})}))})
+        fs.mkdirSync(captureDir,{recursive:true})
+        const bounds=await evaluate(`(()=>{const r=document.querySelector('#home-summary').getBoundingClientRect();return {x:Math.ceil(r.x),y:Math.ceil(r.y),width:Math.floor(r.width),height:Math.floor(r.height)}})()`)
+        fs.writeFileSync(path.join(captureDir,'overview-'+theme+'.png'),(await capturePaintedPage(win,bounds)).toPNG())
+      }
+      {
+        const paletteFrame={ state: 'live', generatedAt: Date.now(), omittedSources: 0, items: [{ text: 'API quota Main 6% remaining, Spare account 88% remaining, Critical account 2% remaining, Plant 1 dry at 8%, Plant 2 OK at 54%, Plant 3 wet at 85%, Plant 4 low at 25%, Greenhouse humidity percent: 71%, Greenhouse humidity percent: 50%, +1.20% today, -1.20% today, 0.00% today. Task failed, waiting, completed.',
           segments: [
-            { text: 'API quota Main 6% remaining, Spare account 88% remaining', icon: 'quota' },
+            { text: 'API quota Main 6% remaining, Spare account 88% remaining, Critical account 2% remaining', icon: 'quota' },
             { text: 'Plant 1 dry at 8%', icon: 'plants' },
             { text: 'Plant 2 OK at 54%', icon: 'plants' },
             { text: 'Plant 3 wet at 85%', icon: 'plants' },
             { text: 'Plant 4 low at 25%', icon: 'plants' },
             { text: 'Greenhouse humidity percent: 71%, Greenhouse humidity percent: 50%', icon: 'plants' },
-            { text: '+1.20% today', icon: 'portfolio' },
-          ], sources: [{ id: 'quota', label: 'Quota', state: 'live' }, { id: 'hydra', label: 'Hydra', state: 'live' }, { id: 'futu', label: 'Futu', state: 'live' }] }] })
+            { text: '+1.20% today, -1.20% today, 0.00% today', icon: 'portfolio' },
+            { text: 'Task failed, waiting, completed', icon: 'tasks' },
+          ], sources: [{ id: 'quota', label: 'Quota', state: 'live' }, { id: 'hydra', label: 'Hydra', state: 'live' }, { id: 'futu', label: 'Futu', state: 'live' }] }] }
+        await send(paletteFrame)
         const severity = await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return {
           soilDry: n.querySelector('.dash-soil[data-status="dry"]')?.textContent,
           soilDryValue: n.querySelector('.dash-soil-value[data-status="dry"]')?.textContent,
@@ -192,23 +219,57 @@ async function assertAllSourceOverview() {
         assert.equal(colors.wet, colors.okSoil, 'wet soil must not use a separate blue')
         assert.equal(colors.high, colors.okHumidity, 'high humidity must not use a separate blue')
         const tokens = await evaluate(`(()=>{const doc=document;
-          const probe=name=>{const s=doc.createElement('span');s.style.color='var(--odk-status-'+name+')';doc.body.append(s);const c=getComputedStyle(s).color;s.remove();return c};
+          const probe=name=>{const s=doc.createElement('span');s.style.color='var(--odk-accent-'+name+')';doc.body.append(s);const c=getComputedStyle(s).color;s.remove();return c};
           const n=doc.querySelector('#dash-narrative');
-          return {critical:probe('critical'), warning:probe('warning'), healthy:probe('healthy'), info:probe('info'),
+          return {red:probe('red'), green:probe('green'), blue:probe('blue'),
             dry:getComputedStyle(n.querySelector('.dash-soil[data-status="dry"]')).color,
             low:getComputedStyle(n.querySelector('.dash-soil[data-status="low"]')).color,
             ok:getComputedStyle(n.querySelector('.dash-soil[data-status="ok"]')).color,
             wet:getComputedStyle(n.querySelector('.dash-soil[data-status="wet"]')).color,
-            high:getComputedStyle(n.querySelector('.dash-humidity[data-level="high"]')).color}})()`)
-        assert.notEqual(tokens.critical, tokens.healthy, 'a critical status token must exist')
-        assert.notEqual(tokens.warning, tokens.healthy, 'a warning status token must exist')
-        assert.notEqual(tokens.info, tokens.healthy, 'an info status token must exist')
-        assert.equal(tokens.dry, tokens.critical, 'dry resolves from the critical token')
-        assert.equal(tokens.low, tokens.warning, 'low resolves from the warning token')
-        assert.equal(tokens.ok, tokens.healthy, 'OK resolves from the healthy token')
-        assert.equal(tokens.wet, tokens.healthy, 'wet stays on the healthy token')
-        assert.equal(tokens.high, tokens.healthy, 'high humidity stays on the healthy token')
-        assert.notEqual(tokens.wet, tokens.info, 'Overview does not apply the blue token')
+            high:getComputedStyle(n.querySelector('.dash-humidity[data-level="high"]')).color,
+            quotaCritical:getComputedStyle(n.querySelector('.dash-remaining[data-level="critical"]')).color,
+            quotaHealthy:getComputedStyle(n.querySelector('.dash-remaining[data-level="ok"]')).color,
+            stateCritical:getComputedStyle(n.querySelector('.dash-state[data-level="critical"]')).color,
+            stateWarning:getComputedStyle(n.querySelector('.dash-state[data-level="warning"]')).color,
+            stateHealthy:getComputedStyle(n.querySelector('.dash-state[data-level="healthy"]')).color,
+            down:getComputedStyle(n.querySelector('.dash-change[data-direction="down"]')).color,
+            zero:getComputedStyle(n.querySelector('.dash-change:not([data-direction])')).color,
+            primary:getComputedStyle(n.querySelector('.dash-fact')).color}})()`)
+        assert.notEqual(tokens.red, tokens.green, 'Widget red and green stay distinct')
+        assert.equal(tokens.dry, tokens.red, theme+' dry matches the Widget red')
+        assert.equal(tokens.low, tokens.red, theme+' low matches the Widget red')
+        assert.equal(tokens.ok, tokens.green, theme+' OK matches the Widget green')
+        assert.equal(tokens.wet, tokens.green, theme+' wet matches the Widget green')
+        assert.equal(tokens.high, tokens.green, theme+' humidity matches the Widget green')
+        for(const key of ['quotaCritical','stateCritical','stateWarning','down'])assert.equal(tokens[key],tokens.red,theme+' '+key+' matches the Widget red')
+        for(const key of ['quotaHealthy','stateHealthy'])assert.equal(tokens[key],tokens.green,theme+' '+key+' matches the Widget green')
+        assert.equal(tokens.zero,tokens.primary,theme+' zero remains neutral')
+        assert.notEqual(tokens.wet, tokens.blue, 'Overview does not apply the blue token')
+        if(process.argv.includes('--overview-synthesis-only')) {
+          await evaluate(`odkAppPlatform.openApp({appId:'futu'})`)
+          try {
+            await evaluate(`(async()=>{const deadline=performance.now()+3000;while(!document.querySelector('.futu-pill.is-loss')&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));if(!document.querySelector('.futu-pill.is-loss'))throw Error('Futu App readings unavailable')})()`)
+            const parity=await evaluate(`(()=>{
+              const style=document.documentElement.style,n=document.querySelector('#dash-narrative');
+              const color=selector=>getComputedStyle(document.querySelector(selector)).color;
+              const read=()=>({widget:color('.widget .futu-ratio.is-gain'),appGreen:color('.futu-app .futu-pill.is-gain'),appRed:color('.futu-app .futu-pill.is-loss'),
+                overviewGreen:getComputedStyle(n.querySelector('.dash-change[data-direction="up"]')).color,
+                overviewRed:getComputedStyle(n.querySelector('.dash-soil[data-status="dry"]')).color,
+                overviewWarning:getComputedStyle(n.querySelector('.dash-remaining[data-level="low"]')).color});
+              const original=read(),keys=['--odk-accent-red','--odk-accent-green'],saved=keys.map(key=>[style.getPropertyValue(key),style.getPropertyPriority(key)]);
+              try {style.setProperty(keys[0],'#ee7766');style.setProperty(keys[1],'#66cc88');return {original,changed:read()}}
+              finally {keys.forEach((key,i)=>saved[i][0]?style.setProperty(key,...saved[i]):style.removeProperty(key))}
+            })()`)
+            for(const [state,colors]of Object.entries(parity)) {
+              assert.equal(colors.overviewGreen,colors.widget,theme+' '+state+' Overview and Widget gain')
+              assert.equal(colors.overviewGreen,colors.appGreen,theme+' '+state+' Overview and App gain')
+              assert.equal(colors.overviewRed,colors.appRed,theme+' '+state+' Overview and App loss')
+              assert.equal(colors.overviewWarning,colors.appRed,theme+' '+state+' Overview warning and App loss')
+            }
+          } finally {await evaluate(`odkAppPlatform.closeApp()`)}
+        }
+        await send({...paletteFrame,state:'stale'})
+        assert.equal(await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return [...n.querySelectorAll('.dash-change')].every(value=>!value.dataset.direction&&getComputedStyle(value).color===getComputedStyle(value.closest('.dash-fact')).color)})()`),true,theme+' retained portfolio values remain neutral')
         assert.equal(await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return n.scrollWidth>n.clientWidth+1})()`), false)
       }
     }
@@ -338,8 +399,8 @@ async function assertJevStartupStatus() {
   }
   await resize(320,480)
   publishStatus({state:'idle',jev:{status:'checking'}});await evaluate('new Promise(r=>setTimeout(r,30))')
-  const geometry=await evaluate(`(()=>{const h=document.querySelector('.agent-head').getBoundingClientRect(),c=document.querySelector('.agent-conversation').getBoundingClientRect(),f=document.querySelector('.agent-composer').getBoundingClientRect();return {header:h.bottom,conversation:c.top,height:c.height,composer:f.bottom}})()`)
-  assert.ok(geometry.header>geometry.conversation&&geometry.height>=40&&geometry.composer<=480,JSON.stringify(geometry))
+  const geometry=await evaluate(`(()=>{const h=document.querySelector('.agent-head').getBoundingClientRect(),list=document.querySelector('.agent-conversation'),c=list.getBoundingClientRect(),f=document.querySelector('.agent-composer').getBoundingClientRect();return {header:h.bottom,start:c.top+parseFloat(getComputedStyle(list).paddingBlockStart),height:c.height,composer:f.bottom}})()`)
+  assert.ok(geometry.header<=geometry.start&&geometry.height>=40&&geometry.composer<=480,JSON.stringify(geometry))
   await resize(1920,1280);await evaluate("odkTheme.set('instrument')")
 }
 
@@ -357,8 +418,8 @@ async function assertNotificationMessagesAreIndependent() {
       visibleGap: last.length === 2 ? last[1].getBoundingClientRect().top - last[0].getBoundingClientRect().bottom : 0 }
   })()`)
   assert.equal(messageLayout.display, 'grid', 'conversation lays out independent messages as separate rows')
-  assert.equal(messageLayout.gap, '20px', 'conversation visibly separates messages')
-  assert.ok(messageLayout.visibleGap >= 20, 'the latest two messages have visible space between them')
+  assert.equal(messageLayout.gap, '24px', 'conversation visibly separates independent messages')
+  assert.ok(messageLayout.visibleGap >= 24, 'independent notifications have a full message gap')
   assert.deepEqual(messageLayout.texts.slice(-3), ['Final response', '滴滴订单结果尚未确认', '滴滴订单状态已更新'])
   assert.equal(await evaluate(`document.querySelectorAll('.agent-message-assistant').length`), 3, 'each notification creates one assistant message')
   publishStatus(notification('滴滴订单状态已更新'))
@@ -370,16 +431,22 @@ async function assertSimpleConversation() {
   assert.equal(await evaluate(`document.querySelector('.agent-composer textarea').placeholder`),'Message…','compact composer uses a single short placeholder')
   assert.match(await evaluate(`document.querySelector('.agent-composer textarea').getAttribute('aria-label')`),/Personal Agent/,'accessible input label retains the agent identity')
   const source={key:'1a'.repeat(32),revision:'2b'.repeat(32),threadId:'3c'.repeat(32),machine:'Synthetic Mac',sessionId:'synthetic-session-00000000-0000-4000-8000-000000000001',project:'/synthetic/training',taskName:'中文识别训练',control:'report_only',availability:'live'}
-  const item={id:'4d'.repeat(32),at:1000,text:'合成示例：中文识别训练有新进展，验证集 CER 降到 37.35%，检查点已保存到 Drive。控制器仍依赖 Mac 在线，请保留原终端；独立测试还没做。',presentation:'assistant_update',sources:[source]}
-  const frame={state:'idle',judgment:{status:'ready',provider:'model',model:'synthetic/test'},jev:{status:'disabled'},agents:{state:'live',tasks:[{taskId:'99999999-9999-4999-8999-999999999999',identity:{id:'synthetic-checker',name:'Synthetic design agent',avatar:'code',revision:'9'.repeat(64)},state:'running',updatedAt:new Date().toISOString()}]},remote:{state:'partial',messages:[item],replies:[],heldCount:1,expiredMessages:2}}
-  publishStatus(frame);await evaluate('new Promise(r=>setTimeout(r,30))')
-  const observed=await evaluate(`(()=>{const article=document.querySelector('[data-remote-id="${item.id}"]');return {primary:article.textContent,details:article.querySelectorAll('details,summary').length,task:article.querySelector('.agent-session-open').textContent}})()`)
+  const item={id:'4d'.repeat(32),at:1000,text:'合成示例：**中文识别训练有新进展**，验证集 CER 降到 37.35%，检查点已保存到 `Drive`。<b>独立测试还没做</b>。',presentation:'assistant_update',sources:[source]}
+  const frame={state:'idle',judgment:{status:'ready',provider:'model',model:'synthetic/test'},jev:{status:'disabled'},agents:{state:'live',tasks:[]},remote:{state:'partial',messages:[item],replies:[],heldCount:1,expiredMessages:2}}
+  const child={taskId:'99999999-9999-4999-8999-999999999999',identity:{id:'synthetic-checker',name:'Synthetic design agent',avatar:'code',revision:'9'.repeat(64)},state:'running',updatedAt:new Date().toISOString()}
+  publishStatus({...frame,agents:{...frame.agents,tasks:[child]}});await evaluate('new Promise(r=>setTimeout(r,30))')
+  const observed=await evaluate(`(()=>{const article=document.querySelector('[data-remote-id="${item.id}"]');return {primary:article.textContent,strong:article.querySelector('strong')?.textContent,code:article.querySelector('code')?.textContent,html:!!article.querySelector('b'),details:article.querySelectorAll('details,summary').length,task:article.querySelector('.agent-session-open').textContent}})()`)
   assert.doesNotMatch(observed.primary,/Session|synthetic-session|Synthetic Mac|Report only|Source:|Revision:/)
   assert.match(observed.primary,/中文识别训练有新进展/);assert.match(observed.primary,/Reply/)
+  assert.equal(observed.strong,'中文识别训练有新进展')
+  assert.equal(observed.code,'Drive')
+  assert.equal(observed.html,false)
   assert.equal(observed.details,0);assert.equal(observed.task,'中文识别训练')
-  assert.equal(await evaluate(`document.querySelector('.agent-state').hidden`),true,'ready is quiet')
+  assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...','active child work appears in the header')
   assert.equal(await evaluate(`document.querySelector('.agent-status-dot')`),null)
   assert.equal(await evaluate(`document.querySelector('.agent-child-avatar svg')!==null`),true)
+  publishStatus(frame);await evaluate('new Promise(r=>setTimeout(r,20))')
+  assert.equal(await evaluate(`document.querySelector('.agent-state').hidden`),true,'ready without active work is quiet')
   assert.equal(await evaluate(`document.querySelector('.agent-remote-coverage, .agent-history-earlier')`),null)
   publishStatus({...frame,state:'thinking'});await evaluate('new Promise(r=>setTimeout(r,20))')
   assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...')
@@ -413,6 +480,13 @@ async function assertSimpleConversation() {
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
     for(const [width,height]of [[1920,1280],[1280,800],[480,854],[320,480]]){
       await resize(width,height);await evaluate('document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))')
+      const reading=await evaluate(`(() => {
+        const font = selector => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize)
+        const bubbles = [...document.querySelectorAll('.agent-message-assistant .agent-message-bubble')].map(node => Math.round(node.getBoundingClientRect().width)).filter(Boolean)
+        return { bubbles, weekday: font('#home-summary .dash-wd'), date: font('#home-summary .dash-date') }
+      })()`)
+      assert.ok(reading.bubbles.length > 1 && new Set(reading.bubbles).size === 1, JSON.stringify(reading))
+      if (width === 1280) assert.ok(reading.weekday >= 38 && reading.date >= 18, JSON.stringify(reading))
       const geometry=await evaluate(`(()=>{const p=document.querySelector('.agent-panel').getBoundingClientRect(),c=document.querySelector('.agent-composer').getBoundingClientRect(),v=document.querySelector('.agent-conversation');return {viewport:innerWidth,panel:{left:p.left,right:p.right,width:p.width},overflow:v.scrollWidth>v.clientWidth+1,composer:c.bottom<=p.bottom&&c.right<=p.right,reply:[...document.querySelectorAll('.agent-session-reply')].filter(n=>getComputedStyle(n).display!=='none').every(n=>n.getBoundingClientRect().height>=44),scroller:getComputedStyle(v).overflowY}})()`)
       assert.ok(geometry.panel.left>=0&&geometry.panel.right<=width, 'Agent fits viewport: '+JSON.stringify(geometry));assert.equal(geometry.overflow,false);assert.equal(geometry.composer,true);assert.equal(geometry.reply,true);assert.equal(geometry.scroller,'auto')
       await assertSessionActionGeometry(item.id, theme, width)
@@ -447,7 +521,13 @@ async function assertSimpleConversation() {
   }
   publishStatus({...frame,state:'idle',transcript:'',message:''});await evaluate('new Promise(r=>setTimeout(r,20))')
   assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'','cancelled voice returns to a quiet ready header')
-  assert.equal(await evaluate(`document.querySelector('.agent-send').disabled`),false,'cancellation leaves text input available')
+  assert.equal(await evaluate(`(() => {
+    document.querySelector('.agent-keys').click()
+    const input = document.querySelector('.agent-composer textarea')
+    input.value = 'Ready for another request'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    return !input.hidden && !input.disabled && !document.querySelector('.agent-send').disabled
+  })()`),true,'cancellation leaves text input available')
   publishStatus({...frame,remote:{...frame.remote,state:'unavailable'}});await evaluate('new Promise(r=>setTimeout(r,20))')
   assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Task updates unavailable','actual connection failure remains visible in the header')
 }
@@ -473,14 +553,85 @@ async function assertSessionActionGeometry(id, theme, width) {
     return {padding:[parseFloat(s.paddingInlineStart),parseFloat(s.paddingInlineEnd)],iconWidth:icon.width,iconGap:text.left-icon.right,center:Math.abs(t.y+t.height/2-r.y-r.height/2),taskHeight:t.height,replyHeight:r.height,replyWidth:r.width,taskWidth:t.width,textWidth:text.width,lines:range.getClientRects().length,borders:parseFloat(s.borderInlineStartWidth)+parseFloat(s.borderInlineEndWidth),fontSize:parseFloat(s.fontSize),foreground:rgba(s.color),replyForeground:rgba(rs.color),surface};
   })()`)
   assert.ok(geometry.iconWidth>=16&&geometry.iconWidth<=20&&geometry.iconGap>=5&&geometry.iconGap<=8, 'Task icon and name stay compact: '+JSON.stringify({theme,width,...geometry}))
-  assert.ok(geometry.center<=1&&geometry.taskHeight>=44&&geometry.replyHeight>=44&&geometry.taskWidth>=44&&geometry.replyWidth>=44, 'Task and Reply must align: '+JSON.stringify({theme,width,...geometry}))
+  assert.ok(Math.abs(geometry.center-2)<=1&&geometry.taskHeight>=44&&geometry.replyHeight>=44&&geometry.taskWidth>=44&&geometry.replyWidth>=44, 'Task and Reply retain the optical offset and touch targets: '+JSON.stringify({theme,width,...geometry}))
   assert.ok(geometry.lines>1||geometry.taskWidth<=Math.max(44,geometry.textWidth+geometry.iconWidth+geometry.iconGap+geometry.padding.reduce((a,b)=>a+b,0))+1,'Task reference must fit its label: '+JSON.stringify({theme,width,...geometry}))
   const luminance=rgba=>rgba.slice(0,3).map(n=>n/255).map(n=>n<=0.04045?n/12.92:((n+0.055)/1.055)**2.4).reduce((sum,n,i)=>sum+n*[0.2126,0.7152,0.0722][i],0)
   const ink=luminance(geometry.foreground),surface=luminance(geometry.surface),contrast=(Math.max(ink,surface)+0.05)/(Math.min(ink,surface)+0.05)
   assert.ok(geometry.fontSize>=14&&contrast>=4.5&&ink<luminance(geometry.replyForeground),'Task label must stay readable and secondary to Reply: '+JSON.stringify({theme,width,contrast,...geometry}))
 }
 
+async function assertCapsuleRefreshStability() {
+  const evidence = process.env.ODK_TEST_SCREENSHOT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'odk-capsule-refresh-'))
+  fs.mkdirSync(evidence, { recursive: true })
+  const report = [], failures = []
+  const cases = [
+    ['task-source', { remote: { state: 'unavailable', messages: [] } }, 'Task updates unavailable'],
+    ['connecting', { jev: { status: 'checking' } }, 'Connecting…'],
+    ['connection', { judgment: { status: 'unavailable', provider: 'model' } }, 'Connection unavailable'],
+  ]
+  await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+  for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+    for (const [width, height] of [[1280, 800], [1920, 1280], [320, 480]]) {
+      await resize(width, height)
+      await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
+      for (const [scenario, status, caption] of cases) {
+        const snapshot = { state: 'idle', proposals: [], ...status }
+        publishStatus(snapshot)
+        await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        const start = await evaluate(`(() => {
+          const capsule = document.querySelector('.agent-capsule'), state = document.querySelector('.agent-state')
+          window.refreshAnimations = capsule.getAnimations({ subtree: true })
+          for (const animation of refreshAnimations) { animation.pause(); animation.currentTime = 0 }
+          window.captionMutations = 0
+          window.captionObserver = new MutationObserver(records => captionMutations += records.length)
+          captionObserver.observe(state, { childList: true, characterData: true, subtree: true })
+          return { caption: state.textContent, opacity: Number(getComputedStyle(capsule).opacity),
+            nameOpacity: Number(getComputedStyle(document.querySelector('.agent-name')).opacity), transform: getComputedStyle(capsule).transform }
+        })()`)
+        assert.equal(start.caption, caption)
+        if (theme === 'liquid-glass' && width === 1280 && scenario === 'task-source') {
+          fs.writeFileSync(path.join(evidence, 'liquid-glass-1280x800-status-start.png'), await capturePaintedFrame())
+        }
+        publishStatus(snapshot)
+        await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        const repeated = await evaluate(`(() => {
+          captionObserver.disconnect()
+          const animations = document.querySelector('.agent-capsule').getAnimations({ subtree: true })
+          const result = { mutations: captionMutations, sameAnimations: animations.length === refreshAnimations.length && animations.every((a, i) => a === refreshAnimations[i]) }
+          delete window.captionObserver; delete window.captionMutations; delete window.refreshAnimations
+          return result
+        })()`)
+        const name = theme + ' ' + width + 'x' + height + ' ' + scenario
+        if (repeated.mutations || !repeated.sameAnimations) failures.push(name + ': repeated snapshot changes the caption or restarts its animation')
+        if (start.opacity !== 1 || start.nameOpacity !== 1 || start.transform !== 'none') failures.push(name + ': the capsule frame or name dims or scales')
+        report.push({ theme, width, height, scenario, start, repeated })
+      }
+    }
+  }
+  fs.writeFileSync(path.join(evidence, 'refresh-stability.json'), JSON.stringify({ passed: failures.length === 0, report, failures }, null, 2))
+  console.log('CAPSULE_REFRESH_EVIDENCE ' + evidence)
+  assert.deepEqual(failures, [])
+}
+
 async function assertCapsuleStack() {
+  await assertCapsuleRefreshStability()
+  const readOutline = `(() => {
+    const style = getComputedStyle(document.querySelector('.agent-capsule'))
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=1
+    const ctx=canvas.getContext('2d'),rgba=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data]}
+    const fill=rgba(style.backgroundColor),border=rgba(style.borderTopColor),edge=border.slice(0,3).map((value,i)=>value*border[3]/255+fill[i]*(1-border[3]/255))
+    const luminance=color=>color.slice(0,3).map(value=>value/255).map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4).reduce((sum,value,i)=>sum+value*[0.2126,0.7152,0.0722][i],0)
+    const light=luminance(edge),dark=luminance(fill)
+    return {
+      visible: ['Top', 'Right', 'Bottom', 'Left'].every(side =>
+        style['border' + side + 'Width'] === '1px' &&
+        style['border' + side + 'Style'] === 'solid' &&
+        !['transparent', 'rgba(0, 0, 0, 0)'].includes(style['border' + side + 'Color'])),
+      radius: parseFloat(style.borderTopLeftRadius),
+      edgeContrast:Number(((Math.max(light,dark)+0.05)/(Math.min(light,dark)+0.05)).toFixed(3)),
+      fillAlpha:fill[3],
+    }
+  })()`
   assert.equal(await evaluate(`document.querySelector('.agent-identity').querySelector('svg,summary,details,form,input,button,[tabindex]')`),null,'the Agent capsule has no arrow, editor or keyboard control')
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
   for(const theme of ['instrument','pixel','border-beam','liquid-glass'])for(const [width,height] of [[1280,800],[480,854],[320,480]]) {
@@ -488,6 +639,9 @@ async function assertCapsuleStack() {
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
     publishStatus({state:'thinking'})
     await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+    const outline = await evaluate(readOutline)
+    assert.ok(outline.visible && (theme === 'pixel' || outline.radius > 0), theme+' '+width+': thinking shows the themed capsule outline')
+    assert.ok(outline.fillAlpha===255&&outline.edgeContrast>=3,theme+' '+width+': the name capsule separates from messages '+JSON.stringify(outline))
     const r=await evaluate(`(()=>{const avatar=document.querySelector('.agent-avatar'),identity=document.querySelector('.agent-identity'),name=document.querySelector('.agent-name'),state=document.querySelector('.agent-state'),pill=identity.querySelector('.agent-capsule'),a=avatar.getBoundingClientRect(),n=name.getBoundingClientRect(),s=state.getBoundingClientRect(),p=pill.getBoundingClientRect();return {front:Number(getComputedStyle(avatar).zIndex)>Number(getComputedStyle(identity).zIndex),nameClear:n.top>=a.bottom+2,below:s.top>=n.bottom,contained:n.left>=p.left&&n.right<=p.right&&s.bottom<=p.bottom,caption:state.textContent,motion:pill.getAnimations().length}})()`)
     assert.ok(r.front&&r.nameClear&&r.below&&r.contained,theme+' '+width+': avatar in front, name clear, status below '+JSON.stringify(r))
     const centered=await evaluate(`(()=>{const pill=document.querySelector('.agent-identity .agent-capsule').getBoundingClientRect(),name=document.querySelector('.agent-name').getBoundingClientRect(),state=document.querySelector('.agent-state').getBoundingClientRect();return {horizontal:Math.abs(name.x+name.width/2-pill.x-pill.width/2),vertical:Math.abs((name.top+state.bottom)/2-pill.y-pill.height/2)}})()`)
@@ -495,6 +649,7 @@ async function assertCapsuleStack() {
     assert.equal(r.caption,'Thinking...');assert.equal(r.motion,0,'reduced motion remains static')
     publishStatus({state:'idle'});await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
     assert.equal(await evaluate(`document.querySelector('.agent-state').hidden`),true,'idle hides redundant status')
+    assert.deepEqual(await evaluate(readOutline), outline, theme+' '+width+': idle keeps the same outline without a status line')
     const idleCenter=await evaluate(`(()=>{const pill=document.querySelector('.agent-identity .agent-capsule').getBoundingClientRect(),name=document.querySelector('.agent-name').getBoundingClientRect();return {horizontal:Math.abs(name.x+name.width/2-pill.x-pill.width/2),vertical:Math.abs(name.y+name.height/2-pill.y-pill.height/2)}})()`)
     assert.ok(idleCenter.horizontal<=0.5&&idleCenter.vertical<=0.5,theme+' '+width+': idle title centers in its capsule '+JSON.stringify(idleCenter))
   }
@@ -505,27 +660,29 @@ async function assertCapsuleStack() {
   await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`)
   publishStatus({state:'transcribing'})
   await evaluate(`new Promise(r=>requestAnimationFrame(r))`)
-  assert.equal(await evaluate(`(()=>{const a=document.querySelector('.agent-identity .agent-capsule').getAnimations();window.capsuleMotion=a[0];return a.length===1&&a[0].effect.getTiming().iterations===1&&a[0].effect.getTiming().duration<=300})()`),true,'status changes run one bounded capsule reaction '+JSON.stringify(await evaluate(`({hidden:document.hidden,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,caption:document.querySelector('.agent-state').textContent,animations:document.querySelector('.agent-identity .agent-capsule').getAnimations().map(a=>({state:a.playState,timing:a.effect.getTiming()}))})`)))
+  assert.equal(await evaluate(`(()=>{const a=document.querySelector('.agent-state').getAnimations();window.capsuleMotion=a[0];return a.length===1&&a[0].effect.getTiming().iterations===1&&a[0].effect.getTiming().duration<=300&&document.querySelector('.agent-capsule').getAnimations().length===0})()`),true,'status changes run one bounded text reaction without animating the frame')
   publishStatus({state:'transcribing'})
   await evaluate(`new Promise(r=>requestAnimationFrame(r))`)
-  assert.equal(await evaluate(`document.querySelector('.agent-identity .agent-capsule').getAnimations()[0]===window.capsuleMotion`),true,'identical frames preserve the current animation')
+  assert.equal(await evaluate(`document.querySelector('.agent-state').getAnimations()[0]===window.capsuleMotion`),true,'identical frames preserve the current animation')
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
   await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`)
-  assert.equal(await evaluate(`document.querySelector('.agent-identity .agent-capsule').getAnimations().length`),0,'preference change cancels the reaction')
+  assert.equal(await evaluate(`document.querySelector('.agent-state').getAnimations().length`),0,'preference change cancels the reaction')
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]})
   await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`)
-  publishStatus({state:'error'})
+  publishStatus({state:'recording'})
   await evaluate(`new Promise(r=>requestAnimationFrame(r))`)
+  assert.equal(await evaluate(`document.querySelector('.agent-state').getAnimations().length`),1,'recording starts one text reaction before hiding')
   await evaluate(`Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))`)
-  assert.equal(await evaluate(`document.querySelector('.agent-identity .agent-capsule').getAnimations().length`),0,'hidden document cancels the reaction')
+  assert.equal(await evaluate(`document.querySelector('.agent-state').getAnimations().length`),0,'hidden document cancels the reaction')
   publishStatus({state:'thinking'})
   await evaluate(`new Promise(r=>requestAnimationFrame(r))`)
-  assert.equal(await evaluate(`document.querySelector('.agent-identity .agent-capsule').getAnimations().length`),0,'hidden updates remain static')
+  assert.equal(await evaluate(`document.querySelector('.agent-state').getAnimations().length`),0,'hidden updates remain static')
   await evaluate(`delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))`)
-  publishStatus({state:'transcribing'})
+  publishStatus({state:'recording'})
   await evaluate(`new Promise(r=>requestAnimationFrame(r))`)
+  assert.equal(await evaluate(`document.querySelector('.agent-state').getAnimations().length`),1,'visible status starts one text reaction before release')
   await evaluate(`window.releasedCapsule=document.querySelector('.agent-identity .agent-capsule');odkRendererRuntime.setEnabled('odk.page.personal-agent',false)`)
-  assert.equal(await evaluate(`releasedCapsule.getAnimations().length`),0,'release cancels the reaction')
+  assert.equal(await evaluate(`releasedCapsule.getAnimations({subtree:true}).length`),0,'release cancels the reaction')
   await evaluate(`odkRendererRuntime.setEnabled('odk.page.personal-agent',true)`)
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
   await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`)
@@ -539,7 +696,7 @@ async function assertCapsuleStack() {
   console.log('AGENT_CAPSULE_STACK_PASS')
 }
 
-async function assertThreadOverlayInput() {
+async function assertThreadNavigationInput() {
   const source={key:'a7'.repeat(32),revision:'b7'.repeat(32),threadId:'c7'.repeat(32),machine:'Synthetic Mac',sessionId:'synthetic-overlay-session',taskName:'Thread check',control:'report_only',availability:'live'}
   const messages=Array.from({length:16},(_,i)=>({id:(i+1).toString(16).padStart(64,'0'),at:1000+i,presentation:'assistant_update',text:'Thread result '+i+'. '+'Content remains readable. '.repeat(6),sources:[source]}))
   for(const theme of ['instrument','pixel','border-beam','liquid-glass'])for(const [width,height]of [[1280,800],[320,480]]) {
@@ -548,11 +705,12 @@ async function assertThreadOverlayInput() {
     publishStatus({state:'idle',remote:{state:'live',messages,total:messages.length,replies:[]}})
     await evaluate(`new Promise(r=>setTimeout(r,30))`)
     await evaluate(`document.querySelector('.agent-session-open').click()`)
-    const band=await evaluate(`(()=>{const list=document.querySelector('.agent-conversation'),nav=document.querySelector('.agent-thread-nav'),r=nav.getBoundingClientRect(),first=list.querySelector('.agent-message:not([hidden])');list.scrollTop+=first.getBoundingClientRect().top-r.top+20;const x=r.right-24,y=r.top+r.height/2,button=nav.querySelector('button'),b=button.getBoundingClientRect();return {underlay:!!document.elementFromPoint(x,y)?.closest('.agent-conversation'),button:button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),surface:(getComputedStyle(button).backgroundColor!=='rgba(0, 0, 0, 0)'||getComputedStyle(button).backgroundImage!=='none')&&getComputedStyle(button).borderTopWidth==='1px',x,y,buttonX:b.x+b.width/2,buttonY:b.y+b.height/2,scrollTop:list.scrollTop,navTop:r.top}})()`)
-    assert.ok(band.underlay&&band.button&&band.surface,theme+' '+width+': thread navigation passes input outside its readable button '+JSON.stringify(band))
+    await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`)
+    const band=await evaluate(`(()=>{const list=document.querySelector('.agent-conversation'),nav=document.querySelector('.agent-thread-nav'),r=nav.getBoundingClientRect(),c=list.getBoundingClientRect();list.scrollTop=0;const x=c.right-24,y=r.top+r.height/2,button=nav.querySelector('button'),b=button.getBoundingClientRect(),first=list.querySelector('.agent-message:not([hidden])');return {clearStart:c.top<r.top&&first.getBoundingClientRect().top>=r.bottom,scroller:!!document.elementFromPoint(x,y)?.closest('.agent-conversation'),button:button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),surface:(getComputedStyle(button).backgroundColor!=='rgba(0, 0, 0, 0)'||getComputedStyle(button).backgroundImage!=='none')&&getComputedStyle(button).borderTopWidth==='1px',x,y,buttonX:b.x+b.width/2,buttonY:b.y+b.height/2,scrollTop:list.scrollTop,navTop:r.top}})()`)
+    assert.ok(band.clearStart&&band.scroller&&band.button&&band.surface,theme+' '+width+': first message clears the task navigation and the overlay passes scroll input '+JSON.stringify(band))
     await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',x:band.x,y:band.y,deltaX:0,deltaY:80})
     await evaluate(`new Promise(r=>setTimeout(r,80))`)
-    assert.equal(await evaluate(`document.querySelector('.agent-conversation').scrollTop>${band.scrollTop}&&Math.abs(document.querySelector('.agent-thread-nav').getBoundingClientRect().top-${band.navTop})<1`),true,theme+' '+width+': native wheel scrolls behind thread navigation')
+    assert.equal(await evaluate(`document.querySelector('.agent-conversation').scrollTop>${band.scrollTop}&&Math.abs(document.querySelector('.agent-thread-nav').getBoundingClientRect().top-${band.navTop})<1`),true,theme+' '+width+': native wheel scrolls below thread navigation')
     for(const type of ['mousePressed','mouseReleased'])await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,x:band.buttonX,y:band.buttonY})
     assert.equal(await evaluate(`document.querySelector('.agent-thread-nav').hidden`),true,'native All messages click exits the exact thread')
   }
@@ -835,6 +993,7 @@ app.whenReady().then(async () => {
     webPreferences: { preload: selectedPreload, sandbox: true, contextIsolation: true,
       nodeIntegration: false, offscreen: true, backgroundThrottling: false } })
   await win.loadFile(path.join(__dirname, '../src/renderer/index.html'))
+  if (nativeGpu) await nativeGpu(win)
   win.webContents.debugger.attach('1.3')
   await win.webContents.debugger.sendCommand('Page.enable')
   win.webContents.setZoomFactor(1)
@@ -843,7 +1002,7 @@ app.whenReady().then(async () => {
   await evaluate('document.fonts.ready')
   assert.equal(await evaluate(`!!document.querySelector('#personal-agent textarea')`), true, 'resident Agent has a composer')
   assert.equal(await evaluate(`document.querySelector('[data-page-id="today"]').parentElement.id`), 'home-summary', 'briefing retains its plugin host')
-  assert.equal(await evaluate(`document.querySelector('#home-summary').closest('[data-page-id="home"]')?.parentElement.id`), 'pages-track', 'Overview belongs to the first paged canvas')
+  assert.equal(await evaluate(`document.querySelector('#home-summary').nextElementSibling.id`), 'pages-viewport', 'Overview is outside the paging viewport')
   assert.equal(await evaluate(`document.querySelector('#dots').closest('#status-bar')`), null, 'dots stay below Widgets')
   assert.equal(await evaluate(`document.querySelectorAll('[data-widget="odk.tile.clock"], [data-widget="odk.tile.almanac"]').length`), 0, 'separate time and date Widgets are removed')
   if (process.argv.includes('--composer-capture-only')) { await captureComposerInputs();finish(0);return }
@@ -861,7 +1020,7 @@ app.whenReady().then(async () => {
   if(process.argv.includes('--pi-config-only')) {
     await evaluate(`document.querySelector('.agent-keys').click()`)
     for(const mode of ['login','model','thinking']) {
-      await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value='/';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.agent-command-option[data-command="${mode}"]').click()})()`)
+      await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value='/${mode}';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.agent-composer').requestSubmit()})()`)
       await evaluate('new Promise(r=>setTimeout(r,80))')
       assert.equal(await evaluate(`document.querySelector('.agent-pi-form').hidden`),false)
       assert.equal(await evaluate(`document.querySelector('.agent-pi-choice').getAttribute('aria-label')`),mode==='login'?'Provider':mode==='model'?'Model':'Thinking level')
@@ -882,7 +1041,7 @@ app.whenReady().then(async () => {
       await evaluate(`document.documentElement.dataset.theme='${theme}'`)
       for(const [w,h] of [[1920,1280],[480,854],[320,480]]) {
         await resize(w,h);await evaluate('document.fonts.ready')
-        await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value='/';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.agent-command-option[data-command="model"]').click()})()`)
+        await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value='/model';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.agent-composer').requestSubmit()})()`)
         await evaluate('new Promise(r=>setTimeout(r,80))')
         const bounds=await evaluate(`(()=>{const r=document.querySelector('.agent-pi-form').getBoundingClientRect(),s=document.querySelector('.agent-pi-choice').getBoundingClientRect();return {width:r.width,left:r.left,right:r.right,choice:s.height,viewport:innerWidth}})()`)
         assert(bounds.left>=0 && bounds.right<=bounds.viewport+1 && bounds.width>0,JSON.stringify(bounds));assert(bounds.choice>=44)
@@ -890,52 +1049,22 @@ app.whenReady().then(async () => {
       }
     }
     await resize(480,854)
-    await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value='/';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.agent-command-option[data-command="model"]').click()})()`)
+    await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value='/model';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.agent-composer').requestSubmit()})()`)
     await evaluate('new Promise(r=>setTimeout(r,100))')
     fs.writeFileSync(path.join(os.tmpdir(),'odk-pi-config.png'),await capturePaintedFrame())
     console.log('PI_CONFIG_UI_PASS');finish(0);return
   }
-  if (process.argv.includes('--slash-menu-only')) {
-    await evaluate(`document.querySelector('.agent-keys').click()`)
-    const type = value => evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`)
-    const shown = `document.querySelectorAll('.agent-command-option:not([hidden])').length`
-    assert.equal(await evaluate(`document.querySelector('.agent-command-toggle')`), null, 'no command button remains in the composer')
-    await type('Draft: check the desk state')
-    assert.equal(await evaluate(`document.querySelector('.agent-command-popup').hidden`), true, 'ordinary text never opens the menu')
-    await type('/')
-    assert.equal(await evaluate(`document.querySelector('.agent-command-popup').hidden`),false)
-    assert.equal(await evaluate(`document.querySelector('.agent-composer textarea').getAttribute('aria-expanded')`),'true')
-    assert.equal(await evaluate(shown),3)
-    await type('/mo')
-    assert.equal(await evaluate(`document.querySelector('.agent-command-option[data-command="model"]').hidden`),false)
-    assert.equal(await evaluate(shown),1)
-    for(const theme of ['instrument','pixel','border-beam','liquid-glass']) {
-      await evaluate(`document.documentElement.dataset.theme='${theme}'`)
-      for(const [w,h] of [[1920,1280],[480,854],[320,480]]) {
-        await resize(w,h);await evaluate('document.fonts.ready')
-        const bounds=await evaluate(`(()=>{const p=document.querySelector('.agent-command-popup').getBoundingClientRect(),c=document.querySelector('.agent-composer').getBoundingClientRect(),o=document.querySelector('.agent-command-option:not([hidden])').getBoundingClientRect();return {left:p.left,right:p.right,top:p.top,bottom:p.bottom,above:p.bottom<=c.top+1,touch:o.height,viewport:innerWidth}})()`)
-        assert(bounds.left>=0&&bounds.right<=bounds.viewport+1&&bounds.top>=0&&bounds.above&&bounds.touch>=44,theme+' '+w+': '+JSON.stringify(bounds))
-      }
+  if (process.argv.includes('--no-popups-only')) {
+    await evaluate("document.querySelector('.agent-keys').click()")
+    for (const draft of ['/', '/mo', '/zz', 'Draft: check the desk state']) {
+      await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.value=${JSON.stringify(draft)};input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()})()`)
+      assert.equal(await evaluate("!!document.querySelector('.agent-command-popup, .agent-panel select, .agent-panel details, #personal-agent-status')"), false)
+      assert.equal(await evaluate("document.querySelector('.agent-pi-form').hidden"), true)
+      const key=await evaluate("(()=>{const input=document.querySelector('textarea'),event=new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true});input.dispatchEvent(event);return event.defaultPrevented})()")
+      assert.equal(key,false,'partial slash commands retain normal field navigation')
     }
-    await evaluate(`document.documentElement.dataset.theme='instrument'`)
-    await type('/zz')
-    assert.equal(await evaluate(`document.querySelector('.agent-command-empty').hidden`),false)
-    assert.equal(await evaluate(shown),0)
-    await type('/')
-    await evaluate(`(()=>{const input=document.querySelector('.agent-composer textarea');input.focus();input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))})()`)
-    assert.equal(await evaluate(`document.querySelector('.agent-command-popup').hidden`),true)
-    assert.equal(await evaluate(`document.activeElement===document.querySelector('.agent-composer textarea')`),true)
-    await type('/')
-    assert.equal(await evaluate(shown),3, 'only a typed slash opens the menu')
-    await evaluate(`document.querySelector('.agent-command-option[data-command="thinking"]').click()`)
-    assert.equal(await evaluate(`document.querySelector('.agent-pi-form').hidden`),false)
-    const choice=await evaluate(`(()=>{const n=document.querySelector('.agent-pi-choice'),s=getComputedStyle(n);return {label:n.getAttribute('aria-label'),appearance:s.appearance,height:n.getBoundingClientRect().height,options:[...n.options].map(o=>o.textContent)}})()`)
-    assert.equal(choice.label,'Thinking level')
-    assert.equal(choice.appearance,'none','the choice field carries no browser dropdown arrow')
-    assert(choice.height>=44,JSON.stringify(choice))
-    assert.deepEqual(choice.options,['Off','Low'],JSON.stringify(choice))
-    assert.equal(await evaluate(`document.querySelector('.agent-command-popup').hidden`),true)
-    console.log('SLASH_MENU_PASS');finish(0);return
+    assert.deepEqual(sentText,[])
+    console.log('NO_POPUPS_UI_PASS');finish(0);return
   }
   if (process.argv.includes('--short-history-only')) {
     await resize(1920,5000)
@@ -1024,12 +1153,17 @@ app.whenReady().then(async () => {
     await evaluate(`document.querySelector('[data-remote-id="${messages[0].id}"] .agent-session-open').click()`)
     assert.equal(await evaluate(`!!document.querySelector('[data-reply-id="${replies[0].id}"]:not([hidden])')`),true,'a deferred reply follows its exact origin into a changed canonical thread')
     await evaluate(`document.querySelector('.agent-thread-all').click()`)
+    publishStatus({...frame,state:'thinking'});await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+    await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');c.scrollTop=90;c.dispatchEvent(new Event('scroll'));window.beforeCaptionRestore=document.querySelectorAll('.agent-message').length})()`)
+    publishStatus(frame);await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+    assert.equal(await evaluate(`document.querySelectorAll('.agent-message').length`), await evaluate('window.beforeCaptionRestore'), 'programmatic caption anchor restoration never loads an earlier batch')
     await evaluate(`(()=>{document.querySelector('textarea').value='Draft 中文';window.retainedLazyNodes=[...document.querySelectorAll('.agent-message')];const c=document.querySelector('.agent-conversation');c.scrollTop=120;window.lazyAnchor=[...c.querySelectorAll('.agent-message')].find(n=>n.getBoundingClientRect().bottom>c.getBoundingClientRect().top);window.lazyTop=window.lazyAnchor.getBoundingClientRect().top;c.focus({preventScroll:true})})()`)
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
     await evaluate(`window.beforeHomeLoad=document.querySelectorAll('.agent-message').length`)
     win.webContents.sendInputEvent({type:'keyDown',keyCode:'Home'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Home'})
     await evaluate('new Promise(r=>setTimeout(r,20))')
-    assert.equal(await evaluate(`window.retainedLazyNodes.every(n=>n.isConnected)&&Math.abs(window.lazyAnchor.getBoundingClientRect().top-window.lazyTop)<1&&document.querySelector('textarea').value==='Draft 中文'`),true,'earlier insertion preserves viewport anchor, existing nodes and draft')
+    const anchored = await evaluate(`({connected:window.retainedLazyNodes.every(n=>n.isConnected),offset:window.lazyAnchor.getBoundingClientRect().top-window.lazyTop,draft:document.querySelector('textarea').value})`)
+    assert.ok(anchored.connected && Math.abs(anchored.offset)<1 && anchored.draft==='Draft 中文', 'earlier insertion preserves viewport anchor, existing nodes and draft: '+JSON.stringify(anchored))
     assert.ok(await evaluate(`document.querySelectorAll('.agent-message').length>window.beforeHomeLoad`),'Home loads an earlier batch through the focused conversation')
     await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');c.scrollTop=0;c.dispatchEvent(new Event('scroll'))})()`)
     await evaluate('new Promise(r=>setTimeout(r,30))')
@@ -1052,7 +1186,8 @@ app.whenReady().then(async () => {
     await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');c.scrollTop=120;window.liveAnchor=[...c.querySelectorAll('.agent-message')].find(n=>n.getBoundingClientRect().bottom>c.getBoundingClientRect().top);window.liveTop=window.liveAnchor.getBoundingClientRect().top})()`)
     const live={...frame,state:'thinking',ownerTurnId:id(201),transcript:'A current user request',message:'Actual live draft 中文'}
     publishStatus(live);await evaluate('new Promise(r=>setTimeout(r,30))')
-    assert.equal(await evaluate(`Math.abs(window.liveAnchor.getBoundingClientRect().top-window.liveTop)<1&&document.querySelector('.agent-latest').hidden===false&&document.querySelector('textarea').value==='Draft 中文'`),true,'incoming output preserves a reader position and draft')
+    const incoming = await evaluate(`({offset:window.liveAnchor.getBoundingClientRect().top-window.liveTop,latest:!document.querySelector('.agent-latest').hidden,draft:document.querySelector('textarea').value})`)
+    assert.ok(Math.abs(incoming.offset)<1 && incoming.latest && incoming.draft==='Draft 中文', 'incoming output preserves a reader position and draft: '+JSON.stringify(incoming))
     await evaluate(`document.querySelector('.agent-latest').click()`)
     publishStatus({...live,state:'idle',message:'Actual completed output 中文'.repeat(12)});await evaluate('new Promise(r=>setTimeout(r,30))')
     assert.equal(await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');return c.scrollHeight-c.clientHeight-c.scrollTop<2})()`),true,'new output follows when already at latest')
@@ -1076,15 +1211,68 @@ app.whenReady().then(async () => {
   if (process.argv.includes('--central-history-only')) {
     const first='11111111-1111-4111-8111-111111111111',second='22222222-2222-4222-8222-222222222222',third='33333333-3333-4333-8333-333333333333'
     const turns=[{id:first,at:1000,transcript:'Synthetic earlier question',message:'Synthetic example: \u8fd9\u91cc\u663e\u793a\u4e2d\u592e\u4fdd\u5b58\u7684\u5bf9\u8bdd\u5185\u5bb9\u3002\u957f\u4e2d\u6587\u4f1a\u81ea\u52a8\u6362\u884c\uff0c\u4e0d\u4f1a\u6324\u51fa\u8f93\u5165\u6846\u3002'.repeat(3),state:'idle'},{id:second,at:2000,transcript:'Synthetic interrupted question',message:'Synthetic partial answer',state:'unconfirmed'}]
+    const replyPresentation = { text: 'Earlier result', ui: { type: 'Suggestion', props: {}, children: [
+      { type: 'Heading', props: { value: 'Checked facts' }, children: [] },
+      { type: 'Metric', props: { label: 'Completed checks', value: '3' }, children: [] },
+      { type: 'Readings', props: {}, children: [
+        { type: 'Reading', props: { label: '气温', value: '18.4°C' }, children: [] },
+        { type: 'Reading', props: { label: 'Humidity', value: '61.2%' }, children: [] },
+      ] },
+      { type: 'Readings', props: {}, children: [
+        { type: 'Reading', props: { label: 'Pressure', value: '1002.6 hPa' }, children: [] },
+      ] },
+      { type: 'Text', props: { value: 'Fixture detail stays in this bubble.', tone: 'warn' }, children: [] },
+    ] } }
+    turns[0].transcript = '请核对这些示例读数，并保留完整的记录标识。\n' + 'UnbrokenIdentifier'.repeat(8)
+    turns[0].message += ' Checked facts. Completed checks: 3. 气温 18.4°C. Humidity 61.2%. Pressure 1002.6 hPa. Fixture detail stays in this bubble.'
+    turns[0].replyPresentation = replyPresentation
+    turns[1].message = '# Earlier attempt\n\n## Partial output\n\nSynthetic answer with `code`.'
     const history={revision:1,turns,omittedCount:2}
+    const readPresentation = `(() => {
+      const bubble = document.querySelector('.agent-message-assistant[data-owner-turn-id="${first}"] .agent-message-bubble')
+      const detail = bubble.querySelector('.agent-remote-detail')
+      return { text: detail?.textContent, lead: bubble.textContent.includes('Earlier result'), controls: detail?.querySelectorAll('select, button, details').length }
+    })()`
+    const messageBodies = [
+      '.agent-message-user .agent-message-body',
+      `.agent-message-assistant[data-owner-turn-id="${first}"] .agent-message-body`,
+      `.agent-message-assistant[data-owner-turn-id="${second}"] .agent-message-body`,
+    ]
+    const readTypography = selectors => `${JSON.stringify(selectors)}.map(selector => {
+      const root = document.querySelector(selector)
+      const textParents = [root, ...root.querySelectorAll('*')].filter(node =>
+        [...node.childNodes].some(child => child.nodeType === Node.TEXT_NODE && child.textContent.trim()))
+      return [...new Set(textParents.filter(node => !node.matches('.personal-agent-preview-label')).map(node => getComputedStyle(node).fontSize))]
+    })`
+    const expectedPresentation = { text: 'Checked factsCompleted checks3气温18.4°CHumidity61.2%Pressure1002.6 hPaFixture detail stays in this bubble.', lead: true, controls: 0 }
+    const readTurnGaps = `(() => {
+      const box = (role, id) => document.querySelector('.agent-message-' + role + '[data-owner-turn-id="' + id + '"]').getBoundingClientRect()
+      return {
+        joined: box('assistant', '${first}').top - box('user', '${first}').bottom,
+        separate: box('user', '${second}').top - box('assistant', '${first}').bottom,
+      }
+    })()`
     publishStatus({state:'idle',conversation:history});await evaluate('new Promise(r=>setTimeout(r,30))')
     assert.equal(await evaluate(`document.querySelectorAll('.agent-message-user').length`),2,'central history restores ordinary owner turns')
+    assert.deepEqual(await evaluate(readPresentation), expectedPresentation, 'history renders a flat OpenUI detail in the original bubble')
+    assert.deepEqual(await evaluate(readTurnGaps), { joined: 12, separate: 24 }, 'a question stays closer to its own answer than to the next turn')
+    const messageSizes = selectors => selectors.map(() => ['24px'])
+    const actualSizes = await evaluate(readTypography(messageBodies))
+    const offScale = await evaluate(`Array.from(document.querySelectorAll('.agent-message-body, .agent-message-body *')).filter(n=>[...n.childNodes].some(c=>c.nodeType===3&&c.textContent.trim())&&getComputedStyle(n).fontSize!=='24px').map(n=>({tag:n.tagName,classes:n.className,size:getComputedStyle(n).fontSize,parent:n.parentElement.className,text:n.textContent.slice(0,60)}))`)
+    assert.deepEqual(actualSizes, messageSizes(messageBodies), 'message prose, code and OpenUI values use 24px: '+JSON.stringify(offScale))
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.agent-message-body .personal-agent-preview-label')).map(n=>getComputedStyle(n).fontSize)`), ['20px','20px','20px','20px'], 'OpenUI reading labels retain their secondary scale')
     assert.match(await evaluate(`document.querySelector('.agent-conversation').textContent`),/Response not confirmed/)
     await evaluate(`window.historyNodes=[...document.querySelectorAll('.agent-message')];document.querySelector('textarea').value='Unsent local draft';document.querySelector('textarea').dispatchEvent(new Event('input',{bubbles:true}))`)
     publishStatus({state:'idle',conversation:history});await evaluate('new Promise(r=>setTimeout(r,20))')
     assert.equal(await evaluate(`window.historyNodes.every(n=>n.isConnected)&&document.querySelectorAll('.agent-message-user').length===2&&document.querySelector('textarea').value==='Unsent local draft'`),true,'replay preserves message nodes and draft')
     const live={state:'thinking',ownerTurnId:third,transcript:'Synthetic current question',message:'New live answer',conversation:history}
     publishStatus(live);await evaluate('new Promise(r=>setTimeout(r,20))')
+    const liveBody = '.agent-message-assistant .agent-message-body[aria-busy="true"]'
+    assert.deepEqual(await evaluate(readTypography([liveBody])), [['24px']], 'streaming text uses the conversation reading size')
+    assert.equal(await evaluate(`(() => {
+      const answer = document.querySelector('${liveBody}').closest('article')
+      return answer.getBoundingClientRect().top - answer.previousElementSibling.getBoundingClientRect().bottom
+    })()`), 12, 'a streaming answer stays with its own question')
     const stale={...history,revision:2,turns:[...turns,{id:third,at:3000,transcript:live.transcript,message:'Old historical draft',state:'thinking'}]}
     publishStatus({...live,conversation:stale});await evaluate('new Promise(r=>setTimeout(r,20))')
     assert.equal(await evaluate(`document.querySelector('.agent-conversation').textContent.includes('Old historical draft')`),false,'history never replaces newer live text')
@@ -1098,7 +1286,7 @@ app.whenReady().then(async () => {
     publishStatus(final);publishStatus(final);await evaluate('new Promise(r=>setTimeout(r,30))')
     assert.equal(await evaluate(`document.querySelectorAll('.agent-message-user').length`),3,'durable replies share the central owner identity')
     assert.equal(await evaluate(`document.querySelectorAll('[data-reply-id="${third}"]').length`),1)
-    assert.match(await evaluate(`document.querySelector('[data-reply-id="${third}"]').textContent`),/Delivery is unconfirmed/)
+    assert.match(await evaluate(`document.querySelector('[data-reply-id="${third}"]').textContent`),/Delivery unconfirmed/)
     assert.equal(await evaluate(`document.querySelector('textarea').value`),'Unsent local draft')
     const interrupted='44444444-4444-4444-8444-444444444444'
     publishStatus({state:'thinking',ownerTurnId:interrupted,transcript:'Synthetic interrupted live turn',message:'Synthetic unfinished draft',conversation:final.conversation});await evaluate('new Promise(r=>setTimeout(r,20))')
@@ -1113,23 +1301,69 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate(`document.querySelectorAll('.agent-message-user').length`),4,'a reopened display restores the same four canonical turns')
     assert.equal(await evaluate(`document.querySelectorAll('[data-reply-id="${third}"]').length`),1,'reopened history and durable reply share one row')
     assert.match(await evaluate(`document.querySelector('.agent-conversation').textContent`),/Response not confirmed/)
-    publishStatus({state:'idle',ownerTurnId:first,transcript:turns[0].transcript,message:'Synthetic full live answer after replay. '+turns[0].message,conversation:restarted});await evaluate('new Promise(r=>setTimeout(r,20))')
-    assert.equal(await evaluate(`document.querySelector('.agent-conversation').textContent.includes('Synthetic full live answer after replay')`),true,'actual same-identity terminal output may replace a cold history view')
+    assert.deepEqual(await evaluate(readPresentation), expectedPresentation, 'the OpenUI presentation survives reopening')
+    publishStatus({state:'idle',ownerTurnId:first,transcript:turns[0].transcript,message:turns[0].message,conversation:restarted})
+    await evaluate('new Promise(r=>setTimeout(r,20))')
+    assert.deepEqual(await evaluate(readPresentation), expectedPresentation, 'a matching status without optional detail preserves the saved OpenUI')
     if(process.argv.includes('--adaptive-copy')) {
+      const proposal = {
+        id: '55555555-5555-4555-8555-555555555555', status: 'pending', offered: true, presented: true,
+        advice: 'Review the remaining check.', nextStep: 'Review details', confirmation: 'Remember the follow-up',
+        action: { tool: 'memory_update', params: { category: 'note', value: 'reviewed' } }, ui: replyPresentation.ui,
+      }
+      publishStatus({ state: 'idle', conversation: restarted, proposals: [proposal] })
+      await evaluate('new Promise(r=>setTimeout(r,30))')
+      assert.equal(await evaluate(`document.querySelector('.agent-recommendation .personal-agent-proposal-primary')?.textContent`), 'Review details')
+      const measuredBodies = [...messageBodies, '.agent-recommendation .agent-message-body']
       const sizes=[]
-      for(const theme of ['instrument','pixel','border-beam']) {
+      for(const theme of ['instrument','pixel','border-beam','liquid-glass']) {
         await evaluate(`window.odkTheme.set('${theme}')`)
         for(const [width,height] of [[320,480],[480,854],[1280,776],[1920,1280]]) {
           await resize(width,height);await evaluate('document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))')
-          const geometry=await evaluate(`(()=>{const panel=document.querySelector('#personal-agent'),body=document.querySelector('.agent-message'),input=document.querySelector('textarea'),log=document.querySelector('.agent-conversation'),composer=document.querySelector('.agent-composer').getBoundingClientRect();return {pane:panel.clientWidth,body:parseFloat(getComputedStyle(body).fontSize),input:parseFloat(getComputedStyle(input).fontSize),composerBottom:composer.bottom,overflow:log.scrollWidth-log.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth,targets:[...document.querySelectorAll('.agent-composer button')].filter(b=>b.getClientRects().length).every(b=>b.getBoundingClientRect().height>=44&&b.getBoundingClientRect().width>=44)}})()`)
-          assert.ok(geometry.body>=20&&geometry.body<=24&&geometry.input>=20&&geometry.input<=22,JSON.stringify({theme,width,...geometry}))
+          const geometry=await evaluate(`(()=>{const panel=document.querySelector('#personal-agent'),input=document.querySelector('textarea'),log=document.querySelector('.agent-conversation'),composer=document.querySelector('.agent-composer').getBoundingClientRect();return {pane:panel.clientWidth,input:parseFloat(getComputedStyle(input).fontSize),composerBottom:composer.bottom,overflow:log.scrollWidth-log.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth,targets:[...document.querySelectorAll('.agent-composer button')].filter(b=>b.getClientRects().length).every(b=>b.getBoundingClientRect().height>=44&&b.getBoundingClientRect().width>=44)}})()`)
+          const copy = await evaluate(readTypography(measuredBodies))
+          const spacing = await evaluate(`(() => {
+            const style = selector => getComputedStyle(document.querySelector(selector))
+            const insets = selector => {
+              const { paddingBlockStart, paddingInlineStart, paddingBlockEnd, paddingInlineEnd } = style(selector)
+              return [paddingBlockStart, paddingInlineStart, paddingBlockEnd, paddingInlineEnd]
+            }
+            return {
+              messages: style('.agent-conversation').rowGap,
+              owner: insets('.agent-message-user'),
+              answer: insets('.agent-message-assistant .agent-message-bubble'),
+              openUI: style('.agent-remote-detail > .personal-agent-preview-card').rowGap,
+              composer: style('.agent-composer').columnGap,
+            }
+          })()`)
+          const side = geometry.pane <= 480 ? '12px' : '18px'
+          const insets = ['12px', side, '12px', side]
+          assert.deepEqual(spacing, { messages: '24px', owner: insets, answer: insets, openUI: '12px', composer: '6px' }, theme + ' ' + width + ': conversation spacing follows the 24px scale')
+          assert.deepEqual(await evaluate(readTurnGaps), { joined: 12, separate: 24 }, theme + ' ' + width + ': replay keeps the turn rhythm')
+          const readouts = await evaluate(`(() => {
+            const card = document.querySelector('.agent-remote-detail > .personal-agent-preview-card')
+            const groups = card.querySelectorAll('.openui-readings')
+            const rows = [...card.querySelectorAll('.openui-readings > .openui-reading')]
+            const aligned = rows.every(row => {
+              const box = row.getBoundingClientRect()
+              const label = row.querySelector('.personal-agent-preview-label').getBoundingClientRect()
+              const value = row.querySelector('.personal-agent-preview-value').getBoundingClientRect()
+              return Math.abs(label.left - box.left) <= 1 && Math.abs(value.right - box.right) <= 1
+                && getComputedStyle(row).borderInlineStartWidth === '0px'
+            })
+            const note = getComputedStyle(card.querySelector('.openui-text[data-tone="warn"]'))
+            return { aligned, count: rows.length, groupEdge: getComputedStyle(groups[1]).borderBlockStartWidth,
+              warningEdge: note.borderInlineStartWidth, calmText: note.color !== note.borderInlineStartColor }
+          })()`)
+          assert.deepEqual(readouts, { aligned: true, count: 3, groupEdge: '1px', warningEdge: '2px', calmText: true }, theme + ' ' + width + ': grouped readings and warning have a clear hierarchy')
+          assert.deepEqual(copy, messageSizes(measuredBodies), theme + ' ' + width + ': messages use one reading size')
+          assert.equal(geometry.input, 24, theme + ' ' + width + ': draft text matches sent text')
           assert.ok(geometry.composerBottom<=height&&geometry.overflow<=1&&geometry.pageOverflow<=1&&geometry.targets,JSON.stringify({theme,width,...geometry}))
-          if(width===1280)assert.ok(geometry.pane<width/2,'type uses the actual Agent pane, not full screen width')
-          sizes.push({theme,width,height,...geometry})
+          if(width===1280)assert.ok(geometry.pane<width/2,'the Agent pane fits within half the display')
+          sizes.push({theme,width,height,copy,spacing,...geometry})
           fs.writeFileSync(path.join(os.tmpdir(),`odk-central-history-${theme}-${width}.png`),(await capturePaintedPage(win)).toPNG())
         }
       }
-      assert.ok(sizes.find(s=>s.theme==='instrument'&&s.width===1920).body>sizes.find(s=>s.theme==='instrument'&&s.width===320).body,'type grows with pane space')
       console.log('CENTRAL_TYPE_MATRIX',JSON.stringify(sizes))
     }
     for(const width of [1920,320]) {
@@ -1137,7 +1371,9 @@ app.whenReady().then(async () => {
       assert.equal(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1&&document.querySelector('.agent-composer').getBoundingClientRect().bottom<=innerHeight`),true)
       fs.writeFileSync(path.join(os.tmpdir(),'odk-central-history-'+width+'.png'),(await capturePaintedPage(win)).toPNG())
     }
-    console.log('PASS central history replay, live precedence, draft retention and exact durable identity')
+    publishStatus({state:'idle',ownerTurnId:first,transcript:turns[0].transcript,message:'Synthetic full live answer after replay. '+turns[0].message,conversation:restarted});await evaluate('new Promise(r=>setTimeout(r,20))')
+    assert.equal(await evaluate(`document.querySelector('.agent-conversation').textContent.includes('Synthetic full live answer after replay')`),true,'actual same-identity terminal output may replace a cold history view')
+    console.log('PASS central history and OpenUI replay, live precedence, draft retention and exact durable identity')
     finish(0);return
   }
   if (process.argv.includes('--unbound-reply-remount-only') || process.argv.includes('--unbound-reply-remount-legacy-only')) {
@@ -1186,7 +1422,7 @@ app.whenReady().then(async () => {
     console.log('PASS exact owner execution adoption, repeated frames and independent same-text turns')
     finish(0);return
   }
-  if (process.argv.includes('--scroll-overlay-only')) {
+  if (process.argv.includes('--scroll-controls-only')) {
     const evidence=process.env.ODK_AGENT_SCROLL_EVIDENCE
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
     for(const theme of ['instrument','pixel','border-beam','liquid-glass'])for(const [width,height]of [[1920,1280],[480,854],[320,480]]) {
@@ -1194,15 +1430,16 @@ app.whenReady().then(async () => {
       const examples=[['训练进展怎么样？','合成示例：中文识别训练有新进展：验证集 CER 降到 37.35%，最佳和最后检查点已保存到 Drive。控制器仍依赖 Mac 在线，请暂时保留原终端；独立测试还没做。'],['v8 模型有什么变更？','合成示例：v8 模型完成：前留白缩到 10 mm，前两角改为 R12，可编辑模型包已生成。原键盘和触控板位置未改；实体下盖与触控板仍需试装。']]
       for(let i=0;i<8;i++)publishStatus({state:'idle',ownerTurnId:`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`,transcript:examples[i%2][0],message:examples[i%2][1]})
       await evaluate('new Promise(r=>setTimeout(r,30))')
-      // Start at the bottom before measuring the hidden overlay. A prior narrow case can already be at zero.
-      await evaluate(`document.querySelector('.agent-conversation').scrollTop=document.querySelector('.agent-conversation').scrollHeight;new Promise(r=>setTimeout(r,30))`)
-      const before=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),f=document.querySelector('.agent-composer');b.hidden=true;return {height:c.clientHeight,composer:f.getBoundingClientRect().top,width:c.clientWidth,top:c.firstElementChild.getBoundingClientRect().top,extent:c.scrollHeight-c.clientHeight}})()`)
+      // Observe the actual settled overlay before starting the upward scroll.
+      await evaluate(`(async()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),end=performance.now()+3000;do{c.scrollTop=c.scrollHeight;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));if(c.scrollHeight-c.clientHeight-c.scrollTop<=1&&b.hidden)return}while(performance.now()<end);throw Error('Native latest scroll did not settle')})()`)
+      const before=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),f=document.querySelector('.agent-composer');return {height:c.clientHeight,composer:f.getBoundingClientRect().top,width:c.clientWidth,top:c.firstElementChild.getBoundingClientRect().top,extent:c.scrollHeight-c.clientHeight,latestHidden:b.hidden}})()`)
+      assert.equal(before.latestHidden,true)
       assert.ok(before.extent>40,'the scroll fixture must exceed the near-latest threshold: '+JSON.stringify({theme,width,extent:before.extent}))
       await evaluate(`(async()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),end=performance.now()+2000;c.scrollTop=0;while(c.scrollTop!==0||b.hidden){if(performance.now()>end)throw Error('Native earlier scroll did not settle: '+JSON.stringify({scrollTop:c.scrollTop,scrollHeight:c.scrollHeight,clientHeight:c.clientHeight,distance:c.scrollHeight-c.clientHeight-c.scrollTop,overlayHidden:b.hidden}));await new Promise(r=>setTimeout(r,20))}})()`)
-      const active=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),f=document.querySelector('.agent-composer'),r=b.getBoundingClientRect(),s=getComputedStyle(c),cr=c.getBoundingClientRect();return {height:c.clientHeight,composer:f.getBoundingClientRect().top,width:c.clientWidth,visible:!b.hidden,position:getComputedStyle(b).position,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b||b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),inside:r.top>=cr.top&&r.bottom<=cr.bottom,touch:r.height,scrolling:c.dataset.scrolling,color:s.scrollbarColor,overflow:c.scrollHeight>c.clientHeight,scrollTop:c.scrollTop,distance:c.scrollHeight-c.clientHeight-c.scrollTop}})()`)
-      assert.equal(active.position,'absolute','Jump to latest is an overlay, not a flex row')
+      const active=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),f=document.querySelector('.agent-composer'),r=b.getBoundingClientRect(),s=getComputedStyle(c),cr=c.getBoundingClientRect();return {height:c.clientHeight,composer:f.getBoundingClientRect().top,width:c.clientWidth,visible:!b.hidden,position:getComputedStyle(b).position,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b||b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),inside:r.top>=cr.bottom&&r.bottom<=f.getBoundingClientRect().top,touch:r.height,scrolling:c.dataset.scrolling,color:s.scrollbarColor,overflow:c.scrollHeight>c.clientHeight,scrollTop:c.scrollTop,distance:c.scrollHeight-c.clientHeight-c.scrollTop}})()`)
+      assert.equal(active.position,'static','Jump to latest occupies its own row')
       assert.ok(active.visible&&active.hit&&active.inside&&active.touch>=44&&active.overflow,JSON.stringify({theme,width,...active}))
-      assert.equal(active.height,before.height);assert.equal(active.composer,before.composer);assert.equal(active.width,before.width)
+      assert.ok(active.height<before.height);assert.equal(active.composer,before.composer);assert.equal(active.width,before.width)
       assert.equal(active.scrolling,'true');assert.ok(!active.color.startsWith('rgba(0, 0, 0, 0)'),active.color)
       await evaluate('new Promise(r=>setTimeout(r,200))')
       const gutter=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),r=c.getBoundingClientRect();return{x:Math.floor(r.right-6),y:Math.ceil(r.top),width:6,height:Math.floor(r.height)-1}})()`)
@@ -1255,7 +1492,7 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate(`matchMedia('(forced-colors: active)').matches`),true)
     assert.equal(await evaluate(`getComputedStyle(document.querySelector('.agent-conversation')).maskImage`),'none','forced colors retain an unmasked conversation')
     console.log('Scrollbar forced-colors:',await evaluate(`getComputedStyle(document.querySelector('.agent-conversation')).scrollbarColor`))
-    console.log('PASS overlay latest control, scroll-only scrollbar, keyboard and reduced motion across four themes and sizes');finish(0);return
+    console.log('PASS inline latest control, scroll-only scrollbar, keyboard and reduced motion across four themes and sizes');finish(0);return
   }
   if (process.argv.includes('--simple-conversation-only')) {
     await assertSimpleConversation();console.log('PASS calm conversation, explicit source reply, retained receipts and compact themes');finish(0);return
@@ -1370,12 +1607,26 @@ app.whenReady().then(async () => {
         await resize(width,height)
         await evaluate(`(async()=>{await odkTheme.set('${theme}');window.dispatchEvent(new Event('resize'));await document.fonts.ready;await new Promise(r=>setTimeout(r,100))})()`)
         const layout=await evaluate(`(()=>{
-          const inputRow=document.querySelector('.agent-input-row').getBoundingClientRect(),noToggle=!document.querySelector('.agent-command-toggle'),avatar=document.querySelector('.agent-avatar').getBoundingClientRect(),identity=document.querySelector('.agent-identity'),pill=identity.querySelector('.agent-capsule').getBoundingClientRect(),panel=document.querySelector('.agent-panel').getBoundingClientRect(),conversation=document.querySelector('.agent-conversation').getBoundingClientRect(),composer=document.querySelector('.agent-composer').getBoundingClientRect();
+          const list=document.querySelector('.agent-conversation'),conversation=list.getBoundingClientRect();
+          const inputRow=document.querySelector('.agent-input-row').getBoundingClientRect(),noToggle=!document.querySelector('.agent-command-toggle'),avatar=document.querySelector('.agent-avatar').getBoundingClientRect(),identity=document.querySelector('.agent-identity'),pill=identity.querySelector('.agent-capsule').getBoundingClientRect(),panel=document.querySelector('.agent-panel').getBoundingClientRect(),composer=document.querySelector('.agent-composer').getBoundingClientRect();
           const head=document.querySelector('.agent-head'),headStyle=getComputedStyle(head),headBounds=head.getBoundingClientRect();
           const onee=document.querySelector('.agent-avatar .bs-avatar svg'),pillStyle=getComputedStyle(identity.querySelector('.agent-capsule'));
           const bounds=onee.getBBox(),matrix=onee.getScreenCTM(),artTop=new DOMPoint(bounds.x,bounds.y).matrixTransform(matrix).y,artBottom=new DOMPoint(bounds.x,bounds.y+bounds.height).matrixTransform(matrix).y;
-          return {visibleTop:Math.abs(artTop-conversation.top)<=6,artSize:Math.abs(onee.getBoundingClientRect().height-avatar.width)<1,unclipped:getComputedStyle(document.querySelector('.agent-avatar')).overflow==='visible',visibleOverlap:artBottom>pill.top&&artBottom-pill.top<avatar.height*0.25,onee:!!onee&&onee.getAttribute('viewBox')==='-150 -150 300 300'&&onee.querySelectorAll('path[d]').length>=4,sharedCapsule:(document.documentElement.dataset.theme==='liquid-glass'?(['rgba(0, 0, 0, 0)','transparent'].includes(pillStyle.borderTopColor)&&pillStyle.backgroundImage==='none'&&pillStyle.boxShadow==='none'):(pillStyle.backgroundColor!=='rgba(0, 0, 0, 0)'||pillStyle.backgroundImage!=='none')&&pillStyle.borderTopWidth==='1px')&&identity.querySelector('.agent-capsule').contains(document.querySelector('.agent-state')), centered:Math.abs(avatar.x+avatar.width/2-(panel.x+panel.width/2))<1,topAligned:Math.abs(avatar.top-conversation.top)<1,overlap:avatar.bottom-pill.top>=avatar.height*0.12&&avatar.bottom-pill.top<=avatar.height*0.2,transparent:headStyle.backgroundColor==='rgba(0, 0, 0, 0)'&&headStyle.backgroundImage==='none'&&headStyle.backdropFilter==='none',underlay:conversation.top<=headBounds.top&&conversation.bottom>headBounds.bottom,editor:!identity.hidden&&pill.height>=44,composer:composer.bottom<=panel.bottom&&composer.right<=panel.right&&inputRow.width>=panel.width-45&&composer.width>=panel.width-45&&noToggle,conversation:conversation.height>=40&&conversation.bottom<=composer.top,noStateFooter:document.querySelector('.agent-state').closest('.agent-head')!==null};
+          const hasOutline = pillStyle.borderTopWidth === '1px' && !['transparent', 'rgba(0, 0, 0, 0)'].includes(pillStyle.borderTopColor)
+          const transparent = style=>style.backgroundColor==='rgba(0, 0, 0, 0)'&&style.backgroundImage==='none'&&style.backdropFilter==='none'
+          const transparentHeader = transparent(headStyle) && transparent(getComputedStyle(onee.closest('.agent-avatar')))
+          const piStatus = document.getElementById('sb-pi-status')
+          for (const transition of piStatus.getAnimations()) transition.finish()
+          const piStyle = getComputedStyle(piStatus)
+          const probe=document.createElement('span');probe.style.color='var(--odk-elevated)';document.body.append(probe)
+          const elevated=getComputedStyle(probe).color;probe.remove()
+          const themedFill = pillStyle.backgroundColor === elevated &&
+            ['backgroundImage', 'backdropFilter'].every(property => pillStyle[property] === piStyle[property])
+          return {visibleTop:Math.abs(artTop-headBounds.top)<=6,artSize:Math.abs(onee.getBoundingClientRect().height-avatar.width)<1,unclipped:getComputedStyle(document.querySelector('.agent-avatar')).overflow==='visible',visibleOverlap:artBottom>pill.top&&artBottom-pill.top<avatar.height*0.25,onee:!!onee&&onee.getAttribute('viewBox')==='-150 -150 300 300'&&onee.querySelectorAll('path[d]').length>=4,sharedCapsule:hasOutline&&identity.querySelector('.agent-capsule').contains(document.querySelector('.agent-state')), centered:Math.abs(avatar.x+avatar.width/2-(panel.x+panel.width/2))<1,topAligned:Math.abs(avatar.top-headBounds.top)<1,overlap:avatar.bottom-pill.top>=avatar.height*0.12&&avatar.bottom-pill.top<=avatar.height*0.2,transparentHeader,themedFill,scrollsUnderHeader:conversation.top<=headBounds.top&&conversation.bottom>headBounds.bottom,clearStart:conversation.top+parseFloat(getComputedStyle(list).paddingBlockStart)>=headBounds.bottom,editor:!identity.hidden&&pill.height>=44,composer:composer.bottom<=panel.bottom&&composer.right<=panel.right&&inputRow.width>=panel.width-45&&composer.width>=panel.width-45&&noToggle,conversation:conversation.height>=40&&conversation.bottom<=composer.top,noStateFooter:document.querySelector('.agent-state').closest('.agent-head')!==null};
         })()`)
+        const readingSpace=await evaluate(`(()=>{const head=document.querySelector('.agent-head'),avatar=document.querySelector('.agent-avatar .bs-avatar svg'),pane=document.getElementById('personal-agent').getBoundingClientRect(),bounds=avatar.getBBox(),matrix=avatar.getScreenCTM(),top=new DOMPoint(bounds.x,bounds.y).matrixTransform(matrix).y;return {header:head.getBoundingClientRect().height,avatarTop:top-pane.top}})()`)
+        assert.ok(readingSpace.header<=(width<640?92:120),theme+' '+width+': the idle identity leaves space for messages '+JSON.stringify(readingSpace))
+        assert.ok(readingSpace.avatarTop>=0&&readingSpace.avatarTop<=6,theme+' '+width+': visible avatar stays close to the State Bar without clipping '+JSON.stringify(readingSpace))
         for(const [name,ok] of Object.entries(layout))if(!ok)failures.push(theme+' '+width+': '+name)
       }
     }
@@ -1391,32 +1642,102 @@ app.whenReady().then(async () => {
       // Let the requested mask reach rendering before capturing compositor pixels.
       const mask=await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(getComputedStyle(document.querySelector('.agent-conversation')).maskImage))))`)
       if(unmasked)assert.equal(mask,'none','the plain comparison frame has no mask')
-      else assert.match(mask,/linear-gradient.*rgba\(0, 0, 0, 0\).*rgb\(0, 0, 0\) 32px/,'the conversation has a transparent-to-solid top fade')
+      else {
+        assert.match(mask,/linear-gradient.*rgb\(0, 0, 0\)/,'the conversation keeps a progressive top fade')
+      }
     }
+    function changedPixels(before, after) {
+      assert.equal(before.length, after.length)
+      let changed=0
+      for(let i=0;i<before.length;i+=4)if(before[i]!==after[i]||before[i+1]!==after[i+1]||before[i+2]!==after[i+2])changed++
+      return changed
+    }
+    const firstEdge=await evaluate(`(()=>{
+      const box=document.querySelector('.agent-conversation .agent-message-bubble').getBoundingClientRect();
+      return {x:Math.floor(box.left+box.width/2)-40,y:Math.ceil(box.top)+2,width:80,height:6};
+    })()`)
+    await settleConversationMask()
+    const softenedEdge=(await capturePaintedPage(win,firstEdge)).toBitmap()
+    await evaluate(`document.querySelector('.agent-conversation').style.maskImage='none'`)
+    await settleConversationMask(true)
+    const fullEdge=(await capturePaintedPage(win,firstEdge)).toBitmap()
+    await evaluate(`document.querySelector('.agent-conversation').style.removeProperty('mask-image')`)
+    await settleConversationMask()
+    assert.ok(changedPixels(softenedEdge,fullEdge)>=16,'the first bubble starts inside the fade before the text')
     for(const theme of ['instrument','pixel','border-beam','liquid-glass']){
       await evaluate(`(async()=>{await odkTheme.set('${theme}');await document.fonts.ready;await new Promise(r=>setTimeout(r,40));const list=document.querySelector('.agent-conversation'),first=list.querySelector('.agent-message');list.scrollTop+=first.getBoundingClientRect().top-list.getBoundingClientRect().top+20})()`)
       await settleConversationMask()
-      const underlay=await evaluate(`(()=>{const list=document.querySelector('.agent-conversation'),head=document.querySelector('.agent-head'),r=head.getBoundingClientRect(),x=r.left+8,y=r.top+24,hit=document.elementFromPoint(x,y),pill=document.querySelector('.agent-identity .agent-capsule'),p=pill.getBoundingClientRect();return {message:!!hit?.closest('.agent-message'),throughCapsule:!pill.contains(document.elementFromPoint(p.x+p.width/2,p.y+p.height/2)),x,y,scrollTop:list.scrollTop,header:r.top}})()`)
-      assert.ok(underlay.message&&underlay.throughCapsule,theme+': read-only header allows message input through its capsule '+JSON.stringify(underlay))
-      const fadeCrop=await evaluate(`(()=>{const r=document.querySelector('.agent-conversation').getBoundingClientRect();return{x:Math.ceil(r.left+4),y:Math.ceil(r.top),width:Math.min(180,Math.floor(r.width-8)),height:32}})()`)
+      const regions=await evaluate(`(()=>{
+        const list=document.querySelector('.agent-conversation'),head=document.querySelector('.agent-head')
+        const pill=document.querySelector('.agent-capsule').getBoundingClientRect()
+        const x=Math.floor(pill.left+pill.width/2),y=Math.floor(pill.bottom-8)
+        const sideX=Math.floor((list.getBoundingClientRect().left+pill.left)/2)
+        const hit=document.elementFromPoint(x,y)
+        return {messageBehindHeader:!!hit?.closest('.agent-message'),x,y,sideX,scrollTop:list.scrollTop,header:head.getBoundingClientRect().top}
+      })()`)
+      assert.ok(regions.messageBehindHeader,theme+': the outlined capsule passes input to the message below it '+JSON.stringify(regions))
+      const sideCrop={x:regions.sideX-10,y:regions.y-2,width:20,height:5}
+      const fadeCrop=await evaluate(`(()=>{const r=document.querySelector('.agent-conversation').getBoundingClientRect();return{x:Math.ceil(r.left+4),y:Math.ceil(r.top),width:Math.min(180,Math.floor(r.width-8)),height:12}})()`)
+      const withMessage=(await capturePaintedPage(win,sideCrop)).toBitmap()
+      let withoutMessage,withoutTopMessage
+      try {
+        await evaluate(`document.querySelector('.agent-conversation').style.visibility='hidden'`)
+        await settleConversationMask()
+        withoutMessage=(await capturePaintedPage(win,sideCrop)).toBitmap()
+        withoutTopMessage=(await capturePaintedPage(win,fadeCrop)).toBitmap()
+      } finally {
+        await evaluate(`document.querySelector('.agent-conversation').style.removeProperty('visibility')`)
+        await settleConversationMask()
+      }
+      assert.ok(changedPixels(withMessage,withoutMessage)>=16,theme+': the native image shows the message beside the capsule')
       const faded=(await capturePaintedPage(win,fadeCrop)).toBitmap()
-      let plain
+      let plain, plainSide
       try {
         await evaluate(`document.querySelector('.agent-conversation').style.maskImage='none'`)
         await settleConversationMask(true)
         plain=(await capturePaintedPage(win,fadeCrop)).toBitmap()
+        plainSide=(await capturePaintedPage(win,sideCrop)).toBitmap()
       } finally {
         await evaluate(`document.querySelector('.agent-conversation').style.removeProperty('mask-image')`)
         await settleConversationMask()
       }
-      let changed=0;for(let i=0;i<faded.length;i+=4)if(faded[i]!==plain[i]||faded[i+1]!==plain[i+1]||faded[i+2]!==plain[i+2])changed++
+      const changed=changedPixels(faded,plain)
       assert.ok(changed>=16,theme+': the native image shows the top fade: '+changed)
-      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',x:underlay.x,y:underlay.y,deltaX:0,deltaY:80})
-      await evaluate('new Promise(r=>setTimeout(r,80))')
-      assert.equal(await evaluate(`document.querySelector('.agent-conversation').scrollTop>${underlay.scrollTop}&&Math.abs(document.querySelector('.agent-head').getBoundingClientRect().top-${underlay.header})<1`),true,theme+': native wheel scrolls behind a stationary header')
+      let topSignal=0,fullTopSignal=0
+      for(let i=0;i<faded.length;i+=4)for(let channel=0;channel<3;channel++){
+        topSignal+=Math.abs(faded[i+channel]-withoutTopMessage[i+channel])
+        fullTopSignal+=Math.abs(plain[i+channel]-withoutTopMessage[i+channel])
+      }
+      assert.ok(fullTopSignal>0&&topSignal/fullTopSignal>=0.15&&topSignal/fullTopSignal<0.9,
+        theme+': scrolling content is visible at the top instead of black '+JSON.stringify({ratio:topSignal/fullTopSignal}))
+      console.log('HEADER_CONTENT_VISIBLE '+JSON.stringify({theme,topVisibility:topSignal/fullTopSignal}))
+      const captureDir=process.argv.find(arg=>arg.startsWith('--capture-dir='))?.slice('--capture-dir='.length)
+      if(captureDir){
+        fs.mkdirSync(captureDir,{recursive:true})
+        const bounds=await evaluate(`(()=>{const r=document.getElementById('personal-agent').getBoundingClientRect();return{x:Math.ceil(r.x),y:Math.ceil(r.y),width:Math.floor(r.width),height:Math.min(360,Math.floor(r.height))}})()`)
+        fs.writeFileSync(path.join(captureDir,'header-'+theme+'.png'),(await capturePaintedPage(win,bounds)).toPNG())
+      }
+      assert.ok(changedPixels(withMessage,plainSide)>=16,theme+': the native image shows the message fading beside the capsule')
+      let visibleSignal=0,fullSignal=0
+      for(let i=0;i<withMessage.length;i+=4)for(let channel=0;channel<3;channel++){
+        visibleSignal+=Math.abs(withMessage[i+channel]-withoutMessage[i+channel])
+        fullSignal+=Math.abs(plainSide[i+channel]-withoutMessage[i+channel])
+      }
+      assert.ok(fullSignal>0&&visibleSignal/fullSignal>=0.45,theme+': messages beside the capsule retain visible contrast '+JSON.stringify({ratio:visibleSignal/fullSignal}))
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',x:regions.x,y:regions.y,deltaX:0,deltaY:80})
+      const position = await evaluate(`(async()=>{
+        const list = document.querySelector('.agent-conversation')
+        const deadline = performance.now() + 2000
+        while (list.scrollTop <= ${regions.scrollTop} && performance.now() < deadline) {
+          await new Promise(resolve => requestAnimationFrame(resolve))
+        }
+        return {scrollTop:list.scrollTop, header:document.querySelector('.agent-head').getBoundingClientRect().top}
+      })()`)
+      assert.ok(position.scrollTop > regions.scrollTop && Math.abs(position.header - regions.header) < 1,
+        theme+': native wheel scrolls through the stationary header '+JSON.stringify({before:regions,after:position}))
     }
-    fs.writeFileSync(path.join(os.tmpdir(),'odk-agent-header-overlay.png'),(await capturePaintedPage(win)).toPNG())
-    await assertThreadOverlayInput()
+    fs.writeFileSync(path.join(os.tmpdir(),'odk-agent-filled-capsule.png'),(await capturePaintedPage(win)).toPNG())
+    await assertThreadNavigationInput()
     await evaluate(`document.querySelector('.agent-latest').click()`)
     assert.equal(await evaluate(`(()=>{const n=document.querySelector('.agent-conversation');return n.scrollHeight-n.clientHeight-n.scrollTop<2})()`),true)
     for(const theme of ['instrument','pixel','border-beam','liquid-glass']){
@@ -1447,7 +1768,7 @@ app.whenReady().then(async () => {
   if (process.argv.includes('--overview-synthesis-only')) {
     await assertAllSourceOverview()
     await assertOverviewMarkdown()
-    console.log('PASS all-source generation, Pi Agent analysis and safe Markdown across four themes and three sizes')
+    console.log('PASS all-source generation, Widget/App palette parity, mutable accent tokens, neutral retained values and safe Markdown across four themes and three sizes')
     finish(0);return
   }
   if (process.argv.includes('--overview-refresh-only')) {
@@ -1470,7 +1791,7 @@ app.whenReady().then(async () => {
     await evaluate(`new Promise(r => setTimeout(r, 30))`)
     await assertNotificationMessagesAreIndependent()
     await assertRemoteConversationHistory()
-    console.log('PASS Personal Agent keeps each reply and notification separate with a 20px gap')
+    console.log('PASS Personal Agent groups questions with their replies and separates notifications')
     finish(0)
     return
   }
@@ -1531,7 +1852,7 @@ app.whenReady().then(async () => {
           paneWidth: pane.clientWidth, spans: ['odk.tile.pi-sessions','odk.tile.pomodoro'].map(id => document.querySelector('[data-widget="'+id+'"]').dataset.span),
           overflow: document.querySelector('.widget-grid').scrollWidth > pane.clientWidth }
       })()`)
-      assert.equal(geometry.statusHeight, geometry.expectedHeight, theme + ' original State Bar height')
+      assert.equal(geometry.statusHeight, geometry.expectedHeight, theme + ' compact State Bar reserve')
       assert.equal(geometry.icon, geometry.expectedIcon, theme + ' original State Bar icons')
       assert.ok(geometry.capsule >= 1, 'Pi retains its outlined capsule')
       assert.ok(geometry.time >= 20, 'clock retains original display typography')
@@ -1546,18 +1867,23 @@ app.whenReady().then(async () => {
           const tiles = [...document.querySelectorAll('[data-page-id="home"] .widget')].map(tile => tile.getBoundingClientRect())
           const gap = parseFloat(getComputedStyle(document.querySelector('[data-page-id="home"] .widget-grid')).gap)
           return { agentWidth: document.querySelector('#personal-agent').getBoundingClientRect().width,
+            agentLeft: document.querySelector('#personal-agent').getBoundingClientRect().left,
+            paneRight: pane.right, paneTop: pane.top,
             leftMargin: Math.min(...tiles.map(r => r.left)) - pane.left,
             rightMargin: pane.right - Math.max(...tiles.map(r => r.right)),
             overviewLeft: document.querySelector('#home-summary').getBoundingClientRect().left,
             overviewRight: document.querySelector('#home-summary').getBoundingClientRect().right,
+            overviewBottom: document.querySelector('#home-summary').getBoundingClientRect().bottom,
             gridLeft: Math.min(...tiles.map(r => r.left)), gridRight: Math.max(...tiles.map(r => r.right)),
             bottomMargin: pane.bottom - Math.max(...tiles.map(r => r.bottom)),
             topMargin: Math.min(...tiles.map(r => r.top)) - pane.top, gap }
         })()`)
         assert.ok(fit.agentWidth >= width * 0.35 && fit.agentWidth < width * 0.6, 'Agent uses spare width beside the square canvas: ' + JSON.stringify(fit))
+        assert.ok(fit.paneRight <= fit.agentLeft, 'desk sits to the left of the Agent')
         if (width === 1920) assert.ok(Math.abs(fit.leftMargin - 32) <= 1 && Math.abs(fit.rightMargin - 32) <= 1, 'square canvas has balanced 32 pixel side margins: ' + JSON.stringify(fit))
         if (width === 1920) assert.ok(fit.bottomMargin >= 16 && fit.bottomMargin < 19, 'reference canvas leaves one margin plus integer-cell rounding: ' + JSON.stringify(fit))
-        assert.equal(fit.topMargin, geometry.unit + 32, 'Overview occupies the first row with one gap before Widgets')
+        assert.equal(fit.topMargin, 16, 'Widgets start one gap inside their viewport')
+        assert.ok(fit.overviewBottom <= fit.paneTop, 'Overview is above the paging viewport')
         assert.equal(fit.gap, 16, 'Widget grid uses consistent expanded spacing')
         assert.ok(Math.abs(fit.overviewLeft - fit.gridLeft) <= 1 && Math.abs(fit.overviewRight - fit.gridRight) <= 1, 'Overview spans the same three columns as Widgets: ' + JSON.stringify(fit))
         if (width === 1920 && height === 1280) {
@@ -1573,10 +1899,10 @@ app.whenReady().then(async () => {
         const homeWidgetCount = await evaluate(`window.DESKTOP_LAYOUT.pages.find(page => page.id === 'home').widgets.length`)
         assert.equal(visibleHome, homeWidgetCount, `all ${homeWidgetCount} Home Widgets are fully visible on desktop panels`)
         assert.ok(await evaluate(`(() => { const page=document.querySelector('[data-page-id="home"]'); page.scrollTop=100; return page.scrollTop===0 && getComputedStyle(page).overflowY==='clip' })()`), 'Home cannot scroll vertically')
-        assert.equal(geometry.columns, 3, 'wide right pane uses at most three columns')
+        assert.equal(geometry.columns, 3, 'wide desk uses three columns')
         assert.ok(geometry.unit >= 186, 'home uses readable square units')
         assert.equal(await evaluate(`window.__odkGrid.rows`), 2, 'Widget region has two rows')
-        assert.ok(await evaluate(`document.querySelector('#pages-viewport').clientHeight >= 3 * window.__odkGrid.cellDim + 64 && document.querySelector('#pages-viewport').clientHeight < 3 * window.__odkGrid.cellDim + 67`), 'Overview and two Widget rows fit the three-row canvas')
+        assert.equal(await evaluate(`document.querySelector('#pages-viewport').clientHeight`), 2 * geometry.unit + 48, 'paging viewport holds two Widget rows')
         assert.deepEqual(geometry.spans, ['kept', 'kept'], 'original instrument proportions survive')
         if (width === 1920) assert.ok(await evaluate(`Array.from(document.querySelectorAll('.widget')).every(tile => tile.getBoundingClientRect().bottom <= tile.closest('.page').getBoundingClientRect().bottom)`), 'reference panel shows complete Widget pages')
       }
@@ -1710,21 +2036,29 @@ app.whenReady().then(async () => {
   await resize(1536, 1024)
   await evaluate(`window.dispatchEvent(new Event('resize')); new Promise(r => setTimeout(r, 100))`)
   await send(compact)
-  const firstCard = await evaluate(`(() => { const r = document.querySelector('#home-summary').getBoundingClientRect(); return { x: r.x, height: r.height, unit: window.__odkGrid.cellDim, border: parseFloat(getComputedStyle(document.querySelector('#home-summary')).borderTopWidth) } })()` )
-  assert.equal(firstCard.height, firstCard.unit, 'Overview is exactly one grid row high')
+  await evaluate(`window.overviewBeforePaging = document.getElementById('home-summary'); void 0`)
+  const overview = `(() => {
+    const node = document.getElementById('home-summary')
+    return { bounds: node.getBoundingClientRect().toJSON(), text: node.textContent,
+      sameNode: node === window.overviewBeforePaging, border: parseFloat(getComputedStyle(node).borderTopWidth) }
+  })()`
+  const firstCard = await evaluate(overview)
+  assert.equal(firstCard.bounds.height, await evaluate('window.__odkGrid.cellDim'), 'Overview is exactly one grid row high')
   assert.equal(firstCard.border, 0, 'Overview stays borderless')
   const swipe = await evaluate(`(() => { const r = document.querySelector('#home-summary').getBoundingClientRect(); return { x: Math.round(r.right - 30), y: Math.round(r.top + 24), end: Math.round(r.left + 30) } })()`)
   win.webContents.sendInputEvent({ type: 'mouseDown', x: swipe.x, y: swipe.y, button: 'left', clickCount: 1 })
   win.webContents.sendInputEvent({ type: 'mouseMove', x: swipe.end, y: swipe.y, button: 'left' })
   win.webContents.sendInputEvent({ type: 'mouseUp', x: swipe.end, y: swipe.y, button: 'left', clickCount: 1 })
   await evaluate(`new Promise(r => setTimeout(r, 280))`)
-  assert.equal(await evaluate(`document.querySelectorAll('.dot')[1].classList.contains('active')`), true, 'swiping Overview changes the whole Home page')
-  assert.ok(await evaluate(`document.querySelector('#home-summary').getBoundingClientRect().right <= document.querySelector('#pages-viewport').getBoundingClientRect().left`), 'next page excludes Overview')
-  assert.equal(await evaluate(`document.querySelectorAll('#pages-track > .page:not([data-page-id="home"]) #home-summary').length`), 0)
-  await evaluate(`document.querySelectorAll('.dot')[0].click(); new Promise(r => setTimeout(r, 280))`)
-  assert.equal(await evaluate(`document.querySelector('#home-summary').getBoundingClientRect().x`), firstCard.x, 'Overview returns with Home')
+  assert.equal(await evaluate(`document.querySelectorAll('.dot')[1].classList.contains('active')`), true, 'swiping Overview pages the Widgets beneath it')
+  assert.deepEqual(await evaluate(overview), firstCard, 'Overview stays fixed on Desk')
+  for (const page of [2, 1, 0]) {
+    await evaluate(`document.querySelectorAll('.dot')[${page}].click()`)
+    assert.equal(await evaluate(`document.querySelectorAll('.dot')[${page}].classList.contains('active')`), true)
+    assert.deepEqual(await evaluate(overview), firstCard, 'Overview keeps its bounds, content and mounted identity')
+  }
   assert.equal(await evaluate(`document.querySelector('#home-summary details, #home-summary summary')`), null, 'paging never restores source controls')
-  assert.equal(await evaluate(`document.querySelectorAll('#pages-track [data-plugin="odk.page.dashboard"]').length`), 1)
+  assert.equal(await evaluate(`document.querySelectorAll('#home-summary [data-plugin="odk.page.dashboard"]').length`), 1)
   const widgetSurface = await evaluate(`(() => {
     const tile = document.querySelector('.widget[data-interaction="display-only"]')
     const probe = document.createElement('span')
@@ -1757,7 +2091,7 @@ app.whenReady().then(async () => {
   assert.equal(await evaluate(`document.querySelector('.agent-name').textContent === 'Mori 中文' && document.querySelector('.agent-message-assistant').getAttribute('aria-label') === 'Mori 中文' && document.querySelector('.agent-composer textarea').getAttribute('aria-label').includes('Mori 中文')`), true)
   assert.equal(await evaluate(`document.querySelectorAll('.agent-message-name, .agent-caption, .agent-message time, .agent-message-avatar').length`), 0, 'name is shown once and messages have no timestamps or avatars')
   assert.equal(await evaluate(`document.querySelectorAll('.agent-avatar').length===1 && !!document.querySelector('.agent-avatar .bs-avatar svg') && !document.querySelector('.agent-input-avatar')`), true,'one live avatar stays in the header')
-  assert.equal(await evaluate(`document.querySelector('#personal-agent-status').hidden && !document.querySelector('#home-desk').inert`), true)
+  assert.equal(await evaluate(`!document.querySelector('#personal-agent-status') && !document.querySelector('#home-desk').inert`), true)
   await evaluate(`document.querySelector('.agent-keys').click();document.querySelector('.agent-composer textarea').value = 'Typed question'; document.querySelector('textarea').dispatchEvent(new Event('input'));document.querySelector('.agent-composer').requestSubmit(); new Promise(r => setTimeout(r, 30))`)
   assert.deepEqual(sentText, ['Typed question'])
   assert.equal(await evaluate(`document.querySelector('.agent-composer textarea').value`), '')
@@ -1821,7 +2155,7 @@ app.whenReady().then(async () => {
   await assertDuplicateRemoteIds()
   await assertThreadProjectionUpdate()
   await assertThreadCoverageRestore()
-  console.log('PASS resident Agent identity, typed input, streaming, retained draft, first-page briefing and independent Agent')
+  console.log('PASS resident Agent identity, typed input, streaming, retained draft, fixed Overview and independent Agent')
   console.log('PASS keyboard and pointer paging remain usable; fixture capture saved')
   finish(0)
 }).catch(error => { console.error(error); finish(1) })

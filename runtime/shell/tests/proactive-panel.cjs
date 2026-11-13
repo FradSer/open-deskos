@@ -53,12 +53,15 @@ app.whenReady().then(async () => {
   ipcMain.handle('odk-personal-agent-proposal', (_event, command) => { commands.push(command); if (rejectResponse && command.type === 'proposal_respond') throw Error('Controlled offline delivery failure'); return { accepted: true } })
   const win = new BrowserWindow({ show: false, width: 480, height: 854, useContentSize: true, webPreferences: { preload: path.resolve(__dirname, '../src/preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false, offscreen: true } })
   if (reconnect) {
-    for (const name of ['odk-personal-agent-status', 'odk-personal-agent-text', 'odk-personal-agent-proposal']) ipcMain.removeHandler(name)
+    for (const name of ['odk-personal-agent-status', 'odk-personal-agent-text', 'odk-personal-agent-proposal', 'odk-personal-agent-gmail-open']) ipcMain.removeHandler(name)
     reconnect.bindMain(ipcMain, win)
   }
   win.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: /^https?:/.test(details.url) }))
   await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'))
-  const run = script => win.webContents.executeJavaScript(script)
+  const run = async script => {
+    try { return await win.webContents.executeJavaScript(script) }
+    catch (error) { console.error('Proactive fixture evaluation:', script); throw error }
+  }
   win.webContents.debugger.attach('1.3')
   win.webContents.setZoomFactor(1)
   const viewport = async (width, height) => {
@@ -107,6 +110,32 @@ app.whenReady().then(async () => {
   // Recommendations share the actual conversation scroll view.
   const showComposer = () => run(`(() => { document.querySelector('.personal-agent-proposal-advice')?.scrollIntoView({block:'center', inline:'nearest'}); return document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) })()`)
   const p = { id: 'e311a280-c0b9-4411-96cd-4e1e92385349', ruleId: 'dry-soil', status: 'pending', offered: true, presented: false, reason: 'A current soil reading is below the selected threshold.', nextStep: '保存检查盆土备忘', advice: '<script>untrusted reading</script> 检查盆土。', action: { tool: 'memory_update', params: { category: 'watering', value: '检查盆土' } }, confirmation: '记住 watering：检查盆土', evidence: [{ readingId: 'odk.tile.hydra', field: 'plants.0.soilPercent', value: 10, state: 'live', measuredAt: '2026-10-02T10:00:00Z', ruleId: 'dry-soil' }] }
+  if (process.argv.includes('--ride-start-only')) {
+    const ride={...p,ruleId:'intent-f34352ab-094e-4efa-aa9e-cbe5ad904351',ruleVersion:JSON.stringify({scheduledRide:true}),action:null,confirmation:'',advice:'午间健身出行提醒。',nextStep:'查看预估价',rideStartAvailable:true,rideStartLabel:'打车',rideEstimateAvailable:true,
+      ui:{type:'Suggestion',props:{},children:[{type:'Advice',props:{text:'午间健身出行提醒。'},children:[]},{type:'Readings',props:{},children:[{type:'Reading',props:{label:'计划路线',value:'测试起点 → 测试健身房'},children:[]}]},{type:'Text',props:{value:'起点位置未核验'},children:[]}]}}
+    for(const theme of ['instrument','pixel','border-beam','liquid-glass'])for(const [width,height]of [[1280,800],[480,854],[320,480]]){
+      await viewport(width,height);await run(`odkTheme.set('${theme}');document.fonts.ready`)
+      await send({state:'idle',proposals:[ride],proposalCapabilities:{read:true,respond:true,acknowledge:false}})
+      await run(`document.querySelector('[data-proposal-action="ride-start"]').scrollIntoView({block:'center'})`)
+      const view=await run(`(()=>{const card=document.querySelector('.personal-agent-proposal'),button=card.querySelector('[data-proposal-action="ride-start"]'),ui=card.querySelector('.personal-agent-preview-card'),r=button.getBoundingClientRect();return {label:button.textContent,primary:card.querySelectorAll('.personal-agent-proposal-primary').length,generated:!!ui,after:!ui||r.top>=ui.getBoundingClientRect().bottom,touch:r.height,overflow:card.scrollWidth>card.clientWidth+1,popup:!!document.querySelector('#personal-agent-status,.agent-panel dialog,.agent-panel select,.agent-panel [role="menu"]')}})()`)
+      assert.deepEqual({...view,touch:undefined},{label:'打车',primary:1,generated:true,after:true,touch:undefined,overflow:false,popup:false},theme+' '+width)
+      assert.ok(view.touch>=44)
+      if(process.env.ODK_TEST_SCREENSHOT_DIR && width===1280){
+        fs.mkdirSync(process.env.ODK_TEST_SCREENSHOT_DIR,{recursive:true})
+        const image=await require('./helpers/native-page-capture').capturePaintedPage(win)
+        fs.writeFileSync(path.join(process.env.ODK_TEST_SCREENSHOT_DIR,`ride-start-${theme}.png`),image.toPNG())
+      }
+    }
+    await run(`document.querySelector('[data-proposal-action="ride-start"]').click()`)
+    await waitForCommand(command=>command.type==='proposal_respond'&&command.decision==='ride_start','ride start')
+    assert.deepEqual(commands.filter(command=>command.type==='proposal_respond'),[{type:'proposal_respond',id:ride.id,decision:'ride_start'}])
+    assert.deepEqual(ownerTurns,[])
+    await send({state:'idle',ownerOnly:true,proposalReply:{id:ride.id},message:'请选择本次车型。',replyPresentation:{text:'本次行程',ui:{type:'Text',props:{value:'请选择本次车型。'},children:[]}},proposals:[ride]})
+    assert.match(await run(`document.querySelector('.personal-agent-proposal-reply').textContent`),/请选择本次车型/)
+    assert.equal(await run(`document.querySelector('.personal-agent-proposal-reply time')`),null)
+    console.log('RIDE_START_UI_PASS: one ride button after generated OpenUI, four themes x three sizes, private inline continuation, no popup or order confirmation')
+    clearTimeout(timer);win.destroy();app.exit(0);return
+  }
   async function longAdviceVisibility() {
     await viewport(320, 480)
     const long = { ...p, id: 'b311a280-c0b9-4411-96cd-4e1e92385349', advice: '检查当前读数并决定下一步。'.repeat(100).slice(0, 1000) }
@@ -142,13 +171,17 @@ app.whenReady().then(async () => {
   async function readingWrap() {
     const values = ['The current observation contains a long readable sentence that should wrap inside the available reading width. '.repeat(3), 'LongUnbrokenObservation'.repeat(15)]
     const labels = ['当前进展', 'Current observation details']
-    for (const theme of ['instrument', 'pixel']) {
+    for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
       await run(`odkTheme.set(${JSON.stringify(theme)}); document.fonts.ready.then(() => true)`)
       for (const width of [320, 480]) {
         await viewport(width, 854)
         const wrapped = { ...p, ui: { type: 'Suggestion', children: [{ type: 'Stack', children: [
           { type: 'Reading', props: { label: labels[0], value: values[0] } },
           { type: 'Row', children: [{ type: 'Metric', props: { label: labels[1], value: values[1] } }] },
+          { type: 'OptionSet', children: [
+            { type: 'Option', props: { label: '搭公交到场，需核对实际班次', value: 'bus' } },
+            { type: 'Option', props: { label: '线上参加，会议链接待确认', value: 'online' } },
+          ] },
         ] }] } }
         for (const status of ['pending', 'completed']) {
           await send({ state: 'idle', proposals: [{ ...wrapped, status }], proposalCapabilities: { read: true, respond: true, acknowledge: false } })
@@ -158,6 +191,7 @@ app.whenReady().then(async () => {
             const context = document.createElement('canvas').getContext('2d')
             return { overflow: conversation.scrollWidth > conversation.clientWidth + 1,
               cardOverflow: card.scrollWidth > card.clientWidth + 1,
+              options: [...card.querySelectorAll('.openui-option')].map(option => ({size:parseFloat(getComputedStyle(option).fontSize),border:parseFloat(getComputedStyle(option).borderTopWidth),background:getComputedStyle(option).backgroundColor})),
               rows: [...card.querySelectorAll('.openui-reading, .openui-metric')].map(row => {
                 const label = row.querySelector('.personal-agent-preview-label')
                 const value = row.querySelector('.personal-agent-preview-value')
@@ -170,6 +204,7 @@ app.whenReady().then(async () => {
           })()`)
           assert.equal(geometry.overflow, false, JSON.stringify({ theme, width, status, geometry }))
           assert.equal(geometry.cardOverflow, false, JSON.stringify({ theme, width, status, geometry }))
+          assert.deepEqual(geometry.options, Array(2).fill({size:24,border:0,background:'rgba(0, 0, 0, 0)'}))
           assert.deepEqual(geometry.rows.map(row => row.value), values.map(value => value.trim()))
           for (const row of geometry.rows) {
             assert.equal(row.overflow, false, JSON.stringify({ theme, width, status, row }))
@@ -219,24 +254,14 @@ app.whenReady().then(async () => {
       { type: 'ApprovedAction', props: { actionId: 'prepare-reply' } }] } }
   await send({ state: 'idle', proposals: [business], proposalCapabilities: { read: true, respond: true, acknowledge: false } })
   assert.deepEqual(await run(`(() => {
-    const card = document.querySelector('.personal-agent-proposal')
-    return { primary: card.querySelectorAll('.personal-agent-proposal-primary').length,
-      evidence: !!card.querySelector('.personal-agent-proposal-evidence'),
-      moreOpen: card.querySelector('.personal-agent-proposal-more').open,
-      visible: [...card.querySelectorAll('button')].filter(button => button.checkVisibility()).map(button => button.textContent) }
-  })()`), { primary: 1, evidence: false, moreOpen: false, visible: ['Prepare reply'] })
-  await run(`document.querySelector('.personal-agent-proposal-more summary').click()`)
-  assert.equal(await run(`document.querySelector('.personal-agent-proposal-more').open`), true)
-  await run(`document.querySelector('.personal-agent-proposal-more button').focus()`)
-  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
-  win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
-  await delay()
-  assert.equal(await run(`!document.querySelector('.personal-agent-proposal-more').open && document.activeElement === document.querySelector('.personal-agent-proposal-more summary')`), true)
-  await run(`document.querySelector('.personal-agent-proposal-more summary').click(); document.querySelector('.agent-composer').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`)
-  assert.equal(await run(`document.querySelector('.personal-agent-proposal-more').open`), false)
-  assert.deepEqual(commands, [], 'More navigation cannot accept the business action')
-  await run(`document.querySelector('.personal-agent-proposal-more summary').click(); document.querySelector('[data-proposal-action="snooze"]').click()`)
-  await waitForCommand(command => command.type === 'proposal_respond', 'reminder control through More')
+    const card=document.querySelector('.personal-agent-proposal');
+    return {primary:card.querySelectorAll('.personal-agent-proposal-primary').length,
+      popup:!!card.querySelector('details,summary,[role="menu"]'),
+      visible:[...card.querySelectorAll('button')].filter(button=>button.checkVisibility()).map(button=>button.textContent)}
+  })()`),{primary:1,popup:false,visible:['Prepare reply','Later']})
+  assert.deepEqual(commands,[],'rendering inline controls sends no command')
+  await run(`document.querySelector('[data-proposal-action="snooze"]').click()`)
+  await waitForCommand(command=>command.type==='proposal_respond','inline reminder control')
   assert.deepEqual(commands.map(({ type, decision }) => ({ type, decision })), [{ type: 'proposal_respond', decision: 'snooze' }])
   assert.deepEqual(ownerTurns, [])
   commands.length = 0
@@ -249,8 +274,8 @@ app.whenReady().then(async () => {
   await send({ state: 'idle', proposals: [p], proposalPopup: true })
   assert.equal(await run(`document.activeElement.matches('#dots .dot')`), true)
   assert.equal(await run(`document.getElementById('pages-viewport').inert`), false)
-  assert.equal(await run(`odkPersonalAgentStatus.visible()`), false)
-  assert.equal(await run(`document.getElementById('personal-agent-status').hidden`), true, 'Recommendations never open the fallback voice popup')
+  assert.equal(await run(`!!document.getElementById('personal-agent-status')`), false)
+  assert.equal(await run(`!document.getElementById('personal-agent-status')`), true, 'Recommendations never open the fallback voice popup')
   assert.equal(await run(`(() => { const card = document.querySelector('.personal-agent-proposal'); return !!card.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !card.closest('.agent-composer') && !document.querySelector('.agent-composer-controls, .agent-suggestions') })()`), true, 'Recommendation and controls belong to an assistant message, separate from the input')
   assert.equal(await run(`document.querySelector('.agent-composer textarea').value`), 'Keep this unfinished draft.')
   assert.equal(await run(`!!document.querySelector('.personal-agent-proposal-sources, .personal-agent-ride-details, button[data-proposal-action="view-sources"]')`), false)
@@ -342,16 +367,16 @@ app.whenReady().then(async () => {
         const card = document.querySelector('.personal-agent-proposal'), advice = card.querySelector('.personal-agent-proposal-advice'), primary = card.querySelector('.personal-agent-proposal-primary'), actions = card.querySelector('.personal-agent-proposal-actions'), state = card.querySelector('.personal-agent-proposal-state');
         const authoritative = !!state && !!state.textContent;
         const readingSize = parseFloat(getComputedStyle(card.closest('.agent-message')).fontSize);
-        return { advice: advice.textContent, action: primary.textContent, duplicateNext: !!card.querySelector('.personal-agent-proposal-next-step'), secondary: actions.querySelector('.personal-agent-proposal-more > summary')?.textContent, reason: !!card.querySelector('.personal-agent-proposal-reason') || card.textContent.includes('Legacy reason must not render.'), sourcesAbsent: !card.querySelector('.personal-agent-proposal-sources'), hashAbsent: !card.textContent.includes('a'.repeat(64)), ordered: advice.getBoundingClientRect().bottom <= actions.getBoundingClientRect().top, readingSize, adviceSize: parseFloat(getComputedStyle(advice).fontSize), pendingLabel: /suggest(ed|ion)/i.test(card.textContent), authoritative, actionSize: parseFloat(getComputedStyle(primary).fontSize), primaryHeight: primary.getBoundingClientRect().height, inline: !!card.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !card.closest('.agent-composer'), popupHidden: document.getElementById('personal-agent-status').hidden, overflow: card.scrollWidth > card.clientWidth + 1, controls: [...actions.querySelectorAll('button, summary')].filter(b => b.checkVisibility()).every(b => b.getBoundingClientRect().height >= 44),
-          ratingControls: [...card.querySelectorAll('button')].filter(b => ['Feedback','Done','Useful','Not relevant','Incorrect','Ignore','Never suggest this category'].includes(b.textContent)).length, disclosure: !!card.querySelector('details:not(.personal-agent-proposal-more)') }
+        return { advice: advice.textContent, action: primary.textContent, duplicateNext: !!card.querySelector('.personal-agent-proposal-next-step'), secondary: actions.querySelector('[data-proposal-action="snooze"]')?.textContent, reason: !!card.querySelector('.personal-agent-proposal-reason') || card.textContent.includes('Legacy reason must not render.'), sourcesAbsent: !card.querySelector('.personal-agent-proposal-sources'), hashAbsent: !card.textContent.includes('a'.repeat(64)), ordered: advice.getBoundingClientRect().bottom <= actions.getBoundingClientRect().top, readingSize, adviceSize: parseFloat(getComputedStyle(advice).fontSize), pendingLabel: /suggest(ed|ion)/i.test(card.textContent), authoritative, actionSize: parseFloat(getComputedStyle(primary).fontSize), primaryHeight: primary.getBoundingClientRect().height, inline: !!card.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !card.closest('.agent-composer'), popupHidden: !document.getElementById('personal-agent-status'), overflow: card.scrollWidth > card.clientWidth + 1, controls: [...actions.querySelectorAll('button, summary')].filter(b => b.checkVisibility()).every(b => b.getBoundingClientRect().height >= 44),
+          ratingControls: [...card.querySelectorAll('button')].filter(b => ['Feedback','Done','Useful','Not relevant','Incorrect','Ignore','Never suggest this category'].includes(b.textContent)).length, disclosure: !!card.querySelector('details') }
       })()`)
       assert.equal(layout.advice, actionCard.advice); assert.equal(layout.action, actionCard.nextStep)
-      assert.equal(layout.duplicateNext, false); assert.equal(layout.secondary, 'More')
+      assert.equal(layout.duplicateNext, false); assert.equal(layout.secondary, 'Later')
       assert.equal(layout.ratingControls, 0, 'no rating control renders'); assert.equal(layout.disclosure, false, 'no rating disclosure renders')
       for (const key of ['sourcesAbsent', 'hashAbsent', 'ordered', 'controls', 'inline', 'popupHidden']) assert.equal(layout[key], true, JSON.stringify({ theme, width, height, key, ...layout }))
       assert.equal(layout.reason, false); assert.equal(layout.overflow, false)
       assert.equal(layout.adviceSize, layout.readingSize, 'advice uses the conversation reading size')
-      assert.equal(layout.actionSize, layout.readingSize, 'the primary action uses the conversation reading size')
+      assert.equal(layout.actionSize, 20, 'actions use the supporting control size from the 24px type scale')
       assert.equal(layout.pendingLabel, false, 'no internal suggestion wording appears')
       assert.equal(layout.authoritative, false, 'a pending actionable card carries no state label')
       assert.ok(layout.actionSize >= 16); assert.ok(layout.primaryHeight >= 48)
@@ -386,7 +411,7 @@ app.whenReady().then(async () => {
   await send({ state: 'idle', proposals: [hidden], proposalPopup: true, proposalCapabilities: { read: true, respond: true, acknowledge: true } })
   assert.equal(await run(`document.querySelector('.personal-agent-proposal-advice').checkVisibility()`), false, 'The hidden-page fixture must actually suppress native visibility')
   assert.equal(commands.some(c => c.type === 'proposal_presented' && c.ids.includes(hidden.id)), false, 'An inactive Personal Agent cannot acknowledge unread advice')
-  assert.equal(await run(`document.getElementById('personal-agent-status').hidden`), true, 'Hidden-page delivery cannot escape into a popup')
+  assert.equal(await run(`!document.getElementById('personal-agent-status')`), true, 'Hidden-page delivery cannot escape into a popup')
   await run(`(() => { const agent = document.getElementById('personal-agent'); agent.hidden = window.__agentHidden.hidden; agent.style.display = window.__agentHidden.display; document.querySelector('.personal-agent-proposal-advice').scrollIntoView({block:'center'}) })()`)
   const presentationDeadline = performance.now() + 2000
   while (!commands.some(c => c.type === 'proposal_presented' && c.ids.includes(hidden.id)) && performance.now() < presentationDeadline) {
@@ -420,10 +445,10 @@ app.whenReady().then(async () => {
   // Rating controls are gone; a pending read-only card keeps Later.
   const ratingLabels = await run(`[...document.querySelectorAll('.personal-agent-proposals button')].map(b => b.textContent).filter(t => ['Feedback','Done','Useful','Not relevant','Incorrect','Ignore','Never suggest this category'].includes(t))`)
   assert.deepEqual(ratingLabels, [], 'no rating control exists anywhere in the panel')
-  assert.equal(await run(`!!document.querySelector('.personal-agent-proposals details:not(.personal-agent-proposal-more)')`), false, 'no rating disclosure exists')
+  assert.equal(await run(`!!document.querySelector('.personal-agent-proposals details')`), false, 'no rating disclosure exists')
   const laterCard = { ...p, id: 'd311a280-c0b9-4411-96cd-4e1e92385360', action: null, confirmation: '' }
   await send({ state: 'idle', proposals: [laterCard], proposalPopup: true })
-  await run(`(() => { const menu = document.querySelector('.personal-agent-proposal-more'); if (menu && !menu.open) menu.querySelector('summary').click(); const control = [...document.querySelectorAll('.personal-agent-proposal button')].find(b => b.textContent === 'Later'); control.scrollIntoView({block:'center'}); control.focus(); return control.getBoundingClientRect().height })()`)
+  await run(`(() => { const control = [...document.querySelectorAll('.personal-agent-proposal button')].find(b => b.textContent === 'Later'); control.scrollIntoView({block:'center'}); control.focus(); return control.getBoundingClientRect().height })()`)
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
   await delay()
   const lastResponse = () => commands.filter(c => c.type === 'proposal_respond').at(-1)
@@ -433,7 +458,7 @@ app.whenReady().then(async () => {
   assert.equal(await run(`document.querySelector('.agent-composer textarea').value`), 'Keep this unfinished draft.')
   const touched = { ...p, id: 'f311a280-c0b9-4411-96cd-4e1e92385349', action: null, confirmation: '' }
   await send({ state: 'idle', proposals: [touched], proposalPopup: true })
-  const touch = await run(`(() => { const menu = document.querySelector('.personal-agent-proposal-more'); if (menu && !menu.open) menu.querySelector('summary').click(); const node = [...document.querySelectorAll('.personal-agent-proposals button')].find(b => b.textContent === 'Later'); node.scrollIntoView({block:'center'}); const r = node.getBoundingClientRect(); return { x: r.x+r.width/2, y: r.y+r.height/2 } })()`)
+  const touch = await run(`(() => { const node = [...document.querySelectorAll('.personal-agent-proposals button')].find(b => b.textContent === 'Later'); node.scrollIntoView({block:'center'}); const r = node.getBoundingClientRect(); return { x: r.x+r.width/2, y: r.y+r.height/2 } })()`)
   await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled', { enabled: true })
   await win.webContents.debugger.sendCommand('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...touch, id: 1 }] })
   await win.webContents.debugger.sendCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
@@ -449,13 +474,13 @@ app.whenReady().then(async () => {
   assert.equal(ownerTurns.length, beforeReadOnlyTurns)
   await run(`document.querySelector('.agent-composer textarea').focus()`)
   await send({ state: 'idle', proposals: [ride], proposalPopup: true, proposalRecovery: true, proposalCapabilities: { read: true, respond: false, acknowledge: false } })
-  assert.equal(await run(`!!document.querySelector('.agent-conversation .agent-message-assistant .personal-agent-proposal') && !document.querySelector('.agent-composer .personal-agent-proposal') && document.getElementById('personal-agent-status').hidden`), true, 'Read-only recovery remains in the conversation and never opens a popup')
+  assert.equal(await run(`!!document.querySelector('.agent-conversation .agent-message-assistant .personal-agent-proposal') && !document.querySelector('.agent-composer .personal-agent-proposal') && !document.getElementById('personal-agent-status')`), true, 'Read-only recovery remains in the conversation and never opens a popup')
   assert.equal(await run(`document.activeElement === document.querySelector('.agent-composer textarea') && document.activeElement.value === 'Keep this unfinished draft.'`), true)
   await send({ state: 'idle', proposals: [{ ...ride, id: '11111111-1111-4111-8111-111111111111' }], proposalPopup: true, proposalRecovery: false, proposalCapabilities: { read: true, respond: false, acknowledge: false } })
-  assert.equal(await run(`!!document.querySelector('.agent-conversation .agent-message-assistant .personal-agent-proposal') && document.getElementById('personal-agent-status').hidden`), true, 'A new read-only recommendation stays in the conversation')
+  assert.equal(await run(`!!document.querySelector('.agent-conversation .agent-message-assistant .personal-agent-proposal') && !document.getElementById('personal-agent-status')`), true, 'A new read-only recommendation stays in the conversation')
   assert.equal(commands.length, beforeReadOnly, 'Read-only recovery grants no acknowledgement or response authority')
   await send({ state: 'idle', proposals: [{ ...p, id: '11111111-1111-4111-8111-111111111112', action: null, confirmation: '' }], proposalCapabilities: { read: true, respond: true, acknowledge: true } })
-  assert.equal(await run(`!!document.querySelector('.personal-agent-proposal-feedback-options, .personal-agent-proposals details:not(.personal-agent-proposal-more)')`), false, 'a read-only card exposes no rating disclosure')
+  assert.equal(await run(`!!document.querySelector('.personal-agent-proposal-feedback-options, .personal-agent-proposals details')`), false, 'a read-only card exposes no rating disclosure')
   for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
     await run(`odkTheme.set(${JSON.stringify(theme)})`)
     for (const revoked of [{ state: 'unavailable' }, { state: 'idle', proposalCapabilities: { read: false, respond: false, acknowledge: false } }]) {
@@ -541,11 +566,11 @@ app.whenReady().then(async () => {
   assert.equal(commands.filter(command => command.type === 'proposal_respond').length, beforeVoiceResponses)
   assert.equal(ownerTurns.length, beforeVoiceTurns, 'Retaining recommendation focus dispatches no owner operation')
   await send({ state: 'idle', proposals: [], proposalPopup: false })
-  assert.equal(await run(`document.getElementById('personal-agent-status').hidden`), true)
+  assert.equal(await run(`!document.getElementById('personal-agent-status')`), true)
   await send({ state: 'starting' })
   await send({ state: 'recording' })
   assert.equal(await run(`document.querySelectorAll('.personal-agent-proposal').length`), 0)
-  assert.equal(await run(`document.getElementById('personal-agent-status').hidden`), true)
+  assert.equal(await run(`!document.getElementById('personal-agent-status')`), true)
   assert.equal(await run(`document.querySelector('.agent-state').textContent`), 'Listening...')
   assert.equal(await run(`document.querySelector('.agent-mic').hidden`), true)
   assert.equal(await run(`document.querySelector('.agent-recording-feedback').hidden`), false)

@@ -4,7 +4,7 @@ Feature: Open DeskOS 跨平台 Display Shell
     Given the default Shell has Home, Desk, Pre-order, and Reading pages
     Then no desktop page mounts the Pi Sessions App
     When the user clicks the Pi Sessions Widget
-    Then the App opens inside the right pane
+    Then the App opens inside the desk pane
     And the resident Personal Agent remains usable
     When the user returns from the App
     Then the Shell restores the Home Widget focus
@@ -114,7 +114,7 @@ Feature: Open DeskOS 跨平台 Display Shell
   Scenario: Every page uses the widget grid footprint
     Given the shell starts at 1920 by 1280
     Then the Home widgets occupy the shared grid footprint
-    And the Pi Sessions App opens from its Widget inside the right pane
+    And the Pi Sessions App opens from its Widget inside the desk pane
     And cards do not use colored top or left edge bars for state
 
   Scenario: Widgets use a unified signal-capsule information hierarchy

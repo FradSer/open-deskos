@@ -47,6 +47,37 @@ function fixture({ smokeMode = false, independent = false, isConsumerFrame, open
   return { host, handlers, broadcasts, callbacks, calls, bot, remote, instances, apps, frames, setBot: value => { currentBot = value }, setRemote: value => { currentRemote = value }, setState: value => { state = value }, setConnected: value => { connected = value } }
 }
 
+test('source notifications refresh local surfaces even when Personal Agent cannot receive them', async t => {
+  const f = fixture()
+  t.after(() => f.host.stop())
+  await f.host.start()
+  f.bot.servicePush = () => false
+  f.broadcasts.length = 0
+  const ids = ['futu-poller', 'odk.page.quota']
+  const notifications = f.host.get(SYSTEM_PORTS.serviceNotifications)
+  assert.equal(notifications.publish(ids), false)
+  assert.deepEqual(f.broadcasts, [['odk-data-changed', ids]])
+  await f.host.setEnabled('odk.system.service-notifications', false)
+  notifications.publish(ids)
+  assert.equal(f.broadcasts.length, 1)
+})
+
+test('new resident measurements refresh display widgets without waiting for their timers', async t => {
+  const f = fixture()
+  t.after(() => f.host.stop())
+  await f.host.start()
+  f.broadcasts.length = 0
+  const status = { state: 'idle', briefing: { items: [{ sources: [{ id: 'futu-poller' }] }] }, hydra: { updatedAt: 1 } }
+  f.callbacks.get('bot')(status)
+  assert.deepEqual(f.broadcasts.filter(([channel]) => channel === 'odk-data-changed'), [
+    ['odk-data-changed', ['futu-poller', 'odk.tile.hydra']],
+  ])
+  f.callbacks.get('bot')({ ...status, state: 'thinking' })
+  assert.equal(f.broadcasts.filter(([channel]) => channel === 'odk-data-changed').length, 1)
+  f.callbacks.get('bot')({ ...status, hydra: { updatedAt: 2 } })
+  assert.equal(f.broadcasts.filter(([channel]) => channel === 'odk-data-changed').length, 2)
+})
+
 for (const [kind, id] of [['bot', 'odk.system.personal-agent'], ['remote', 'odk.transport.remote-link']]) {
   for (const asynchronous of [false, true]) {
     test(`${kind} retries ${asynchronous ? 'rejected' : 'throwing'} client stop before replacement`, async t => {
@@ -151,6 +182,10 @@ test('proposal validation remains bounded at the same IPC boundary', async () =>
   assert.deepEqual(proposal(null, { type: 'proposal_respond', id: 'a'.repeat(36), decision: 'ignore' }), { accepted: true })
   assert.deepEqual(f.calls.filter(value => typeof value === 'object'), [{ type: 'proposal_list' }, { type: 'proposal_respond', id: 'a'.repeat(36), decision: 'ignore' }])
   for (const decision of ['done', 'snooze', 'useful', 'irrelevant', 'incorrect']) assert.deepEqual(proposal(null, { type: 'proposal_respond', id: 'a'.repeat(36), decision }), { accepted: true })
+  const estimate = { type: 'proposal_respond', id: 'a'.repeat(36), decision: 'ride_estimate' }
+  assert.deepEqual(proposal(null, estimate), { accepted: true })
+  assert.deepEqual(f.calls.at(-1), estimate)
+  assert.deepEqual(proposal(null, { ...estimate, confirmation: 'confirm' }), { accepted: false })
   await f.host.stop()
 })
 

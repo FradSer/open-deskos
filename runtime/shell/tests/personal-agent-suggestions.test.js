@@ -11,7 +11,7 @@ function mount({ explicit } = {}) {
   const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
   const surface = { hidden: false, replaceChildren() {} }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/core/personal-agent-suggestions.js'), 'utf8'), {
-    window, document, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
+    window, document, clearTimeout, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
   })
   const controller = window.odkPersonalAgentSuggestions.mount(surface, explicit ? { api: api(supplied) } : {})
   return { canonical, retired, supplied, controller, surface }

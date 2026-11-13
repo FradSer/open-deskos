@@ -53,6 +53,12 @@ Feature: Surface matrices keep revision acceptance fast
     And it sets the helper to root ownership and mode 4755
     And the gate does not pass a no-sandbox argument to Electron
 
+  Scenario: The nightly gate retries the Electron installer
+    Given the Electron installer fails during nightly setup
+    When a subsequent attempt succeeds within three attempts
+    Then the workflow configures the sandbox helper and runs the matrix
+    But if all three attempts fail, the workflow stops before the matrix
+
   Scenario: A sealed release keeps the matrix gate without repository-only files
     Given the Shell runs from a sealed release without a .github tree
     When a host contract inspects the matrix gate

@@ -73,3 +73,15 @@ Feature: Verified widgets share desktop grids
     When the Agent requests desktop placement
     Then page numbers match the pager
     And the resident pane does not consume a page number
+
+  Scenario: An installed App receives browser focus before its frame is checked
+    Given an installed App uses a sandboxed iframe
+    When its control requests focus after a page change
+    Then the focus check waits for the browser acknowledgement
+    And the shared frame keeps its color and size
+
+  Scenario: Hidden installed App checks use a painted surface on each host
+    Given an installed App check runs without a visible host window
+    When the check sends touch input to its opaque iframe
+    Then the fixture uses offscreen rendering on Linux, Windows and macOS
+    And native touch can complete the Home gesture without showing a window

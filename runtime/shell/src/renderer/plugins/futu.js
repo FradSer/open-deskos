@@ -226,28 +226,35 @@
       }
       const refreshButton = expanded ? el.querySelector('.reading-refresh') : null
       let pending = false
+      let refreshQueued = false
       let lastReading = null
       render(el, refs, null)
-      const refresh = async () => {
-        if (!active || pending) return
+      const refresh = async ({ invalidate = false } = {}) => {
+        if (!active) return
+        if (pending) { if (invalidate) refreshQueued = true; return }
         pending = true
+        refreshQueued = false
         if (refreshButton) refreshButton.disabled = true
         try {
           const reading = root.odkPlatform?.getFutuHoldings
             ? await root.odkPlatform.getFutuHoldings({ service: 'futu-poller' }) : { state: 'unconfigured' }
-          if (!active) return
+          if (!active || refreshQueued) return
           lastReading = reading
           render(el, refs, reading)
         } catch {
-          if (!active) return
+          if (!active || refreshQueued) return
           lastReading = { ...lastReading, state: 'unavailable' }
           render(el, refs, lastReading)
         } finally {
           pending = false
           if (active && refreshButton) refreshButton.disabled = false
+          if (active && refreshQueued) void refresh()
         }
       }
       refreshButton?.addEventListener('click', refresh)
+      ctx.trackCleanup?.(root.odkPlatform?.onDataChanged?.(ids => {
+        if (ids?.includes('futu-poller')) void refresh({ invalidate: true })
+      }))
       refresh()
       const refit = () => { if (active) fitValue(el.querySelector('#futu-value')) }
       let refitQueued = false

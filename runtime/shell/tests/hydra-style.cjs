@@ -92,16 +92,26 @@ app.whenReady().then(async () => {
       host.dataset.interaction = 'display-only'
       host.style.cssText = 'position:fixed;left:0;top:0;width:' + width + 'px;height:' + height + 'px;--cell-dim:' + Math.min(width, height) + 'px;'
       document.getElementById('home-desk').append(host)
-      window.odkPlatform = { getHydraStatus: async () => snapshot }
+      host.subscriptions = 0
+      window.odkPlatform = { getHydraStatus: async () => snapshot, onDataChanged() {
+        host.subscriptions++
+        let subscribed = true
+        return () => { if (!subscribed) throw Error('Hydra subscription released twice'); subscribed = false; host.subscriptions-- }
+      } }
       host.cleanups = []
-      window.odkPlugins.get('odk.tile.hydra').mount(host, { onTick() {}, trackCleanup(cleanup) { host.cleanups.push(cleanup) } })
+      window.odkPlugins.get('odk.tile.hydra').mount(host, { onTick() {}, trackCleanup(cleanup) { if (typeof cleanup === 'function') host.cleanups.push(cleanup); return cleanup } })
       await new Promise(resolve => setTimeout(resolve, 160))
       for (const fill of host.querySelectorAll('.hydra-meter-fill')) {
         for (const animation of fill.getAnimations()) animation.finish()
       }
       return host
     }
-    const release = host => { for (const cleanup of host.cleanups) cleanup(); host.remove() }
+    const release = host => {
+      if (host.subscriptions !== 1) throw Error('Hydra must own one data subscription')
+      for (const cleanup of host.cleanups.splice(0)) cleanup()
+      if (host.subscriptions !== 0) throw Error('Hydra must release its data subscription')
+      host.remove()
+    }
     const frameFor = host => ({
       owner: host.parentElement.id,
       interaction: host.dataset.interaction,

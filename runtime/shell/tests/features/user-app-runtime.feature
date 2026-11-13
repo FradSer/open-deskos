@@ -241,3 +241,11 @@ Feature: Sandboxed self-contained user applications
     Given a package declares a local source
     When it also declares a public HTTPS source
     Then the catalog rejects the manifest
+
+  Scenario: Installed packages access an explicitly granted local Service
+    Given a Widget and an App declare a local Service source
+    And the host grants their exact revisions different capabilities
+    When both frames read the source and the focused App requests a settings change
+    Then both receive their declared projections over the same versioned protocol
+    And only the granted App action can change the settings
+    And a replaced frame or revoked grant cannot receive a late response

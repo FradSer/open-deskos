@@ -1,4 +1,59 @@
 Feature: Independent resident Personal Agent
+
+  Scenario: A saved redundant reply uses its original text
+    Given a saved reply says "验证场" in its heading, reading label, and reading value
+    When Windows receives the reply or its retained history
+    Then the assistant displays "验证场" once as ordinary text
+    And the original message identity and owner text remain unchanged
+    And useful structured replies retain their OpenUI presentation
+
+  Scenario: A generated OpenUI reply can omit only its final root brace
+    Given the model returns all complete reply fields without the last root closing brace
+    When the host parses the reply
+    Then it completes that single brace without inventing any field or value
+    And the same strict UI, source reading, number, and context checks still apply
+    And missing strings, nested closures, or trailing content remain invalid
+
+  Scenario: Generated ride reminders offer one ride button
+    Given the current ride reminder contains generated OpenUI and the host offers ride continuation labelled 打车
+    When the conversation renders the reminder
+    Then one primary button labelled 打车 follows its generated content
+    And it starts the interactive ride workflow rather than only a read-only estimate
+    And it sends no order confirmation and opens no popup
+    And a read-only display has no ride control
+    And an omitted host label uses the Shell default language
+
+  Scenario: The identity header leaves more room for messages
+    Given a conversation contains several messages in each theme at desktop and compact sizes
+    When the owner reads or scrolls the conversation
+    Then Onee stays close to the State Bar without clipping or covering the Agent name
+    And the idle identity header uses less vertical space
+    And messages beside the name capsule retain readable contrast through the gradient
+    And the name capsule keeps its themed fill and outline
+    And message typography and the fixed composer remain unchanged
+
+  Scenario: Personal Agent has no popup surfaces
+    Given Personal Agent is connected while Home or another App is open
+    When voice, reply, error, recommendation, or configuration state changes
+    Then no Personal Agent dialog, command popup, or reminder menu opens
+    And the current App, keyboard focus, and navigation stay available
+    And messages, recovery, and configuration controls use the resident panel
+
+  Scenario: Configuration commands use inline controls
+    Given the owner types a slash-prefixed draft
+    When the draft changes
+    Then no command suggestion popup opens and the draft stays editable
+    When the owner submits an exact login, model, or thinking command
+    Then its controls open in the conversation flow without a modal or native dropdown
+    And closing the controls clears private input without sending a conversation turn
+
+  Scenario: A retained task receives an improved generated layout
+    Given a task already displays a long Text-only OpenUI reply
+    When its existing message receives a reviewed layout with grouped readings
+    Then the same message displays the new grouping without another message or restart
+    And the task source and Reply control remain available
+    And inline code identifiers do not prevent generated grouping
+
   # The resident owns recommendation identity, freshness, feedback, and action authority.
   # The conversation owns recommendation messages and their controls.
   # The composer retains its voice and keyboard input behavior.
@@ -27,14 +82,14 @@ Feature: Independent resident Personal Agent
     And its feedback, execution state, and result stay inside that message
     And an unknown execution outcome cannot be repeated
 
-  Scenario: The latest overlay never covers recommendation controls
+  Scenario: Latest navigation occupies its own row
     Given a recommendation message shows actions near the end of the conversation
-    When the owner scrolls earlier messages and the latest overlay appears
-    Then the overlay keeps its position and stays out of the conversation flow
-    And the overlay uses the theme's pill radius
-    And the message padding keeps the last controls clear of the overlay
-    When the owner returns to the latest message
-    Then the overlay disappears and the padding returns to the base inset
+    When the owner scrolls earlier messages
+    Then Jump to latest occupies a row between the conversation and composer
+    And it cannot cover a message or its controls
+    And long recommendation text fits within the remaining conversation height
+    When the owner activates Jump to latest
+    Then the conversation shows its latest message and the navigation row disappears
 
   Scenario: Agent surfaces are geometrically concentric
     Given a recommendation message renders inside the conversation
@@ -49,18 +104,22 @@ Feature: Independent resident Personal Agent
   Scenario: Every nested surface is concentric and shares one spacing rhythm
     Given a recommendation message shows a preview card, chips and controls
     When the owner inspects the bubble, card, chips and nearby buttons across themes and compact sizes
-    Then the card padding equals the card radius token on all four sides
+    Then the card has 12 pixels of padding on all four sides
     And sibling surfaces at the same nesting level share one radius
     And chips and inset panels share the inset radius
     And block gaps, inline gaps and chip gaps come from one named spacing scale
-    And text line height is uniform across the advice, card summary and chips
+    And groups use a 12-pixel gap and readings within a group use 6 pixels
+    And the advice, card summary and chips share one line-height ratio
     And no surface overflows the bubble or clips its text
 
   Scenario: A session update keeps its Reply next to an unrelated recommendation
     Given a status frame supplies a recommendation and an unrelated Pi session update
-    When the Shell renders both messages across all themes
-    Then only the session update has a session Reply
+    When the Shell renders both messages at compact and desktop widths in every theme
+    Then both assistant bubbles fill the conversation lane inside the scrollbar gutter
+    And the prose starts 18 pixels from the leading edge of each bubble
+    And only the session update has a session Reply
     And the Reply control shares the card radius
+    And the final available Reply has the same 12-pixel trailing and bottom insets
     And the session footer spacing uses the named block gap
     And the session source keeps its full touch target
     And the Pixel theme collapses the whole scale to zero
@@ -71,7 +130,7 @@ Feature: Independent resident Personal Agent
     Then the advice leads by weight and the preview summary stays a supporting label
     And a chip keeps its label and value on one line when both fit
     And long labels and values wrap within the card
-    And the card text uses the conversation reading size
+    And the card uses the same type scale as the conversation
 
   Scenario: An OpenUI message states its advice once and nests one card
     Given a recommendation message renders a composed OpenUI tree
@@ -107,15 +166,52 @@ Feature: Independent resident Personal Agent
     And a trailing divider inside a stack draws no orphan line near the card edge
     And every gap between adjacent primitives follows the same named scale
 
-  Scenario: Recommendations use the same reading size as other replies
-    Given a conversation shows a plain reply and a recommendation with an OpenUI card
+  Scenario: A task update displays its OpenUI presentation with the same source
+    Given a reviewed task update has plain text and a read-only OpenUI presentation
+    When the Shell receives the update
+    Then the lead and card appear once in the same conversation message
+    And the task name and its bound Reply control remain below the card
+    And Reply stays at the same trailing and bottom insets when the task name wraps
+
+  Scenario: OpenUI displays readable code in a reply
+    Given a completed reply contains inline and fenced Markdown code
+    When the Shell renders the reply through OpenUI Text
+    Then inline code and code blocks keep their exact characters and indentation
+    And both use a monospace face at the conversation text size in each theme
+    And inline code and code block backgrounds have rounded corners in each theme
+    And the message stays inside the conversation width at 320 pixels
+    And an unavailable presentation leaves the original update readable
+
+  Scenario: Personal Agent typography follows the 24-pixel reading size
+    Given a conversation shows owner messages, Markdown replies, and generated OpenUI
     When the owner reads the conversation
-    Then the advice, OpenUI content and primary action match the plain reply's text size
-    And the More disclosure uses the shared label size
+    Then owner text, reply text, and Markdown headings use 24 pixels
+    And recommendation advice, OpenUI headings, and reading values use the same reading size
+    And read-only alternatives use the same reading size in an unframed list
+    And buttons, interactive selectors, and reading labels use 20 pixels
+    And metadata, status badges, and input hints use 18 pixels
+    And the draft text uses the same size as the sent message
     And the advice keeps visual priority through weight where the theme permits synthetic weight
     And the Pixel theme keeps its single weight hierarchy through order and colour instead
     And no text or chip overflows the bubble or the card
     And the sizes match at compact and wide widths in all four themes
+
+  Scenario: Message spacing follows the 24-pixel reading size
+    Given the conversation contains owner messages, replies, and OpenUI
+    When the owner reads it in a wide or compact pane
+    Then an adjacent question and its own answer have 12 pixels of separation
+    And independent messages and notifications have 24 pixels of separation
+    And both bubble roles have 12 pixels of vertical padding
+    And bubble side padding is 18 pixels in wide panes and 12 pixels in compact panes
+    And the composer keeps a 6-pixel gap between its controls
+
+  Scenario: A readout group has one label edge and one value edge
+    Given an OpenUI reply has a conclusion, grouped readings, and a warning
+    When the owner reads it in a wide or compact pane
+    Then the labels align at the start and the values align at the end
+    And each reading remains in the reply with its original label, value, and unit
+    And a thin rule separates adjacent groups
+    And the warning uses a coloured edge and readable body text
 
   Scenario: A calendar conflict offers one review action
     Given a current conflict has authorized Gmail and Calendar sources
@@ -128,8 +224,9 @@ Feature: Independent resident Personal Agent
     When the message renders in any proposal state
     Then the bubble shows only the advice, readings, next step and action controls
     And no status label, capability note, safety notice or result caption appears in the bubble
-    When the recommendation reaches an authoritative, uncertain, read-only or expired outcome
-    Then the capsule state names that outcome and carries its safety assertion
+    When execution is in progress or an outcome needs attention
+    Then the capsule names the state and carries its safety assertion
+    And an idle capsule shows the Agent name alone
     And the capsule keeps its accessible name and bounded one-line geometry
 
   Scenario: Changed readings carry an optional state tone
@@ -150,11 +247,10 @@ Feature: Independent resident Personal Agent
   Scenario: Recommendation messages offer no rating controls
     Given a current recommendation message is visible in the conversation
     When the owner inspects its controls
-    Then it offers one authorized primary action and a More control
-    And More opens the reminder controls without executing the action
-    And no Useful, Not relevant, Incorrect, Ignore, Never suggest, or Done control appears
+    Then it offers one authorized primary action and inline reminder controls
+    And no Useful, Not relevant, Incorrect, Never suggest, or Done control appears
     And a read-only recommendation has no executable primary action
-    And its More control contains the available reminder controls
+    And its available reminder controls remain directly visible
     And a completed recommendation offers no control
     And no feedback label or learning status text appears in the message
 
@@ -180,17 +276,12 @@ Feature: Independent resident Personal Agent
     And one recording toggle is sent to the resident Personal Agent service
     And no prompt is sent to the Pi Sessions monitor
 
-  Scenario Outline: MIC restores hidden feedback before changing recording
-    Given an activated voice interaction is hidden by Back
-    And its latest state is <state>
+  Scenario Outline: MIC controls recording without a popup
+    Given the latest Personal Agent state is <state>
     When MIC is pressed
-    Then the latest input, reply, and status become visible without a recording toggle
-    And safe Markdown and the reader's scroll position are retained
-    And focus moves into voice feedback while the desk becomes inert
-    When MIC is pressed again with feedback visible
     Then <action>
-    When Back is pressed
-    Then the underlying focus is restored without cancelling the interaction
+    And the current App and keyboard focus remain available
+    And no modal or floating voice surface opens
 
     Examples:
       | state        | action                              |
@@ -217,13 +308,11 @@ Feature: Independent resident Personal Agent
     Then a truthful recovery error is shown without an unhandled rejection
     And another explicit MIC can retry
 
-  Scenario: Background updates retain dismissal and reader position
-    Given a reader scrolls up in an active streaming reply and presses Back
+  Scenario: Background updates retain the reader position
+    Given a reader scrolls up in an active conversation
     When newer thinking, completed, or failed snapshots arrive
-    Then feedback remains hidden without taking focus
-    When MIC restores feedback
-    Then the latest snapshot is displayed at the retained reader position
-    And a subsequent new recording clears the old input and reply and resets scroll
+    Then the conversation retains its reader position without taking focus
+    And Jump to latest remains available in its own row
 
   Scenario: Missing service is truthful and never replays a microphone click
     Given the Personal Agent service is unavailable
@@ -289,121 +378,39 @@ Feature: Independent resident Personal Agent
     And the microphone control is disabled
     And it states that microphone input is unavailable on this host
 
-  Scenario: The shell displays recording and execution feedback
+  Scenario: Recording and execution feedback use the resident panel
     Given the Personal Agent service publishes recording or thinking state
-    When the shell receives the status
-    Then a fullscreen voice overlay displays a secondary stage label without a process headline
-    And recording shows one microphone icon and only one line saying Listening
-    And a separate aria-hidden line changes length from measured microphone level with no decorative animation
-    And missing microphone level renders zero length
-    And level-only updates do not rewrite live announcements or response content
-    And recording has no duration limit or manual-submit guidance
-    And processing feedback shows an explicit progress treatment without fabricating completion percentage
-    And state updates reuse the same bounded surface without rebuilding its contents
-    And the Pi Sessions app remains a monitor
-    And voice feedback blocks underlying keyboard, Remote, pointer and touch paging while visible
-    And no Dismiss button occupies the feedback surface
-    And Remote Back or keyboard Escape hides feedback without cancelling the request regardless of focus
-    And reduced motion removes spatial movement and looping animation without removing state feedback
+    When the Shell receives the status
+    Then the existing name capsule displays the current stage
+    And the composer displays the recording meter, Send, and Cancel controls when applicable
+    And level updates change only the measured meter
+    And errors display recovery in the existing panel
+    And no dialog, backdrop, focus trap, or navigation blocker appears
+    And Remote Back and keyboard Escape retain normal App navigation
 
-  Scenario: Voice feedback distinguishes outcomes without color alone
-    Given a voice interaction has been activated
-    And the Personal Agent service publishes unavailable or error state
-    When the shell receives the status
-    Then the instrument uses persistent stage text and a state symbol
-    And the recovery copy names the next action when voice is unavailable or fails
-
-  Scenario: Background Personal Agent service status does not open feedback
-    Given no voice interaction has been activated
-    When idle, unavailable, or error snapshots arrive including previous result text
-    Then the voice surface remains hidden
-    When MIC is pressed while the service is unavailable
-    Then the shell marks the feedback as explicitly activated and shows recovery guidance
-
-  Scenario: Results take precedence over process metadata
-    Given a voice interaction is active
-    When the service is thinking without response content
-    Then only a secondary processing label is shown without a large headline
-    When the service returns a response
-    Then the recognized input and response are shown without a Complete label, outcome icon, or progress
-    And the response remains vertically scrollable by keyboard, touch, wheel, and Remote up or down until dismissed
-    And arrow keys inside voice feedback scroll its content without navigating the underlying page
-    And Page Down and End scroll the response using real keyboard input
-    And repeated terminal snapshots do not reopen dismissed feedback
-    And reconnecting during a dismissed request does not reopen feedback
-
-  Scenario: Voice feedback remains keyboard accessible over an App
-    Given a built-in App dialog is open
-    When voice feedback is activated
-    Then focus moves into the fullscreen voice dialog and stays there with Tab or Shift Tab
-    And the underlying App is inert until voice feedback closes and restores its previous focus
-    And Remote Back or keyboard Escape closes feedback before the underlying App
-    And the next Back or Escape retains normal App navigation
-    And feedback remains a Shell-owned overlay without changing the underlying page
-
-  Scenario: Voice feedback preserves Remote App focus mode
-    Given Remote primary has entered focus mode on an App page control
-    When voice feedback opens and Remote Back closes it
-    Then the previously focused control is restored and the published mode is focus
-    And Remote primary activates that control without re-entering focus mode
-
-  Scenario: Voice activation interrupts an underlying swipe
-    Given a page swipe has started and displaced the page track
-    When voice feedback opens before the pointer is released
-    Then the track returns to the current page without changing the page index
-    And the viewport releases its captured pointer immediately
-    And further pointer movement and release cannot navigate until feedback closes
-    And Remote actions cannot activate hidden App controls
-    And Remote page state disables previous and next while feedback is visible
-
-  Scenario: Voice feedback floats above a visible but blocked desk
-    Given the shell uses Instrument, Pixel, or Border Beam at 1920 by 1280, 480 by 854, or 320 by 480
-    When a voice interaction starts
-    Then the fullscreen input shield is transparent and consumes hits outside the panel
-    And a charcoal outlined panel sits inset at the bottom center with bounded width and at most 70 percent viewport height
-    And the underlying desk remains visible but inert and cannot navigate by keyboard, pointer, or Remote
-    When a long English and CJK response arrives
-    Then the same panel scrolls vertically without horizontal overflow
-    And no Complete label or Dismiss control is shown
-    When Remote Back closes voice feedback
-    Then the original page and focus are restored and the desk is no longer inert
-
-  Scenario: Voice feedback is readable at desk distance
-    Given the shell runs at the CM5 native 1920 by 1280 resolution
-    When Listening or a response is displayed
-    Then stage labels are at least 24 pixels and response text is at least 32 pixels
-    And compact windows retain at least 18 pixel stage text and 24 pixel response text and scroll long results without horizontal overflow
+  Scenario: Voice input and replies use the conversation type scale
+    Given the Shell runs in each theme at native and compact sizes
+    When recognized input and assistant text arrive
+    Then the conversation uses its 24 pixel body size
+    And supporting text uses the existing smaller type roles
+    And long results scroll without horizontal overflow
 
   Scenario: Recognized input precedes the real streaming response
-    Given an activated request has completed transcription
+    Given the current request has completed transcription
     When thinking status supplies recognized input and accumulating assistant text
-    Then plain recognized input appears beside a small neutral microphone icon before Working and progress
-    And no visible You label occupies a separate row
-    And the input retains a spoken-input accessible name
-    And the actual partial response renders as safe Markdown below progress
-    And input containing Markdown or HTML remains literal selectable text
-    And no internal thinking, tool arguments, or tool results are displayed
-    And the stage live region excludes input and response
-    And the response is non-atomic and busy while streaming to avoid repeated whole-reply announcements
+    Then literal recognized input precedes the actual public response in the conversation
+    And no internal thinking, tool arguments, or tool results appear
     When the request completes
-    Then input and final response remain while Working and progress disappear
-    And a completed turn without assistant text still retains recognized input
-    And an idle shutdown without input or response hides feedback
-    And a first non-streamed final reply starts at the top
-    When a streaming request fails
-    Then input remains with explicit recovery and the partial response is removed
-    When starting, recording, or transcribing begins a new turn
-    Then old input and response are cleared
+    Then the completed reply remains in the conversation
+    When streaming fails
+    Then recovery remains inline without an invented success
 
-  Scenario: Streaming respects readers and dismissed feedback
-    Given streaming feedback is displayed in each theme at native and compact sizes
-    When new response text arrives while the reader is at the bottom
-    Then the panel follows the new bottom
-    When the reader scrolls up and more text arrives
-    Then their scroll position is preserved
-    And repeated unchanged thinking and completed snapshots retain input and reply DOM without scrolling
-    When feedback is dismissed during streaming
-    Then partial, final, and error updates never reopen it or take focus
+  Scenario: Streaming respects the reader and the current App
+    Given the owner reads an earlier conversation message or uses another App
+    When a partial, final, or error update arrives
+    Then the reader position and current App remain unchanged
+    And no popup opens or takes focus
+    And repeated unchanged snapshots retain the existing reply DOM
 
   Scenario: Final replies render safe readable Markdown
     Given a voice interaction is active
@@ -665,6 +672,29 @@ Feature: Independent resident Personal Agent
     And a preview price does not become order confirmation
     And no order or cancellation is sent
 
+  Scenario: A scheduled ride reminder shows one read-only next step
+    Given a scheduled ride reminder has a generated OpenUI card
+    When the Personal Agent conversation displays the reminder
+    Then it shows one read-only next step
+    And it does not display the background preview as a current quote
+
+  Scenario: The owner can check a current estimate from an offered ride reminder
+    Given the resident can resolve the route of an offered ride reminder
+    And the original preview and reminder window have expired
+    When the owner selects Check current estimate in the Personal Agent conversation
+    Then the Shell requests a new read-only estimate using the reminder ID
+    And the estimate appears inside that reminder as aligned readings
+    And the reminder does not offer order confirmation
+    And a later estimate replaces the earlier readings
+    And expiry removes the prices and leaves the query available
+    And an expired background preview does not add a status to the identity capsule
+
+  Scenario: The generated next step labels the bound estimate control
+    Given the resident validates a short read-only next step
+    When the conversation renders the reminder
+    Then the owner sees the generated label once
+    And activating it sends only the resident-bound estimate request
+
   Scenario: A real ride recommendation records usefulness feedback before its next step
     Given the owner can read a naturally generated ride recommendation
     When the owner states in a normal turn that the recommendation is useful
@@ -697,15 +727,20 @@ Feature: Independent resident Personal Agent
     And an English label keeps its longest word together
     And a continuous long value does not widen its parent
 
-  Scenario: Recommendation controls stay inside a generic More menu
+  Scenario: Generated OpenUI text uses left alignment
+    Given a reply or recommendation contains headings, paragraphs, readings, metrics, badges, options and a Markdown table
+    When the content renders at compact and desktop widths in each theme
+    Then generated text and table cells align to the left
+    And reading values have no automatic leading margin
+    And wrapped lines start at the same left edge
+
+  Scenario: Recommendation controls remain inline
     Given a recommendation has one host-approved business action
     When the conversation displays its OpenUI content
     Then the message shows exactly one primary business action
-    And More contains only the available reminder controls
-    When the owner presses Escape inside More
-    Then the menu closes and More receives focus
-    And opening or closing More sends no command
-    And an outside press closes the menu
+    And available reminder controls appear as secondary buttons beside it
+    And no More menu, menu trigger, or native dropdown appears
+    And rendering the controls sends no command
 
   Scenario: Completed recommendations keep their result without rating controls
     Given a completed recommendation is in the conversation
@@ -741,7 +776,7 @@ Feature: Independent resident Personal Agent
     When the renderer maps each type to a concentric shared primitive class
     Then rendered text uses textContent and never innerHTML
     And no React runtime, inline style, inline script or remote asset is required
-    And the primitives use the concentric radius scale and the conversation reading size
+    And the primitives use the concentric radius scale and the shared type scale
 
   Scenario: Host authority survives the OpenUI renderer
     Given OpenUI owns the component vocabulary and the rendered structure

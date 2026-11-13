@@ -149,6 +149,53 @@ Only one transaction can update pointers. State, rollback selection and per-user
 Successful activation returns `pruned: []` and a read-only `plannedGc` report. It does not delete historical releases.
 Unknown process, service, or recovery observations block reclamation candidates.
 
+### SSD deployment backups
+
+`scripts/deployment-backup.js` retains one encrypted deployment archive per configured host.
+It verifies an extracted copy before it selects the new archive and removes the previous archive.
+Creation or verification failure preserves the selected archive.
+The archive includes file modes and symbolic links, including Windows junctions.
+Small files use bounded parallel reads to reduce dependency verification time.
+Keys stay in private host storage outside the backup directory.
+
+On CM5, save this configuration as `/opt/odk/state/deployment-backup/config.json` with mode `0600`:
+
+```json
+{
+  "schemaVersion": 1,
+  "storageRoot": "/mnt/ssd",
+  "backupRoot": "/mnt/ssd/odk-deployment-backup",
+  "keyFile": "/opt/odk/state/deployment-backup/key",
+  "sources": ["/opt/odk/current", "/home/orangepi/.config/odk"]
+}
+```
+
+When this configuration exists, the updater requires a verified backup before it changes release pointers.
+An unavailable SSD stops activation.
+The Linux check requires the selected mount and rejects rotational disks and MMC devices.
+The Windows check currently requires a writable NVMe volume.
+The script never selects another volume automatically.
+
+```sh
+node scripts/deployment-backup.js create --config /opt/odk/state/deployment-backup/config.json
+node scripts/deployment-backup.js verify --config /opt/odk/state/deployment-backup/config.json
+node scripts/deployment-backup.js restore --config /opt/odk/state/deployment-backup/config.json /tmp/odk-restore
+```
+
+Restore requires a new destination directory.
+It does not activate a release or replace live configuration.
+Windows junctions retain their recorded target paths.
+Restore the release to its recorded runtime directory before activation.
+Keep the private key available for recovery.
+A remaining `operation.lock` blocks concurrent or interrupted work.
+
+For an authorized migration, `prune-legacy --config <file> <directory>` removes old entries from a `deployment-backups` directory.
+It requires a valid SSD archive and refuses live process, task, service, or manual pin references.
+This operation does not reclaim runtime releases, system images, firmware backups, or user data.
+The reference-aware release planner continues to own historical release protection.
+
+See [Windows operations](docs/WINDOWS_HOST.md#deployment-backups) for the Windows backup entry point.
+
 `cm5-acceptance.sh` reports active/rollback releases, migrations, base Shell, peripheral services and hardware separately. A host/no-display report is diagnostic evidence, not physical CM5 acceptance.
 
 Remote Bridge uses `$XDG_RUNTIME_DIR/odk-remote/bridge.sock`. Production does not support a socket override. Tests can use `ODK_SHELL_TEST_MODE=1` with an absolute `ODK_REMOTE_BRIDGE_SOCKET`.

@@ -264,7 +264,7 @@ Supported-device acceptance remains unfinished.
 | `ctx.homeBriefing.subscribe(cb)` / `.snapshot()` | Personal Agent home statements and source states |
 | `ctx.briefing.subscribe(cb)` / `.list()` | Ordered plugin statements; retained for existing consumers |
 | `ctx.briefing.contribute({ id, order, parts })` / `.withdraw(id)` | Publish/remove this plugin's statement |
-| `ctx.subscription.subscribe(cb)` / `.refresh()` | Usage snapshot and main-process refresh |
+| `ctx.subscription.subscribe(cb)` / `.refresh({ force })` | Shared usage measurement; explicit owner refresh can set `force: true` |
 | `ctx.SUBSCRIPTION_LABELS` / `ctx.NETWORK_LABELS` / `ctx.REMOTE_LINK_LABELS` | Shared state vocabulary |
 | `ctx.openDialog(title, message, sub, showSteps?, action?)` | Shell dialog with an optional recovery action |
 | `ctx.emitIntent({ type: 'open-app', appId, widgetId, route })` | Open a built-in view through the owned runtime |
@@ -294,6 +294,13 @@ It releases the previous reader before it subscribes to a replacement.
 Opening a Pomodoro App publishes that implementation's read-only focus state.
 
 Plugins read configuration from `ctx`. They must not read environment variables or URL parameters themselves.
+
+Main sends changed reading identities through `window.odkPlatform.onDataChanged(callback)`.
+The subscription returns a cleanup function.
+Source notifications also reach Personal Agent, which updates Overview without another numeric selection request.
+Widgets reread their shared source when its identity changes.
+Periodic reads remain available when notifications are absent.
+Notifications carry no replacement values or action authority.
 
 ## Weather surface contract
 

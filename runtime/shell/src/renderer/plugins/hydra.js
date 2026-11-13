@@ -224,18 +224,24 @@
 
       render(null)
       let tickCount = 0
+      let readRevision = 0
       const refresh = async () => {
         if (!alive()) return
+        const revision = ++readRevision
         if (typeof root.odkPlatform?.getHydraStatus !== 'function') {
           render(null)
           return
         }
         try {
-          render(await root.odkPlatform.getHydraStatus())
+          const snapshot = await root.odkPlatform.getHydraStatus()
+          if (revision === readRevision) render(snapshot)
         } catch {
-          render({ configured: true, connected: false, env: null, nodes: [] })
+          if (revision === readRevision) render({ configured: true, connected: false, env: null, nodes: [] })
         }
       }
+      ctx.trackCleanup?.(root.odkPlatform?.onDataChanged?.(ids => {
+        if (ids?.includes('odk.tile.hydra')) void refresh()
+      }))
       ctx.onTick(() => {
         if (!alive()) return
         tickCount = (tickCount + 1) % REFRESH_EVERY_TICKS

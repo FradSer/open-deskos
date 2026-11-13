@@ -155,10 +155,10 @@
         }
       }
       context.trackCleanup(context.subscription.subscribe(render))
-      async function refresh() {
+      async function refresh(event) {
         if (button.disabled) return
         busy = true; failed = false; button.disabled = true; button.setAttribute('aria-busy', 'true'); render()
-        try { await context.subscription.refresh() } catch { failed = true }
+        try { await context.subscription.refresh({ force: Boolean(event) }) } catch { failed = true }
         finally {
           busy = false
           if (!released) { button.disabled = false; button.removeAttribute('aria-busy'); render() }

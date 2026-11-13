@@ -2,6 +2,29 @@ Feature: Immutable runtime release deployment
   Device preflight must validate a staged candidate exactly as the kiosk
   session will run it, without depending on ambient installer environment.
 
+  Scenario: SSD deployment backups retain one verified snapshot
+    Given the configured backup volume is an available SSD
+    And a previous deployment backup exists
+    When the deployment script creates a new backup
+    Then it restores and checks the new encrypted archive before selecting it
+    And it retains exactly one selected backup
+    And it keeps private keys in host storage outside the backup directory
+
+  Scenario: A backup failure preserves the previous snapshot
+    Given the SSD is missing or the new archive fails its restore check
+    When a deployment requests its required backup
+    Then the deployment stops before activation
+    And the previous backup remains selected and readable
+    And user data and runtime releases remain unchanged
+
+  Scenario: Windows launchers survive deployment backup rotation
+    Given healthy Windows deployment tasks use a launcher inside an old backup directory
+    When the operator finalizes the SSD backup policy
+    Then the launcher moves outside the rotating backup directory
+    And only the affected Shell and Link tasks restart
+    And the snapshot includes the selected task definitions and launcher
+    And the Personal Agent connection recovers before old deployment backups are removed
+
   Scenario: CM5 staging refuses a root filesystem without reserved space
     Given the CM5 root filesystem has less free space than the release reserve
     When the operator stages a candidate release

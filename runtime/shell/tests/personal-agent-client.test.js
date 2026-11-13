@@ -49,10 +49,21 @@ test('separate home frames preserve voice replies and stale content across recon
   assert.equal((await update).ownerOnly, true, 'the local client preserves host privacy for remote projection')
   const { projectPersonalAgentFrame } = require('../src/personal-agent-frame')
   assert.doesNotMatch(JSON.stringify(projectPersonalAgentFrame(client.snapshot())), /PRIVATE_DRAFT/)
+  const quote = { text: 'PRIVATE_QUOTE', ui: { type: 'Suggestion', props: {}, children: [] } }
+  const proposalReply = { id: 'e311a280-c0b9-4411-96cd-4e1e92385349', expiresAt: Date.now() + 30000, validUntil: 'Valid until 12:00' }
+  update = next(frame => frame.message === 'PRIVATE_QUOTE')
+  peer.write(JSON.stringify({ v: 1, type: 'status', state: 'idle', ownerOnly: true, ownerTurnId: '11111111-1111-4111-8111-111111111111',
+    message: 'PRIVATE_QUOTE', proposalReply, replyPresentation: quote }) + '\n')
+  const privateReply = await update
+  assert.deepEqual(privateReply.proposalReply, proposalReply)
+  assert.deepEqual(privateReply.replyPresentation, quote)
+  assert.doesNotMatch(JSON.stringify(projectPersonalAgentFrame(privateReply)), /PRIVATE_QUOTE|e311a280/)
   update = next(frame => frame.message === reply)
   peer.write(JSON.stringify({ v: 1, type: 'status', state: 'idle', message: reply, agents }) + '\n')
   assert.equal((await update).ownerOnly, undefined, 'a new public turn clears the previous privacy marker')
-  let history={revision:2,turns:[{id:'11111111-1111-4111-8111-111111111111',at:10,transcript:'Earlier owner input',message:'Earlier answer',state:'idle'}],omittedCount:0}
+  assert.equal(client.snapshot().proposalReply, undefined)
+  const replyPresentation={text:'Earlier result',ui:{type:'Suggestion',props:{},children:[{type:'Text',props:{value:'Earlier answer detail'},children:[]}]}}
+  let history={revision:2,turns:[{id:'11111111-1111-4111-8111-111111111111',at:10,transcript:'Earlier owner input',message:'Earlier answer',state:'idle',replyPresentation}],omittedCount:0}
   update=next(frame=>frame.conversation?.revision===2)
   peer.write(JSON.stringify({v:1,type:'conversation',conversation:history})+'\n')
   const historical=await update

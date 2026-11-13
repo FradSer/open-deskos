@@ -67,6 +67,12 @@ test('active sources and launchers contain no retired technical prefixes', () =>
         // Existing CM5 service names occur only at the explicit migration boundary.
         for (const alias of legacyCm5UnitAliases) source = source.replaceAll(alias, '')
       }
+      if (path.relative(root, file) === `${shell}scripts/lib/deployment-backup.js`) {
+        // Released archives authenticate this storage identifier. Keep it stable
+        // for recovery; it is not a filesystem path or a service alias.
+        const archiveOwner = ['open', 'deskos', 'deployment', 'backup'].join('-')
+        source = source.replace(`const OWNER = '${archiveOwner}'`, "const OWNER = 'odk-deployment-backup'")
+      }
       assert.doesNotMatch(source, retired, path.relative(root, file))
     }
   }

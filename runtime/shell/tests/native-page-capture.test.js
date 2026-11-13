@@ -26,7 +26,7 @@ function fixture({ forcedColors = false } = {}) {
   }
   let invalidations = 0
   contents.invalidate = () => { invalidations++ }
-  contents.executeJavaScript = async source => vm.runInNewContext(source, { document })
+  contents.executeJavaScript = async source => vm.runInNewContext(source, { document, innerWidth: 480, innerHeight: 854 })
   contents.capturePage = async () => { throw Error('UnknownVizError: current compositor capture must not run') }
   const win = { webContents: contents, getContentSize: () => [480, 854] }
   function frame({ marked = false, width = 480, height = 854, empty = false } = {}) {
@@ -134,4 +134,15 @@ test('forced colors retain marker pixels without changing the document appearanc
   await result
   assert.equal(await pending, clean.image)
   assert.equal(f.elements.size, 0)
+})
+
+test('capture uses the rendered viewport when native window bounds are smaller', async () => {
+  const f = fixture()
+  f.win.getContentSize = () => [479, 853]
+  const pending = capturePaintedPage(f.win, undefined, 80)
+  await f.flush()
+  f.paint({ marked: true })
+  await f.flush()
+  const clean = f.paint()
+  assert.equal(await pending, clean.image)
 })

@@ -151,13 +151,13 @@
     label: () => SUBSCRIPTION_LABELS[subscriptionStatus.state] || SUBSCRIPTION_LABELS.unavailable,
     snapshot: () => subscriptionStatus.snapshot || null,
     lastCheck: formatCheckTime,
-    refresh: async () => {
+    refresh: async ({ force = false } = {}) => {
       if (checkInFlight) return checkPromise
       checkInFlight = true
       checkPromise = (async () => {
         lastCheckAt = new Date()
         try {
-          subscriptionStatus = await root.odkPlatform.getOpenCodeGoStatus()
+          subscriptionStatus = await root.odkPlatform.getOpenCodeGoStatus({ force })
         } catch (error) {
           subscriptionStatus = { state: 'unavailable', reason: error.message || 'Request failed' }
         }
@@ -309,7 +309,10 @@
   }, guard => {
     root.odkGamepadInput?.createGamepadInput({ onConnection: guard(receiveGamepadState) }).poll()
   })
-  registerService('odk.service.subscription', subscription)
+  registerDefaultService('odk.service.subscription', subscription, guard =>
+    root.odkPlatform?.onDataChanged?.(guard(ids => {
+      if (ids?.includes('odk.page.quota')) refreshService('odk.service.subscription')
+    })))
   registerService('odk.service.camera', camera)
   registerDefaultService('odk.service.remoteLink', remoteLink, guard =>
     root.odkRemote?.subscribeLinkState?.(guard(updateRemoteLinkState)))

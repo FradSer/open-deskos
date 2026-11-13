@@ -3,8 +3,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { createDataSourcePlugins } = require('../src/plugins/data-sources')
-const { READING_PORT } = require('../src/plugins/personal-agent-readings')
-const { HYDRA_PROJECTION_ID, readCentralHydraSnapshot } = require('../src/hydra-projection')
+const { HYDRA_PROJECTION_ID, readCentralHydraSnapshot, projectHydraForDisplay } = require('../src/hydra-projection')
 
 const snapshot = () => ({
   configured: true, connected: true, mainOnline: true,
@@ -17,16 +16,22 @@ const snapshot = () => ({
 })
 
 function handler(local, port, personalAgent = undefined) {
-  const SYSTEM_PORTS = { personalAgent: 'odk:system/personal-agent/v1' }
   const definition = createDataSourcePlugins().find(plugin => plugin.manifest.id === 'odk.source.hydra')
+  const declared = new Set(definition.manifest.requires.map(entry => entry.interface))
   const handlers = new Map()
   const source = { snapshot: () => local, stop() {} }
-  const capability = { options: { source: 'mqtt' }, create: () => source, createDefault: undefined }
+  const capability = {
+    options: { source: 'mqtt' }, create: () => source,
+    project: snapshot => projectHydraForDisplay(snapshot, personalAgent, port),
+  }
   const context = {
     capability: name => name === 'source.hydra' ? capability : {
       handle: (id, fn) => handlers.set(id, fn), removeHandler: id => handlers.delete(id),
     },
-    get: name => name === READING_PORT ? port : name === SYSTEM_PORTS.personalAgent ? personalAgent : undefined,
+    get: name => {
+      if (!declared.has(name)) throw Error(`undeclared port ${name}`)
+      return undefined
+    },
     onCleanup: () => {},
   }
   definition.create(context)

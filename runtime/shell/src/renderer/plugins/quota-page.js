@@ -218,7 +218,7 @@
       refreshButton.setAttribute('aria-busy', 'true')
       render()
       try {
-        await ctx.subscription.refresh()
+        await ctx.subscription.refresh({ force: true })
       } catch {
         refreshFailed = true
       } finally {

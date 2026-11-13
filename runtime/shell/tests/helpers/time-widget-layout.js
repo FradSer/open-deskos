@@ -15,11 +15,11 @@ function widgetGridLayout() {
       const placed = new Set(gridPages.flatMap(page => page.widgets.map(widget => widget.id)))
       const extra = [...byId.keys()].filter(id => !placed.has(id))
       window.__odkWidgetGridPages = gridPages.map(page => page.id)
-      for (let offset = 0; offset < extra.length; offset += 9) {
-        const id = `widget-grid-extra-${offset / 9 + 1}`
+      for (let offset = 0; offset < extra.length; offset += 6) {
+        const id = `widget-grid-extra-${offset / 6 + 1}`
         window.__odkWidgetGridPages.push(id)
-        layout.pages.push({ id, name: `Additional Widgets ${offset / 9 + 1}`, kind: 'grid', surface: 'display', gridRows: 3,
-          widgets: extra.slice(offset, offset + 9).map((id, index) => ({ id, opensApp: byId.get(id).opensApp,
+        layout.pages.push({ id, name: `Additional Widgets ${offset / 6 + 1}`, kind: 'grid', surface: 'display', gridRows: 2,
+          widgets: extra.slice(offset, offset + 6).map((id, index) => ({ id, opensApp: byId.get(id).opensApp,
             col: String(index % 3 + 1), row: String(Math.floor(index / 3) + 1) })) })
       }
     },

@@ -86,10 +86,10 @@ for (const outage of ['after selection', 'during generation']) test(`Overview re
   const initial = home.refresh(); await started
   if (outage === 'after selection') await initial
   online = false; await source.refresh(); data.syncServices(); home.invalidate(); release(); await initial; await home.refresh()
-  assert.match(home.frame.items.map(item => item.text).join(' '), /24°C/)
+  assert.match(home.frame.items.map(item => item.text).join(' '), /24\.00°C/)
   assert.doesNotMatch(home.frame.items.map(item => item.text).join(' '), /Verify release/)
   online = true; await source.refresh(); data.syncServices(); home.invalidate(); await home.refresh()
-  assert.match(home.frame.items.map(item => item.text).join(' '), /Verify release.*24°C/)
+  assert.match(home.frame.items.map(item => item.text).join(' '), /Verify release.*24\.00°C/)
   assert.equal(calls, 1)
   declared = false; await source.refresh(); data.syncServices(); home.invalidate(); await home.refresh()
   declared = true; await source.refresh(); data.syncServices(); home.invalidate(); await home.refresh()

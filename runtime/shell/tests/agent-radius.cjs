@@ -83,35 +83,45 @@ app.whenReady().then(async () => {
       return m ? parseFloat(m[1]) : NaN
     }
     const px = sel => { const n = document.querySelector(sel); if (!n) return null; const s = getComputedStyle(n); const r = n.getBoundingClientRect(); return { sel, tl: s.borderTopLeftRadius, tr: s.borderTopRightRadius, br: s.borderBottomRightRadius, radius: num(s.borderTopLeftRadius), width: r.width, height: r.height } }
-    const scale = getComputedStyle(document.querySelector('.agent-panel'))
-    const token = name => scale.getPropertyValue(name).trim()
+    const panel = document.querySelector('.agent-panel')
+    const probe = document.createElement('span')
+    probe.hidden = true
+    probe.style.cssText = 'padding-top:var(--agent-pad-surface);padding-right:var(--agent-pad-card);row-gap:var(--agent-gap-block);column-gap:var(--agent-gap-chip)'
+    panel.append(probe)
+    const { paddingTop: padSurface, paddingRight: padCard, rowGap: gapBlock, columnGap: gapChip } = getComputedStyle(probe)
+    probe.remove()
     return {
       tokens: {
-        padSurface: token('--agent-pad-surface'), padCard: token('--agent-pad-card'),
-        surface: token('--agent-radius-surface'), card: token('--agent-radius-card'),
-        inset: token('--agent-radius-inset'), chip: token('--agent-radius-chip'), pill: token('--odk-radius-pill')
+        padSurface, padCard, pill: getComputedStyle(panel).getPropertyValue('--odk-radius-pill').trim()
       },
       markdown: (() => {
         const advice = document.querySelector('.agent-recommendation .personal-agent-proposal-advice')
         const remote = document.querySelector('.agent-update .agent-message-body')
+        const textInset = node => {
+          const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()
+          const range = document.createRange()
+          range.selectNodeContents(text)
+          const bubble = node.closest('.agent-message-bubble').getBoundingClientRect()
+          return +(range.getClientRects()[0].left - bubble.left).toFixed(1)
+        }
         return {
           adviceStrong: advice ? advice.querySelector('strong')?.textContent ?? null : null,
           adviceScript: advice ? !!advice.querySelector('script') : null,
           adviceText: advice ? advice.textContent : null,
           remoteText: remote ? remote.textContent : null,
+          leadingInsets: [textInset(remote), textInset(advice)],
         }
       })(),
       padding: (() => {
         const q = s => { const n = document.querySelector(s); if (!n) return null; const c = getComputedStyle(n); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft] }
+        const lineRatio = selector => {
+          const { fontSize, lineHeight } = getComputedStyle(document.querySelector(selector))
+          return parseFloat(lineHeight) / parseFloat(fontSize)
+        }
         const card = q('.personal-agent-preview-card'), chip = q('.personal-agent-preview-chip')
-        const proposal = q('.personal-agent-proposal'), panel = getComputedStyle(document.querySelector('.agent-panel'))
-        return { card, chip, cardPad: panel.getPropertyValue('--agent-pad-card').trim(),
-          gapBlock: panel.getPropertyValue('--agent-gap-block').trim(), gapInline: panel.getPropertyValue('--agent-gap-inline').trim(),
-          gapChip: panel.getPropertyValue('--agent-gap-chip').trim(), line: panel.getPropertyValue('--agent-line-body').trim(),
+        return { card, chip, cardPad: padCard, gapBlock, gapChip,
           proposalGap: getComputedStyle(document.querySelector('.personal-agent-proposal')).rowGap,
-          adviceLine: getComputedStyle(document.querySelector('.personal-agent-proposal-advice')).lineHeight,
-          summaryLine: getComputedStyle(document.querySelector('.personal-agent-preview-summary')).lineHeight,
-          chipLine: getComputedStyle(document.querySelector('.personal-agent-preview-chip')).lineHeight }
+          lineRatios: ['.personal-agent-proposal-advice', '.personal-agent-preview-summary', '.personal-agent-preview-chip'].map(lineRatio) }
       })(),
       parts: {
         capsule: px('.agent-identity .agent-capsule'),
@@ -128,6 +138,9 @@ app.whenReady().then(async () => {
         footerReply: px('.agent-recommendation .agent-session-reply'),
         remoteReply: px('.agent-update .agent-session-reply')
       },
+      bubbleTrailingGaps: [...document.querySelectorAll('.agent-message-assistant .agent-message-bubble')]
+        .filter(node => node.getClientRects().length)
+        .map(node => +(node.closest('.agent-message').getBoundingClientRect().right - node.getBoundingClientRect().right).toFixed(1)),
       optionListReadOnly: (() => {
         const options = document.querySelector('.personal-agent-preview-card ul.openui-option-set')
         return Boolean(options?.querySelector('li')) && !options.querySelector('button, select, input')
@@ -146,13 +159,14 @@ app.whenReady().then(async () => {
         return {
           bubblePad: bubble ? [cs(bubble).paddingTop, cs(bubble).paddingRight, cs(bubble).paddingBottom, cs(bubble).paddingLeft] : null,
           groupGap: group ? cs(group).rowGap : null,
-          gapBlock: getComputedStyle(document.querySelector('.agent-panel')).getPropertyValue('--agent-gap-block').trim(),
+          gapBlock,
           // Icon and source text stay strictly on one line. The group may take a
           // tiny optical nudge below the Reply centre (a transform, not a layout
           // move), so the Reply and the touch target stay put.
           iconLeft: svg ? +(rect(svg).left - B.left).toFixed(1) : null,
           iconBottom: svg ? +(B.bottom - rect(svg).bottom).toFixed(1) : null,
           textBottom: name ? +(B.bottom - rect(name).bottom).toFixed(1) : null,
+          replyRight: reply ? +(B.right - rect(reply).right).toFixed(1) : null,
           replyBottom: reply ? +(B.bottom - rect(reply).bottom).toFixed(1) : null,
           iconTextSpread: svg && name ? +Math.abs((rect(svg).top + rect(svg).height/2) - (rect(name).top + rect(name).height/2)).toFixed(1) : null,
           sourceNudge: name && reply ? +((rect(name).top + rect(name).height/2) - (rect(reply).top + rect(reply).height/2)).toFixed(1) : null,
@@ -166,12 +180,13 @@ app.whenReady().then(async () => {
   })()`)
 
   const record = { theme: null, values: {} }
-  for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+  for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) for (const [width, height] of [[1280, 800], [480, 960]]) {
+    win.setContentSize(width, height)
     await run(`odkTheme.set(${JSON.stringify(theme)}); document.fonts.ready`)
     await delay(320)
     const m = await read()
     record.theme = theme
-    record.values[theme] = m
+    record.values[`${theme}/${width}`] = m
     for (const [name, part] of Object.entries(m.parts)) {
       if (!part) continue
       assert.ok(!Number.isNaN(part.radius), `${theme}/${name}: unparseable radius ${part.tl}`)
@@ -184,6 +199,8 @@ app.whenReady().then(async () => {
     const radius = name => (name in m.parts && m.parts[name]) ? m.parts[name].radius : null
     const bubble = radius('bubble'), card = radius('card'), inset = radius('inset'), control = m.parts.confirm.radius, chip = radius('chip')
     const padSurface = parseFloat(m.tokens.padSurface), padCard = parseFloat(m.tokens.padCard)
+    assert.equal(padSurface, 12, `${theme}: bubble block inset follows the 24px spacing scale`)
+    assert.equal(padCard, 12, `${theme}: card inset follows the 24px spacing scale`)
     const near = (a, b) => Math.abs(a - b) <= 0.02
     assert.equal(m.optionListReadOnly, true, `${theme}: the inset must be a read-only option list`)
     if (theme === 'pixel') {
@@ -194,17 +211,24 @@ app.whenReady().then(async () => {
       assert.equal(chip, 0, 'pixel: chip collapses')
     } else {
       assert.ok(near(bubble - card, padSurface), `${theme}: card ${card} must equal surface ${bubble} minus padding ${padSurface}`)
-      assert.ok(near(card - inset, padCard), `${theme}: inset ${inset} must equal card ${card} minus padding ${padCard}`)
-      assert.equal(chip, inset, `${theme}: a chip inside the card shares the inset radius`)
+      assert.equal(inset, 0, `${theme}: the read-only option list remains unframed`)
+      assert.ok(near(card - chip, padCard), `${theme}: chip ${chip} must equal card ${card} minus padding ${padCard}`)
       assert.equal(control, card, `${theme}: an action button shares the card radius (${card})`)
-      assert.ok(bubble > card && card > inset, `${theme}: the surface chain decreases strictly`)
+      assert.ok(bubble > card && card > chip, `${theme}: the framed surface chain decreases strictly`)
     }
     // Advice renders safe semantic Markdown: strong shows, raw HTML never runs.
     assert.equal(m.markdown.adviceStrong, '偏低', `${theme}: advice strong text renders through the safe Markdown library`)
     assert.equal(m.markdown.adviceScript, false, `${theme}: advice never injects a script element`)
     assert.ok(m.markdown.adviceText?.includes('检测到盆栽土壤湿度偏低'), `${theme}: advice keeps its full readable sentence`)
+    assert.deepEqual(m.markdown.leadingInsets, [18, 18], `${theme}/${width}: remote prose and advice start at the same reading inset`)
     assert.equal(m.parts.footerReply, null, `${theme}: the recommendation cannot inherit an unrelated session Reply`)
     assert.ok(m.parts.remoteReply, `${theme}: a remote message keeps its own Reply`)
+    assert.ok(m.bubbleTrailingGaps.length >= 2, `${theme}/${width}: both assistant bubbles render`)
+    assert.deepEqual(
+      { trailingGaps: m.bubbleTrailingGaps, right: m.footer.replyRight, bottom: m.footer.replyBottom },
+      { trailingGaps: m.bubbleTrailingGaps.map(() => 0), right: padSurface, bottom: padSurface },
+      `${theme}/${width}: bubbles fill the lane and Reply shares the trailing and bottom inset`,
+    )
     const footerR = m.parts.remoteReply.radius
     assert.equal(footerR, card, `${theme}: footer Reply ${footerR} must share the card radius ${card}`)
     assert.equal(footerR, control, `${theme}: footer Reply must share the action button radius ${control}`)
@@ -225,7 +249,6 @@ app.whenReady().then(async () => {
       `${theme}: source left inset ${m.footer.iconLeft} grows by the card padding token to ${leftInset}`)
     assert.ok(Math.abs(m.footer.iconLeft - m.footer.textBottom) <= 3,
       `${theme}: left inset ${m.footer.iconLeft} matches the gap below the text ${m.footer.textBottom}`)
-    assert.equal(m.footer.replyBottom, m.footer.padBottom, `${theme}: the Reply control keeps its bottom inset`)
     assert.equal(m.footer.touchTarget, 44, `${theme}: the session source keeps its 44px touch target`)
     if (theme === 'pixel') {
       assert.equal(footerR, 0, 'pixel: footer Reply collapses')
@@ -233,8 +256,7 @@ app.whenReady().then(async () => {
     const pad = m.padding
     assert.deepEqual(pad.card, [pad.cardPad, pad.cardPad, pad.cardPad, pad.cardPad], `${theme}: card padding matches the concentric token on all four sides`)
     assert.equal(pad.proposalGap, pad.gapBlock, `${theme}: block gap comes from the named scale`)
-    assert.equal(pad.adviceLine, pad.summaryLine, `${theme}: advice and card summary share one line height`)
-    assert.equal(pad.summaryLine, pad.chipLine, `${theme}: chips share the same line height`)
+    assert.deepEqual(pad.lineRatios, [1.5, 1.5, 1.5], `${theme}: advice, summary and chips share the same line-height ratio`)
     assert.ok(parseFloat(pad.chip[0]) >= parseFloat(pad.gapChip), `${theme}: chip text does not crowd its corners`)
     assert.equal(m.parts.composer.radius, bubble, `${theme}: composer and bubble share one surface radius`)
     assert.equal(m.parts.latest.tl, m.tokens.pill, `${theme}: the latest overlay uses the theme's pill radius`)
@@ -252,10 +274,10 @@ app.whenReady().then(async () => {
       assert.equal(cbtn.tl, '50%', `${theme}: the square send control is a circle, got ${cbtn.tl}`)
       assert.ok(Math.abs(cbtn.width - cbtn.height) < 1, `${theme}: the circle needs a square box, got ${cbtn.width}x${cbtn.height}`)
     }
-    console.log(`AGENT_RADIUS ${theme} ${JSON.stringify({ bubble, card, inset, control, chip, send: m.parts.composerButton?.tl })}`)
+    console.log(`AGENT_RADIUS ${theme}/${width} ${JSON.stringify({ bubble, card, inset, control, chip, send: m.parts.composerButton?.tl })}`)
   }
   fs.writeFileSync(path.join(os.tmpdir(), 'odk-agent-radius.json'), JSON.stringify(record, null, 2))
-  console.log('AGENT_RADIUS_PASS: concentric (radius minus padding) across 4 themes; Pixel collapses to 0')
+  console.log('AGENT_RADIUS_PASS: full assistant lane, equal Reply insets and concentric radii across four themes and two widths')
   clearTimeout(timer)
   win.destroy()
   app.exit(0)

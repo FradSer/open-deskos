@@ -313,12 +313,38 @@ async function liquidGlassNarrowDeskScroll(win) {
   }
 }
 
+async function settleFrameMaterial(win) {
+  await win.webContents.executeJavaScript(`(async () => {
+    const deadline = performance.now() + 9500
+    let previous, stable = 0
+    while (performance.now() < deadline) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const root = document.documentElement
+      const mode = root.dataset.liquidGlass
+      const app = document.getElementById('app-view')
+      const ready = root.dataset.theme !== 'liquid-glass' || mode === 'fallback' ||
+        (mode === 'sdk' && (app.hidden || app.classList.contains('lg-surface')))
+      const key = [root.dataset.theme, mode, app.hidden, app.classList.contains('lg-surface')].join(':')
+      stable = ready && key === previous ? stable + 1 : 0
+      previous = key
+      if (stable < 2) continue
+      const transitions = [app, ...document.querySelectorAll('.widget')].flatMap(node =>
+        node.getAnimations().filter(animation => animation instanceof CSSTransition))
+      await Promise.all(transitions.map(animation => animation.finished.catch(() => {})))
+      if (key === [root.dataset.theme, root.dataset.liquidGlass, app.hidden, app.classList.contains('lg-surface')].join(':')) return
+      stable = 0
+    }
+    throw Error('Widget/App material did not settle: ' + previous)
+  })()`)
+}
+
 async function surfaceAffordances(win) {
   for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
     for (const [width, height] of [[1920, 1280], [960, 640], [320, 480]]) {
       await resize(win, width, height)
       await page(win, PAGES.dot('home'))
       await win.webContents.executeJavaScript(`odkTheme.set('${theme}'); document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))`)
+      await settleFrameMaterial(win)
       const widgets = await win.webContents.executeJavaScript(`(() => {
         const nodes = [...document.querySelectorAll('.widget[data-interaction="display-only"]')]
         const css = getComputedStyle(nodes[0])
@@ -333,12 +359,13 @@ async function surfaceAffordances(win) {
       })()`)
       check(`Widget reading and App continuation frame: ${theme} ${width}x${height}`, widgets.static, widgets)
       await openQuota(win)
+      await settleFrameMaterial(win)
       // The App view owns the shared frame for a Widget App, so the frame is
       // read from it while its own controls take focus.
       const rest = await win.webContents.executeJavaScript(`(() => {
         document.querySelector('#app-back').focus()
         const frame = document.getElementById('app-view'), css = getComputedStyle(frame), rect = frame.getBoundingClientRect()
-        return { color: css.borderTopColor, width: css.borderTopWidth, outline: css.outlineStyle, size: [rect.width, rect.height] }
+        return { color: css.borderTopColor, widgetColor: getComputedStyle(document.querySelector('.widget[data-interaction="display-only"]')).borderTopColor, material: document.documentElement.dataset.liquidGlass, width: css.borderTopWidth, outline: css.outlineStyle, size: [rect.width, rect.height] }
       })()`)
       check(`App resting frame: ${theme} ${width}x${height}`, rest.width === '1px' && rest.color === widgets.color && rest.outline === 'none', rest)
       const active = await win.webContents.executeJavaScript(`(() => {

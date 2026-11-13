@@ -35,12 +35,12 @@ function applyGeometry() {
   let m = odkLayout.computeDesk(window.innerWidth, window.innerHeight,
     paneBudget, desk?.clientHeight || window.innerHeight, count, content?.clientHeight, minCell)
   if (grids.length) {
-    // Pages share one canvas; only Home reserves a row for Overview.
+    // The retained Overview takes one row above every Widget page.
     const canvasRows = Math.max(...grids.map(grid => {
       const pageId = grid.closest('.page')?.dataset.pageId
       const declaredRows = effectiveLayout.pages.find(page => page.id === pageId)?.gridRows || 0
-      return Math.max(declaredRows, Math.ceil(grid.children.length / m.cols)) + (pageId === 'home' ? 1 : 0)
-    }))
+      return Math.max(declaredRows, Math.ceil(grid.children.length / m.cols))
+    })) + 1
     m = odkLayout.computeDesk(window.innerWidth, window.innerHeight,
       paneBudget, desk?.clientHeight || window.innerHeight, count, content?.clientHeight, minCell, canvasRows)
   }
@@ -93,7 +93,7 @@ function createPager(viewport, track, pageNames, onIndexChange) {
   }
 
   function setIndex(next, animate = true, reconcile = false) {
-    if (!reconcile && next !== index && (window.odkPersonalAgentStatus?.visible() || !document.getElementById('app-view').hidden)) return
+    if (!reconcile && next !== index && !document.getElementById('app-view').hidden) return
     cancelDrag()
     track.classList.toggle('instant', !animate)
     document.getElementById('dots').classList.toggle('instant', !animate)
@@ -149,8 +149,8 @@ function createPager(viewport, track, pageNames, onIndexChange) {
   }
 
   function startDrag(event, surface) {
-    if (event.target?.closest?.('summary') || window.odkPersonalAgentStatus?.visible() || !document.getElementById('app-view').hidden || !event.isPrimary || event.button !== 0
-      || (surface === viewport && track.children[index]?.dataset.surface === 'app')) return
+    if (event.target?.closest?.('summary') || !document.getElementById('app-view').hidden || !event.isPrimary || event.button !== 0
+      || (surface !== handle && track.children[index]?.dataset.surface === 'app')) return
     dragSurface = surface
     activePointerId = event.pointerId
     startX = event.clientX
@@ -174,7 +174,8 @@ function createPager(viewport, track, pageNames, onIndexChange) {
   }
 
   const handle = document.getElementById('dots')
-  for (const surface of [viewport, handle]) {
+  const surfaces = [viewport, document.getElementById('home-summary'), handle]
+  for (const surface of surfaces) {
     surface.addEventListener('pointerdown', event => startDrag(event, surface))
     surface.addEventListener('pointermove', moveDrag)
     surface.addEventListener('pointerup', event => { if (event.pointerId === activePointerId) endDrag(false) })
@@ -186,6 +187,7 @@ function createPager(viewport, track, pageNames, onIndexChange) {
 
   function cancelDrag() {
     if (startX === null) return
+    suppressClick ||= Math.abs(dx) > DRAG_SUPPRESS_PX
     track.classList.remove('dragging')
     const pointerId = activePointerId
     startX = null
@@ -199,7 +201,7 @@ function createPager(viewport, track, pageNames, onIndexChange) {
 
   function endDrag(wasCancelled) {
     if (startX === null) return
-    suppressClick = !wasCancelled && Math.abs(dx) > DRAG_SUPPRESS_PX
+    suppressClick = Math.abs(dx) > DRAG_SUPPRESS_PX
     const threshold = dragSurface === handle ? 48 : pageWidth() * SWIPE_THRESHOLD_RATIO
     const target = wasCancelled ? index : dx < -threshold ? index + 1 : dx > threshold ? index - 1 : index
     cancelDrag()
@@ -208,16 +210,10 @@ function createPager(viewport, track, pageNames, onIndexChange) {
 
   window.addEventListener('pointerup', event => { if (event.pointerId === activePointerId) endDrag(true) })
   window.addEventListener('blur', () => endDrag(true))
-  window.addEventListener('odk-personal-agent-visibility', () => {
-    if (!window.odkPersonalAgentStatus?.visible()) return
-    cancelDrag()
-    track.classList.add('instant')
-    track.style.transform = `translateX(${-index * pageWidth()}px)`
-  })
 
   window.addEventListener('pointerdown', () => { suppressClick = false }, true)
 
-  for (const surface of [viewport, handle]) surface.addEventListener('click', event => {
+  for (const surface of surfaces) surface.addEventListener('click', event => {
     if (!suppressClick || event.detail === 0) return
     suppressClick = false
     event.stopPropagation()
@@ -543,8 +539,6 @@ async function main() {
   applyGeometry()
   odkComposer.build(effectiveLayout, document.getElementById('pages-track'), uiCtx)
   const homePage = document.querySelector('#pages-track > [data-page-id="home"]')
-  homePage.classList.add('home-canvas')
-  homePage.prepend(document.getElementById('home-summary'))
   const deskObserver = new ResizeObserver(() => {
     applyGeometry()
     odkComposer.placeGridTiles(document.getElementById('pages-track'))
@@ -572,7 +566,6 @@ async function main() {
     isOpen: () => !appView.hidden,
     canReturn: () => !appView.hidden || Boolean(activeInstalledApp()),
     canPinch: () => Boolean(appPlatform.active()) && appView.dataset.returnGesture === 'true' && !appView.dataset.infoView,
-    blocked: () => Boolean(window.odkPersonalAgentStatus?.visible()),
     returnHome: returnFromApp,
     reportError: error => console.error('App return failed:', error),
   })
@@ -613,10 +606,7 @@ async function main() {
 
   function publishPageState() {
     if (!currentPageState || runtimeTransition) return
-    const state = window.odkPersonalAgentStatus?.visible()
-      ? { ...currentPageState, canPrev: false, canNext: false, canFocus: false, mode: 'browse', actions: [] }
-      : currentPageState
-    window.odkRemote?.publishPageState(state)?.catch(() => {})
+    window.odkRemote?.publishPageState(currentPageState)?.catch(() => {})
   }
 
   let appFocusMode = false
@@ -744,7 +734,7 @@ async function main() {
   retryCatalog.className = 'button-pill button-secondary'
   retryCatalog.textContent = 'Refresh'
   notice.append(catalogStatus, retryCatalog)
-  document.getElementById('desk-content').append(notice)
+  document.getElementById('page-center').before(notice)
   const desktopOptions = {
     track, layout: effectiveLayout, status: catalogStatus,
     onReturnHome: host => { if (activeInstalledApp() === host) homeHandle.requestReturn() },
@@ -780,10 +770,9 @@ async function main() {
   }
   retryCatalog.addEventListener('click', () => { Promise.resolve().then(() => desktop.refresh()).catch(desktopUnavailable) })
   setInterval(publishPageState, 5000)
-  window.addEventListener('odk-personal-agent-visibility', publishPageState)
 
   function navigate(direction) {
-    if (window.odkPersonalAgentStatus?.visible() || !appView.hidden) return
+    if (!appView.hidden) return
     pagerRef.setIndex(pagerRef.currentIndex() + direction, false)
   }
 
@@ -853,7 +842,6 @@ async function main() {
 
   function handleRemoteInput(input, action) {
     if (!['left', 'right', 'up', 'down', 'primary', 'secondary', 'back', 'mic', 'action', 'page-previous', 'page-next'].includes(input)) return
-    if (window.odkPersonalAgentStatus?.handleInput(input)) return
     // The shoulders change page whatever the desk is focused on. This is not one
     // of the directional intents: `left` and `right` mean different things in the
     // desk's two modes, and a shoulder always means the page beside this one.
@@ -869,11 +857,10 @@ async function main() {
     if (input === 'mic') {
       // The same entry point the Remote Control's MIC reaches through the link, so
       // a pad's voice button and the Remote's MIC are one path in the desk.
-      window.odkPersonalAgentStatus?.mic()
+      window.odkPersonalAgentInput?.mic()
       return
     }
     if (input === 'back') {
-      if (window.odkPersonalAgentStatus?.close()) return
       if (!appView.hidden) {
         returnFromApp().catch(error => console.error('App return failed:', error))
         return
@@ -937,10 +924,6 @@ async function main() {
   })
 
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && window.odkPersonalAgentStatus?.close()) {
-      event.preventDefault()
-      return
-    }
     if (!appView.hidden && (appView.contains(document.activeElement) || document.activeElement?.matches?.('#dots .dot'))) {
       if (event.key === 'Escape') {
         event.preventDefault()

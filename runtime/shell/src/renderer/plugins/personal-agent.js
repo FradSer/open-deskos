@@ -15,96 +15,34 @@
   root.odkPlugins.register({
     id: 'odk.page.personal-agent', manifest: { schemaVersion: 1 }, kind: 'page', surface: 'app',
     mount(el, ctx) {
-      const commandMarkup = COMMANDS.map(command => `<button class="agent-command-option" type="button" role="option" id="agent-command-${command.id}" data-command="${command.id}" aria-selected="false" tabindex="-1"><span class="agent-command-name">${command.label}</span><span class="agent-command-detail">${command.detail}</span></button>`).join('')
       el.innerHTML = `<div class="agent-panel">
-        <header class="agent-head"><span class="agent-avatar" data-avatar="onee" aria-hidden="true"><img class="agent-avatar-fallback" src="avatars/onee.svg" alt="" /></span>
-          <div class="agent-identity"><div class="agent-capsule" role="group" aria-label="Personal Agent"><h1 class="agent-name"></h1><span class="agent-state" role="status">Checking Personal Agent…</span></div></div></header>
-        <nav class="agent-thread-nav" aria-label="Session thread" hidden><button class="agent-thread-all" type="button">All messages</button><span></span></nav>
+        <div class="agent-header-overlay">
+          <header class="agent-head"><span class="agent-avatar" data-avatar="onee" aria-hidden="true"><img class="agent-avatar-fallback" src="avatars/onee.svg" alt="" /></span>
+            <div class="agent-identity"><div class="agent-capsule" role="group" aria-label="Personal Agent"><h1 class="agent-name"></h1><span class="agent-state" role="status">Checking Personal Agent…</span></div></div></header>
+          <nav class="agent-thread-nav" aria-label="Session thread" hidden><button class="agent-thread-all" type="button">All messages</button><span></span></nav>
+        </div>
         <div class="agent-history"><div class="agent-conversation" tabindex="0" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text"><p class="agent-empty">Ask about your desk.</p></div>
         <button class="agent-latest" type="button" hidden>Jump to latest <svg data-tabler="arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 5l0 14" /><path d="M18 13l-6 6" /><path d="M6 13l6 6" /></svg></button>
         </div>
         <aside class="agent-reply-context" aria-label="Reply reference" hidden><div><span class="agent-reply-session"></span><span class="agent-reply-preview"></span></div><button class="agent-reply-cancel" type="button">Cancel reply</button></aside>
         <p class="agent-input-notice" role="status" hidden></p>
-        <div class="agent-input-row"><form class="agent-pi-form" hidden><label class="agent-pi-choice-label"><span></span><select class="agent-pi-choice"></select></label><label class="agent-pi-secret-label" hidden><span></span><input class="agent-pi-value" autocomplete="off" maxlength="3000" /></label><p class="agent-pi-status" role="status"></p><a class="agent-pi-auth-link" target="_blank" rel="noreferrer" hidden>Open Pi sign-in</a><div class="agent-pi-actions"><button type="submit">Apply</button><button type="button" class="agent-pi-close">Close</button></div></form>
-        <form class="agent-composer" data-mode="voice"><button class="agent-keys" type="button" aria-label="Switch to keyboard input"><svg data-tabler="keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2l0 -8" /><path d="M6 10l0 .01" /><path d="M10 10l0 .01" /><path d="M14 10l0 .01" /><path d="M18 10l0 .01" /><path d="M6 14l0 .01" /><path d="M18 14l0 .01" /><path d="M10 14l4 .01" /></svg></button><button class="agent-mic" type="button" aria-label="Start voice request"><svg data-tabler="microphone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M8 21l8 0" /><path d="M12 17l0 4" /></svg><span class="agent-mic-label">Tap to talk</span></button><button class="agent-cancel" type="button" aria-label="Cancel recording" title="Cancel recording · Escape" hidden><svg data-tabler="x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></svg></button><div class="agent-recording-feedback" hidden><div class="agent-input-level" role="meter" aria-label="Microphone input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div></div><textarea rows="1" maxlength="3000" aria-label="Message Personal Agent" aria-haspopup="listbox" aria-expanded="false" aria-controls="agent-command-menu" aria-autocomplete="list"></textarea><button class="agent-send" type="submit" aria-label="Send message"><svg data-tabler="arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" /></svg></button></form><div class="agent-command-popup" hidden><div class="agent-command-menu" id="agent-command-menu" role="listbox" aria-label="Commands">${commandMarkup}</div><p class="agent-command-empty" role="status" hidden>No matching commands</p></div></div>
+        <div class="agent-input-row"><form class="agent-pi-form" aria-label="Pi configuration" aria-live="off" hidden><div class="agent-pi-choice-label"><span></span><div class="agent-pi-choice" role="radiogroup" tabindex="-1"></div></div><label class="agent-pi-secret-label" hidden><span></span><input class="agent-pi-value" autocomplete="off" maxlength="3000" /></label><p class="agent-pi-status" role="status"></p><a class="agent-pi-auth-link" target="_blank" rel="noreferrer" hidden>Open Pi sign-in</a><div class="agent-pi-actions"><button type="submit">Apply</button><button type="button" class="agent-pi-close">Close</button></div></form>
+        <form class="agent-composer" data-mode="voice"><button class="agent-keys" type="button" aria-label="Switch to keyboard input"><svg data-tabler="keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2l0 -8" /><path d="M6 10l0 .01" /><path d="M10 10l0 .01" /><path d="M14 10l0 .01" /><path d="M18 10l0 .01" /><path d="M6 14l0 .01" /><path d="M18 14l0 .01" /><path d="M10 14l4 .01" /></svg></button><button class="agent-mic" type="button" aria-label="Start voice request"><svg data-tabler="microphone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M8 21l8 0" /><path d="M12 17l0 4" /></svg><span class="agent-mic-label">Tap to talk</span></button><button class="agent-cancel" type="button" aria-label="Cancel recording" title="Cancel recording · Escape" hidden><svg data-tabler="x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></svg></button><div class="agent-recording-feedback" hidden><div class="agent-input-level" role="meter" aria-label="Microphone input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div></div><textarea rows="1" maxlength="3000" aria-label="Message Personal Agent"></textarea><button class="agent-send" type="submit" aria-label="Send message"><svg data-tabler="arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" /></svg></button></form></div>
       </div>`
       const $ = selector => el.querySelector(selector)
       const conversation = $('.agent-conversation')
+      const headerOverlay = $('.agent-header-overlay')
       const input = $('textarea')
       const composer = $('.agent-composer')
       const inputRow = $('.agent-input-row')
-      const commandPopup = $('.agent-command-popup')
-      const commandEmpty = $('.agent-command-empty')
-      const commandOptions = new Map(COMMANDS.map(command => [command.id, $(`.agent-command-option[data-command="${command.id}"]`)]))
       let closePiConfig = () => {}
-      let commandOpen = false
-      let commandVisible = []
-      let commandActive = -1
-      function setCommandActive(index) {
-        if (!commandVisible.length) {
-          commandActive = -1
-          input.removeAttribute('aria-activedescendant')
-          return
-        }
-        commandActive = Math.max(0, Math.min(index, commandVisible.length - 1))
-        for (const [position, id] of commandVisible.entries()) {
-          const option = commandOptions.get(id)
-          option.setAttribute('aria-selected', position === commandActive ? 'true' : 'false')
-          option.classList.toggle('is-active', position === commandActive)
-        }
-        input.setAttribute('aria-activedescendant', `agent-command-${commandVisible[commandActive]}`)
-      }
-      function renderCommands() {
-        const query = input.value.slice(1).toLowerCase()
-        commandVisible = COMMANDS.filter(command => command.label.slice(1).startsWith(query)).map(command => command.id)
-        for (const command of COMMANDS) commandOptions.get(command.id).hidden = !commandVisible.includes(command.id)
-        commandEmpty.hidden = commandVisible.length > 0
-        setCommandActive(0)
-      }
-      function openCommands() {
-        if (released || !piForm.hidden) return
-        commandOpen = true
-        commandPopup.hidden = false
-        input.setAttribute('aria-expanded', 'true')
-        renderCommands()
-      }
-      function closeCommands(restoreFocus = false) {
-        if (!commandOpen) return
-        commandOpen = false
-        commandVisible = []
-        setCommandActive(-1)
-        commandPopup.hidden = true
-        input.setAttribute('aria-expanded', 'false')
-        for (const option of commandOptions.values()) option.setAttribute('aria-selected', 'false')
-        if (restoreFocus) fieldControl().focus({ preventScroll: true })
-      }
-      function slashQuery() {
-        if (composerMode !== 'keyboard' || input.hidden) return null
-        return /^\/[^\s/]*$/.test(input.value) ? input.value.slice(1).toLowerCase() : null
-      }
-      function selectCommand(id) {
-        const clearQuery = /^\/[^\s/]*$/.test(input.value)
-        closeCommands()
-        if (clearQuery) { input.value = ''; inputRevision++; renderVoiceControl() }
-        return openPiConfig(id)
-      }
-      function commandEscape(event) {
-        if (event.key !== 'Escape' || !commandOpen) return
-        event.preventDefault();event.stopPropagation();closeCommands(true)
-      }
-      function outsideCommandPointer(event) {
-        if (commandOpen && !inputRow.contains(event.target)) closeCommands()
-      }
-      root.document.addEventListener('pointerdown', outsideCommandPointer, true)
       let proposalState = { caption: '', detail: '' }
-      let capsuleContext = { state: 'idle', busy: false }
+      let updatingSuggestions = false
       const reportProposalState = value => {
         proposalState = value && typeof value === 'object' ? value : { caption: '', detail: '' }
-        // A proposal error is a connection-level fact; the main render already names it.
-        if (capsuleContext.proposalError) return
-        // Asynchronous reports (a failed command, a quote request) must be visible at once
-        // unless a voice or thinking turn owns the capsule.
-        if (capsuleContext.state === 'idle' && !capsuleContext.busy && !activeSubmission) setState(proposalState.caption, proposalState.detail)
+        // A snapshot resolves proposal and service captions together. Later command
+        // results use the same priority rules without briefly clearing passive status.
+        if (!updatingSuggestions && lastSnapshot) renderCapsuleState(lastSnapshot)
       }
       const suggestions = root.odkPersonalAgentSuggestions?.mount(conversation, {
         onState: reportProposalState,
@@ -132,17 +70,17 @@
       const state = $('.agent-state')
       const capsule = $('.agent-capsule')
       const reducedMotion = root.matchMedia?.('(prefers-reduced-motion: reduce)')
-      let capsuleMotion
-      function stopCapsuleMotion() { capsuleMotion?.cancel();capsuleMotion = undefined }
-      function animateCapsule() {
-        stopCapsuleMotion()
-        if (reducedMotion?.matches || root.document.hidden) return
-        capsuleMotion = capsule.animate?.([{ opacity: 0.78, transform: 'scale(0.985)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' })
+      let statusMotion
+      function stopStatusMotion() { statusMotion?.cancel();statusMotion = undefined }
+      function animateStatus() {
+        stopStatusMotion()
+        if (!state.textContent || reducedMotion?.matches || root.document.hidden) return
+        statusMotion = state.animate?.([{ transform: 'translateY(2px)' }, { transform: 'translateY(0px)' }], { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' })
       }
-      const pauseCapsule = () => { if (root.document.hidden) stopCapsuleMotion() }
+      const pauseCapsule = () => { if (root.document.hidden) stopStatusMotion() }
       root.document.addEventListener('visibilitychange', pauseCapsule)
-      reducedMotion?.addEventListener('change', stopCapsuleMotion)
-      ctx.trackCleanup?.(() => { stopCapsuleMotion();root.document.removeEventListener('visibilitychange', pauseCapsule);reducedMotion?.removeEventListener('change', stopCapsuleMotion) })
+      reducedMotion?.addEventListener('change', stopStatusMotion)
+      ctx.trackCleanup?.(() => { stopStatusMotion();root.document.removeEventListener('visibilitychange', pauseCapsule);reducedMotion?.removeEventListener('change', stopStatusMotion) })
       const avatar = root.odkPersonalAgentAvatar.mount($('.agent-avatar'))
       const busyStates = ['starting', 'sending', 'recording', 'transcribing', 'thinking']
       const voiceFailures = {microphone:'Microphone unavailable',timeout:'Recording timed out.',unavailable:'Recording connection lost.',protocol:'Recording transfer failed.',invalid_audio:'Recording audio is invalid.',cleanup:'Recording cleanup failed'}
@@ -217,7 +155,6 @@
         const level = recording && Number.isFinite(lastSnapshot?.level) ? Math.round(Math.max(0, Math.min(1, lastSnapshot.level)) * 100) : 0
         inputLevel.setAttribute('aria-valuenow', String(level))
         inputLevel.style.setProperty('--agent-input-level', level + '%')
-        if (recording) closeCommands()
         resizeInput()
         if (recording && voiceFocusRequested && root.document.getElementById('app-view')?.hidden !== false) {
           voiceFocusRequested = false
@@ -238,6 +175,7 @@
       let revision = 0
       let turn = null
       const ownerTurns = new Map()
+      const promptsByReply = new WeakMap()
       const seenNotifications = new Set()
       const remoteMessages = new Map()
       const durableReplies = new Map()
@@ -263,7 +201,7 @@
         const changed = state.textContent !== caption
         if (changed) state.textContent = caption
         state.hidden = !caption
-        if (changed) animateCapsule()
+        if (changed) animateStatus()
         capsule.setAttribute('aria-label', `${identity.name}${caption ? ', ' + stateDetail : ''}`)
       }
       function applyIdentity() {
@@ -330,7 +268,7 @@
         if (status.ownerTurnId) allowedHistory.add(`owner:${status.ownerTurnId}`)
       }
       function loadEarlier() {
-        if (released || !lastSnapshot || !historyEntries.some(item=>!allowedHistory.has(item.key))) return
+        if (released || !lastSnapshot || !historyEntries.some(item=>!allowedHistory.has(item.key))) return false
         const top = conversation.getBoundingClientRect().top
         const anchor = [...conversation.querySelectorAll('.agent-message')].find(node=>!node.hidden && node.getBoundingClientRect().bottom>top)
         const before = anchor?.getBoundingClientRect().top
@@ -338,6 +276,7 @@
         render(lastSnapshot, false)
         if (anchor?.isConnected) conversation.scrollTop += anchor.getBoundingClientRect().top-before
         lastScrollTop = conversation.scrollTop
+        return true
       }
       function openThread(thread) {
         selectedThread = thread
@@ -407,6 +346,9 @@
         for (const article of conversation.querySelectorAll('.agent-message')) {
           const ids = JSON.parse(article.dataset.threadIds || '[]')
           article.hidden = Boolean(thread && !ids.includes(thread.id))
+          const prompt = promptsByReply.get(article)
+          article.toggleAttribute('data-paired-reply',
+            Boolean(prompt && !article.hidden && !prompt.hidden && article.previousElementSibling === prompt))
         }
         for (const row of children.values()) row.hidden = Boolean(thread)
       }
@@ -505,7 +447,7 @@
           const terminal = ['idle', 'error', 'unconfirmed'].includes(item.state)
           if (!durable && ((!owner.live && !owner.historyTerminal) || (terminal && !owner.completed))) {
             owner.prompt = item.transcript;owner.user.textContent = item.transcript
-            root.odkPersonalAgentReply.render(owner.response, item.message)
+            renderOwnerReply(owner, item.message, item.replyPresentation)
             owner.response.setAttribute('aria-busy', String(['thinking', 'transcribing'].includes(item.state)))
             owner.completed = terminal
             owner.historyTerminal = terminal
@@ -546,9 +488,11 @@
           row.status.hidden = !['queued', 'dispatching', 'unknown', 'failed'].includes(reply.status)
           row.article.append(row.status)
           if (reply.answer) {
-            if (!row.answer) { row.answer = message('assistant', '');timelineEntry(row.answer.closest('article'), reply.at + 0.5, [threadId]) }
-            timelineEntry(row.answer.closest('article'), reply.at + 0.5, [threadId])
-            root.odkPersonalAgentReply.render(row.answer, reply.answer)
+            if (!row.answer) row.answer = message('assistant', '')
+            const answer = row.answer.closest('article')
+            promptsByReply.set(answer, row.article)
+            timelineEntry(answer, reply.at + 0.5, [threadId])
+            renderReplyBody(row.answer, reply.answer)
           }
         }
         while (durableReplies.size > 128) {
@@ -581,12 +525,15 @@
           if (remoteMessages.has(recordKey)) {
             const previous = remoteRecords.get(recordKey)
             remoteRecords.set(recordKey, item)
+            const article = remoteMessages.get(recordKey), body = article.querySelector('.agent-message-body')
+            if (JSON.stringify(item.replyPresentation) !== JSON.stringify(previous.replyPresentation)) {
+              renderReplyBody(body, item.text, item.replyPresentation)
+            }
             if (item.sources.some((source, index) => source.threadId !== previous.sources[index].threadId || source.taskName !== previous.sources[index].taskName)) {
-              const article = remoteMessages.get(recordKey), body = article.querySelector('.agent-message-body')
-              const focused = [...body.querySelectorAll('.agent-message-session')].findIndex(row => row.contains(document.activeElement))
+              const sources = article.querySelector('.agent-update-sources')
+              const focused = [...sources.children].findIndex(row => row.contains(document.activeElement))
               const replyFocused = document.activeElement?.classList.contains('agent-session-reply')
-              for (const row of body.querySelectorAll('.agent-message-session')) row.remove()
-              for (const source of item.sources) body.querySelector('.agent-update-sources').append(sessionLabel(source, item, recordKey))
+              sources.replaceChildren(...item.sources.map(source => sessionLabel(source, item, recordKey)))
               timelineEntry(article, remoteObservedAt.get(recordKey), item.sources.map(source => source.threadId))
               for (const [index, source] of item.sources.entries()) {
                 const oldThread = previous.sources[index].threadId
@@ -595,14 +542,15 @@
                   selectedReply = Object.freeze({ ...selectedReply, threadId: source.threadId, sessionId: source.sessionId, taskName: taskName(source) })
                 }
               }
-              if (focused >= 0) body.querySelectorAll('.agent-message-session')[focused]?.querySelector(replyFocused ? '.agent-session-reply' : '.agent-session-open')?.focus({ preventScroll: true })
+              if (focused >= 0) sources.children[focused]?.querySelector(replyFocused ? '.agent-session-reply' : '.agent-session-open')?.focus({ preventScroll: true })
               replyContext()
             }
             continue
           }
           remoteRecords.set(recordKey, item)
           if (!allowedHistory.has(`remote:${recordKey}`)) continue
-          const body = message('assistant', item.text)
+          const body = message('assistant', '')
+          renderReplyBody(body, item.text, item.replyPresentation)
           const article = body.closest('article')
           article.dataset.remoteId = item.id
           timelineEntry(article, remoteObservedAt.get(recordKey), (item.sources || []).map(source => source.threadId))
@@ -617,7 +565,7 @@
           details.setAttribute('role','group')
           details.setAttribute('aria-label','Related tasks')
           for (const source of item.sources || []) details.append(sessionLabel(source, item, recordKey))
-          body.append(details)
+          body.closest('.agent-message-bubble').append(details)
         }
         updateReplyChoices()
         renderReplies()
@@ -629,10 +577,11 @@
       // by default. A very long card stays a card: its bottom fades out and a
       // text button overlays the fade to reveal the rest.
       const DETAIL_EXPAND_CHARS = 480
-      function renderRemoteDetail(item) {
+      const replyOpenUI = { document, renderText: root.odkPersonalAgentReply.render }
+      function renderReplyDetail(item) {
         const api = root.odkOpenUIDOM
-        if (typeof item.text !== 'string' || !item.text.trim() || item.ui?.type !== 'Suggestion' || !api?.isOpenUINode(item.ui)) return null
-        const rendered = api.renderOpenUI(item.ui, { document })
+        if (typeof item.text !== 'string' || item.ui?.type !== 'Suggestion' || !api?.isOpenUINode(item.ui)) return null
+        const rendered = api.renderOpenUI(item.ui, replyOpenUI)
         if (!rendered?.textContent?.trim()) return null
         const wrapper = document.createElement('div')
         wrapper.className = 'agent-remote-detail'
@@ -654,14 +603,47 @@
         return wrapper
       }
 
+      function renderReplyBody(body, reply, presentation) {
+        const detail = presentation && renderReplyDetail(presentation)
+        const text = detail ? presentation.text : reply
+        const prose = text && root.odkOpenUIDOM?.renderOpenUI({ type: 'Text', props: { value: text } }, replyOpenUI)
+        if (prose || detail) {
+          body.classList.remove('personal-agent-status-markdown')
+          body.replaceChildren(...[prose, detail].filter(Boolean))
+        } else root.odkPersonalAgentReply.render(body, text)
+        return Boolean(detail)
+      }
+
+      function renderOwnerReply(owner, reply, presentation) {
+        if (owner.user) promptsByReply.set(owner.response.closest('article'), owner.user.closest('article'))
+        const key = presentation && JSON.stringify(presentation)
+        if (key && owner.presentationKey === key && owner.response.querySelector('.agent-remote-detail')) return
+        owner.presentationKey = renderReplyBody(owner.response, reply, presentation) ? key : undefined
+      }
+
       function readinessCaption(value, judgment) {
         if (judgment !== undefined) return judgment.status === 'ready' && ['model', 'jev'].includes(judgment.provider) ? '' : 'Connection unavailable'
         return value?.status === 'verified' ? '' : value?.status === 'checking' ? 'Connecting…' : 'Connection unavailable'
       }
+      function renderCapsuleState(status) {
+        if (activeSubmission?.uncertain) { setState('');return }
+        const passive = readinessCaption(status.jev, status.judgment)
+          || ({unavailable:'Task updates unavailable',stale:'Task updates may be out of date'}[status.remote?.state] || '') || captionFor(status)
+        const caption = activeSubmission ? 'Thinking...'
+          : status.state === 'idle' ? (proposalState.caption || passive) : captionFor(status)
+        const errorCaption = status.proposalPartialFailure === true ? 'Some suggestions unavailable' : 'Updates unavailable'
+        const finalCaption = status.proposalError ? errorCaption : caption
+        setState(finalCaption, status.proposalError ? finalCaption : (proposalState.caption ? proposalState.detail : finalCaption))
+      }
       function render(status, authoritative = true) {
         if (released || ctx.signal?.aborted || !status?.state) return
+        const proposalReply = status.ownerOnly === true && Boolean(status.proposalReply)
         const bottom = conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop < 40
-        suggestions?.update(status)
+        const anchor = bottom ? null : [...conversation.querySelectorAll('.agent-message')].find(node => !node.hidden && node.getBoundingClientRect().bottom > conversation.getBoundingClientRect().top)
+        const anchorTop = anchor?.getBoundingClientRect().top
+        updatingSuggestions = true
+        try { suggestions?.update(status) } finally { updatingSuggestions = false }
+        const previousHeight = conversation.scrollHeight
         const restoreVoiceFocus = lastStatus === 'recording' && status.state !== 'recording' && composer.contains(root.document.activeElement)
         if (['error','unavailable'].includes(status.state)) voiceFocusRequested = false
         if (authoritative) avatar.update(status)
@@ -681,13 +663,12 @@
         lastSnapshot = status
         prepareHistory(status)
         if (authoritative) revision++
-        const readyCaption = readinessCaption(status.jev, status.judgment)
         renderAgents(status.agents)
         const busy = ['starting', 'sending', 'recording', 'transcribing', 'thinking'].includes(status.state)
         if (status.state === 'unavailable') for (const owner of ownerTurns.values()) owner.live = false
         renderRemote(status.remote)
         renderHistory(status.conversation)
-        const newTurn = !status.replyTo && status.transcript && (!turn || (status.ownerTurnId ? status.ownerTurnId !== turn.ownerTurnId : status.transcript !== turn.prompt || (turn.completed && status.state === 'thinking')))
+        const newTurn = !proposalReply && !status.replyTo && status.transcript && (!turn || (status.ownerTurnId ? status.ownerTurnId !== turn.ownerTurnId : status.transcript !== turn.prompt || (turn.completed && status.state === 'thinking')))
         if (newTurn) {
           const durable = durableReplies.get(status.ownerTurnId)
           turn = ownerTurns.get(status.ownerTurnId) || { ownerTurnId: status.ownerTurnId, prompt: status.transcript,
@@ -706,40 +687,30 @@
         if (turn && status.ownerTurnId === turn.ownerTurnId && ['idle', 'error'].includes(status.state)) turn.historyTerminal = false
         if (turn && status.ownerTurnId === turn.ownerTurnId && status.state !== 'unavailable') { turn.live = true;if (!status.conversation?.turns?.some(item => item.id === turn.ownerTurnId && item.state === 'unconfirmed')) turn.response.closest('article').querySelector('.agent-history-state')?.remove() }
         const reply = status.message
-        if (!status.replyTo && !turn?.bound && !turn?.historyTerminal && reply && ['thinking', 'idle', 'error'].includes(status.state)) {
+        if (!proposalReply && !status.replyTo && !turn?.bound && !turn?.historyTerminal && reply && ['thinking', 'idle', 'error'].includes(status.state)) {
           if (!turn) turn = { prompt: '', response: message('assistant', '') }
-          const presentation = status.state === 'idle' ? status.replyPresentation : undefined
-          const presentationKey = presentation && JSON.stringify(presentation)
-          if (!presentationKey || turn.presentationKey !== presentationKey || !turn.response.querySelector('.agent-remote-detail')) {
-            const detail = presentation && renderRemoteDetail(presentation)
-            root.odkPersonalAgentReply.render(turn.response, detail ? presentation.text : reply)
-            if (detail) turn.response.append(detail)
-            turn.presentationKey = detail ? presentationKey : undefined
-          }
+          const saved = ownerArchive.get(status.ownerTurnId)
+          const presentation = status.state === 'idle'
+            ? status.replyPresentation ?? (saved?.message === reply ? saved.replyPresentation : undefined)
+            : undefined
+          renderOwnerReply(turn, reply, presentation)
         }
         for (const notification of Array.isArray(status.notifications) ? status.notifications : []) {
           if (!notification || typeof notification.id !== 'string' || !notification.id || typeof notification.message !== 'string' || !notification.message || seenNotifications.has(notification.id)) continue
           seenNotifications.add(notification.id)
           message('assistant', notification.message)
         }
-        if (turn && !turn.historyTerminal) {
+        if (!proposalReply && turn && !turn.historyTerminal) {
           turn.response.setAttribute('aria-busy', String(status.state === 'thinking'))
           if (['idle', 'error'].includes(status.state)) turn.completed = true
         }
-        capsuleContext = { state: status.state, busy, proposalError: Boolean(status.proposalError) }
-        const passive = readyCaption || ({unavailable:'Task updates unavailable',stale:'Task updates may be out of date'}[status.remote?.state] || '') || captionFor(status)
-        const caption = activeSubmission && !activeSubmission.uncertain ? 'Thinking...'
-          : status.state === 'idle' ? (proposalState.caption || passive) : captionFor(status)
-        const errorCaption = status.proposalPartialFailure === true ? 'Some suggestions unavailable' : 'Updates unavailable'
-        const finalCaption = status.proposalError ? errorCaption : caption
-        setState(finalCaption, status.proposalError ? finalCaption : (proposalState.caption ? proposalState.detail : finalCaption))
+        renderCapsuleState(status)
         lastStatus = status.state
         if (activeSubmission?.uncertain) {
-          setState('')
           showNotice('Delivery is unconfirmed. Check before resending.', 'Check status', checkStatus)
         } else if (status.state === 'unavailable') {
           showNotice('Connection unavailable. Your draft is kept.', 'Check status', checkStatus)
-        } else if (status.state === 'error') {
+        } else if (status.state === 'error' && !proposalReply) {
           const detail = voiceFailures[status.voiceFailure] || status.message || 'Request failed.'
           const retry = Boolean(status.voiceFailure && status.voiceFailure !== 'cleanup' && voiceAvailable())
           showNotice(detail, retry ? 'Record again' : 'Check status', retry ? startVoice : checkStatus)
@@ -748,13 +719,18 @@
         orderTimeline(); showThread(selectedThread)
         renderVoiceControl()
         if ((restoreRecordingFocus || restoreVoiceFocus) && !cancelling && root.document.getElementById('app-view')?.hidden !== false) fieldControl().focus({ preventScroll: true })
-        const shouldFollow = bottom && (newTurn || activeSubmission || ['thinking', 'transcribing'].includes(status.state) || (Array.isArray(status.notifications) && status.notifications.length > 0))
+        const grew = authoritative && conversation.scrollHeight > previousHeight
+        const shouldFollow = bottom && (grew || newTurn || activeSubmission || ['thinking', 'transcribing'].includes(status.state) || (Array.isArray(status.notifications) && status.notifications.length > 0))
         if (shouldFollow) latest()
-        else if (conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop >= 40) $('.agent-latest').hidden = false
+        else {
+          if (anchor?.isConnected && !anchor.hidden) conversation.scrollTop += anchor.getBoundingClientRect().top - anchorTop
+          if (conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop >= 40) $('.agent-latest').hidden = false
+        }
+        lastScrollTop = conversation.scrollTop
       }
       const unsub = root.odkPersonalAgent?.subscribe(render)
       ctx.trackCleanup?.(() => {
-        released = true;closePiConfig();closeCommands();avatar.destroy();inputObserver?.disconnect();root.removeEventListener('keydown', cancelKey, true);root.removeEventListener('keydown', commandEscape, true);root.document.removeEventListener('pointerdown', outsideCommandPointer, true);composer.removeEventListener('focusin', engageAvatar);composer.removeEventListener('focusout', disengageAvatar);clearTimeout(scrollIdle);delete conversation.dataset.scrolling;unsub?.()
+        released = true;closePiConfig();avatar.destroy();layoutObserver?.disconnect();root.removeEventListener('keydown', cancelKey, true);composer.removeEventListener('focusin', engageAvatar);composer.removeEventListener('focusout', disengageAvatar);clearTimeout(scrollIdle);delete conversation.dataset.scrolling;unsub?.()
         conversation.removeEventListener('scroll', handleScroll)
         conversation.removeEventListener('wheel', handleHistoryWheel)
         conversation.removeEventListener('keydown', handleHistoryKey)
@@ -769,7 +745,7 @@
         if (new TextEncoder().encode(text).length > 3000) { showNotice('Message is too long. Shorten it before sending.');input.focus({preventScroll:true});return }
         if (!text || composerMode !== 'keyboard' || pending || activeSubmission || busyStates.includes(lastStatus) || lastStatus === 'unavailable' || lastSnapshot?.voiceFailure === 'cleanup') return
         const exactCommand = COMMANDS.find(command => command.label === text)
-        if(exactCommand){closeCommands();input.value='';inputRevision++;renderVoiceControl();void openPiConfig(exactCommand.id);return}
+        if(exactCommand){input.value='';inputRevision++;renderVoiceControl();await openPiConfig(exactCommand.id);return}
         pending = true
         const avatarIntent = avatar.intent('sending')
         const request = { text, inputRevision, previousOwner: lastSnapshot?.ownerTurnId, previousTurns: new Set((lastSnapshot?.conversation?.turns || []).map(item=>item.id)), previousReplies: new Set((lastSnapshot?.remote?.replies || []).map(item=>item.id)), reference: selectedReply?.reference, observed: false, uncertain: false }
@@ -800,23 +776,28 @@
           }
         }
       })
-      input.addEventListener('input', () => {
-        inputRevision++;renderVoiceControl()
-        if (slashQuery() === null) { closeCommands();return }
-        if (!commandOpen) openCommands()
-        else renderCommands()
-      })
+      input.addEventListener('input', () => { inputRevision++;renderVoiceControl() })
       input.addEventListener('keydown', event => {
-        const enter = event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229
-        if (commandOpen) {
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault();setCommandActive(commandActive + (event.key === 'ArrowDown' ? 1 : -1));return }
-          if (event.key === 'Tab' && !event.shiftKey && commandVisible.length) { event.preventDefault();selectCommand(commandVisible[Math.max(0, commandActive)]);return }
-          if (enter && commandVisible.length) { event.preventDefault();selectCommand(commandVisible[Math.max(0, commandActive)]);return }
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+          event.preventDefault();composer.requestSubmit()
         }
-        if (enter) { event.preventDefault();composer.requestSubmit() }
       })
-      const inputObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(resizeInput) : null
-      inputObserver?.observe(composer)
+      const layoutObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+        for (const entry of entries) {
+          if (entry.target === headerOverlay) {
+            const atLatest = conversation.scrollTop > 0 &&
+              conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop <= 1
+            const anchor = [...conversation.querySelectorAll('.agent-message')].find(node => !node.hidden && node.getBoundingClientRect().bottom > conversation.getBoundingClientRect().top)
+            const before = anchor?.getBoundingClientRect().top
+            conversation.style.setProperty('--agent-header-height', `${entry.contentRect.height}px`)
+            if (atLatest) latest()
+            else if (anchor?.isConnected) conversation.scrollTop += anchor.getBoundingClientRect().top - before
+            lastScrollTop = conversation.scrollTop
+          } else resizeInput()
+        }
+      }) : null
+      layoutObserver?.observe(headerOverlay)
+      layoutObserver?.observe(composer)
       $('.agent-reply-cancel').addEventListener('click', () => { if (!pending) { selectedReply = null;openThread(null);replyContext();fieldControl().focus({ preventScroll: true }) } })
       $('.agent-thread-all').addEventListener('click', () => { openThread(null);conversation.focus({ preventScroll: true }) })
       async function startVoice() {
@@ -826,7 +807,7 @@
         const avatarIntent = avatar.intent('preparing')
         showNotice();renderVoiceControl();setState('Thinking...')
         try {
-          const receipt = await root.odkPersonalAgentStatus?.mic()
+          const receipt = await root.odkPersonalAgentInput?.mic()
           if (!receipt || receipt.accepted === false) throw Error('Recording control refused')
         } catch {
           if (!released && revision === requestRevision) {
@@ -840,7 +821,7 @@
         if (released || lastStatus !== 'recording' || sendControl.disabled || voicePending) return
         voicePending = true;voiceSubmissionPending = true;renderVoiceControl()
         try {
-          const receipt = await root.odkPersonalAgentStatus?.mic()
+          const receipt = await root.odkPersonalAgentInput?.mic()
           if (!receipt || receipt.accepted === false) throw Error('Recording submission refused')
         } catch { if (!released) showNotice('Recording submission not confirmed.', 'Check status', checkStatus) }
         finally { voicePending = false;if (!released) renderVoiceControl() }
@@ -868,15 +849,24 @@
         event.preventDefault();event.stopImmediatePropagation();void cancelRecording()
       }
       root.addEventListener('keydown', cancelKey, true)
-      // Register after the recording handler, so recording Escape keeps its own action.
-      root.addEventListener('keydown', commandEscape, true)
       micControl.addEventListener('click', startVoice)
       cancelControl.addEventListener('click', cancelRecording)
       const piForm=$('.agent-pi-form'),piChoice=$('.agent-pi-choice')
       const piValue=$('.agent-pi-value'),piStatus=$('.agent-pi-status'),piLink=$('.agent-pi-auth-link')
-      let piSnapshot,piMode='',piPoll,piRevision=0,piPending=null
+      let piSnapshot,piMode='',piPoll,piRevision=0,piPending=null,piArticle
+      function setPiValue(value) {
+        piChoice.value=value
+        for (const radio of piChoice.querySelectorAll('input')) radio.checked=radio.value===value
+      }
       function setPiOptions(items,label) {
-        piChoice.replaceChildren(...items.map(item=>{const option=document.createElement('option');option.value=item.value;option.textContent=item.label;return option}))
+        const selected=items.some(item=>item.value===piChoice.value)?piChoice.value:items[0]?.value || ''
+        piChoice.replaceChildren(...items.map(item=>{
+          const option=document.createElement('label'),radio=document.createElement('input'),name=document.createElement('span')
+          radio.type='radio';radio.name='agent-pi-selection';radio.value=item.value
+          radio.addEventListener('change',()=>setPiValue(radio.value))
+          name.textContent=item.label;option.append(radio,name);return option
+        }))
+        setPiValue(selected)
         $('.agent-pi-choice-label span').textContent=label
         piChoice.setAttribute('aria-label',label)
       }
@@ -903,12 +893,12 @@
           submit.disabled=!options.length
         } else if(piMode==='model') {
           setPiOptions(snapshot.models.map(m=>({value:JSON.stringify([m.provider,m.id]),label:`${m.name || m.id} · ${m.provider}`})),'Model')
-          if(snapshot.selected)piChoice.value=JSON.stringify([snapshot.selected.provider,snapshot.selected.id])
+          if(snapshot.selected)setPiValue(JSON.stringify([snapshot.selected.provider,snapshot.selected.id]))
           if(!snapshot.models.length)piStatus.textContent='No authenticated models. Use /login first.'
           submit.disabled=!snapshot.models.length || snapshot.busy
         } else {
           setPiOptions((snapshot.thinkingLevels || []).map(level=>({value:level,label:level.charAt(0).toUpperCase()+level.slice(1)})),'Thinking level')
-          piChoice.value=snapshot.thinkingLevel || 'off'
+          setPiValue(snapshot.thinkingLevel || 'off')
           submit.disabled=!(snapshot.thinkingLevels || []).length || snapshot.busy
           if(submit.disabled)piStatus.textContent='Select an available model first.'
         }
@@ -932,15 +922,19 @@
       async function openPiConfig(mode) {
         if(!COMMANDS.some(command => command.id === mode))return
         if(piMode==='login' && piSnapshot?.login && !['done','error'].includes(piSnapshot.login.state))return
-        closeCommands();piRevision++;clearTimeout(piPoll);piMode=mode;piForm.hidden=false
+        piRevision++;clearTimeout(piPoll);piMode=mode;piForm.hidden=false
+        openThread(null)
+        if(!piArticle){const body=message('assistant','');piArticle=body.closest('article');body.append(piForm);timelineEntry(piArticle,Date.now(),[])}
+        latest()
         piValue.value='';piStatus.textContent='Loading Pi configuration…'
         await runPi({action:'list'})
-        if(!released && !piForm.hidden)piChoice.focus()
+        if(!released && !piForm.hidden)(!$('.agent-pi-secret-label').hidden?piValue:piChoice.querySelector('input:checked') || piChoice).focus()
       }
       closePiConfig=()=>{
         piRevision++;clearTimeout(piPoll);piPending=null
         if(piMode==='login')void root.odkPersonalAgent?.configure?.({action:'cancel'}).catch(()=>{})
         piValue.value='';piForm.hidden=true;piMode=''
+        inputRow.prepend(piForm);removeMessage(piArticle);piArticle=undefined
         if(!released){setComposerMode('keyboard');input.focus()}
       }
       piLink.addEventListener('click',event=>{
@@ -973,17 +967,6 @@
       composer.addEventListener('focusin', engageAvatar)
       composer.addEventListener('focusout', disengageAvatar)
       keysControl.addEventListener('click', () => setComposerMode('keyboard', true))
-      for (const command of COMMANDS) {
-        const option = commandOptions.get(command.id)
-        option.addEventListener('click', () => selectCommand(command.id))
-        option.addEventListener('keydown', event => {
-          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-          event.preventDefault()
-          const next = Math.max(0, Math.min(commandActive + (event.key === 'ArrowDown' ? 1 : -1), commandVisible.length - 1))
-          setCommandActive(next)
-          if (commandVisible[next]) commandOptions.get(commandVisible[next]).focus({ preventScroll: true })
-        })
-      }
       $('.agent-latest').addEventListener('click', latest)
       function handleScroll() {
         if(released)return
@@ -997,7 +980,7 @@
       }
       function handleHistoryWheel(event) { if(event.deltaY<0 && conversation.scrollTop<80)loadEarlier() }
       function handleHistoryKey(event) {
-        if(event.target===conversation && (event.key==='Home' || ['PageUp','ArrowUp'].includes(event.key) && conversation.scrollTop<80))loadEarlier()
+        if(event.target===conversation && (event.key==='Home' || ['PageUp','ArrowUp'].includes(event.key) && conversation.scrollTop<80) && loadEarlier()) event.preventDefault()
       }
       conversation.addEventListener('scroll', handleScroll, { passive: true })
       conversation.addEventListener('wheel', handleHistoryWheel, { passive: true })

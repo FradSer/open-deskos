@@ -105,7 +105,7 @@ app.on('browser-window-created', (_event, win) => {
         measuring = true
         consumer = await win.webContents.executeJavaScript(`(async () => {
         const results = [];
-        for (let index = 0; index < 5; index++) results.push(await window.odkPlatform.getOpenCodeGoStatus());
+        for (let index = 0; index < 5; index++) results.push(await window.odkPlatform.getOpenCodeGoStatus({ force: true }));
         return results;
       })()`)
       }

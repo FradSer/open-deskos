@@ -30,6 +30,7 @@ const proposal = {
     { type: 'Reading', props: { label: '今天', value: '52 分钟', tone: 'warn' } },
     { type: 'Reading', props: { label: '平时', value: '24 分钟' } },
     { type: 'Reading', props: { label: '多出', value: '28 分钟', tone: 'warn' } },
+    { type: 'OptionSet', props: { label: '路线', options: ['原路线', '避开拥堵'] } },
     { type: 'Divider', props: {} },
   ] } },
   action: { tool: 'memory_update', params: { category: 'note', value: 'opened' } },
@@ -38,8 +39,15 @@ const proposal = {
   evidence: [{ readingId: 'commute.traffic', field: 'minutes', value: 52, state: 'live', measuredAt: new Date().toISOString() }]
 }
 
-const READING = ['.personal-agent-proposal-advice', '.openui-badge', '.openui-heading', '.openui-text',
-  '.personal-agent-preview-label', '.personal-agent-preview-value', '.personal-agent-proposal-primary']
+const READING = {
+  '.personal-agent-proposal-advice': 24, '.openui-badge': 18, '.openui-heading': 24, '.openui-text': 24,
+  '.personal-agent-preview-label': 20, '.personal-agent-preview-value': 24, '.personal-agent-proposal-primary': 20,
+  '[data-proposal-action="snooze"]': 20, '.openui-options-label': 18, '.openui-option': 20,
+}
+const PANEL = {
+  '.agent-name': 24, '.agent-state': 18, '.agent-mic-label': 20,
+  '.agent-composer textarea': 24,
+}
 
 app.whenReady().then(async () => {
   for (const channel of ['odk-opencode-go-status', 'odk-pi-sessions', 'odk-hydra-status', 'odk-weread-highlight',
@@ -67,14 +75,14 @@ app.whenReady().then(async () => {
   await delay(400)
   win.webContents.send('odk-personal-agent-status', {
     state: 'idle', ownerTurnId: 'e311a280-c0b9-4411-96cd-4e1e92385350', transcript: '记住散步的天气条件',
-    message: '已按本轮的明确请求保存：\n\n- 气温至少 **12°C**\n- 提前查看降雨概率',
+    message: '已按本轮的明确请求保存：\n\n- 气温至少 **12°C**\n- 提前查看降雨概率\n\n## 已保存',
     proposals: [proposal], proposalCapabilities: { read: true, respond: true, acknowledge: true },
   })
   await delay(400)
 
   for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
     await run(`odkTheme.set(${JSON.stringify(theme)}); document.fonts.ready`)
-    for (const [width, height] of [[320, 480], [480, 854], [1920, 1280]]) {
+    for (const [width, height] of [[320, 480], [480, 854], [1280, 800], [1920, 1280]]) {
       win.setContentSize(width, height)
       await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
       await run(`window.dispatchEvent(new Event('resize')); document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))`)
@@ -83,13 +91,13 @@ app.whenReady().then(async () => {
         const bubble = document.querySelector('.agent-recommendation .agent-message-bubble')
         if (!bubble) return { error: 'no bubble' }
         const reply = document.querySelector('.agent-message-assistant:not(.agent-recommendation) .agent-message-body')
-        if (!reply?.checkVisibility()) return { error: 'no visible plain reply' }
+        if (!reply?.querySelector('.openui-reply-text')?.checkVisibility()) return { error: 'no visible OpenUI reply' }
         const card = bubble.querySelector('.personal-agent-preview-card')
         const chips = [...bubble.querySelectorAll('.personal-agent-preview-chip')]
         const size = sel => { const n = bubble.querySelector(sel); return n ? parseFloat(getComputedStyle(n).fontSize) : null }
         const weight = sel => { const n = bubble.querySelector(sel); return n ? parseFloat(getComputedStyle(n).fontWeight) : null }
         const rect = n => n.getBoundingClientRect()
-        const confirmation = [...document.querySelectorAll('.agent-message-body.personal-agent-status-markdown')]
+        const confirmation = [...document.querySelectorAll('.agent-message-body .openui-reply-text.personal-agent-status-markdown')]
           .find(n => n.textContent.startsWith('已按本轮的明确请求保存'))
         if (!confirmation?.checkVisibility()) return { error: 'no visible Markdown confirmation' }
         const [intro, list] = confirmation.children
@@ -98,17 +106,19 @@ app.whenReady().then(async () => {
         return {
           confirmationGaps: [gap(intro, first), gap(first, second)],
           paragraphSpacing: parseFloat(getComputedStyle(intro).marginBottom),
+          ownerSize: parseFloat(getComputedStyle(document.querySelector('.agent-message-user')).fontSize),
           replySize: parseFloat(getComputedStyle(reply).fontSize),
-          reading: ${JSON.stringify(READING)}.map(sel => [sel, size(sel)]),
-          moreSize: size('.personal-agent-proposal-more > summary'),
-          labelSize: parseFloat(getComputedStyle(bubble).getPropertyValue('--agent-text-label')),
+          headingSize: parseFloat(getComputedStyle(confirmation.querySelector('h2')).fontSize),
+          reading: ${JSON.stringify(Object.keys(READING))}.map(sel => [sel, size(sel)]),
+          panel: ${JSON.stringify(Object.keys(PANEL))}.map(sel => [sel, parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)]),
+          placeholder: parseFloat(getComputedStyle(document.querySelector('.agent-composer textarea'), '::placeholder').fontSize),
           textNodes: (() => {
             const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT)
             const visibleText = []
             while (walker.nextNode()) {
               const { textContent, parentElement } = walker.currentNode
               if (textContent.trim() && parentElement.checkVisibility() && !parentElement.closest('summary'))
-                visibleText.push({ text: textContent.trim(), size: parseFloat(getComputedStyle(parentElement).fontSize) })
+                visibleText.push(textContent.trim())
             }
             return visibleText
           })(),
@@ -127,12 +137,12 @@ app.whenReady().then(async () => {
             const cs = n => n ? getComputedStyle(n) : null
             const r = n => n?.getBoundingClientRect()
             return {
-              sameRow: label && value ? Math.abs(r(label).top - r(value).top) < 2 : null,
+              sameRow: label && value ? Math.max(r(label).top, r(value).top) < Math.min(r(label).bottom, r(value).bottom) : null,
               pairGap: label && value ? r(value).left - r(label).right : null,
               summaryColor: cs(summary)?.color,
               labelColor: cs(label)?.color,
               chipPadTop: parseFloat(cs(chip)?.paddingTop),
-              chipGap: parseFloat(cs(chip)?.columnGap),
+              chipRowGap: parseFloat(cs(chip)?.rowGap),
               chipRadius: parseFloat(cs(chip)?.borderTopLeftRadius),
               chipClipped: [...bubble.querySelectorAll('.personal-agent-preview-chip')].some(n => n.scrollWidth > n.clientWidth + 1)
             }
@@ -161,12 +171,15 @@ app.whenReady().then(async () => {
       assert.ok(!measured.error, `${theme}/${width}: ${measured.error}`)
       assert.ok(measured.confirmationGaps.every(gap => gap >= 0 && gap <= measured.paragraphSpacing + 1),
         `${theme}/${width}: Markdown gaps ${measured.confirmationGaps} exceed paragraph spacing ${measured.paragraphSpacing}px`)
-      for (const [name, size] of [...measured.reading, ...measured.textNodes.map(n => [n.text, n.size])]) {
-        assert.equal(size, measured.replySize, `${theme}/${width}: ${name} must match the plain reply`)
+      for (const [name, size] of measured.reading) {
+        assert.equal(size, READING[name], `${theme}/${width}: ${name} uses its type role`)
       }
-      assert.equal(measured.moreSize, measured.labelSize, `${theme}/${width}: More uses the disclosure label size`)
-      assert.ok(!measured.textNodes.some(n => /suggest(ed|ion)/i.test(n.text)), `${theme}/${width}: internal suggestion wording must not appear: ${JSON.stringify(measured.textNodes.map(n => n.text))}`)
-      assert.ok(!measured.textNodes.some(n => /Dismissed|Expired|In progress|Completed|Outcome not confirmed|Read-only|No executable action|do not resend|do not repeat|Sandbox|Estimate expired|Result recorded|Next step/i.test(n.text)),
+      assert.deepEqual(Object.fromEntries(measured.panel), PANEL, `${theme}/${width}: identity and composer follow the type scale`)
+      assert.equal(measured.placeholder, 18, `${theme}/${width}: input hint is supporting text`)
+      assert.deepEqual([measured.ownerSize, measured.replySize, measured.headingSize], [24, 24, 24],
+        `${theme}/${width}: messages and Markdown headings use the reading size`)
+      assert.ok(!measured.textNodes.some(text => /suggest(ed|ion)/i.test(text)), `${theme}/${width}: internal suggestion wording must not appear: ${JSON.stringify(measured.textNodes)}`)
+      assert.ok(!measured.textNodes.some(text => /Dismissed|Expired|In progress|Completed|Outcome not confirmed|Read-only|No executable action|do not resend|do not repeat|Sandbox|Estimate expired|Result recorded|Next step/i.test(text)),
         `${theme}/${width}: state text must live in the capsule, not the bubble`)
       assert.equal(measured.bubbleOverflow, false, `${theme}/${width}: bubble overflows`)
       assert.equal(measured.cardOverflow, false, `${theme}/${width}: card overflows`)
@@ -176,7 +189,8 @@ app.whenReady().then(async () => {
       assert.equal(t.sameRow, true, `${theme}/${width}: a chip split its label from its value`)
       assert.ok(t.pairGap >= 8, `${theme}/${width}: the label and value crowd each other (${t.pairGap}px)`)
       assert.equal(t.chipClipped, false, `${theme}/${width}: chip text is clipped`)
-      assert.ok(t.chipPadTop >= t.chipGap, `${theme}/${width}: chip padding must clear its internal gap (${t.chipPadTop} < ${t.chipGap})`)
+      assert.equal(t.chipPadTop, 6, `${theme}/${width}: reading rows use one spacing unit of vertical padding`)
+      assert.equal(t.chipRowGap, 6, `${theme}/${width}: wrapped readings retain one spacing unit`)
       assert.equal(t.summaryColor, t.labelColor, `${theme}/${width}: the summary must sit at the supporting label colour, not compete with advice`)
       if (theme !== 'pixel') {
         assert.ok(measured.adviceWeight > measured.chipWeight, `${theme}/${width}: advice needs weight priority`)
@@ -186,6 +200,7 @@ app.whenReady().then(async () => {
       // Divider spacing comes only from the card's named gap. No doubled margins,
       // and a trailing divider draws no orphan line.
       const d = measured.divider
+      assert.equal(d.gap, 12, `${theme}/${width}: sections use two spacing units`)
       assert.ok(d.count >= 2, `${theme}/${width}: the composed card needs dividers to test spacing` )
       assert.ok(d.margins.every(([top, bottom]) => top === 0 && bottom === 0),
         `${theme}/${width}: a divider added margin that doubles the gap: ${JSON.stringify(d.margins)}`)
@@ -195,6 +210,6 @@ app.whenReady().then(async () => {
       assert.equal(d.trailingHidden, true, `${theme}/${width}: a trailing divider must not draw an orphan line`)
     }
   }
-  console.log('PASS: recommendation and reply typography across 4 themes x 3 sizes')
+  console.log('PASS: Personal Agent typography across 4 themes x 4 sizes')
   clearTimeout(timer); win.destroy(); app.exit(0)
 }).catch(error => { console.error(error); app.exit(1) })

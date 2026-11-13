@@ -68,6 +68,7 @@ function parseManifest(bytes, id) {
   let home
   try { home = parseHome(manifest.home) } catch { throw Error('invalid-manifest') }
   if (Object.values(api ?? {}).some(source => source.local) && (manifest.kind !== 'widget' || data || devices)) throw Error('invalid-manifest')
+  if (Object.values(api ?? {}).some(source => source.service && (data || devices || service || (source.actions && manifest.kind !== 'app')))) throw Error('invalid-manifest')
   if (home && home.fields.some(field => !Object.hasOwn(data?.fields ?? {}, field))) throw Error('invalid-manifest')
   return { ...manifest, ...(service === undefined ? {} : { service }), ...(data === undefined ? {} : { data }), ...(home === undefined ? {} : { home }), ...(api === undefined ? {} : { api }), ...(devices === undefined ? {} : { devices }) }
 }
@@ -151,7 +152,7 @@ function createUserAppStore({ workspace, stateDir, verify, waitForVerification, 
       const grid = getDesktopGeometry ? measured?.find(item => item.id === page.id) : null
       return {
         id: page.id, name: page.name, kind: page.kind, surface: page.surface, index: grid?.index || index + 1,
-        ...(page.kind === 'grid' ? { columns: getDesktopGeometry ? grid?.columns || 0 : 5, rows: getDesktopGeometry ? grid?.rows || 0 : page.gridRows || 3, occupied: [
+        ...(page.kind === 'grid' ? { columns: getDesktopGeometry ? grid?.columns || 0 : 5, rows: getDesktopGeometry ? grid?.rows || 0 : page.placementRows || page.gridRows || 3, occupied: [
           ...(grid?.occupied || page.widgets || []).map(({ id, col, row }) => ({ id, col, row })),
           ...entries.filter(entry => entry.placement?.pageId === page.id).map(entry => ({ id: entry.id, col: entry.placement.col, row: entry.placement.row })),
         ] } : {}),

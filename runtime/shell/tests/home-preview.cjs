@@ -41,20 +41,20 @@ async function verifyWidgetGrid(win, pageId, theme, width, report) {
     const tracksX = style.gridTemplateColumns.split(' '), tracksY = style.gridTemplateRows.split(' ');
     const cellW = parseFloat(tracksX[0]), cellH = parseFloat(tracksY[0]);
     const gapX = parseFloat(style.columnGap), gapY = parseFloat(style.rowGap);
-    const reservedRows = pageId === 'home' ? 1 : 0;
+    const reservedRows = 1;
     const columns = tracksX.length, rows = tracksY.length + reservedRows;
     const findings = [], positions = new Set();
     const viewport = document.getElementById('pages-viewport').getBoundingClientRect();
     if (frame.left < viewport.left - 1 || frame.right > viewport.right + 1 || frame.top < viewport.top - 1 || frame.bottom > viewport.bottom + 1) findings.push({ kind: 'grid-outside-viewport' });
     if (columns !== 3 || rows !== 3) findings.push({ kind: 'grid-shape', columns, rows });
-    let overview = null;
-    if (reservedRows) {
-      const summary = page.querySelector('#home-summary');
-      const box = summary?.getBoundingClientRect();
-      overview = { present: !!summary, columns: 3, rows: 1, row: 1 };
-      if (!box || Math.abs(box.width - frame.width) > 1 || Math.abs(box.height - cellH) > 1 || Math.abs(box.bottom + gapY - frame.top) > 1 || box.top < viewport.top - 1 || !summary.querySelector('#dash-narrative')?.textContent.trim()) findings.push({ kind: 'overview-region-missing-or-changed' });
-      for (let col = 1; col <= 3; col++) positions.add(col + ',1');
-    }
+    const summary = document.getElementById('home-summary'), box = summary?.getBoundingClientRect();
+    const narrative = summary?.querySelector('#dash-narrative')?.textContent.trim();
+    const overview = { present: !!summary, columns: 3, rows: 1, row: 1, box: box?.toJSON(), narrative };
+    if (!box || summary.closest('#pages-track') || !narrative
+      || Math.abs(box.left - frame.left) > 1 || Math.abs(box.right - frame.right) > 1
+      || Math.abs(box.height - cellH) > 1 || box.bottom > viewport.top + 1
+      || Math.abs(frame.top - viewport.top - gapY) > 1) findings.push({ kind: 'overview-region-missing-or-changed' });
+    for (let col = 1; col <= 3; col++) positions.add(col + ',1');
     const range = value => { const [start, end] = String(value).split('/').map(Number); return { start, span: Number.isFinite(end) ? end - start : 1 }; };
     const cards = [...grid.children].filter(card => card.matches('[data-widget]')).map(card => {
       const model = definition.widgets.find(widget => widget.id === card.dataset.widget);
@@ -123,6 +123,8 @@ async function verifyWidgetGrid(win, pageId, theme, width, report) {
     return { columns, rows, overview, cards, findings };
   })()`)
   const run = { page: pageId, theme, width, ...result }
+  const first = report.runs.find(run => run.theme === theme && run.width === width)
+  if (first && JSON.stringify(first.overview) !== JSON.stringify(run.overview)) run.findings.push({ kind: 'overview-moved-during-paging' })
   report.runs.push(run)
   return run
 }
@@ -314,7 +316,7 @@ app.whenReady().then(async () => {
     }
     if (allPages) {
       const pages = await resolvePages(win)
-      if (widgetGrid) assert.equal(pages.dot('home'), 0, 'Overview belongs to the first desktop page')
+      if (widgetGrid) assert.equal(pages.dot('home'), 0, 'Home is the first Widget page')
       const previewPages = widgetGrid ? await js('window.__odkWidgetGridPages') : ['desk', 'reading']
       for (const page of previewPages) {
         await js(`document.querySelectorAll('.dot')[${pages.dot(page)}].click()`)

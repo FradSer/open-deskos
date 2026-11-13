@@ -51,4 +51,4 @@ async function grantedSnapshot(stateDir, key) {
   }
 }
 
-module.exports = { grantedSnapshot, readSnapshot: file => boundedJson(file, 64 * 1024) }
+module.exports = { boundedJson, grantedSnapshot, readSnapshot: file => boundedJson(file, 64 * 1024) }

@@ -89,7 +89,7 @@ async function fixture(t, replacement, read, { mutateCaptured = true, ipc } = {}
       const selected = native ? await loadNativePlugins(config, { env }) : loadDevelopmentPlugins(config)
       await start(selected)
     },
-    ipc: () => handlers.get(channel)(null),
+    ipc: request => handlers.get(channel)(null, request),
     read: () => host.get(DESK_PORTS.data).control.dispatch({ command: 'read', readingId: 'odk.page.quota' }),
   }
 }

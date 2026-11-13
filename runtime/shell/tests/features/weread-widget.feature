@@ -165,10 +165,10 @@ Feature: WeRead highlight widget
     And any remaining excerpt overflow stays scrollable without hiding the book metadata
 
   Scenario: Reading excerpt has a restrained display scale
-    Given a short highlight on the wide reading page
+    Given a short highlight on the wide three-column by two-row Reading page
     When the widget fits its text
-    Then standard excerpts use at most 72 pixels
-    And a full three-by-three canvas can use at most 96 pixels
+    Then a wide excerpt can use up to 96 pixels when it fits the available height
+    And compact excerpts use at most 72 pixels
     And the cover appears to the right of the book details
     And the source cover remains subordinate to the excerpt
 

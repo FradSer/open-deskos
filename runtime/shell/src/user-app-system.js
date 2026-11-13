@@ -90,7 +90,7 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
       ...(desktopGeometry ? { getDesktopGeometry: desktopGeometry.read } : {}) })
   const hostState = resolveShellHost({ env }).stateDir
   const isActive = identity => !stopping() && isActiveDeviceFrame(identity.event, identity, BrowserWindow.getAllWindows(), shellDocument)
-  packageApi = createUserAppApi({ store, publicDns: env.ODK_PACKAGE_API_PUBLIC_DNS === 'cloudflare', stateDir: hostState, isActive })
+  packageApi = createUserAppApi({ store, publicDns: env.ODK_PACKAGE_API_PUBLIC_DNS === 'cloudflare', stateDir: hostState, runtimeDir: env.XDG_RUNTIME_DIR, isActive })
   packageDevices = createUserAppDevices({ store, gateway: deviceGateway, grantsFile: path.join(hostState, 'device-grants.json'), isActive })
   const control = createUserAppControl(store, () => {
     if (stopping()) return
@@ -122,7 +122,7 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   }
   bind('odk-user-apps-api', (event, request) => {
     const identity = { appId: request?.appId, revision: request?.revision, frameToken: request?.frameToken, event }
-    return packageApi.read(identity.appId, identity.revision, request?.sourceId, identity)
+    return packageApi.read(identity.appId, identity.revision, request?.sourceId, identity, request?.invocation)
   })
   bind('odk-user-apps-device', (event, value) => {
     const identity = { appId: value?.appId, revision: value?.revision, frameToken: value?.frameToken, event }

@@ -1,5 +1,19 @@
 Feature: A Service Plugin's data keeps arriving for as long as the service does
 
+  Scenario: Widgets and Overview respond to the same source update
+    Given Overview and a Widget display an earlier measurement
+    When their shared source publishes a new measurement
+    Then the Shell notifies the Widget and Personal Agent with the same reading identity
+    And the Widget reads the current source without waiting for its periodic timer
+    And an update during that read schedules one more read
+    And a released Widget ignores retained notifications and late reads
+
+  Scenario: Continuous source updates cannot postpone Overview indefinitely
+    Given Overview has selected a source fact
+    When source updates arrive more frequently than once per second
+    Then Overview checks the latest reading within one second of the first update
+    And numeric updates do not request another model selection during its cooldown
+
   # The shell listens for the plugin and the plugin publishes; nothing here polls
   # a provider. These scenarios are about the seam staying answerable over time:
   # a listener that failed to bind is not a running listener, a declaration that

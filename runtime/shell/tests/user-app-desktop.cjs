@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
     const html = '<style>body{margin:0;color:white;font:20px sans-serif}</style><button id="counter">0</button><script>counter.onclick=()=>counter.textContent=Number(counter.textContent)+1</script>'
     return new Response(buildUserAppDocument(html, { token: url.searchParams.get('token') }), { headers: { 'content-type': 'text/html', 'content-security-policy': USER_APP_CSP } })
   })
-  win = new BrowserWindow({ width: 1920, height: 1280, show: false, webPreferences: { preload: path.join(__dirname, '../src/preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: process.platform === 'linux', backgroundThrottling: false } })
+  win = new BrowserWindow({ width: 1920, height: 1280, show: false, webPreferences: { preload: path.join(__dirname, '../src/preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } })
   await win.loadFile(path.join(__dirname, '../src/renderer/index.html'))
   win.webContents.debugger.attach('1.3')
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
@@ -94,10 +94,6 @@ app.whenReady().then(async () => {
   await clickDot('installed:counter'); await delay(120)
   await touchApp('scroll')
   assert.equal(await currentPage(), 'installed:counter', 'ordinary iframe two-finger scrolling stays in App')
-  await js(`window.savedModal=odkPersonalAgentStatus;window.odkPersonalAgentStatus={visible:()=>true};true`)
-  await touchApp()
-  assert.equal(await currentPage(), 'installed:counter', 'modal ownership blocks opaque return')
-  await js(`window.odkPersonalAgentStatus=window.savedModal;true`)
   // Actual opaque iframe sends only its own fixed capability; inactive and foreign frames cannot return.
   await clickDot('reading')
   await appFrame.executeJavaScript(`parent.postMessage({type:'odk-user-app-return-home',token:new URL(location.href).searchParams.get('token')},'*')`)
@@ -147,6 +143,7 @@ app.whenReady().then(async () => {
       assert.equal(rest.width, '1px', 'installed App shares the Widget frame')
       assert.equal(rest.color, rest.widgetColor)
       await appFrame.executeJavaScript('counter.focus()')
+      await wait(`document.activeElement === document.querySelector('[data-user-app-id="counter"] iframe')`)
       const active = await js(`(() => {
         const frame = document.querySelector('[data-user-app-id="counter"] iframe'), rect = frame.getBoundingClientRect()
         const css = getComputedStyle(frame), card = getComputedStyle(frame.parentElement)
@@ -166,10 +163,8 @@ app.whenReady().then(async () => {
   await update([...apps, { ...interactive, id: 'later', name: 'Later' }])
   await wait(`document.querySelectorAll('#dots .dot').length === 6`)
   await clickDot('installed:later')
-  await js(`window.savedVoice=odkPersonalAgentStatus; window.odkPersonalAgentStatus={visible:()=>true}; true`)
   await update([widget('r2', 'reading', '5'), interactive, { ...interactive, id: 'later', name: 'Later' }])
   assert.equal(await js(`document.querySelector('.dot[aria-current="page"]').getAttribute('aria-label')`), 'Later, page 5 of 5. Swipe left or right to change page.')
-  await js(`window.odkPersonalAgentStatus=window.savedVoice; true`)
   failure = true; await update(apps)
   await wait(`document.querySelector('#user-app-desktop-status').dataset.state === 'unavailable'`)
   assert.match(await js(`document.querySelector('#user-app-desktop-status').textContent`), /stale/)

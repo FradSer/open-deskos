@@ -77,12 +77,14 @@ function createSystemChannelPlugins() {
         schemaVersion: 1, id: 'odk.system.service-notifications', name: 'Service notification routing',
         version: '1.0.0', kind: 'system', host: 'electron-main',
         provides: [{ interface: SYSTEM_PORTS.serviceNotifications }],
-        requires: [{ interface: SYSTEM_PORTS.personalAgent, optional: true }], permissions: [],
+        requires: [{ interface: SYSTEM_PORTS.personalAgent, optional: true }], permissions: ['broadcast'],
       },
       create(ctx) {
         return { ports: { [SYSTEM_PORTS.serviceNotifications]: {
           publish: readingIds => {
-            if (!ctx.signal.aborted) return ctx.get(SYSTEM_PORTS.personalAgent)?.servicePush(readingIds)
+            if (ctx.signal.aborted) return
+            ctx.capability('broadcast')('odk-data-changed', readingIds)
+            return ctx.get(SYSTEM_PORTS.personalAgent)?.servicePush(readingIds)
           },
         } } }
       },
@@ -119,7 +121,19 @@ function createSystemChannelPlugins() {
         const client = config.create(config.options)
         const lifecycle = ownClient(ctx, client, config.smokeMode)
         let pendingToggle = null
+        let lastBriefing = ''
+        let lastHydra = 'null'
         ctx.onCleanup(client.subscribe(status => {
+          if (status.briefing || status.hydra || lastHydra !== 'null') {
+            const signature = JSON.stringify([status.briefing, status.hydra])
+            if (signature !== lastBriefing) {
+              lastBriefing = signature
+              const ids = new Set((status.briefing?.items || []).flatMap(item => (item.sources || []).map(source => source.id)))
+              if (status.hydra || lastHydra !== 'null') ids.add('odk.tile.hydra')
+              lastHydra = JSON.stringify(status.hydra ?? null)
+              if (ids.size) broadcast('odk-data-changed', [...ids])
+            }
+          }
           if (pendingToggle === 'starting' && status.state === 'idle') return
           if (['sending', 'cancelling'].includes(pendingToggle) && status.state === 'recording') return
           pendingToggle = null
@@ -194,7 +208,9 @@ function createSystemChannelPlugins() {
         })
         bind(ctx, 'odk-personal-agent-proposal', (_event, command) => {
           if (!command || !['proposal_list', 'proposal_presented', 'proposal_respond'].includes(command.type) || JSON.stringify(command).length > 4096) return { accepted: false }
-          if (command.type === 'proposal_respond' && (typeof command.id !== 'string' || command.id.length !== 36 || !['accept', 'ignore', 'mute', 'done', 'snooze', 'useful', 'irrelevant', 'incorrect'].includes(command.decision) || (command.confirmation !== undefined && (typeof command.confirmation !== 'string' || command.confirmation.length > 2048)))) return { accepted: false }
+          if (command.type === 'proposal_respond' && (typeof command.id !== 'string' || command.id.length !== 36
+            || (command.decision === 'ride_estimate' ? command.confirmation !== undefined : !['accept', 'ignore', 'mute', 'done', 'snooze', 'useful', 'irrelevant', 'incorrect'].includes(command.decision))
+            || (command.confirmation !== undefined && (typeof command.confirmation !== 'string' || command.confirmation.length > 2048)))) return { accepted: false }
           if (command.type === 'proposal_presented' && (!Array.isArray(command.ids) || command.ids.length > 64 || !command.ids.every(id => typeof id === 'string' && id.length === 36))) return { accepted: false }
           return { accepted: client.proposalCommand(command) }
         })

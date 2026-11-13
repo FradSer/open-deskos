@@ -35,6 +35,24 @@ async function capture(name) {
 
 async function glassControls() {
   await js(`(async()=>{await odkTheme.set('liquid-glass');await document.fonts.ready;await polishUntil(()=>['sdk','fallback'].includes(document.documentElement.dataset.liquidGlass))})()`)
+  const readIdentity = () => js(`(() => {
+    const capsule = document.querySelector('.agent-identity .agent-capsule')
+    for (const animation of capsule.getAnimations()) animation.finish()
+    const style = getComputedStyle(capsule)
+    const probe = document.createElement('i')
+    probe.style.backgroundColor = 'var(--odk-elevated)'
+    capsule.append(probe)
+    const elevated = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    return {
+      outline: style.borderTopWidth === '1px' && style.borderTopStyle === 'solid' &&
+        !['transparent', 'rgba(0, 0, 0, 0)'].includes(style.borderTopColor) && parseFloat(style.borderTopLeftRadius) > 0,
+      themedFill: style.backgroundColor === elevated,
+      solid: style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' &&
+        style.boxShadow === 'none' && style.backdropFilter === 'none',
+      height: capsule.getBoundingClientRect().height,
+    }
+  })()`)
   for (const [width,height] of [[1280,800],[1920,1280],[320,480]]) {
     win.setContentSize(width,height)
     await js(`(async()=>{
@@ -53,8 +71,8 @@ async function glassControls() {
       for (const row of result) {
         check(`${width} ${label}: ${row.name} glass frame`,row.border==='1px'&&row.style==='solid'&&(row.image!=='none'||row.sdk)&&row.shadow.includes('inset'))
       }
-      const identity = await js(`(()=>{const n=document.querySelector('.agent-identity .agent-capsule');for(const a of n.getAnimations())a.finish();const s=getComputedStyle(n);return {color:s.borderTopColor,background:s.backgroundColor,image:s.backgroundImage,shadow:s.boxShadow,filter:s.backdropFilter,radius:s.borderTopLeftRadius,height:n.getBoundingClientRect().height}})()`)
-      check(`${width} ${label}: Agent identity is frameless text`, /rgba\(0, 0, 0, 0\)|transparent/.test(identity.color)&&identity.image==='none'&&identity.shadow==='none'&&identity.filter==='none'&&identity.radius==='0px'&&identity.height>=44)
+      const identity = await readIdentity()
+      check(`${width} ${label}: Agent identity keeps its opaque themed capsule`, identity.outline && identity.themedFill && identity.height >= 44)
       report.push({width,height,label,controls:result,identity})
     }
     await inspect('voice')
@@ -112,6 +130,7 @@ async function glassControls() {
   win.webContents.send('odk-personal-agent-status',{state:'recording'})
   await js(`polishUntil(()=>!document.querySelector('.agent-cancel').hidden)`)
   check('recording has cancel, a measured meter, and the fixed Send',await js(`document.querySelector('.agent-mic').hidden&&!document.querySelector('.agent-recording-feedback').hidden&&document.querySelector('.agent-send').getAttribute('aria-label')==='Send voice request'`))
+  check('recording keeps the Agent identity outline', (await readIdentity()).outline)
   await capture('glass-recording')
   await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:[]})
   win.webContents.send('odk-personal-agent-status',{state:'thinking'})
@@ -129,8 +148,9 @@ async function glassControls() {
     await js(`polishUntil(()=>matchMedia('(${feature}: ${value})').matches&&document.documentElement.dataset.liquidGlass==='fallback')`)
     const readable=await js(`(()=>{return [...document.querySelectorAll('.agent-composer,.agent-composer button')].filter(n=>n.getClientRects().length).every(n=>{const s=getComputedStyle(n);return s.backdropFilter==='none'&&s.boxShadow==='none'&&s.backgroundImage==='none'&&(n.matches('.agent-composer button')||s.borderTopWidth==='1px'&&s.backgroundColor!=='rgba(0, 0, 0, 0)')})})()`)
     check(feature+': controls have opaque accessible frames',readable)
-    const identity=await js(`(()=>{const n=document.querySelector('.agent-identity .agent-capsule'),s=getComputedStyle(n);return {edge:['rgba(0, 0, 0, 0)','transparent'].includes(s.borderTopColor)||${JSON.stringify(feature)}==='forced-colors',plain:s.backgroundImage==='none'&&s.boxShadow==='none',height:n.getBoundingClientRect().height>=44}})()`)
-    check(feature+': Agent identity stays readable frameless text',identity.edge&&identity.plain&&identity.height)
+    const identity = await readIdentity()
+    report.push({ feature, identity })
+    check(feature+': Agent identity keeps its rounded outline and solid fill', identity.outline && identity.solid && identity.height >= 44)
     await capture('glass-'+feature)
   }
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[]})

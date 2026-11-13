@@ -21,9 +21,11 @@ function element(dataset = {}) {
     replaceChildren() { node.children = [] },
     // The composer finds a tile on a grid by its widget id, so the double looks at
     // its own children rather than answering nothing.
-    querySelectorAll: (selector) => (selector || '').includes('data-widget')
-      ? node.children.filter(child => Object.keys(child.dataset).some(key => key === 'widget'))
-      : [],
+    querySelectorAll(selector) {
+      if (selector.includes('data-widget')) return node.children.filter(child => child.dataset.widget)
+      if (selector.includes('data-user-app-id')) return node.children.filter(child => child.dataset.userAppId)
+      return []
+    },
     querySelector: (selector) => {
       if (!selector) return null
       const match = /data-widget="([^"]+)"/.exec(selector)
@@ -138,4 +140,15 @@ test('a grid retains empty declared rows and follows updated page geometry', () 
   const home = config.DESKTOP_LAYOUT.pages.find(page => page.id === 'home')
   const crowded = buildShell({ columns: 3, rows: 3, cell: 196, minCell: 186, gridRows: home.gridRows })
   assert.equal(crowded.track.children[0].children[0].style.gridTemplateRows, 'repeat(2, var(--cell-h))', 'Home reserves its Overview row even when another page uses nine Cells')
+})
+
+test('an installed Widget retains its saved placement below the two built-in rows', () => {
+  const { root, track } = buildShell({ columns: 3, rows: 2, cell: 196, minCell: 186, gridRows: 2 })
+  root.DESKTOP_LAYOUT.pages[0].placementRows = 3
+  const grid = track.children[0].children[0]
+  const tile = grid.append(element({ userAppId: 'saved', col: '2', row: '3' }))
+  root.odkComposer.placeGridTiles(track)
+  assert.equal(grid.style.gridTemplateRows, 'repeat(2, var(--cell-h))')
+  assert.equal(tile.style.gridColumn, '2')
+  assert.equal(tile.style.gridRow, '3')
 })

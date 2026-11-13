@@ -22,8 +22,8 @@ const SIZES = [
 
 // Golden values pinning the target-panel geometry against accidental drift.
 const GOLDEN = {
-  '1920x1280': { cellW: 348, cellH: 348, cellDim: 348, gutter: 28, statusH: 96, cols: 5, rows: 3 },
-  '1920x1080': { cellW: 286, cellH: 286, cellDim: 286, gutter: 28, statusH: 81, cols: 5, rows: 3 },
+  '1920x1280': { cellW: 358, cellH: 358, cellDim: 358, gutter: 28, statusH: 64, cols: 5, rows: 3 },
+  '1920x1080': { cellW: 292, cellH: 292, cellDim: 292, gutter: 28, statusH: 64, cols: 5, rows: 3 },
 }
 
 let failures = 0
@@ -52,7 +52,7 @@ for (const [label, width, height] of SIZES) {
     check(`${tag}: compact rows fit declared widgets`, m.rows === Math.ceil(gridWidgetCount(DESKTOP_LAYOUT) / m.cols))
   }
 
-  check(`${tag}: status bar floored`, m.statusH >= 36)
+  check(`${tag}: compact State Bar reserve`, m.statusH >= 64 && m.statusH <= 88)
 
   const golden = GOLDEN[`${width}x${height}`]
   if (golden) {
@@ -68,12 +68,12 @@ check('briefing remains in its persistent host', DESKTOP_LAYOUT.pages.find(p => 
 for (const [width, height, deskWidth, deskHeight] of [[1920, 1280, 1056, 1000], [1280, 800, 704, 560], [320, 480, 320, 360]]) {
   const m = computeDesk(width, height, deskWidth, deskHeight)
   check(`desk ${width}x${height}: readable square cells`, m.cellW === m.cellH && m.cellW >= 200)
-  check(`desk ${width}x${height}: grid fits the right column`, m.gridW <= deskWidth - 2 * m.widgetGap)
+  check(`desk ${width}x${height}: grid fits the desk pane`, m.gridW <= deskWidth - 2 * m.widgetGap)
   check(`desk ${width}x${height}: pane determines columns`, m.cols === (deskWidth >= 700 ? 3 : deskWidth >= 480 ? 2 : 1))
   check(`desk ${width}x${height}: original State Bar height`, m.statusH === compute(width, height).statusH)
 }
 
-// Widgets keep their plugin identities in the smaller right-column pages.
+// Widgets keep their plugin identities in the desk pages.
 for (const page of DESKTOP_LAYOUT.pages.filter((p) => p.kind === 'grid' && p.widgets.length === 1)) {
   const [tile] = page.widgets
   const colStart = tile.col?.split('/')[0]?.trim()
@@ -82,8 +82,8 @@ for (const page of DESKTOP_LAYOUT.pages.filter((p) => p.kind === 'grid' && p.wid
 }
 const readingPage = DESKTOP_LAYOUT.pages.find((p) => p.id === 'reading')
 check('reading page exists as a display grid', Boolean(readingPage) && readingPage.kind === 'grid' && readingPage.surface === 'display')
-check('reading page retains the three-by-three grid', readingPage?.gridRows === 3 && readingPage?.widgets?.length === 1 && readingPage.widgets[0].id === 'odk.tile.weread', JSON.stringify(readingPage?.widgets))
-check('weread spans three columns and three rows', readingPage?.widgets?.[0]?.col === '1 / 4' && readingPage?.widgets?.[0]?.row === '1 / 4')
+check('reading page uses the two-row paging grid', readingPage?.gridRows === 2 && readingPage?.widgets?.length === 1 && readingPage.widgets[0].id === 'odk.tile.weread', JSON.stringify(readingPage?.widgets))
+check('WeRead spans three columns and two rows', readingPage?.widgets?.[0]?.col === '1 / 4' && readingPage?.widgets?.[0]?.row === '1 / 3')
 const deskHydra = DESKTOP_LAYOUT.pages.find(page => page.id === 'desk')?.widgets?.find(tile => tile.id === 'odk.tile.hydra')
 check('hydra keeps its three-column by one-row Desk card', deskHydra?.col === '1 / 4' && deskHydra?.row === '1')
 const placements = DESKTOP_LAYOUT.pages.flatMap(page => page.widgets ?? []).map(widget => widget.id)

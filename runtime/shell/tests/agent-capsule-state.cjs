@@ -16,6 +16,7 @@ const timer = setTimeout(() => app.exit(1), 90000)
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const stamp = () => new Date().toISOString()
+const idle = { state: 'idle', judgment: { status: 'ready', provider: 'model' } }
 const full = { read: true, respond: true, acknowledge: true }
 const readOnly = { read: true, respond: false, acknowledge: false }
 let serial = 0
@@ -34,15 +35,15 @@ const base = extra => ({
 
 const cases = [
   { key: 'pending', expected: '', proposal: () => base(), capabilities: full },
-  { key: 'dismissed', expected: 'Dismissed', proposal: () => base({ status: 'ignored' }), capabilities: full },
-  { key: 'expired', expected: 'Expired', proposal: () => base({ status: 'expired' }), capabilities: full },
+  { key: 'dismissed', expected: '', proposal: () => base({ status: 'ignored' }), capabilities: full },
+  { key: 'expired', expected: '', proposal: () => base({ status: 'expired' }), capabilities: full },
   { key: 'in-progress', expected: 'In progress', proposal: () => base({ status: 'executing' }), capabilities: full },
-  { key: 'completed', expected: 'Completed', proposal: () => base({ status: 'completed' }), capabilities: full },
+  { key: 'completed', expected: '', proposal: () => base({ status: 'completed' }), capabilities: full },
   { key: 'unknown', expected: 'Outcome not confirmed', proposal: () => base({ status: 'unknown' }), capabilities: full },
   { key: 'read-only', expected: 'Read-only preview', proposal: () => base(), capabilities: readOnly },
   { key: 'no-action', expected: 'No executable action', proposal: () => base({ action: null, confirmation: '' }), capabilities: full },
   { key: 'sandbox', expected: 'Sandbox preview', proposal: () => base({ preview: { ...base({}).preview, sandbox: true } }), capabilities: full },
-  { key: 'estimate-expired', expected: 'Estimate expired', proposal: () => base({ preview: { ...base({}).preview, expiresAt: Date.now() - 1000 } }), capabilities: full },
+  { key: 'background-preview-expired', expected: '', proposal: () => base({ preview: { ...base({}).preview, expiresAt: Date.now() - 1000 } }), capabilities: full },
 ]
 
 const BANNED = [/suggest(ed|ion)/i, /Dismissed/i, /Expired/i, /In progress/i, /Completed/i,
@@ -72,9 +73,9 @@ app.whenReady().then(async () => {
   const report = []
   for (const c of cases) {
     const built = c.proposal()
-    win.webContents.send('odk-personal-agent-status', { state: 'idle', proposals: [], proposalCapabilities: c.capabilities })
+    win.webContents.send('odk-personal-agent-status', { ...idle, proposals: [], proposalCapabilities: c.capabilities })
     await delay(90)
-    win.webContents.send('odk-personal-agent-status', { state: 'idle', proposals: [built], proposalCapabilities: c.capabilities })
+    win.webContents.send('odk-personal-agent-status', { ...idle, proposals: [built], proposalCapabilities: c.capabilities })
     await delay(260)
     const measured = await run(`(() => {
       const bubble = document.querySelector('.agent-recommendation .agent-message-bubble')
@@ -87,15 +88,15 @@ app.whenReady().then(async () => {
       return { texts, caption: stateNode.textContent, aria: capsule.getAttribute('aria-label'),
         capsuleHeight: Math.round(cap.height),
         oneLine: [document.querySelector('.agent-name'), stateNode].every(n => n.getBoundingClientRect().height <= parseFloat(getComputedStyle(n).lineHeight) + 1),
-        sizes: [...new Set([...bubble.querySelectorAll('*')].filter(n => n.childNodes.length && [...n.childNodes].some(x => x.nodeType === 3 && x.textContent.trim())).map(n => parseFloat(getComputedStyle(n).fontSize)))] }
+        adviceSize: parseFloat(getComputedStyle(bubble.querySelector('.personal-agent-proposal-advice')).fontSize) }
     })()`)
     const offenders = measured.texts.filter(t => BANNED.some(re => re.test(t)))
     assert.deepEqual(offenders, [], `${c.key}: state text must not appear in the bubble: ${JSON.stringify(measured.texts)}`)
-    assert.ok(measured.caption.includes(c.expected), `${c.key}: capsule must name state ${c.expected}, got ${JSON.stringify(measured.caption)}`)
-    assert.ok(measured.aria.includes(c.expected), `${c.key}: capsule accessible name must carry the state`)
+    assert.equal(measured.caption, c.expected, `${c.key}: capsule names the state that needs attention`)
+    assert.ok(measured.aria.startsWith('Personal Agent') && measured.aria.includes(c.expected), `${c.key}: capsule accessible name must carry the state`)
     assert.ok(measured.capsuleHeight >= 44 && measured.capsuleHeight <= 84, `${c.key}: capsule height ${measured.capsuleHeight}`)
     assert.equal(measured.oneLine, true, `${c.key}: capsule text must stay one line`)
-    assert.deepEqual(measured.sizes, [17], `${c.key}: bubble text must remain 17px`)
+    assert.equal(measured.adviceSize, 24, `${c.key}: advice uses the reading size`)
     report.push({ key: c.key, caption: measured.caption, aria: measured.aria, bubbleTexts: measured.texts })
     console.log('PASS', c.key, JSON.stringify({ caption: measured.caption, bubbleTexts: measured.texts.length }))
   }

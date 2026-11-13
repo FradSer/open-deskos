@@ -80,22 +80,17 @@ for (const replacement of [false, true, 'signed']) {
     }] } })
   })
 
-  test(`${name} drains simultaneous successes and failures after cancellation`, async t => {
+  test(`${name} coalesces simultaneous reads and drains their shared request after cancellation`, async t => {
     const operations = []
     const f = await fixture(t, replacement, options => new Promise((resolve, reject) => operations.push({ resolve, reject, signal: options.signal })))
     const first = f.ipc()
     const second = f.ipc()
     await new Promise(setImmediate)
-    assert.equal(operations.length, 2)
+    assert.equal(operations.length, 1)
     const stopping = f.host.setEnabled(id, false)
-    let done = false
-    stopping.then(() => { done = true })
     assert.equal(operations.every(operation => operation.signal.aborted), true)
     operations[0].resolve(available)
     assert.equal((await first).state, 'unavailable')
-    await new Promise(setImmediate)
-    assert.equal(done, false)
-    operations[1].reject(Error('late provider failure'))
     assert.equal((await second).state, 'unavailable')
     await stopping
     assert.equal(f.handlers.size, 0)
@@ -117,13 +112,13 @@ for (const replacement of [false, true, 'signed']) {
     ] })
     for (const state of ['unconfigured', 'unauthorized', 'unavailable']) {
       response = { state, reason: 'fixture', missing: ['fixture setting'] }
-      assert.deepEqual(await f.ipc(), response)
+      assert.deepEqual(await f.ipc({ force: true }), response)
       const result = (await f.read()).reading
       assert.equal(result.state, state === 'unconfigured' ? state : 'unavailable')
       assert.equal(result.value, null)
     }
     response = { state: 'available', snapshot: { accounts: [] } }
-    assert.deepEqual(await f.ipc(), response)
+    assert.deepEqual(await f.ipc({ force: true }), response)
     assert.deepEqual((await f.read()).reading.value.accounts, [])
     const old = f.host.get(DATA_PORTS.quota)
     await f.host.setEnabled(id, false)

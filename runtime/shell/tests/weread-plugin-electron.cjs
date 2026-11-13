@@ -156,8 +156,12 @@ app.whenReady().then(async () => {
     }
     const overflow = text.scrollHeight > text.clientHeight + 1;
     if (overflow) {
+      const excerpt = text.getBoundingClientRect();
+      if (excerpt.top < 0 || excerpt.bottom > innerHeight) text.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       const hit = document.elementFromPoint(text.getBoundingClientRect().left + text.clientWidth / 2, text.getBoundingClientRect().top + Math.min(8, text.clientHeight / 2));
-      if (hit !== text && !text.contains(hit)) throw Error('WeRead scrolling is blocked by the App launcher');
+      if (hit !== text && !text.contains(hit)) throw Error('WeRead excerpt is not the pointer target: ' + JSON.stringify({
+        hit: hit?.className || hit?.id || null, excerpt: text.getBoundingClientRect().toJSON(), width: innerWidth, height: innerHeight
+      }));
       if (getComputedStyle(text).overflowY !== 'auto' || text.tabIndex !== 0) throw Error('WeRead excerpt has no accessible scroll path');
       const previous = text.scrollTop;
       text.scrollTop = text.scrollHeight;

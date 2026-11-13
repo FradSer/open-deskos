@@ -1,4 +1,13 @@
 Feature: Voice feedback status transport
+  Scenario: A completed OpenUI reply survives conversation replay
+    Given the resident completed a public owner turn with a validated OpenUI reply
+    When the Windows display reconnects or the Shell reloads
+    Then the history frame carries the presentation for that same completed turn
+    And the Shell displays the detail inside its original reply bubble
+    And a newly opened conversation follows its latest message
+    And new details preserve the position of a reader who scrolled up
+    And a missing, invalid or oversized presentation leaves the original reply readable
+
   Scenario: Child activity crosses the authenticated status channel
     Given up to four active DeskOS child tasks
     When the resident publishes their identities and execution states

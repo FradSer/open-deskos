@@ -136,7 +136,7 @@ app.whenReady().then(async () => {
     const pixel = row.theme === 'pixel'
     const compact = row.width <= 639
     if (row.activeTheme !== row.theme) failures.push(`${where}: requested theme did not apply (${row.activeTheme})`)
-    if (row.avatarWidth !== (compact ? 64 : 112)) failures.push(`${where}: unexpected Onee size ${row.avatarWidth}`)
+    if (row.avatarWidth !== (compact ? 64 : 96)) failures.push(`${where}: unexpected Onee size ${row.avatarWidth}`)
     const expected = pixel ? (compact ? 'odk-avatar-pixelate-compact' : 'odk-avatar-pixelate') : null
     if (expected) {
       if (!/url\(/.test(row.filter) || !row.filter.includes(expected)) failures.push(`${where}: live avatar lacks ${expected} (${row.filter})`)

@@ -1,133 +1,14 @@
-#personal-agent-status {
-  position: fixed;
-  z-index: 100;
-  inset: 0;
-  display: flex;
-  justify-content: center;
-  align-items: flex-end;
-  padding: var(--odk-space-4);
-  overflow: hidden;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  background: transparent;
-  color: var(--odk-primary);
-  /* The overlay shares the Agent text scale; its title is a relative step, not a fourth size. */
-  --agent-text-heading: clamp(20px, calc(18px + 0.65cqw), 24px);
-  --agent-text-body: 17px;
-  --agent-text-label: 14px;
-  font-size: var(--agent-text-heading);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-#personal-agent-status[hidden],
-#personal-agent-status [hidden] {
-  display: none;
-}
-
-.personal-agent-status-content {
-  display: grid;
-  align-content: start;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  max-width: 960px;
-  max-height: 70vh;
-  box-sizing: border-box;
-  background: var(--odk-surface);
-  border: 2px solid var(--odk-stroke);
-  border-radius: var(--odk-radius-card);
-  overflow: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  user-select: text;
-  row-gap: var(--odk-space-2);
-  padding: var(--odk-space-3);
-}
-
-.personal-agent-status-announcement,
-.personal-agent-status-input {
-  display: grid;
-  min-width: 0;
-  row-gap: var(--odk-space-2);
-}
-
-.personal-agent-status-heading {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
-  gap: var(--odk-space-2);
-  color: var(--odk-secondary-strong);
-}
-
-.personal-agent-status-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  color: currentColor;
-  line-height: 1;
-}
-
-.personal-agent-status-icon svg {
-  display: none;
-  width: 22px;
-  height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.personal-agent-status-icon[data-state-icon="microphone"] [data-state-icon-name="microphone"],
-.personal-agent-status-icon[data-state-icon="arrow-up"] [data-state-icon-name="arrow-up"],
-.personal-agent-status-icon[data-state-icon="wave-sine"] [data-state-icon-name="wave-sine"],
-.personal-agent-status-icon[data-state-icon="arrow-right"] [data-state-icon-name="arrow-right"],
-.personal-agent-status-icon[data-state-icon="alert-triangle"] [data-state-icon-name="alert-triangle"],
-.personal-agent-status-icon[data-state-icon="microphone-off"] [data-state-icon-name="microphone-off"],
-.personal-agent-status-icon[data-state-icon="check"] [data-state-icon-name="check"] {
-  display: block;
-}
-
-.personal-agent-status-stage,
-.personal-agent-status-detail {
-  color: var(--odk-secondary-strong);
-  font-size: inherit;
-  font-weight: 400;
-}
-
-.personal-agent-status-title,
-.personal-agent-status-transcript {
-  font-size: 1.33em;
-  font-weight: 400;
-  line-height: 1.5;
-}
-
-.personal-agent-status-title,
-.personal-agent-status-transcript,
-.personal-agent-status-detail {
-  white-space: pre-wrap;
-}
-
-.personal-agent-status-input {
-  grid-template-columns: 20px minmax(0, 1fr);
-  align-items: start;
-  column-gap: var(--odk-space-2);
-  margin-block-end: var(--odk-space-2);
-}
-
-.personal-agent-status-input-icon {
-  width: 20px;
-  height: 20px;
-  margin-block-start: 0.5em;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  color: var(--odk-secondary-strong);
+.agent-panel {
+  --agent-text-body: 24px;
+  --agent-text-control: calc(var(--agent-text-body) * 5 / 6);
+  --agent-text-label: calc(var(--agent-text-body) * 3 / 4);
+  --agent-line-body: 1.5;
+  --agent-gap-chip: calc(var(--agent-text-body) / 4);
+  --agent-gap-block: calc(var(--agent-gap-chip) * 2);
+  --agent-gap-inline: var(--agent-gap-block);
+  --agent-pad-card: var(--agent-gap-block);
+  font-size: var(--agent-text-body);
+  line-height: var(--agent-line-body);
 }
 
 .personal-agent-status-markdown {
@@ -138,17 +19,15 @@
 .personal-agent-status-markdown > :last-child { margin-bottom: 0; }
 
 .personal-agent-status-markdown :is(p, ul, ol, blockquote, pre, table) {
-  margin-block: var(--odk-space-2);
+  margin-block: var(--agent-gap-block);
 }
 
 .personal-agent-status-markdown :is(h1, h2, h3, h4, h5, h6) {
   font-size: 1em;
   line-height: 1.4;
-  margin-block: var(--odk-space-3) var(--odk-space-2);
+  margin-block: var(--agent-gap-block) var(--agent-gap-chip);
 }
 
-.personal-agent-status-markdown h1 { font-size: 1.25em; }
-.personal-agent-status-markdown h2 { font-size: 1.125em; }
 .personal-agent-status-markdown :is(ul, ol) { padding-inline-start: 1.5em; }
 
 .personal-agent-status-markdown blockquote {
@@ -158,14 +37,26 @@
   color: var(--odk-secondary-strong);
 }
 
-.personal-agent-status-markdown code {
+.personal-agent-status-markdown :is(code, pre) {
+  /* Code uses a monospace face and a CJK fallback in every theme. */
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", "Noto Sans SC", monospace !important;
   font-size: 1em;
+  line-height: inherit;
+}
+
+.personal-agent-status-markdown :is(pre, :not(pre) > code) {
+  /* Keep code backgrounds rounded in the Pixel theme. */
+  border-radius: var(--agent-code-radius, var(--odk-space-1)) !important;
   background: var(--odk-elevated);
 }
 
+.personal-agent-status-markdown :not(pre) > code {
+  padding-inline: calc(var(--agent-gap-chip) / 2);
+}
+
 .personal-agent-status-markdown pre {
+  --agent-code-radius: var(--agent-gap-block);
   padding: var(--odk-space-2);
-  background: var(--odk-elevated);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -194,62 +85,11 @@
   text-decoration-style: dotted;
 }
 
-.personal-agent-status-level {
-  height: 2px;
-  overflow: hidden;
-}
-
-.personal-agent-status-level span {
-  display: block;
-  width: 0;
-  height: 100%;
-  background: var(--odk-secondary-strong);
-}
-
-.personal-agent-status-content:focus-visible {
-  outline: 2px solid var(--odk-stroke-focus);
-  outline-offset: 2px;
-}
-
-.personal-agent-status-progress {
-  height: 2px;
-  overflow: hidden;
-  background: var(--odk-stroke);
-}
-
-.personal-agent-status-progress span {
-  display: block;
-  width: 34%;
-  height: 100%;
-  background: var(--odk-secondary-strong);
-}
-
-#personal-agent-status[data-state="recording"] .personal-agent-status-icon,
-#personal-agent-status[data-state="error"] .personal-agent-status-icon {
-  color: var(--odk-accent-red);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .personal-agent-status-progress:not([hidden]) span {
-    animation: personal-agent-status-progress 1.2s linear infinite;
-  }
-}
-
-@keyframes personal-agent-status-progress {
-  from { transform: translateX(-110%); }
-  to { transform: translateX(310%); }
-}
-
 .agent-recommendation .personal-agent-proposals { min-width: 0; }
 /* An action button is a sibling of the preview card, not a nested surface.
    It shares the card radius so the two corners stay tangent at that level.
    Controls outside a recommendation keep the independent control token. */
 .agent-recommendation .personal-agent-proposals button { border-radius: var(--agent-radius-card); }
-/* A session footer belongs to the update that owns its Reply target. */
-.agent-panel .agent-update-sources {
-  gap: var(--agent-gap-block);
-  margin-block-start: var(--agent-gap-block);
-}
 /* The theme layers give every #personal-agent button a control radius. A
    session footer Reply is a card-level control, so match that specificity and
    scope it to the shared footer class. */
@@ -264,53 +104,71 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
   padding-left: var(--agent-pad-card);
   transform: translateY(2px);
 }
-.agent-panel .agent-update-sources .agent-message-session :is(.agent-message-session, .agent-session-open, .agent-session-name, .agent-session-reply, .agent-reply-unavailable) {
-  font-size: var(--agent-text-body);
-  line-height: var(--agent-line-body);
-}
-/* Card content uses the conversation reading size. The shared session footer
-   and disclosure labels keep their own text roles. */
-.agent-recommendation .personal-agent-proposal { --agent-text-body: var(--agent-text-heading); }
-.agent-recommendation .personal-agent-proposal,
-.agent-recommendation .personal-agent-proposal-advice,
-.agent-recommendation .personal-agent-proposal-state,
-.agent-recommendation .personal-agent-proposal-capability,
-.agent-recommendation .personal-agent-proposal-note,
-.agent-recommendation .personal-agent-proposal-error,
-.agent-recommendation .personal-agent-proposal-request-status,
-.agent-recommendation .personal-agent-proposal-result,
-.agent-recommendation .personal-agent-proposal-next,
-.agent-recommendation .personal-agent-proposal-next-label,
-.agent-recommendation .personal-agent-proposal-next-step,
-.agent-recommendation .personal-agent-preview-card,
-.agent-recommendation .personal-agent-preview-summary,
-.agent-recommendation .personal-agent-preview-chip,
-.agent-recommendation .personal-agent-preview-label,
-.agent-recommendation .personal-agent-preview-value,
-.agent-recommendation .personal-agent-preview-notice,
-.agent-recommendation .personal-agent-preview-fields,
-.agent-recommendation .personal-agent-preview-fields label,
-.agent-recommendation .personal-agent-preview-fields select,
-.agent-recommendation .personal-agent-proposals button,
-.agent-recommendation .personal-agent-proposals .personal-agent-proposal-primary { font-size: var(--agent-text-body); }
 /* Advice leads by weight; the Pixel theme keeps its single weight by order and colour. */
 .agent-recommendation .personal-agent-proposal-advice { font-weight: 500; }
 /* Advice leads. Preview summaries and reading labels use supporting emphasis. */
 .agent-recommendation .personal-agent-preview-summary { font-weight: 400; color: var(--odk-secondary-strong); text-wrap: pretty; }
-.agent-recommendation .personal-agent-preview-chip { padding: 8px 12px; gap: var(--agent-gap-inline); align-items: center; }
 .agent-recommendation .personal-agent-preview-value { white-space: nowrap; }
 .agent-recommendation .personal-agent-preview-label { text-wrap: pretty; }
 .personal-agent-proposal { display: grid; gap: var(--agent-gap-block); min-width: 0; white-space: normal; }
 .personal-agent-proposal p { margin: 0; }
 .personal-agent-proposal-state { color: var(--odk-secondary-strong); font-size: var(--agent-text-label); font-variant-numeric: tabular-nums; }
 .personal-agent-proposal-actions { display: flex; flex-wrap: wrap; gap: var(--agent-gap-inline); align-items: center; }
-.personal-agent-proposals button { min-height: 44px; padding: var(--odk-space-2) var(--odk-space-3); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-control); background: var(--odk-surface); color: var(--odk-primary); font: inherit; font-size: var(--agent-text-label); white-space: normal; overflow-wrap: anywhere; text-align: start; cursor: pointer; }
-.personal-agent-proposal-more { min-width: 0; }
-.personal-agent-proposal-more[open] { flex-basis: 100%; }
-.personal-agent-proposal-more summary { display: flex; align-items: center; min-height: 44px; width: fit-content; padding: var(--odk-space-2) var(--odk-space-3); color: var(--odk-secondary-strong); font-size: var(--agent-text-label); cursor: pointer; list-style: none; }
-.personal-agent-proposal-more summary::-webkit-details-marker { display: none; }
-.personal-agent-proposal-more summary:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; border-radius: var(--agent-radius-control); }
-.personal-agent-proposal-more-controls { display: flex; flex-wrap: wrap; gap: var(--agent-gap-inline); padding-block: var(--odk-space-2); }
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card,
+.agent-recommendation .personal-agent-proposal-reply > .personal-agent-preview-card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card,
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card .openui-stack {
+  gap: var(--agent-gap-chip);
+}
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card :is(.openui-text[data-tone='neutral'], .openui-badge),
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card .personal-agent-preview-label,
+.personal-agent-proposal-reply-validity {
+  color: var(--odk-secondary-strong);
+  font-size: var(--agent-text-label);
+  line-height: var(--agent-line-body);
+}
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card :is(.openui-badge, .openui-heading, .openui-reading) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card .openui-badge {
+  min-height: 0;
+  font-weight: 400;
+}
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card .openui-reading {
+  display: grid;
+  gap: 0;
+}
+.agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card .personal-agent-preview-value {
+  margin-inline-start: 0;
+  text-align: start;
+  font-weight: 400;
+}
+.personal-agent-proposal-reply {
+  display: grid;
+  gap: var(--agent-gap-chip);
+  min-inline-size: 0;
+  padding-block-start: var(--agent-gap-block);
+  border-block-start: 1px solid var(--odk-stroke);
+}
+.personal-agent-proposal-reply-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--agent-gap-chip) var(--agent-gap-inline);
+}
+.agent-recommendation .personal-agent-proposal-reply .personal-agent-proposal-reply-title {
+  margin: 0;
+  font-weight: 500;
+}
+.personal-agent-proposal-reply-validity { font-variant-numeric: tabular-nums; }
+.personal-agent-proposals button { min-height: 44px; padding: var(--odk-space-2) var(--odk-space-3); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-control); background: var(--odk-surface); color: var(--odk-primary); font: inherit; font-size: var(--agent-text-control); white-space: normal; overflow-wrap: anywhere; text-align: start; cursor: pointer; }
 .personal-agent-proposals button:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; }
 .personal-agent-proposals button:disabled { color: var(--odk-secondary-strong); }
 
@@ -322,11 +180,11 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 .personal-agent-preview-chips,
 .personal-agent-ride-items { display: flex; flex-wrap: wrap; gap: var(--agent-gap-inline); }
 .personal-agent-preview-chip,
-.personal-agent-ride-item { display: inline-flex; align-items: baseline; gap: var(--agent-gap-chip); padding: 6px 10px; background: var(--odk-surface); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-chip); font-size: var(--agent-text-label); line-height: var(--agent-line-body); }
+.personal-agent-ride-item { display: inline-flex; align-items: baseline; gap: var(--agent-gap-chip) var(--agent-gap-inline); padding: var(--agent-gap-chip) var(--agent-pad-card); background: var(--odk-surface); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-chip); font-size: var(--agent-text-control); line-height: var(--agent-line-body); }
 .personal-agent-preview-label,
 .personal-agent-ride-product { color: var(--odk-secondary-strong); }
 .personal-agent-preview-value,
-.personal-agent-ride-price { color: var(--odk-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.personal-agent-ride-price { color: var(--odk-primary); font-size: var(--agent-text-body); font-weight: 600; font-variant-numeric: tabular-nums; }
 /* Optional change-of-state emphasis. The label keeps the meaning when color is unavailable. */
 .personal-agent-preview-chip[data-tone='warn'] .personal-agent-preview-value,
 .personal-agent-ride-item[data-tone='warn'] .personal-agent-ride-price { color: var(--odk-accent-red); }
@@ -337,7 +195,7 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 .personal-agent-ride-notes { display: grid; gap: 2px; }
 .personal-agent-preview-notice,
 .personal-agent-ride-note,
-.personal-agent-ride-sandbox { margin: 0; font-size: var(--agent-text-label); line-height: var(--agent-line-body); color: var(--odk-secondary); }
+.personal-agent-ride-sandbox { margin: 0; font-size: var(--agent-text-label); line-height: var(--agent-line-body); color: var(--odk-secondary-strong); }
 
 .personal-agent-preview-fields,
 .personal-agent-ride-route { display: grid; gap: var(--agent-gap-block); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 45%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-inset); margin-block: 4px; }
@@ -346,12 +204,12 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 .personal-agent-preview-fields label,
 .personal-agent-ride-route label { display: grid; gap: 4px; font-size: var(--agent-text-label); color: var(--odk-secondary-strong); }
 .personal-agent-preview-fields select,
-.personal-agent-ride-route select { min-height: 44px; width: 100%; min-width: 0; max-width: 100%; font: inherit; font-size: var(--agent-text-label); color: var(--odk-primary); background: var(--odk-surface); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-inset); padding: 6px 10px; }
+.personal-agent-ride-route select { min-height: 44px; width: 100%; min-width: 0; max-width: 100%; font: inherit; font-size: var(--agent-text-control); color: var(--odk-primary); background: var(--odk-surface); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-inset); padding: 6px 10px; }
 .personal-agent-preview-fields select:focus-visible,
 .personal-agent-ride-route select:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; }
 
-.personal-agent-proposal-advice { min-width: 0; overflow-wrap: anywhere; font-size: var(--agent-text-heading); line-height: var(--agent-line-body); color: var(--odk-primary); }
-.personal-agent-proposal-advice[data-long='true'] { max-block-size: min(12rem, 30vh); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-inline-end: var(--odk-space-2); }
+.personal-agent-proposal-advice { min-width: 0; overflow-wrap: anywhere; font-size: var(--agent-text-body); line-height: var(--agent-line-body); color: var(--odk-primary); }
+.personal-agent-proposal-advice[data-long='true'] { max-block-size: min(12rem, 30vh, 60cqh); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-inline-end: var(--odk-space-2); }
 .personal-agent-proposal-advice:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; }
 .personal-agent-ride-actions .personal-agent-proposal-primary { min-width: min(100%, 220px); justify-content: center; text-align: center; }
 .personal-agent-proposal-request-status { color: var(--odk-secondary-strong); font-size: var(--agent-text-label); line-height: var(--agent-line-body); margin: 0; }
@@ -359,7 +217,7 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 .personal-agent-proposal-next { display: grid; gap: var(--agent-gap-chip); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 40%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-card); }
 .personal-agent-proposal-next-label { font-size: var(--agent-text-label); line-height: var(--agent-line-body); color: var(--odk-secondary-strong); margin: 0; }
 .personal-agent-proposal-next-step { font-size: var(--agent-text-body); line-height: var(--agent-line-body); color: var(--odk-primary); margin: 0; }
-.personal-agent-proposals .personal-agent-proposal-primary { min-height: 48px; padding-inline: var(--odk-space-3); font-size: var(--agent-text-heading); background: var(--odk-button); border-color: var(--odk-stroke-focus); }
+.personal-agent-proposals .personal-agent-proposal-primary { min-height: 48px; padding-inline: var(--odk-space-3); background: var(--odk-button); border-color: var(--odk-stroke-focus); }
 .personal-agent-proposals .personal-agent-proposal-secondary { background: transparent; border-color: transparent; color: var(--odk-secondary-strong); }
 .personal-agent-proposal-capability { color: var(--odk-secondary-strong); font-size: var(--agent-text-label); margin: 0; }
 .personal-agent-proposal-result { margin: 0; font-size: var(--agent-text-body); line-height: var(--agent-line-body); color: var(--odk-primary); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 50%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-card); }
@@ -367,29 +225,28 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 .personal-agent-proposal-error { margin: 0; font-size: var(--agent-text-label); line-height: var(--agent-line-body); color: var(--odk-accent-red); }
 .agent-recommendation .personal-agent-proposals button { width: auto; height: auto; min-width: 44px; padding: var(--odk-space-2) var(--odk-space-3); }
 
-/* OpenUI primitives use one reading size, shared gaps and concentric surfaces. */
+/* Generated text keeps one reading direction across shared primitives. */
+:is(.openui-suggestions, .openui-suggestion, .openui-heading, .openui-text,
+  .openui-badge, .openui-reading, .openui-metric, .openui-readings,
+  .openui-stack, .openui-row, .openui-option-set, .openui-option, .openui-unknown) {
+  text-align: left;
+}
+
+/* Markdown emits inline table alignment; the host owns generated text alignment. */
+.openui-reply-text :is(th, td) {
+  text-align: left !important;
+}
+
+/* OpenUI inherits the reading size and gives controls and labels their own roles. */
 .openui-heading,
 .openui-text,
-.openui-badge,
-.openui-stack,
-.openui-readings,
-.openui-row,
-.openui-option-set,
-.openui-divider,
 .openui-unknown {
   font-size: var(--agent-text-body);
   line-height: var(--agent-line-body);
 }
 
-:is(.openui-heading, .openui-text, .openui-badge, .openui-stack, .openui-readings, .openui-row, .openui-option-set, .openui-unknown) :where(*) {
-  font-size: var(--agent-text-body);
-  line-height: var(--agent-line-body);
-}
-
-:is(.openui-heading, .openui-text, .openui-badge, .openui-stack, .openui-readings, .openui-row, .openui-option-set, .openui-unknown) :is(button, input, select, textarea, option) {
+.openui-option-set :is(button, input, select, textarea, option) {
   font: inherit;
-  font-size: var(--agent-text-body);
-  line-height: var(--agent-line-body);
 }
 
 :is(.openui-heading, .openui-text, .openui-badge, .openui-stack, .openui-readings, .openui-row, .openui-option-set, .openui-divider, .openui-unknown)[hidden] {
@@ -413,6 +270,8 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
   text-wrap: pretty;
   white-space: normal;
 }
+.openui-reply-text { color: var(--odk-primary); }
+.openui-reply-text:not(.personal-agent-status-markdown) { white-space: pre-wrap; }
 /* The conversation bubble gives every <p> a 12px paragraph margin. Inside a
    generated card those <p> primitives are not prose paragraphs: the card's
    named gap is the only spacing owner. Match the bubble selector's specificity. */
@@ -451,6 +310,27 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
   word-break: normal;
 }
 
+.openui-readings > .openui-reading {
+  align-items: baseline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.openui-readings > .openui-reading > .personal-agent-preview-value {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-inline-start: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.openui-readings + .openui-readings {
+  border-block-start: 1px solid var(--odk-stroke);
+  padding-block-start: var(--agent-gap-chip);
+}
+
 /* A Metric is an emphasized reading, distinct from a plain Reading chip. */
 .openui-metric[data-emphasis='true'] {
   border-color: var(--odk-stroke-focus);
@@ -467,11 +347,12 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
   gap: var(--agent-gap-chip);
   min-height: var(--odk-status-control-h);
   max-width: 100%;
-  padding: var(--agent-gap-inline) var(--agent-pad-card);
+  padding: var(--agent-gap-chip) var(--agent-pad-card);
   border: thin solid var(--odk-stroke);
   border-radius: var(--agent-radius-chip);
   background: var(--odk-surface);
   color: var(--odk-secondary-strong);
+  font-size: var(--agent-text-label);
   font-weight: 500;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -515,26 +396,38 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 }
 
 .openui-option-set {
-  display: flex;
-  flex-flow: row wrap;
-  align-items: center;
+  display: grid;
   gap: var(--agent-gap-inline);
   min-width: 0;
-  padding: var(--agent-pad-card);
-  border: thin solid var(--odk-stroke);
-  border-radius: var(--agent-radius-inset);
-  background: var(--odk-surface);
+  margin: 0;
+  padding: 0 0 0 1em;
+  list-style: disc;
   color: var(--odk-primary);
+  font-size: var(--agent-text-body);
   white-space: normal;
 }
 
-.openui-option-set :is(button, .openui-option):not(option) {
+.openui-options-label {
+  font-size: var(--agent-text-label);
+  color: var(--odk-secondary-strong);
+}
+
+.openui-option-set .openui-option {
+  display: list-item;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+}
+
+.openui-option-set button {
   display: inline-flex;
   align-items: center;
   gap: var(--agent-gap-chip);
   min-height: var(--odk-status-control-h);
   max-width: 100%;
-  padding: var(--agent-gap-inline) var(--agent-pad-card);
+  padding: var(--agent-gap-chip) var(--agent-pad-card);
   border: thin solid var(--odk-stroke);
   border-radius: var(--agent-radius-chip);
   background: var(--odk-button);

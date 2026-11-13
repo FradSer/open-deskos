@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const { createPersonalAgentDriver } = require('../src/personal-agent-driver')
-const { projectPersonalAgentFrame } = require('../src/personal-agent-frame')
+const { projectPersonalAgentFrame, MAX_PERSONAL_AGENT_FRAME_BYTES } = require('../src/personal-agent-frame')
 
 test('owner-only reply drafts do not enter remote conversation frames', () => {
   const frame = projectPersonalAgentFrame({ state: 'idle', ownerOnly: true, ownerTurnId: '11111111-1111-4111-8111-111111111111',
@@ -315,6 +315,22 @@ test('the Android frame carries the full OpenUI component tree without leaking p
     assert.equal(frame.proposalCapabilities.read, false, JSON.stringify(bad))
     assert.deepEqual(frame.proposals, [])
   }
+})
+
+test('the Android frame keeps conversation text when optional OpenUI exceeds its byte budget', () => {
+  const replyPresentation = { text: 'Earlier result', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Text', props: { value: '核'.repeat(600) }, children: [] },
+  ] } }
+  const turn = { id: '11111111-1111-4111-8111-111111111111', at: 100, state: 'idle',
+    message: '界'.repeat(15500), transcript: 'Earlier question' }
+  const status = { state: 'idle', message: '中'.repeat(16000),
+    conversation: { revision: 1, turns: [{ ...turn, replyPresentation }] } }
+  assert.deepEqual(projectPersonalAgentFrame(status).conversation.turns[0].replyPresentation, replyPresentation)
+  const frame = projectPersonalAgentFrame({ ...status, remote: { fixturePayload: 'r'.repeat(36000) } })
+  assert.equal(frame.state, 'idle')
+  assert.equal(frame.message, status.message)
+  assert.deepEqual(frame.conversation.turns, [turn])
+  assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= MAX_PERSONAL_AGENT_FRAME_BYTES)
 })
 
 test('the Android desk projection rejects malformed next steps and preserves actionless legacy data', () => {

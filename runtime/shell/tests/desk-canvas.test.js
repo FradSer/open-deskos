@@ -10,7 +10,6 @@ test('Home fits one Overview row and two Widget rows in the same square canvas',
     assert.equal(metrics.widgetGap, 16)
     assert.equal(metrics.rows, 2)
     assert.equal(metrics.cellW, metrics.cellH)
-    assert.equal(metrics.widgetViewportH, null, 'paging owns the entire right pane')
     assert.ok(metrics.cellDim >= 186)
     assert.ok(3 * metrics.cellDim + 64 <= deskHeight - 48)
     assert.ok(metrics.gridW <= deskWidth - 32)
@@ -56,14 +55,11 @@ test('unsupported canvas sizes cannot shrink every Widget below its reading floo
   }
 })
 
-test('a shared three-row canvas does not reserve an extra Overview row on every page', () => {
-  const metrics = computeDesk(1280, 776, 857, 652, 9, 700, 217, 3)
+test('a page with extra rows retains the readable scrolling layout below Overview', () => {
+  const metrics = computeDesk(1280, 776, 857, 652, 9, 700, 217)
   assert.equal(metrics.cols, 3)
   assert.equal(metrics.rows, 3)
-  assert.equal(metrics.fitCanvas, true)
-  assert.ok(metrics.cellDim >= 186)
-  assert.ok(3 * metrics.cellDim + 64 <= 700 - 48)
-  const extraHomeRow = computeDesk(1280, 776, 857, 652, 8, 700, 217, 4)
-  assert.equal(extraHomeRow.fitCanvas, false)
-  assert.ok(extraHomeRow.cellDim >= 217)
+  assert.equal(metrics.canvasRows, 4)
+  assert.equal(metrics.fitCanvas, false)
+  assert.ok(metrics.cellDim >= 217)
 })

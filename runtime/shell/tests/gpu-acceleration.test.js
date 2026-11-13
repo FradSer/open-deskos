@@ -3,8 +3,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
+const gpuSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'gpu-config.js'), 'utf8')
 const mainSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8')
-const { configureGpuSwitches, resolveGpuBackend } = require('../src/main')
+const { configureGpuSwitches, resolveGpuBackend } = require('../src/gpu-config')
 
 const BASE_SWITCHES = ['ignore-gpu-blocklist', 'enable-gpu-rasterization', 'enable-zero-copy']
 const MALI_SWITCHES = [...BASE_SWITCHES, 'use-gl', 'use-angle', 'disable-gpu-compositing']
@@ -19,13 +20,10 @@ function mockApp() {
   }
 }
 
-test('main process configures GPU acceleration flags for Chromium/Electron', () => {
-  assert.match(mainSource, /configureGpuSwitches/)
-  assert.match(mainSource, /ignore-gpu-blocklist/)
-  assert.match(mainSource, /enable-gpu-rasterization/)
-  assert.match(mainSource, /enable-zero-copy/)
-  assert.match(mainSource, /use-angle'?, ?'gles-egl'/)
-  assert.match(mainSource, /disable-gpu-compositing/)
+test('main process uses the same GPU policy as isolated device checks', () => {
+  assert.ok(mainSource.includes("require('./gpu-config')"))
+  assert.match(mainSource, /configureGpuSwitches\(app, process.env\)/)
+  for (const name of MALI_SWITCHES) assert.ok(gpuSource.includes(name))
 })
 
 test('configureGpuSwitches enables the Mali backend on a CM5 X11 session', () => {
@@ -128,4 +126,14 @@ test('resolveGpuBackend requires linux arm64, the userspace blob, and an X11 ses
   assert.equal(resolveGpuBackend({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, base), 'default')
   assert.equal(resolveGpuBackend({}, base), 'default')
   assert.equal(resolveGpuBackend({ ODK_GPU_BACKEND: 'mali' }, { platform: 'darwin', arch: 'arm64' }), 'mali')
+})
+test('Mali offscreen checks use hardware headless composition without the X11 output proxy', () => {
+  const { switches, commandLine } = mockApp()
+  const result = configureGpuSwitches({ commandLine }, { DISPLAY: ':0' }, {
+    platform: 'linux', arch: 'arm64', maliUserspacePresent: true, offscreen: true,
+  })
+  assert.equal(result.backend, 'mali')
+  assert.equal(result.hardwareAcceleration, true)
+  assert.deepEqual(switches.map(s => s.key), [...BASE_SWITCHES, 'use-gl', 'use-angle', 'ozone-platform'])
+  assert.equal(switches.find(s => s.key === 'ozone-platform').val, 'headless')
 })

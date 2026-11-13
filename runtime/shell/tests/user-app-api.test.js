@@ -102,6 +102,53 @@ test('a private package can declare local snapshots and cannot mix them with pub
   assert.throws(() => parseApiSources({ analysis: { ...local, url: source.url } }), /invalid-api/)
 })
 
+test('Service reads and actions bind installed revision, projection and operator grant', { skip: require('./not-ported').posixOnlyReason('unix-socket') }, async t => {
+  const fs = require('node:fs/promises')
+  const path = require('node:path')
+  const net = require('node:net')
+  const root = await fs.realpath(await fs.mkdtemp('/tmp/odk-svc-'))
+  const folder = path.join(root, 'odk-package-services')
+  await fs.mkdir(folder, { mode: 0o700 })
+  const endpoint = path.join(folder, 'analysis.sock'), grantPath = path.join(root, 'package-service-grants.json')
+  const requests = []
+  let hold
+  const server = net.createServer(client => client.once('data', bytes => {
+    const value = JSON.parse(bytes)
+    requests.push(value)
+    const reply = () => client.end(JSON.stringify({ v: 1, id: value.id, ok: true, body: { view: value.view } }) + '\n')
+    if (hold) hold(reply)
+    else reply()
+  }))
+  await new Promise((resolve, reject) => server.once('error', reject).listen(endpoint, resolve))
+  await fs.chmod(endpoint, 0o600)
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }) })
+  const descriptor = { service: true, refreshMs: 2500, actions: ['settings.save'] }
+  let installed = { ...app, kind: 'app', api: { analysis: descriptor } }
+  const f = fixture({ stateDir: root, runtimeDir: root, isActive: () => true, store: { getContent: async () => ({ ok: true, app: installed }) } })
+  t.after(() => f.api.close())
+  const read = () => f.api.read('clock', revision, 'analysis', {})
+  const save = () => f.api.read('clock', revision, 'analysis', {}, { action: 'settings.save', input: { ifRevision: 0 } })
+  assert.equal((await read()).error, 'source-not-granted')
+  await fs.writeFile(grantPath, JSON.stringify({ schemaVersion: 1, grants: [
+    { appId: 'clock', revision, sourceId: 'analysis', service: 'analysis', actions: ['settings.save'] },
+  ] }), { mode: 0o600 })
+  assert.deepEqual((await read()).data, { view: 'app' })
+  assert.equal((await save()).ok, true)
+  assert.equal(requests[1].command, 'settings.save')
+  assert.deepEqual(requests[1].input, { ifRevision: 0 })
+  installed = { ...installed, kind: 'widget', api: { analysis: { service: true, refreshMs: 2500 } } }
+  assert.deepEqual((await read()).data, { view: 'widget' })
+  assert.equal((await save()).error, 'action-not-granted')
+  assert.equal(requests.length, 3)
+  const received = new Promise(resolve => { hold = resolve })
+  const pending = read()
+  const reply = await received
+  await fs.unlink(grantPath)
+  reply()
+  assert.equal((await pending).error, 'source-not-granted')
+  assert.equal((await read()).error, 'source-not-granted')
+})
+
 test('local reads require an exact grant, refresh in place, and lose cached data on revocation', async (t) => {
   const fs = require('node:fs/promises')
   const path = require('node:path')

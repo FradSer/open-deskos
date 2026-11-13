@@ -2,8 +2,8 @@
   'use strict'
 
   // The Shell loads this file as a classic script. Node tests can also require or
-  // import it. Component props are untrusted IPC data: only textContent writes
-  // text, and no component can add markup, inline style or a remote asset.
+  // import it. Untrusted component props default to plain text. The reply host
+  // can supply its safe Markdown renderer for Text components.
   const MAX_TEXT = 512
   const TECHNICAL_TEXT = /sha[-_\s]?256|\b[a-f0-9]{32,}\b/i
   const WITHHELD_TEXT = 'Value withheld.'
@@ -263,13 +263,18 @@
             element.textContent = textOf(props, ['value', 'text', 'label', 'summary', 'title']) || describeProps(props, kind)
           }
           break
-        case 'text':
-          element = createElement('p', context)
+        case 'text': {
+          const rich = typeof context.renderText === 'function' && typeof props.value === 'string'
+          element = createElement(rich ? 'div' : 'p', context)
           if (element) {
             applyTone(element, props)
-            element.textContent = textOf(props, ['value', 'text', 'label', 'summary']) || describeProps(props, kind)
+            if (rich) {
+              addClass(element, 'openui-reply-text')
+              context.renderText(element, props.value)
+            } else element.textContent = textOf(props, ['value', 'text', 'label', 'summary']) || describeProps(props, kind)
           }
           break
+        }
         case 'badge':
           element = createElement('span', context)
           if (element) {

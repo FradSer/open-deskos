@@ -47,6 +47,7 @@ The quota Widget also writes both meters through CSSOM.
 ## Refresh and lifecycle
 
 Mount starts a refresh and subscribes to current readings.
+The Refresh quotas button requests `refresh({ force: true })` from the shared subscription service.
 Pending refresh retains accounts, disables the button, and exposes busy state.
 Rejected refresh retains accounts and restores the action with persistent recovery wording.
 Changed account content preserves expanded disclosures and focused summaries by account identity.

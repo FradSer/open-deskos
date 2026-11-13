@@ -62,6 +62,7 @@ async function mountWith(highlightResult, width = 900, layout = {}) {
     await root.odkPlugins.start({ replacements: [selected] })
   }
   const { el, nodes } = createTile()
+  el.clientWidth = layout.frameWidth
   el.querySelector('.weread-copy').clientWidth = width
   if (layout.scrollHeight) Object.defineProperty(el.querySelector('.weread-text'), 'scrollHeight', {
     get: () => layout.scrollHeight(nodes.get('.weread-text').style.fontSize),
@@ -303,6 +304,14 @@ test('excerpt responds to available width while author and date share a size', a
   const size = role => css.match(new RegExp('\\.weread-' + role + ' \\{[^}]*font-size: ([^;]+)'))?.[1]
   assert.ok(size('author'))
   assert.equal(size('author'), size('date'))
+})
+
+test('a wide two-row Widget keeps the display scale of a short excerpt', async () => {
+  const state = { status: 'live', highlight: { title: 'Book', markText: 'Read slowly.' } }
+  const wide = await mountWith(state, 900, { frameWidth: 900 })
+  const compact = await mountWith(state, 600, { frameWidth: 600 })
+  assert.equal(wide.nodes.get('.weread-text').style.fontSize, '96px')
+  assert.equal(compact.nodes.get('.weread-text').style.fontSize, '72px')
 })
 
 test('cover follows book details on the right', () => {

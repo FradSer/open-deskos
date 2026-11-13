@@ -54,7 +54,6 @@
 
   <main id="home-desk">
     <div id="liquid-glass-backdrop" class="lg-content" aria-hidden="true" hidden></div>
-    <aside id="personal-agent" aria-label="Personal Agent"></aside>
     <section id="desk-content" aria-label="Desk">
       <section id="home-summary" aria-label="Desk briefing"></section>
       <div id="pages-viewport"><div id="pages-track"></div></div>
@@ -79,35 +78,11 @@
           </div>
         </div>
     </section>
+    <aside id="personal-agent" aria-label="Personal Agent"></aside>
   </main>
 
   <div id="system-overlay-root" class="system-overlay-container" aria-live="polite"></div>
-  <div id="personal-agent-status" role="dialog" aria-modal="true" aria-label="Personal Agent" hidden>
-    <div class="personal-agent-status-content" tabindex="0">
-      <div class="personal-agent-status-input" role="group" aria-label="Spoken input" hidden>
-        <svg class="personal-agent-status-input-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1 -6 0z" /><path d="M5 10v2a7 7 0 0 0 14 0v-2" /><path d="M8 21h8" /><path d="M12 19v2" /></svg>
-        <div class="personal-agent-status-transcript" dir="auto"></div>
-      </div>
-      <div class="personal-agent-status-announcement" role="status">
-        <div class="personal-agent-status-heading">
-          <span class="personal-agent-status-icon" aria-hidden="true">
-            <svg data-state-icon-name="microphone" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1 -6 0z" /><path d="M5 10v2a7 7 0 0 0 14 0v-2" /><path d="M8 21h8" /><path d="M12 19v2" /></svg>
-            <svg data-state-icon-name="arrow-up" viewBox="0 0 24 24"><path d="M12 19V5" /><path d="M6 11l6 -6l6 6" /></svg>
-            <svg data-state-icon-name="wave-sine" viewBox="0 0 24 24"><path d="M3 12c3 -8 6 8 9 0s6 8 9 0" /></svg>
-            <svg data-state-icon-name="arrow-right" viewBox="0 0 24 24"><path d="M5 12h14" /><path d="M13 6l6 6l-6 6" /></svg>
-            <svg data-state-icon-name="alert-triangle" viewBox="0 0 24 24"><path d="M12 3l9 16H3z" /><path d="M12 9v4" /><path d="M12 17h.01" /></svg>
-            <svg data-state-icon-name="microphone-off" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 5.7 -1.3" /><path d="M15 9v3a3 3 0 0 1 -.3 1.3" /><path d="M5 10v2a7 7 0 0 0 11.2 5.6" /><path d="M8 21h8" /><path d="M12 19v2" /><path d="M3 3l18 18" /></svg>
-          </span>
-          <span class="personal-agent-status-stage"></span>
-        </div>
-        <span class="personal-agent-status-detail"></span>
-      </div>
-      <div class="personal-agent-status-progress" aria-hidden="true" hidden><span></span></div>
-      <div class="personal-agent-status-level" aria-hidden="true" hidden><span></span></div>
-      <div class="personal-agent-status-title" dir="auto" aria-live="polite" aria-atomic="false" aria-busy="false" hidden></div>
 
-    </div>
-  </div>
     </div>
   </div>
   <script src="../../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"></script>

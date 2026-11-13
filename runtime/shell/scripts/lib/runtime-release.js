@@ -72,7 +72,7 @@ function preflightRelease(releasePath, { run }) {
   return { ok: true }
 }
 
-function activateRelease({ runtime, candidatePath, preflight, restart, verify }) {
+function activateRelease({ runtime, candidatePath, preflight, restart, verify, backup = () => ({ ok: true }) }) {
   ensureStateDir(runtime)
   const activePath = resolveLink(runtime.activeLink)
   const active = activePath ? releaseId(activePath) : null
@@ -84,6 +84,14 @@ function activateRelease({ runtime, candidatePath, preflight, restart, verify })
       lastUpdate: { ok: false, release: releaseId(candidatePath), reason: preflightResult.reason },
     })
     return { ok: false, active, reason: preflightResult.reason }
+  }
+
+  const backupResult = backup(activePath)
+  if (!backupResult.ok) {
+    const reason = backupResult.reason || 'deployment backup failed'
+    writeRuntimeState(runtime, { active, rollback: resolveLink(runtime.rollbackLink) ? releaseId(resolveLink(runtime.rollbackLink)) : null,
+      lastUpdate: { ok: false, release: releaseId(candidatePath), reason } })
+    return { ok: false, active, reason }
   }
 
   if (activePath) replaceLink(runtime.rollbackLink, activePath)

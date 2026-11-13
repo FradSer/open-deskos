@@ -14,3 +14,29 @@ test('central history projects only bounded display fields without granting auth
  const huge={revision:1,turns:Array.from({length:8},(_,i)=>({...value().turns[0],id:id.replace('11111111-',String(i).padStart(8,'0')+'-'),message:'界'.repeat(16000)}))}
  assert.equal(parseConversation(huge),null)
 })
+
+test('history keeps a completed reply presentation and drops invalid optional detail',()=>{
+ const input=value()
+ const presentation={text:'A short lead',ui:{type:'Suggestion',props:{},children:[{type:'Text',props:{value:'Saved detail'},children:[]}]}}
+ input.turns[0].replyPresentation=presentation
+ assert.deepEqual(parseConversation(input).turns[0].replyPresentation,presentation)
+ for(const invalid of [{...presentation,ui:{type:'Suggestion',children:'invalid'}},{...presentation,text:'x'.repeat(181)}]){
+  input.turns[0].replyPresentation=invalid
+  assert.deepEqual(parseConversation(input),value())
+ }
+ input.turns[0].replyPresentation=presentation
+ input.turns[0].state='thinking'
+ assert.equal(parseConversation(input).turns[0].replyPresentation,undefined)
+})
+
+test('a saved triple-copy presentation falls back to the original message without changing identity',()=>{
+ const input=value();input.turns[0].message='验证场'
+ const original=structuredClone(input)
+ input.turns[0].replyPresentation={text:'',ui:{type:'Suggestion',props:{},children:[
+  {type:'Heading',props:{value:'验证场'},children:[]},
+  {type:'Reading',props:{label:'验证场',value:'验证场'},children:[]},
+ ]}}
+ assert.deepEqual(parseConversation(input),original)
+ input.turns[0].replyPresentation.ui.children[1].props.label='回复'
+ assert.deepEqual(parseConversation(input),original)
+})

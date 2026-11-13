@@ -12,7 +12,7 @@
         height: copy.clientHeight,
         padding: (parseFloat(styles.paddingTop) || 0) + (parseFloat(styles.paddingBottom) || 0),
         gap: Number.isFinite(parseFloat(styles.rowGap)) ? parseFloat(styles.rowGap) : 28,
-        ceiling: frame.clientWidth >= 800 && frame.clientHeight >= 800 ? 96 : 72,
+        ceiling: frame.clientWidth >= 800 ? 96 : 72,
         textWidth: getComputedStyle(text).width,
         footWidth: getComputedStyle(foot).width,
         fonts: ['title','author','date'].map(key => {

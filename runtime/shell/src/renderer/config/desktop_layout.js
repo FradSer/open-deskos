@@ -21,11 +21,12 @@
           { id: 'odk.tile.quota', opensApp: 'quota', col: '3', row: '2' },
         ],
       },
-      { id: 'desk', name: 'Desk', kind: 'grid', surface: 'display', gridRows: 3, widgets: [
+      // Installed Widgets can retain third-row placements below the viewport.
+      { id: 'desk', name: 'Desk', kind: 'grid', surface: 'display', gridRows: 2, placementRows: 3, widgets: [
         { id: 'odk.tile.hydra', opensApp: 'hydra', col: '1 / 4', row: '1' },
       ] },
-      { id: 'reading', name: 'Reading', kind: 'grid', surface: 'display', gridRows: 3, widgets: [
-        { id: 'odk.tile.weread', opensApp: 'weread', col: '1 / 4', row: '1 / 4' },
+      { id: 'reading', name: 'Reading', kind: 'grid', surface: 'display', gridRows: 2, placementRows: 3, widgets: [
+        { id: 'odk.tile.weread', opensApp: 'weread', col: '1 / 4', row: '1 / 3' },
       ] },
     ],
   }

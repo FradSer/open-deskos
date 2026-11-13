@@ -17,6 +17,17 @@ const STATES = new Set(['idle', 'recording', 'transcribing', 'thinking', 'error'
 const MAX_STATUS_BYTES = 131072
 const MAX_MESSAGE_CHARACTERS = 16384
 const MAX_TRANSCRIPT_CHARACTERS = 4096
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
+
+function parseProposalReply(record) {
+  const reply = record.proposalReply
+  if (record.ownerOnly !== true || typeof record.ownerTurnId !== 'string' || !UUID.test(record.ownerTurnId)
+      || typeof reply?.id !== 'string' || !UUID.test(reply.id)) return undefined
+  if (reply.expiresAt === undefined) return { id: reply.id }
+  if (!Number.isSafeInteger(reply.expiresAt) || reply.expiresAt < 0 || reply.expiresAt > 8640000000000000 || typeof reply.validUntil !== 'string'
+      || reply.validUntil.length > 80 || /[\x00-\x1f\x7f]/.test(reply.validUntil)) return undefined
+  return { id: reply.id, expiresAt: reply.expiresAt, validUntil: reply.validUntil }
+}
 
 /**
  * The voice link is a runtime channel, so its endpoint comes from the host's own
@@ -205,10 +216,12 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
           && record.level >= 0 && record.level <= 1 ? record.level : 0
         const transcript = ['thinking', 'idle', 'error'].includes(record.state) && typeof record.transcript === 'string'
           ? record.transcript.slice(0, MAX_TRANSCRIPT_CHARACTERS) : ''
-        const replyPresentation = parseReplyPresentation(record)
+        const proposalReply = parseProposalReply(record)
+        const replyPresentation = parseReplyPresentation(record, { allowOwnerOnly: Boolean(proposalReply) })
         publish({
           state: record.state,
           ...(replyPresentation ? { replyPresentation } : {}),
+          ...(proposalReply ? { proposalReply } : {}),
           ...(parseVoiceFailure(record) ? {voiceFailure:parseVoiceFailure(record)} : {}),
           textInput: record.textInput === true,
           cancelInput: record.cancelInput === true,

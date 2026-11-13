@@ -1,5 +1,6 @@
 'use strict'
 const {parseReplyTo}=require('./personal-agent-reply-reference')
+const {parseReplyPresentation}=require('./openui-frame')
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value)
 const uuid=value=>typeof value==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value)
 const text=(value,n)=>typeof value==='string' && value.length<=n && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value)
@@ -24,7 +25,10 @@ function parseRemoteConversation(value) {
     }
     if(item.threadId!==undefined && (!sha(item.threadId) || !sources.length || !sources.every(source=>source.threadId===item.threadId)))return unavailable()
     if(item.at!==undefined && (!Number.isFinite(item.at) || item.at<0))return unavailable()
-    messages.push({...(item.at!==undefined?{at:item.at}:{}),...(item.threadId?{threadId:item.threadId}:{}),id:item.id,text:item.text,sources,...(item.presentation === 'assistant_update' ? {presentation:'assistant_update'} : {}),omittedSources:Number.isSafeInteger(item.omittedSources)?item.omittedSources:0,verification:'reported_unverified',synthesisVerification:'passed'})
+    const replyPresentation=item.presentation==='assistant_update'
+      ?parseReplyPresentation({state:'idle',message:item.text,replyPresentation:item.replyPresentation})
+      :undefined
+    messages.push({...(item.at!==undefined?{at:item.at}:{}),...(item.threadId?{threadId:item.threadId}:{}),id:item.id,text:item.text,sources,...(item.presentation === 'assistant_update' ? {presentation:'assistant_update'} : {}),...(replyPresentation?{replyPresentation}:{}),omittedSources:Number.isSafeInteger(item.omittedSources)?item.omittedSources:0,verification:'reported_unverified',synthesisVerification:'passed'})
   }
   const replies=[]
   if(value.replies!==undefined && (!Array.isArray(value.replies) || value.replies.length>32))return unavailable()

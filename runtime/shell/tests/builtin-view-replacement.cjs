@@ -225,12 +225,13 @@ app.whenReady().then(async () => {
       if (id === 'app-manager') await wait("document.querySelector('#app-runtime .app-list li')")
       await key('Tab', ['shift'])
       assert.equal(await js("document.activeElement===document.querySelector('#dots .dot.active')"), true)
-      await key('Tab', ['shift'])
-      assert.equal(await js(`document.querySelector('#personal-agent').contains(document.activeElement)`), true)
-      await key('Tab')
-      assert.equal(await js("document.activeElement===document.querySelector('#dots .dot.active')"), true)
       await key('Tab')
       assert.equal(await js("document.activeElement===document.querySelector('#app-back')"), true)
+      const inAgent = "document.querySelector('#personal-agent').contains(document.activeElement)"
+      const appControls = await js("document.querySelectorAll('#app-view :is(button,input,select,textarea,a[href],[tabindex])').length")
+      for (let tab = 0; tab <= appControls && !(await js(inAgent)); tab++) await key('Tab')
+      assert.equal(await js(inAgent), true, 'Tab from the left App reaches the right Agent')
+      await js("document.querySelector('#app-back').focus()")
       await focus('#app-back', phase, id)
       keyboardLoops++
       const states = []
@@ -251,7 +252,7 @@ app.whenReady().then(async () => {
         assert.equal(await js("!document.querySelector('#app-view').contains(document.activeElement)"), true)
         // A native document boundary can receive one Tab before the first control.
         if (await js('document.activeElement===document.body')) await key('Tab')
-        assert.equal(await js("document.querySelector('#status-bar').contains(document.activeElement)"), true)
+        assert.equal(await js(inAgent), true, 'Tab leaves catalog search for the right Agent')
         keyboardSearches++
         for (const query of [' YEAR ', 'missing', '']) {
           await js(`(()=>{const input=document.querySelector('#app-search');input.value=${JSON.stringify(query)};input.dispatchEvent(new Event('input'))})()`)

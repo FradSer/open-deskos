@@ -6,7 +6,7 @@ const vm = require('node:vm')
 const registrySource = fs.readFileSync('src/renderer/core/registry.js', 'utf8')
 const tileSource = fs.readFileSync('src/renderer/plugins/futu.js', 'utf8')
 
-function mountWith(reading, height = 400) {
+function mountWith(reading, height = 400, read) {
   const nodes = new Map()
   const attributes = new Map()
   const el = {
@@ -30,13 +30,50 @@ function mountWith(reading, height = 400) {
       return nodes.get(selector)
     },
   }
-  const root = { odkPluginHost: require('../src/plugin-host'), odkPlatform: { getFutuHoldings: async () => reading } }
+  const listeners = new Set()
+  const root = { odkPluginHost: require('../src/plugin-host'), odkPlatform: {
+    getFutuHoldings: read || (async () => reading),
+    onDataChanged(callback) { listeners.add(callback); return () => listeners.delete(callback) },
+  } }
   const sandbox = { window: root, globalThis: root }
   vm.runInContext(registrySource, vm.createContext(sandbox))
   vm.runInContext(tileSource, vm.createContext(sandbox))
   root.odkPlugins.activate(root.odkPlugins.get('odk.tile.futu'), el, { onTick: () => () => {} })
-  return new Promise((resolve) => setTimeout(() => resolve({ el, nodes, attributes }), 50))
+  return new Promise((resolve) => setTimeout(() => resolve({ el, nodes, attributes, listeners,
+    publish(next) { reading = next; for (const callback of listeners) callback(['futu-poller']) },
+    release: () => root.odkPlugins.deactivate(root.odkPlugins.get('odk.tile.futu'), el),
+  }), 50))
 }
+
+test('a pushed holding refreshes immediately and released callbacks cannot change the tile', async () => {
+  const reading = value => ({ state: 'live', snapshot: { totals: { plRatio: value }, positions: [{ code: 'US.TEM', dayRatio: value }] } })
+  const tile = await mountWith(reading(0.01))
+  const callbacks = [...tile.listeners]
+  tile.publish(reading(-0.02))
+  await new Promise(setImmediate)
+  assert.equal(tile.nodes.get('#futu-value').textContent, '-2.00%')
+  await tile.release()
+  assert.equal(tile.listeners.size, 0)
+  tile.publish(reading(0.03))
+  for (const callback of callbacks) callback(['futu-poller'])
+  await new Promise(setImmediate)
+  assert.equal(tile.nodes.get('#futu-value').textContent, '-2.00%')
+})
+
+test('a source push during a pending holding read requests the newer snapshot before drawing', async () => {
+  const reading = value => ({ state: 'live', snapshot: { totals: { plRatio: value }, positions: [{ code: 'US.TEM', dayRatio: value }] } })
+  let finish, calls = 0
+  const tile = await mountWith(null, 400, () => {
+    if (++calls === 1) return new Promise(resolve => { finish = resolve })
+    return Promise.resolve(reading(0.03))
+  })
+  tile.publish(null)
+  finish(reading(0.01))
+  await new Promise(setImmediate)
+  assert.equal(tile.nodes.get('#futu-value').textContent, '+3.00%')
+  assert.equal(calls, 2)
+  await tile.release()
+})
 
 test('live tile shows day ratio plus top holdings ratios without amounts', async () => {
   const { el, nodes } = await mountWith({ state: 'live', snapshot: { totals: { plRatio: 0.0235, dayByCcy: { USD: 1240.5 } }, positions: [

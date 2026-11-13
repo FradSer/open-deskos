@@ -9,6 +9,7 @@ const vm = require('node:vm')
 function fixture({ subscribe = true, homeStatus = async () => ({ state: 'available' }), beforeRelease = () => {} } = {}) {
   const timers = new Map(), callbacks = []
   const reads = { camera: 0, subscription: 0 }
+  const quotaRequests = []
   const errors = [], events = new Map()
   const root = {
     addEventListener(name, callback) { events.set(name, callback) },
@@ -17,7 +18,8 @@ function fixture({ subscribe = true, homeStatus = async () => ({ state: 'availab
     odkPersonalAgent: { subscribe(callback) { events.set('homeBriefing', callback); return () => { beforeRelease('homeBriefing'); if (events.get('homeBriefing') === callback) events.delete('homeBriefing') } }, getStatus: homeStatus },
     odkPlatform: {
       async getCameraFrame() { reads.camera++; return { status: 'unavailable' } },
-      async getOpenCodeGoStatus() { reads.subscription++; return { state: 'unconfigured' } },
+      async getOpenCodeGoStatus(request) { reads.subscription++; quotaRequests.push(request); return { state: 'unconfigured' } },
+      onDataChanged(callback) { events.set('dataChanged', callback); return () => { beforeRelease('dataChanged'); if (events.get('dataChanged') === callback) events.delete('dataChanged') } },
     },
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/core/services.js'), 'utf8'), {
@@ -27,10 +29,32 @@ function fixture({ subscribe = true, homeStatus = async () => ({ state: 'availab
     console: { error(...args) { errors.push(args) } },
   })
   if (subscribe) root.odkServices.onTick(() => {})
-  return { root, services: root.odkServices, reads, errors, timers, callbacks, events,
+  return { root, services: root.odkServices, reads, quotaRequests, errors, timers, callbacks, events,
     advance(seconds) { for (let i = 0; i < seconds; i++) for (const callback of [...timers.values()]) callback() },
   }
 }
+
+test('Quota source updates refresh its selected service and release retained input callbacks', async () => {
+  const f = fixture({ subscribe: false })
+  const original = f.services.subscription
+  const old = f.events.get('dataChanged')
+  old(['futu-poller'])
+  assert.equal(f.reads.subscription, 0)
+  old(['odk.page.quota'])
+  await new Promise(setImmediate)
+  assert.equal(f.reads.subscription, 1)
+  f.services.registerService('subscription', { refresh() { assert.fail('a retained callback selected another service') } })
+  assert.equal(f.events.has('dataChanged'), false)
+  old(['odk.page.quota'])
+  await new Promise(setImmediate)
+  assert.equal(f.reads.subscription, 1)
+  f.services.registerService('subscription', original)
+  await original.refresh({ force: true })
+  assert.equal(f.quotaRequests.at(-1).force, true)
+  f.events.get('dataChanged')(['odk.page.quota'])
+  await new Promise(setImmediate)
+  assert.equal(f.reads.subscription, 3)
+})
 
 test('named consumer services resolve registered implementations', () => {
   const { services } = fixture()

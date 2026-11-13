@@ -124,15 +124,21 @@
         }
       }
 
+      let readRevision = 0
       async function refresh(force) {
         if (!active()) return
+        const revision = ++readRevision
         try {
           const snapshot = await root.odkPlatform?.getWeatherStatus?.({ force: Boolean(force) })
-          render(snapshot)
+          if (revision === readRevision) render(snapshot)
         } catch {
-          render({ status: 'unavailable', error: 'status channel unavailable' })
+          if (revision === readRevision) render({ status: 'unavailable', error: 'status channel unavailable' })
         }
       }
+
+      ctx.trackCleanup(root.odkPlatform?.onDataChanged?.(ids => {
+        if (ids?.includes('odk.tile.weather')) void refresh(false)
+      }))
 
       render(null)
       void refresh(false).then(() => refresh(true))

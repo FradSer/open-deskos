@@ -4,7 +4,7 @@ Feature: Optional Liquid Glass theme
     Given Liquid Glass shows the resident Agent and a built-in App
     Then the composer uses the Widget glass material and rounded edge
     And the composer, action buttons, and fields share the glass frame treatment
-    And the Agent identity shows its name and status as plain text with no enclosing capsule frame
+    And a rounded capsule uses the shared glass material around the Agent name and status
     And the Agent name keeps a light display weight above the muted status line
     And integrated text input and microphone controls share the composer frame
     And Send retains its primary fill and readable disabled state
@@ -16,6 +16,7 @@ Feature: Optional Liquid Glass theme
     And a visible App return button retains the shared hover and pressed feedback
     And a coarse touch pointer keeps the resting glass edge during forced hover
     And reduced transparency, increased contrast, and forced colors retain readable controls
+    And the Agent identity keeps its outline and a solid fill in those modes
 
   Scenario: Select and restore Liquid Glass without changing Shell behavior
     Given the Shell uses its default Pixel theme
@@ -63,3 +64,9 @@ Feature: Optional Liquid Glass theme
     When the operator selects Pixel or Instrument
     Then the scene and registered surfaces are disposed
     And the selected theme renders without glass filters
+
+  Scenario: Widget and App frames use the same settled material
+    Given Liquid Glass is preparing its surfaces
+    When an App adds its shared frame
+    Then frame checks wait for the material handoff to finish
+    And the Widget and App retain matching frames during focus and pointer input

@@ -115,3 +115,17 @@ Feature: Mali GPU acceleration for the CM5 shell
     When the libmali userspace blob is installed
     Then Chromium is started with the disable-gpu switch only
     And no ANGLE backend is pinned
+
+  Scenario: Offscreen acceptance keeps Mali GPU composition
+    Given the CM5 uses Mali userspace and its graphical session
+    When an isolated offscreen window resizes between desktop and narrow sizes
+    Then the shared GPU policy selects the headless compositor
+    And GPU composition, rasterization and WebGL remain enabled
+    And the full viewport paints without a GPU process crash
+    And the live kiosk keeps its X11 presentation policy
+
+  Scenario: A screenshot follows the actual content viewport
+    Given the window manager reports a smaller native window than the emulated viewport
+    When the offscreen window paints the complete content viewport
+    Then capture verifies that viewport size and its current marker pixels
+    And capture removes the marker before it returns the clean frame

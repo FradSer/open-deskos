@@ -8,7 +8,8 @@ const { installHomePreviewFixtures } = require('./helpers/home-preview-fixtures'
 if (process.platform === 'darwin') app.dock.hide()
 app.commandLine.appendSwitch('force-device-scale-factor', '1')
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-status-style-'))
-const evidence = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-status-evidence-'))
+const evidence = process.env.ODK_TEST_SCREENSHOT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'odk-status-evidence-'))
+fs.mkdirSync(evidence, { recursive: true })
 app.setPath('userData', profile)
 let win
 const deadline = setTimeout(() => finish(1, Error('State Bar style timed out')), 60000)
@@ -19,16 +20,15 @@ function finish(code, error) {
   try { fs.rmSync(profile, { recursive: true, force: true }) } catch {}
   app.exit(code)
 }
-function capturePaintedFrame() {
+function capturePaintedFrame(width, height) {
   return new Promise((resolve, reject) => {
-    const [width, height] = win.getContentSize()
     const contents = win.webContents
     const cleanup = () => { clearTimeout(timer); contents.removeListener('paint', painted) }
     const painted = (_event, _dirty, frame) => {
       const size = frame.getSize()
       if (frame.isEmpty() || size.width !== width || size.height !== height) return
       cleanup()
-      resolve(frame.toPNG())
+      resolve(frame)
     }
     const timer = setTimeout(() => { cleanup(); reject(Error('State Bar frame did not paint')) }, 5000)
     contents.on('paint', painted)
@@ -36,10 +36,11 @@ function capturePaintedFrame() {
   })
 }
 app.whenReady().then(async () => {
+  const readings = []
   session.defaultSession.setPermissionRequestHandler((_window, _permission, callback) => callback(false))
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_request, callback) => callback({ cancel: true }))
   installHomePreviewFixtures(ipcMain)
-  win = new BrowserWindow({ show: false, width: 1920, height: 1280, useContentSize: true,
+  win = new BrowserWindow({ show: false, frame: false, width: 1920, height: 1280, useContentSize: true,
     webPreferences: { preload: path.join(__dirname, '../src/preload.js'), sandbox: true, contextIsolation: true, backgroundThrottling: false, offscreen: true } })
   const js = expression => win.webContents.executeJavaScript(expression)
   await win.loadFile(path.join(__dirname, '../src/renderer/index.html'))
@@ -49,15 +50,16 @@ app.whenReady().then(async () => {
   win.webContents.debugger.attach('1.3')
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
   for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
-    for (const [width, height] of [[1920, 1280], [960, 640], [480, 854], [320, 480]]) {
+    for (const [width, height, expectedHeight] of [[1920, 1280, 64], [1280, 800, 64], [960, 640, 64], [768, 1024, 68], [960, 1440, 88], [480, 854, 64], [320, 480, 64]]) {
       win.setContentSize(width, height)
+      await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
       await js(`(async () => {
         await odkTheme.set('${theme}');
         const deadline=performance.now()+5000;
         window.dispatchEvent(new Event('resize'));
         while(innerWidth!==${width} || innerHeight!==${height} || window.__odkGrid.width!==${width} || window.__odkGrid.height!==${height}
           || [...document.querySelectorAll('link[rel=stylesheet]')].some(link=>!link.sheet)) {
-          if(performance.now()>deadline) throw Error('Theme stylesheet did not load');
+          if(performance.now()>deadline) throw Error('Viewport or theme did not settle: '+JSON.stringify({viewport:[innerWidth,innerHeight],grid:[window.__odkGrid?.width,window.__odkGrid?.height],missingStyles:[...document.querySelectorAll('link[rel=stylesheet]')].filter(link=>!link.sheet).map(link=>link.getAttribute('href'))}));
           await new Promise(resolve=>requestAnimationFrame(resolve));
         }
         await document.fonts.ready;
@@ -94,7 +96,7 @@ app.whenReady().then(async () => {
         const cornerMarkers = [...bar.querySelectorAll('#sb-net, .sb-peripheral, #sb-pad')].flatMap(node=>['::before','::after'].flatMap(pseudo=>{const content=getComputedStyle(node,pseudo).content;return ['none','normal'].includes(content)?[]:[{target:node.id||node.className,pseudo,content}]}));
         const labels = {remote:bar.querySelector('.sb-remote')?.getAttribute('aria-label'),camera:bar.querySelector('.sb-camera')?.getAttribute('aria-label'),network:bar.querySelector('#sb-net')?.getAttribute('aria-label')};
         const controls = [...bar.querySelectorAll('#sb-pad, .sb-devices, #sb-pi-status, #sb-net, .sb-time')].filter(node=>node.getClientRects().length);
-        return { viewport:[innerWidth,innerHeight,devicePixelRatio], theme:document.documentElement.dataset.theme, barBottom:rect.bottom, remoteGlyph, remoteDeviceGlyphs, gamepadGlyphs, cornerMarkers, labels, framelessPeripherals, piCapsule,
+        return { viewport:[innerWidth,innerHeight,devicePixelRatio], theme:document.documentElement.dataset.theme, barBottom:rect.bottom, contentHeight:document.getElementById('home-desk').getBoundingClientRect().height, remoteGlyph, remoteDeviceGlyphs, gamepadGlyphs, cornerMarkers, labels, framelessPeripherals, piCapsule,
           material: {
             borders:[material.borderTopWidth,material.borderRightWidth,material.borderBottomWidth,material.borderLeftWidth],
             radius:material.borderTopLeftRadius,background:material.backgroundImage,shadow:material.boxShadow,
@@ -105,7 +107,7 @@ app.whenReady().then(async () => {
           widgetFill:getComputedStyle(document.querySelector('.widget')).backgroundImage,
           sdk:document.documentElement.dataset.liquidGlass==='sdk'&&widget.classList.contains('lg-surface'),
           sharedMaterial:getComputedStyle(bar).getPropertyValue('--odk-glass-material').trim(),
-          panesCorrect:innerWidth>=640?Math.abs(agentRect.left)<1&&Math.abs(deskRect.left-agentRect.right)<1&&Math.abs(deskRect.top-agentRect.top)<1:deskRect.top>=agentRect.bottom-1,
+          panesCorrect:innerWidth>=640?Math.abs(deskRect.left)<1&&Math.abs(agentRect.left-deskRect.right)<1&&Math.abs(deskRect.top-agentRect.top)<1:deskRect.top>=agentRect.bottom-1,
           bodyFill:getComputedStyle(document.body).backgroundImage,
           backdropFill:getComputedStyle(document.getElementById('liquid-glass-backdrop')).backgroundImage,
           devicesTarget:devicesRect.width>=44&&devicesRect.height>=44&&devices.contains(document.elementFromPoint(devicesRect.x+devicesRect.width/2,devicesRect.y+devicesRect.height/2)),
@@ -115,6 +117,13 @@ app.whenReady().then(async () => {
           inside:controls.every(node=>{const r=node.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=rect.top&&r.bottom<=rect.bottom+1}),
           overlap:controls.some((a,i)=>controls.slice(i+1).some(b=>{const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return Math.min(x.right,y.right)-Math.max(x.left,y.left)>1&&Math.min(x.bottom,y.bottom)-Math.max(x.top,y.top)>1})) };
       })()`)
+      if (state.barBottom !== expectedHeight) {
+        await capturePaintedFrame(width, height)
+        fs.writeFileSync(path.join(evidence, `before-${theme}-${width}.png`), (await win.webContents.capturePage()).toPNG())
+      }
+      assert.equal(state.barBottom, expectedHeight, `${theme} ${width}: State Bar gives spare height to content`)
+      assert.equal(state.contentHeight, height - expectedHeight)
+      readings.push({theme,width,height,statusHeight:state.barBottom,contentHeight:state.contentHeight})
       assert.deepEqual(state.viewport, [width,height,1])
       assert.equal(state.theme, theme)
       assert.equal(state.devicesTarget, true, 'Devices retains a reachable touch target')
@@ -154,8 +163,7 @@ app.whenReady().then(async () => {
         assert.notEqual(state.bodyFill, 'none')
       }
       await js('document.activeElement.blur()')
-      await capturePaintedFrame()
-      const frame=await win.webContents.capturePage()
+      const frame=await capturePaintedFrame(width, height)
       const bitmap=frame.getSize()
       const backingScale=bitmap.width/width
       assert.ok(backingScale>=1&&backingScale<=2, 'Capture backing scale must be recorded without clipping')
@@ -187,6 +195,7 @@ app.whenReady().then(async () => {
   }
   await js(`window.dispatchEvent(new CustomEvent('odk-gamepad-state', { detail: { connected: false, readable: false, id: null } }))`)
   assert.equal(await js(visiblePadGlyphs), 0, 'No gamepad must leave no gamepad glyph')
+  fs.writeFileSync(path.join(evidence, 'metrics.json'), JSON.stringify({passed:true,readings}, null, 2))
   console.log('STATUS_BAR_EVIDENCE ' + evidence)
   finish(0)
 }).catch(error => finish(1, error))

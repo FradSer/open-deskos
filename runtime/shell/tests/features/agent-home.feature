@@ -126,9 +126,18 @@ Feature: Personal Agent home briefing
     And the quota window states its allowance once without repeating labels or the service name
     And the leading icon still identifies each service
     And the moisture status word and its percentage carry the firmware severity colour
-    And every remaining percentage carries a severity colour: critical red, low amber, healthy green
+    And critical and low remaining percentages use the Widget red while healthy percentages use the Widget green
     And greenhouse humidity carries a severity colour without blue
-    And each severity colour resolves from a shared status token
+    And each value and severity word uses the shared Widget and App accent tokens
+
+  Scenario: Generated Overview colors match Widgets and Apps
+    Given Overview binds live gains, losses, soil moisture, quota, and task states
+    When Instrument, Pixel, Border Beam, or Liquid Glass renders those facts
+    Then positive and healthy values use the same green as Widget and App readings
+    And negative, critical, and warning values use the same red as Widget and App readings
+    And changing the shared accent tokens updates all three surfaces together
+    And zero and retained portfolio values remain neutral
+    And source icons keep their existing category colors
 
   Scenario: Overview limits private data sent for model selection
     Given Overview receives private facts from visible sources
@@ -278,10 +287,11 @@ Feature: Personal Agent home briefing
 
   Scenario: The Agent capsule keeps the name clear above its status
     Given the Agent uses its default name and is idle
-    When the capsule renders at desktop or compact widths
+    When the capsule renders in a supported theme at desktop or compact widths
     Then the complete default name stays on one line
     And the name stays on the horizontal center of the capsule
     And the visible name and status group stays on the vertical center
+    And the capsule keeps its outline when the status line is shown or hidden
     And the capsule keeps a touch target of at least 44 pixels
     When a long name or status is displayed
     Then the name truncates inside the capsule without wrapping
@@ -315,14 +325,20 @@ Feature: Personal Agent home briefing
     When replies stream, notifications arrive, or the identity changes
     Then the name appears visually only in the panel heading
     And each Agent reply has a background container
+    And short and long Agent replies share the same width
     And each independent notification has its own message container
     And consecutive messages have a visible 20 pixel gap
     And the heading and input icons stay synchronized with the accessible identity
     And conversation messages have no avatars or timestamps
     And streaming updates preserve the message containers
 
+  Scenario: The Overview date stays legible on the handheld
+    Given the Shell renders Overview at 1280 by 800
+    When the weekday and date share the Overview header
+    Then the weekday is at least 38 pixels and the date is at least 18 pixels
+
   Scenario: Native fade snapshots observe each rendered mask state
-    Given the conversation has visible messages behind its stationary heading
+    Given the conversation scrolls below its stationary heading
     When a native screenshot compares the top fade with an unmasked conversation
     Then each mask state reaches two renderer frames before native capture
     And the computed mask matches the state under test
@@ -418,7 +434,7 @@ Feature: Personal Agent home briefing
     Given Futu publishes a daily percentage change
     When Personal Agent generates the home
     Then a selected Futu fact contributes only its signed daily percentage
-    And live gains and losses use restrained directional color
+    And live gains and losses use the shared Widget and App accent colors
     And zero and retained percentages use neutral color
 
   Scenario: Weekday and date share a visual center
@@ -513,8 +529,9 @@ Feature: Personal Agent home briefing
   Scenario: Agent and briefing stay beside paged Widgets
     Given the Shell has current desk readings and a Personal Agent session
     When the user changes a Widget page by touch or keyboard
-    Then the Agent stays on the left and the briefing moves with the first Widget page
-    And only the bottom page dots change
+    Then Overview stays at the top of the left desk pane
+    And the Personal Agent stays in the right pane
+    And only the Widgets below Overview and the selected page marker change
     And the date stays on the same line as the weekday
     And display-only Widgets have a subtle outer border
 
@@ -579,24 +596,29 @@ Feature: Personal Agent home briefing
   Scenario: Home retains the established State Bar design
     Given the resident Agent is beside the previous Overview
     When the Shell renders in a supported theme
-    Then the State Bar retains its original height, icon scale, Pi capsule, and clock typography
+    Then the State Bar retains its icon scale, Pi capsule, and clock typography
+    And its reserved height is 64 pixels on landscape desktop panels
+    And compact layouts reserve 64 to 88 pixels according to their icon scale
+    And its buttons retain at least 44 pixels of touch height
+    And the avatar keeps its current 96-pixel desktop and 64-pixel compact sizes
+    And the desk and Personal Agent use the reclaimed vertical space
     And peripheral availability remains identifiable without a row of device descriptions
 
-  Scenario: The right grid shows more instruments without oversized hero tiles
+  Scenario: The desk grid shows more instruments without oversized hero tiles
     Given Overview stays above the Widget pages
-    When the right pane changes width
+    When the desk pane changes width
     Then the grid derives its columns and square unit size from that pane
-    And the right side has three columns and three rows
+    And the left desk pane has three columns and three rows when space permits
     And Overview spans the three columns in the first row
     And the reference panel shows six home Widgets in the remaining two rows
     And each Widget unit remains square and at least 200 pixels on the target panel
     And Pi sessions and Pomodoro each use one square unit
-    And Hydra retains two rows for its plant readings on the next page
+    And Hydra retains its wide first row on the next page
     And compact pages keep all Widgets reachable without horizontal overflow
     And Pixel Pi readings stay inside a compact square when the summary is visible
 
   Scenario: Home omits the separate time and date Widgets
-    Given the right side keeps Overview above a three-column two-row Widget grid
+    Given the left desk pane keeps Overview above a three-column two-row Widget grid
     When Home renders
     Then no page contains the clock or almanac Widget
     And the State Bar time and Overview date remain visible
@@ -621,14 +643,14 @@ Feature: Personal Agent home briefing
     And handheld panels fit all six Widgets without vertical canvas scrolling
     And every handheld Widget remains square and uses its compact composition
     And intermediate pane widths reduce columns before violating that floor
-    And paging moves Overview with Home so later pages do not display it
+    And Overview stays in the same position across the Widget pages
 
-  Scenario: Overview is the first card of Home
-    Given Home has a three-column three-row canvas
-    When the user swipes or selects the next page
-    Then Overview moves by the same distance as the Home Widgets
-    And only Home contains the Overview card
-    And returning to Home preserves briefing content without source controls
+  Scenario: Overview stays above the paging viewport
+    Given the desk has a three-column three-row canvas
+    When the user pages from Home through Desk to Reading and back
+    Then the same Overview remains above the viewport
+    And its bounds and briefing content stay constant
+    And WeRead fills the two rows below Overview on Reading
     And Overview has no border and keeps one grid-row height
 
   Scenario: The conversation uses spare width beside a square canvas
@@ -638,12 +660,12 @@ Feature: Personal Agent home briefing
     And the Widget canvas keeps 32 pixel horizontal margins in wide windows
     And compact windows keep 20 pixel horizontal canvas margins
     And every one-by-one Widget stays square in all three themes
-    And Overview stays borderless and moves only with Home
+    And Overview stays borderless and visible during paging
 
   Scenario: The resident conversation follows the reference layout
     Given the Agent has real conversation messages
     And the scroll fixture extends beyond the near-latest threshold
-    When the left pane renders in a supported theme
+    When the Personal Agent renders in a supported theme
     Then one avatar is centered above a compact name and status capsule
     And the capsule is a read-only group with no arrow or identity editor
     And assistant replies use rounded bubbles without repeated avatars
@@ -653,12 +675,33 @@ Feature: Personal Agent home briefing
     And Jump to latest overlays the conversation without moving messages or the composer
     And scroll controls are checked after the native scroll event settles
     And messages and the scroll track fade into the top edge of the conversation
-    And the fade leaves the avatar and capsule visible and the composer interactive
+    And scrolling messages remain visible throughout the avatar and name region, including its top edge
+    And the fade starts at the top with partial visibility and strengthens toward the conversation body
+    And the fade continues into the first bubble edge before the body text begins
+    And the first message starts below the avatar and name at the top of the conversation
+    And scrolling moves messages behind the avatar and name
+    And the composer stays interactive
     And forced colors keep the conversation unmasked
     And the native scrollbar is transparent until scrolling and fades after scrolling stops
     And reduced motion hides the idle scrollbar without a fade
     And narrow windows and long names retain usable input and recovery text
     And the interface does not add the reference image sample questions
+
+  Scenario: The floating Agent header does not create a black message band
+    Given enough messages scroll behind the avatar and themed name capsule
+    When the header renders in each supported theme
+    Then native pixels show at least 15 percent of the unmasked message signal at the top
+    And the top still softens the messages instead of showing them at full strength
+    And the capsule retains its fill and outline
+    And wheel input over the header scrolls the messages without moving the header
+
+  Scenario: The Agent name capsule separates from scrolling messages
+    Given messages remain visible behind the transparent Agent header
+    When a supported theme renders the name capsule
+    Then the capsule uses an opaque elevated theme fill
+    And its one-pixel outline has at least three-to-one contrast against its fill
+    And the surrounding header keeps the existing message visibility
+    And idle and active states retain the same capsule frame
 
   Scenario: Long service errors keep the Agent capsule compact
     Given the resident service reports a long suggestions error
@@ -832,9 +875,12 @@ Scenario: Hidden previews capture the current native viewport
     And the avatar paints above the capsule while its name stays below the overlap
     And the visible avatar starts near the top of the conversation scroll track
     And the avatar frame removes unused SVG padding without shrinking or clipping animation
-    And the header has no opaque background or backdrop blur
-    And messages scroll behind the header and receive input outside the capsule
-    And selected task navigation passes message input outside its readable return button
+    And the header and avatar have transparent backgrounds
+    And the name capsule has a visible fill and outline in the active theme
+    And scrolling messages remain visible and fade beside the capsule
+    And the header allows scrolling through the overlay
+    And the first message starts below the measured header and any visible task navigation
+    And selected task navigation retains a readable and interactive return button
     And the name and visible status group stay centered in the capsule
     And the capsule has no arrow, editing action, or keyboard stop
     And the composer retains keyboard and pointer access
@@ -842,9 +888,17 @@ Scenario: Hidden previews capture the current native viewport
   Scenario: The capsule acknowledges a status change once
     Given the Agent name and status share one capsule
     When the service status changes
-    Then the status appears below the name with one short capsule animation
+    Then the status appears below the name with one short text-position animation
+    And the name, capsule fill, and outline keep full opacity without scaling
     And an unchanged status does not restart that animation
     And hidden documents, reduced motion, and released pages stop capsule animation
+
+  Scenario: Repeated snapshots do not flash the Agent identity
+    Given an idle Agent shows a connection or task-source status below its name
+    When repeated snapshots refresh suggestions and the same service status
+    Then the visible caption never clears and returns during that refresh
+    And the existing status animation does not restart
+    And the name, themed fill, and outline remain fully visible in every supported theme
 
   # Input contract: odk.page.personal-agent uses authoritative Personal Bot snapshots.
   # Preserve identity, Onee, history, task references, semantic tokens, and all four themes.
@@ -919,7 +973,7 @@ Scenario: Hidden previews capture the current native viewport
     When the narrative renders
     Then the connector uses the subdued tier
     And the fact text uses the primary tier
-    And the value and the state word use shared status tokens
+    And the value and the state word use shared Widget and App accent tokens
 
   Scenario: The model still cannot write Overview wording
     Given the selection model returns only finite selectors
@@ -952,8 +1006,38 @@ Scenario: Hidden previews capture the current native viewport
     And the treatment adds no script, network request, or CSP exception
 
   Scenario: Onee sits close to the State Bar
-    Given the resident Agent occupies the left pane
+    Given the resident Agent occupies its own pane
     When the Shell renders in a supported theme at reference and compact sizes
     Then the visible Onee artwork starts no more than 12 pixels below the State Bar
     And the avatar, name capsule, and conversation keep their shared top alignment
     And messages remain below the capsule and the composer stays reachable
+
+  Scenario: Home loads earlier history without a second browser scroll
+    Given the focused conversation has deferred history and an unsent draft
+    When the owner presses Home to load an earlier batch
+    Then the visible message keeps its position and existing nodes remain connected
+    And the draft remains unchanged
+
+  Scenario: Restored Markdown keeps the conversation text scale
+    Given a saved answer contains headings and inline code
+    When Personal Agent restores the answer
+    Then message prose and code use the 24px reading size
+    And OpenUI reading labels retain their secondary text scale
+
+  Scenario: An incoming answer preserves the current reading anchor
+    Given the owner is reading an earlier message with an unsent draft
+    When a new answer changes the conversation layout
+    Then the visible message keeps its position
+    And Latest remains available without moving focus
+
+  Scenario: Read-only options remain an unframed semantic list
+    Given an OpenUI answer contains options without an action
+    When the options appear inside a suggestion
+    Then their list has no separate frame
+    And framed chips keep the shared concentric radius scale
+
+  Scenario: Caption layout compensation does not load earlier history
+    Given the owner is near the earlier-history boundary
+    When an idle caption restores the reading anchor after a busy caption
+    Then layout compensation does not count as an upward owner scroll
+    And earlier history waits for the next owner navigation

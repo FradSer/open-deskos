@@ -110,6 +110,30 @@ Revocation denies cached and pending reads.
 A failed local refresh returns unavailable.
 A local declaration does not install or start its Service.
 
+### Service socket and App actions
+
+A package can declare `{"service":true,"refreshMs":2500}` as an API source.
+An App can add an `actions` list with at most eight command names.
+Use `odkPackageApi.read(sourceId)` to read the package's projection.
+Use `odkPackageApi.invoke(sourceId, action, input)` from a focused App.
+Private Service sources cannot share a package with public sources, device access, or data publication.
+
+The operator grants the exact package revision in `package-service-grants.json` under the Shell state directory.
+Use a private Shell-owned file with mode `0600`.
+Each entry names `appId`, `revision`, `sourceId`, `service`, and `actions`.
+The operator's action list can grant a subset of the declared App actions.
+The Widget receives a read projection and declares no actions.
+
+The Shell connects to `$XDG_RUNTIME_DIR/odk-package-services/<service>.sock` on POSIX hosts.
+The private directory and socket belong to the Shell user.
+Send one newline-delimited JSON request with `v:1`, `id`, `command`, and `view`.
+Use `read` for a projection. An action also carries its `input` object.
+The Service repeats `v` and `id` and returns `ok` with a `body` or `error`.
+Keep requests within 4 KiB and replies within 64 KiB.
+The Shell checks revision, frame, and grant again before returning a response.
+The endpoint belongs to a separately installed host adapter.
+It must validate input and own action admission, idempotency, and recovery.
+
 <a id="device-access"></a>
 
 ## Devices through Bridge
