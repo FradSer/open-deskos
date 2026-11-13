@@ -444,6 +444,7 @@
       "reviewedPeers": [
         "../proactive-private.mjs",
         "../judgment-client.mjs",
+        "../errors.mjs",
         "../didi/preview.mjs",
         "../agent-catalog/mcp.mjs",
         "../agent-catalog/catalog.mjs"

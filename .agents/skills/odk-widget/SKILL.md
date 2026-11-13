@@ -81,6 +81,8 @@ Project guides override general advice.
 
 Read [design](references/design.md) for information, layout, typography, color, writing, accessibility, icons, and implementation patterns.
 For composition changes, reconcile current user constraints before changing shared geometry.
+Apply [shared-change coverage](references/verification.md#shared-change-coverage) when changing layout budgets, typography, tokens, or shared data.
+For assistant interfaces, apply the [generated-content contract](references/design.md#generated-content).
 Use existing product contracts and nearby implementations.
 Record a creation contract before editing: source, availability, identity, App entry, lifecycle, layout, typography, theme, recovery, and evidence.
 Resolve title and icon choices per Widget; neither is mandatory.
@@ -96,6 +98,7 @@ Use the documented `--odk-*` tokens for text, controls, and inner surfaces.
 
 Read [verification](references/verification.md) for stress states, density, font settling, IPC fixtures, safety, and evidence limits.
 Run deterministic assertions against the final candidate.
+For generated interfaces, verify the [actual message paths](references/verification.md#generated-content-evidence).
 For shared appearance changes, apply the [interaction coverage gate](references/verification.md#theme-interaction-coverage).
 For design review, capture a populated normal preview before using failure-state screenshots as evidence.
 Apply the preview consistency and capability checks in the verification reference.
@@ -106,6 +109,7 @@ Follow [verification](references/verification.md) for the applicable commands an
 Built-ins require `tests/widget-app-styles.cjs` and `tests/widget-density.cjs` where applicable.
 Run affected tests before applicable shared gates.
 Use the verification tiers to avoid repeated unrelated checks.
+Freeze gate inputs through the [verification sequence](references/verification.md#verification-commands) before costly final checks.
 Verify the exact candidate on the affected host before claiming device acceptance.
 Report unverified device and assistive-technology acceptance.
 Do not relax density profiles to pass.

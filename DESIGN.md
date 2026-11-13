@@ -64,7 +64,7 @@ Use a quiet black field, charcoal surfaces, outlined instruments, and heavy tabu
 ## Tokens and geometry
 
 - White carries primary reading. Red, green, and blue mark a specific state or focal action; inactive surfaces stay neutral.
-- Declare `--odk-status-critical`, `--odk-status-warning`, `--odk-status-healthy`, and `--odk-status-info` once in `runtime/shell/src/renderer/shell.css`. Status text and meters reference these tokens; do not repeat `color-mix` in each rule.
+- Declare `--odk-status-critical`, `--odk-status-warning`, `--odk-status-healthy`, and `--odk-status-info` once in `runtime/shell/src/renderer/shell.css`. Keep mixed status treatments in these tokens. Overview values and state words use the Widget and App `--odk-accent-red` and `--odk-accent-green` tokens. Warning values use `--odk-accent-red`. Source icons retain their category colors.
 - `stroke` separates Widgets; `stroke-focus` marks keyboard focus. Depth uses tone and outlines, without drop shadows or glow.
 - Montserrat Bold carries numerals/compact labels; Noto Sans SC Regular carries body text. Supporting text on charcoal uses `secondary-strong`; `secondary` is for subdued non-text indicators.
 - `typography.scale` names the fixed steps. Fluid `clamp()` values use two named steps as their endpoints.
@@ -94,7 +94,7 @@ New installations use Pixel; explicit local selection survives restart. There is
 
 ## Interaction
 
-- Widgets display readings. Apps own interactive views. Swipe up from the bottom handle to return from a Widget App. This restores its source page and focus. A focused handle accepts ArrowUp, Enter, or Space. Gamepad B returns from the foreground App. A Personal Agent overlay receives Back first. Escape remains available for other App entry points. Touch and keyboard work without Remote Link or camera services.
+- Widgets display readings. Apps own interactive views. Swipe up from the bottom handle to return from a Widget App. This restores its source page and focus. A focused handle accepts ArrowUp, Enter, or Space. Gamepad B returns from the foreground App. Escape remains available for other App entry points. Touch and keyboard work without Remote Link or camera services.
 - Attribute the Console driving a Hosted Pi in the overview header for as long as it drives. Local input retains authority.
 - Show unavailable/synchronizing peripheral states honestly and keep hardware acceptance separate.
 - State Bar status icons omit corner badges.
@@ -105,7 +105,7 @@ New installations use Pixel; explicit local selection survives restart. There is
 - Put session status/goals before PID/command disclosures. Refresh preserves expansion, focus, and scroll. Usage refresh actions stay beside provider state before optional metric details.
 - A not-started focus dial is neutral; Today has no decorative active dot.
 
-The resident Agent centers Onee above an identity group that states its name and status. A small header top inset keeps Onee close to the State Bar. The transparent header floats above scrolling messages. The identity group only displays the Agent name and status. It has no arrow, edit action, or keyboard stop. Every theme keeps the framed identity capsule. Its animation follows input, service work, replies, completion, and failures. Reduced motion uses static poses. Hidden and released pages stop animation work. Messages use rounded bubbles. One conversation region scrolls above the fixed composer. Show actual messages and service states. Do not copy sample questions from design references.
+The resident Agent centers Onee above an identity group that states its name and status. A small header top inset keeps Onee close to the State Bar. The transparent header floats above scrolling messages. The identity group only displays the Agent name and status. It has no arrow, edit action, or keyboard stop. Every theme keeps an opaque elevated identity capsule with a clear 1px outline. Its animation follows input, service work, replies, completion, and failures. Reduced motion uses static poses. Hidden and released pages stop animation work. Messages use rounded bubbles. One conversation region scrolls above the fixed composer. Show actual messages and service states. Do not copy sample questions from design references.
 
 Liquid Glass owns its glass material gradients and backdrop colors. These use translucent blues and purples. They sit outside the semantic color palette. The WeRead book cover uses a 3px radius. This is a small image corner, not a card or pill shape. Both are intentional theme materials. Keep them out of the semantic color and radius scales. Record their exact values in `.impeccable/design.json` as theme tonal ramps, not as semantic tokens.
 

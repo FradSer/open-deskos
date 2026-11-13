@@ -611,3 +611,6 @@ runtime/android/local.properties
 
 # Capture evidence is disposable; regenerate it with runtime/shell/scripts/capture-agent-states.cjs.
 /screenshots/
+
+# Local SDLC coordination lock.
+/.sdlc/lock

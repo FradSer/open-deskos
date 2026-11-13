@@ -21,9 +21,10 @@ Treat minimum sizes as safeguards, not visual targets.
 Before creation or redesign, record a short contract in the existing task or feature file.
 Include source authority, units, freshness, unavailable states, plugin identity, App entry, lifecycle, layout, and recovery.
 State the measured Cell, theme, heading choice, icon choice, and required verification evidence.
-For composition changes, record the latest accepted constraints before editing shared geometry.
+For composition changes, record the latest accepted constraints for each affected visual role.
 Distinguish fixed spans, aspect ratios, page membership, outer margins, and internal gaps.
 Replace superseded constraints when the user changes them.
+Keep surface-specific sizes and treatments out of unrelated Widgets.
 Derive the canvas from those constraints and the available pane dimensions.
 Check the complete composition before adjusting individual components.
 Tests establish constraints and behavior; user feedback establishes subjective acceptance.
@@ -49,6 +50,7 @@ Stack metric labels above the value and unit.
 ## Typography, color, and copy
 
 Use the current project fonts, semantic tokens, and theme rules.
+Apply the accepted type scale to prose, generated primitives, code, labels, and actions within the affected surface.
 Keep primary readings and actionable states at least 14px in `secondary-strong` or brighter.
 Keep supporting text at least 12px.
 Reserve 12px `secondary` for captions without data.
@@ -77,10 +79,24 @@ Define the material family across cards, action controls, fields, and composite 
 Use shared semantic tokens and the existing appearance owner.
 Keep border, fill, reflection, and corner treatment consistent with each component's role.
 Assign one frame owner to composite inputs and transparent hit targets.
+Check parent transparency and child fills independently.
 Keep text links readable without adding a card around each link.
 Preserve recording, error, selected, disabled, and focus meaning when replacing control fills.
 Bound expensive material surfaces; use the shared static treatment where another rendered surface adds no useful effect.
 Keep opaque, readable controls when accessibility preferences suppress transparency.
+
+## Generated content
+
+Use one presentation contract for normal replies, proactive suggestions, and their retained history.
+Keep each path's source validation and permitted actions explicit.
+Keep fact freshness, message relevance, and action eligibility distinct.
+Choose shared primitives from the user's task and available facts.
+Do not force every message into the same component count or sequence.
+Remove repeated explanations before removing useful comparisons, source values, units, or qualifications.
+Keep transport and tree limits separate from editorial guidance.
+Distinguish read-only alternatives from executable steps under the owning feature contract.
+Keep layout choices separate from backend action authority.
+Apply the surface's alignment, typography, and code treatment to generated content and fallback prose.
 
 ## Controls and motion
 

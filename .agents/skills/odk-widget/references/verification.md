@@ -1,12 +1,15 @@
 # Widget and App verification
 
+Use [shared changes](#shared-change-coverage), [generated content](#generated-content-evidence), [native capture](#native-capture), and [verification commands](#verification-commands) for task-specific gates.
+
 Read this before verification. Use isolated harnesses for source and renderer checks.
 CM5 is the reference host; Windows and macOS share the Shell.
 Verify platform-sensitive changes on each affected real host before claiming its acceptance.
 Inspect harness behavior before execution.
 In isolated harnesses, do not show foreground windows, steal focus, use production credentials, or affect production services.
 Report a blocker when isolation is unavailable.
-Deployment, activation, service operations, and live hardware capture require separate authorization.
+Check existing authorization before deployment, activation, service operations, or live hardware capture.
+Reuse authorization within its stated scope; this skill grants none.
 An authorized device capture uses the active interactive session and preserves user input.
 A Windows SSH process in Session 0 does not prove interactive Session 1 rendering.
 
@@ -20,8 +23,17 @@ A fixture pass does not prove live-source recovery or physical input.
 Capture device evidence on the affected host; transfer it to the task evidence directory.
 Record the candidate identity, active release, source authority, and measurement time.
 A running service does not establish fresh data or correct model output.
+When surfaces disagree, compare entity, scope, source revision, measurement time, units, and formatting.
+Test delayed and reversed refresh completions before changing polling intervals.
 Label fixture images as examples.
 Screenshots support explanation; they do not replace runtime assertions.
+
+## Shared-change coverage
+
+Map consumers of changed layout budgets, typography, tokens, or data owners before choosing checks.
+Assert how much space each affected region gains or loses.
+Measure affected Cells, density, containment, and touch targets across target sizes.
+Include normal and replacement paths that inherit the changed contract.
 
 ## Normal design previews
 
@@ -54,20 +66,42 @@ For Shell Home success previews, use [the isolated harness](../../../../runtime/
 Its synthetic Camera frame needs no hardware capture or external image provider.
 Use the failure harness separately for unavailable states and interaction recovery.
 
+## Generated content evidence
+
+Verify each affected production path with the same relevant facts and generation settings.
+A curated proposal preview cannot prove ordinary chat, retained history, or failure recovery.
+Record the route, model settings, sanitized outcome, validated tree, persisted message identity, and receiving renderer.
+Distinguish model output, projection, fallback, persistence, relay, and final rendering.
+Compare the same payload at its owner and display host when delivery crosses hosts.
+Select cases for the task: short replies, long documents, code, comparisons, or unavailable facts.
+Reuse authorized model and run limits.
+Record generation failures and fallback reasons without private input or credentials.
+Check expiry, retry, and duplicate delivery for generated actions.
+Label synthetic facts and historical presentations.
+Preserve user history unless the task authorizes its regeneration.
+
 ## Native capture
 
 DOM readiness and a paint event do not prove that a native image contains the current frame.
 Use `tests/helpers/native-page-capture.js` for the shared Electron capture handshake.
-Wait for its acknowledgement, then capture and inspect the actual frame.
-Keep native fonts, scale, zoom, gutters, and viewport dimensions in the evidence.
+Inspect the actual frame in the acknowledged image that the helper returns.
+Reuse that image for pixel checks and saved captures.
+Do not add another image readback after a valid capture.
+Record requested and settled DOM, grid, native content, and image dimensions with their scale.
+Keep native fonts, zoom, and gutters in the evidence.
+Resolve viewport emulation and window-manager clamping before attributing dimension failures to theme loading.
+Name captures by scenario, theme, width, height, and state; record candidate identity in their manifest.
 When hosts disagree, inspect selected fonts and glyph metrics before changing geometry or acceptance limits.
 Do not repair capture failures with blind sleeps, repeated full runs, relaxed assertions, or GPU bypasses.
+Use isolated scenarios to diagnose batch capture failures under the same native graphics settings.
+Keep that evidence separate from live theme-switching acceptance.
 
 ## Theme interaction coverage
 
 Inventory visible Shell controls and identify each control's frame owner before checking a shared theme.
 Include resident panels, built-in Apps, dialogs, and controls that appear after interaction.
-Compare rendered edges, fills, reflections, and focus markers against the accepted material family.
+Compare rendered edges, fills, reflections, and focus markers against each role's accepted material.
+Adjacent controls can have different fill and transparency requirements.
 Check default, hover, pressed, selected, disabled, busy, recording, and invalid states where applicable.
 Verify pointer, keyboard, touch, and source recovery after the appearance change.
 Check reduced transparency, increased contrast, and forced colors separately.
@@ -129,6 +163,11 @@ Verify removal before subsequent assertions in the same document.
 Use separate checks for product behavior suppressed during a static comparison.
 Do not weaken production policy, motion behavior, or measurement tolerances to repair a fixture.
 
+Before costly suites, classify affected-check failures against the accepted baseline and current feature contract.
+Separate implementation regressions, obsolete expectations, and harness failures.
+Update obsolete assertions only when an authoritative requirement confirms the replacement.
+Preserve unrelated failures; run remaining independent checks without treating them as a complete-gate pass.
+
 For coordinated processes, define each readiness checkpoint and the work required before it can occur.
 Bound checkpoint waits and observe child termination while waiting.
 Preserve the initiating failure and available child diagnostics before cleanup.
@@ -157,6 +196,13 @@ Use the rerun to narrow the investigation; clear the gate only with a successful
 
 Run from `runtime/shell`.
 Start with affected tests, then applicable shared gates.
+List applicable gates and their inputs before costly checks.
+Run affected and shared renderer checks before freezing a release candidate.
+Freeze all scoped source, fixtures, and tests before the final content-bound suite.
+Check that receipt digests cover every input the gate reads.
+Record uncovered inputs in the candidate manifest.
+Invalidate prior receipts when any input changes, including test-only edits.
+Await transfers and mutations before dependent checks.
 
 | Tier | Required evidence |
 | --- | --- |
@@ -181,4 +227,8 @@ Use `pnpm e2e` for applicable shared composition, navigation, interaction, or th
 For Widget composition, also use `tests/home-preview.cjs --widget-grid` and the affected surface harness.
 Keep complete-gate failures open until the complete applicable command passes.
 Report passed commands, candidate identity, test scope, and unverified device/assistive-technology checks.
-For separately authorized deployment, provide outcome criteria, affected dependencies, and recovery requirements to the deployment workflow.
+Provide the authorized deployment workflow with the exact candidate manifest and all affected runtime components.
+Require readback of active roots and source digests from every requested host.
+Require the last accepted rollback to survive candidate revisions under the authorized backup policy.
+Record backup location, retention count, and accepted rollback identity in the handoff result.
+Match completion claims to service checks, live delivery, and actual desktop evidence from the same candidate.

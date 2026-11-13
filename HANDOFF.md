@@ -1,108 +1,55 @@
-# Handoff: test tiers, matrix gate, nightly workflow, CM5 and Windows hosts
+# Handoff
+Intent: [INTENT.md](INTENT.md)
 
-## State
+## Current state
+Design assessment and one paper dry-run completed. This turn changed no plugin source. The requested four documents remain in the worktree.
 
-The nightly workflow is green on the default branch. CM5 runs release
-`20261104T084519Z-1231660`. Its rollback release is
-`20261103T191135Z-1116082`. The Windows handheld keeps release
-`20261103-main-5f699d03`. Fifteen staged files match the default branch.
-Other files keep the older build baseline. No Windows task or service changed.
-The default branch holds this fix and a parallel contributor's five commits.
+The proposed design explicitly binds each agent session to its task. Shared worktree documents describe the current collaboration and have one publisher. Task states and revisioned histories stay separate globally. Source changes require non-overlapping ownership or serialization, followed by verification against a fixed integration candidate.
+
+The previously implemented metadata store remains unchanged. Task-level coordination and full global artifact snapshots are not implemented.
+
+The dry-run covers two agents in one worktree from session binding through source changes, verification, interruption, resumption, review, deployment and archive. It performs no runtime writes and provides no concurrency evidence.
 
 ## Decisions
-
-- Keep `pnpm test` unchanged. Add `pnpm test:fast`, `pnpm test:acceptance`, and
-  `pnpm test:matrix` for narrower loops.
-- Use one representative rendering combination by default. Restore the complete
-  matrix only in the `test:matrix` gate.
-- Use eight fast-tier workers on most hosts. Use four on the CM5 reference host.
-  Read `ODK_TEST_FAST_CONCURRENCY` for an explicit override.
-- Keep two acceptance-tier workers. This protects the CM5 Mali GPU.
-- Run the nightly workflow on a GitHub runner. Keep CM5 device acceptance as a
-  manual run. The workflow does not run on the device.
-- Give software-rendered CI runners the CM5 rendering budget. Set
-  `ODK_SURFACE_MATRIX_CI=1` in the workflow.
-- Pin the CI virtual screen to 1920x1280x24. This matches the reference host.
-- Configure the Electron SUID sandbox helper. Do not pass `--no-sandbox`.
-- Align the topology contract with the current 15 scopes. Do not delete scopes
-  used by other contributors.
-- Fix device preflight assumptions instead of relaxing the gate. Keep every
-  product assertion and the two-worker acceptance tier.
-- Keep the Windows desk running. Stage source files with hash checks only.
-  Do not restart the desk or re-register its tasks for a test-only change.
-
-## Fixes in this task
-
-- `runtime/shell/tests/repository-layout.test.js`: assert topology invariants
-  instead of a frozen eight-scope list.
-- `runtime/shell/tests/device-gateway-electron.cjs` and
-  `tests/device-gateway.test.js`: refresh the pinned renderer skeleton hash and
-  add a fast drift guard.
-- `runtime/shell/tests/surface-matrix.test.js`: skip the repository-only
-  workflow file in a sealed release.
-- `.github/workflows/nightly-matrix.yml`: build renderer assets, run the
-  Electron installer, resolve the sandbox helper from the pnpm store, and pin
-  the screen size.
-- `runtime/shell/tests/helpers/hydra-surface-selection.js`: accept an explicit
-  environment so CI can select the reference-host budget.
-
-## Device preflight fixes
-
-The device loop fell from 14 failing checks to zero. Four causes were fixed.
-
-- Clock and Weather measurement fixtures accept a one-pixel content bound.
-  The CM5 window reports 1919 by 1279 for a 1920 by 1280 request.
-- The Main Hydra fixture resolves the Remote Bridge from the sealed release
-  layout, and from the repository root in a development checkout.
-- `docs/CONFIGURATION.md` inventories `ODK_PERSONAL_AGENT_MODEL`.
-  `scripts/capture-agent-states.cjs` uses the current technical namespace.
-  `tests/local-channel.test.js` asserts the frame cap instead of the old
-  handshake cap.
-- The installer packaging fixture creates RELEASE_DIR before sealing. The
-  closeout fixture supplies a readable process view through its injected io
-  seam when init namespace links are root-only. Product checks stay intact.
-- One App Manager Electron test failed in a full run. An isolated rerun passed
-  8/8 on the new release and 5/8 on the old release. Treat it as a load effect.
-
-## Blockers
-
-- Real-device acceptance reports one required failure: `touch-devices`. The CM5
-  has no touch-named evdev device. This is a hardware state, not a Shell defect.
-  Kiosk, smoke, display mode, GPU renderer, active release and rollback release
-  all pass. `pi-sessions-remote-source` is an optional failure.
-- Unactivated candidate releases remain on CM5. Each uses about 869 MB. Do not
-  delete them without authorization. Staging directories are clean. No release
-  pointer references them. Confirm no deployment is in flight before cleanup.
-- The Windows workspace `C:/Users/frads/open-deskos` holds a stale gitdir file
-  and a partial old snapshot. The desk runs from the immutable release tree.
-  Do not treat the workspace as a source of truth.
-- The Windows active release still reports sourceCommit `5f699d03`. Only 15
-  files were staged. A full release build and task re-registration are pending
-  an operator decision. Keep `source-receipt.json` unchanged. It records the
-  build baseline, not the staged files. Activation scripts compare that baseline.
-  Editing it would create a mixed-commit release.
-- Another session keeps in-flight edits in the shared checkout. Do not stage
-  that work. A merge commit preserves its five commits and this fix together.
+- Keep portable engine changes in `dotcodex/plugins/sdlc/skills/sdlc/scripts/sdlc.py` and mirror them to `pi-packages/packages/sdlc` with `plugins/sdlc/tools/sync-pi.py`.
+- Group local Git worktrees under one project ID derived from `git rev-parse --path-format=absolute --git-common-dir`, and serialize project/task metadata writes under a project lock.
+- Exclude `REVIEW.md` from per-task archive file copies (`TASK_DOCS`) while keeping `REVIEW.md` in workspace digest binding and recording both current `reviewPolicy` and `reviewedPolicy`.
+- Degrade non-authoritative global turn-event appends cleanly when `globalRecord` is absent or outside `SDLC_HOME`, and keep read-only `status` free of directory creation side effects.
 
 ## Verification
+- The paper dry-run is a design trace, not executable evidence. Concurrent multi-agent behavior remains unverified.
+- This turn inspected `packages/sdlc/src/records.ts` and `packages/sdlc/scripts/sdlc.py`. They use shared worktree documents and one local state file.
+- No tests ran for this design-only assessment. The following checks belong to the previous implementation.
+- `python3 /Users/FradSer/Developer/FradSer/dotcodex/plugins/sdlc/tools/sync-pi.py /Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc --check`: passed (`SDLC portable assets match.`).
+- `pi-packages`: `uv run --with pytest python -m pytest packages/sdlc/tests -q` passed (57 passed, 1 skipped, including `live_sdlc.py` native Pi print/RPC/pipeline acceptance); `bun run typecheck` passed; `bun pm pack --destination /tmp --quiet --cwd packages/sdlc` passed; `bun run check:install` passed (20/21).
+- `dotcodex`: `uv run --locked python -m unittest tests/test_sdlc_plugin.py tests/test_sdlc_playbook.py tests/test_repository_quality.py tests/test_plugin_validation.py` passed (79 tests); `git diff --check` passed.
+- Independent review and bounded recheck: Standards PASS and Spec PASS after bounding Codex hook actor fields and ordering archive directory creation after global metadata persistence.
+- Skipped: live Codex CLI E2E (`test_codex_e2e.py`), npm publishing, and changes to unrelated dirty files in `open-deskos` and `pi-packages`.
 
-- `pnpm test`: 3029 checks, 3025 pass, 4 skipped, 0 fail.
-- Affected contracts: 208/208 pass. Device preflight loop: 127 checks,
-  126 pass, 1 skip, 0 fail. Full device preflight passed on activation.
-- Nightly workflow `41805171732`: success, 10m57s on `5388505d`.
-- CM5 `scripts/cm5-acceptance.sh` with kiosk DISPLAY=:0: 32 checks, 1 required
-  failure. See Blockers.
-- Windows hash gate: 15/15 archive checks, 15/15 deployed checks, and 15/15
-  independent read-back checks. Seven staged JS files pass `node --check`.
+## Blockers
+- The new coordination model remains a proposal. Shared task binding, document publication, and integration ownership require implementation and acceptance.
+- None for the previous implementation. Unrelated in-flight changes remain in `open-deskos` and `pi-packages/packages/continual-learning` / `packages/kit`; do not stage or revert them.
+
+## Next steps
+No further action remains for this design assessment. Implementation requires a separate request. Preserve the prior implementation and unrelated work.
 
 ## Paths
+- `/Users/FradSer/Developer/FradSer/dotcodex/plugins/sdlc/skills/sdlc/scripts/sdlc.py`
+- `/Users/FradSer/Developer/FradSer/dotcodex/plugins/sdlc/hooks/record.py`
+- `/Users/FradSer/Developer/FradSer/dotcodex/tests/test_sdlc_playbook.py`
+- `/Users/FradSer/Developer/FradSer/dotcodex/tests/test_sdlc_plugin.py`
+- `/Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc/scripts/sdlc.py`
+- `/Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc/src/index.ts`
+- `/Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc/src/playbook.ts`
+- `/Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc/src/records.ts`
+- `/Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc/tests/contracts.mts`
+- `/Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc/tests/live_sdlc.py`
+- `/Users/FradSer/Developer/FradSer/pi-packages/packages/sdlc/tests/test_playbook.py`
+- `/Users/FradSer/Developer/FradSer/pi-packages/.changeset/sdlc-shared-metadata-records.md`
 
-- `runtime/shell/scripts/test-tiers.cjs`
-- `runtime/shell/scripts/test-matrix.cjs`
-- `runtime/shell/tests/helpers/surface-matrix.js`
-- `runtime/shell/tests/features/surface-matrix.feature`
-- `runtime/shell/tests/features/test-tiers.feature`
-- `.github/workflows/nightly-matrix.yml`
-- `runtime/shell/docs/CONFIGURATION.md`
-- `runtime/shell/tests/features/config-inventory.feature`
-- `runtime/shell/docs/WINDOWS_HOST.md`
+<!-- sdlc:lifecycle:start -->
+## Latest lifecycle checkpoint
+Turn: 0db40fb8c7786276
+Updated: 2026-11-13T06:07:12.924Z
+Status: turn ended; not proof of task completion; use the current state above.
+<!-- sdlc:lifecycle:end -->
