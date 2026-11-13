@@ -832,6 +832,8 @@ It loads no operator or project extensions.
 `ODK_PROACTIVE_GENERATION_TIMEOUT_MS` defaults to 90000; allowed range is 1000–180000.
 The deadline covers the entire generation lifecycle, including at most one format correction.
 The `magpie/hunyuan-eval/hy4-dev` transport requests direct answers for typed judgments and source-bound read-only Intent generation.
+Magpie routing groups request JSON with low reasoning effort and at most 4096 output tokens for read-only generation.
+Ordinary group turns retain their requested reasoning options.
 Response budgets grow with the number of questions or possible Intent results.
 Provider errors are not retried.
 Timeout/cancellation ends waiting even if the provider ignores abort; late-created sessions are disposed.
@@ -1281,7 +1283,8 @@ Missing speech credentials or microphone configuration cannot block the Agent or
 Voice input reports its separate configuration failure when requested.
 
 The Agent checks readings every 60 seconds.
-An authenticated source push schedules another check after one second.
+An authenticated source push schedules another check within one second.
+Later pushes share that check without moving its deadline.
 Agent task and Remote Pi updates also schedule a check.
 Measurement timestamps alone do not require another model request.
 Ordinary numeric changes bind into the retained template.
@@ -1345,10 +1348,11 @@ Each item contains at most eight selected facts and eight source IDs.
 Unknown selectors, duplicate selections, unsupported formats, and incomplete facts fail validation.
 
 References use `{{sourceId|field.path|format}}`.
-Formats are `text`, `number`, `integer`, `celsius`, `percent`, and `signedPercent`.
-The host binds numeric formats to whole numbers with no decimal point.
+The `text` format uses the source value.
+The host shows `number`, `celsius`, `percent`, and `signedPercent` measurements with two decimal places.
+The `integer` and `count` formats use whole numbers.
 `signedPercent` keeps its plus or minus sign so the renderer can color the change.
-A zero value carries no sign.
+A value that rounds to zero carries no sign.
 `@label`, `@state`, and `@availability` bind source metadata.
 The host accepts only supplied references and their formats.
 Other references bind declared fields from live sources.
@@ -1459,6 +1463,18 @@ New messages have `presentation: "assistant_update"` and stable IDs derived from
 One final checkpoint transaction appends all messages in model order, with their source watermarks and cursor.
 The existing snapshot returns newest messages first; clients restore chronological conversation order.
 Legacy version 1 messages retain their text, references, and presentation behavior.
+Startup can generate OpenUI for the newest eight retained assistant updates with missing or uncomposed layouts.
+This tool-free pass organizes facts through shared components.
+A separate reviewer checks displayed content against the original message before publication.
+This review uses a bounded instruction set for the retained reply and its proposed presentation.
+A rejected presentation gets one regeneration with review feedback, followed by another independent review.
+A second rejection preserves the original message.
+Inline code identifiers permit composition, and code blocks remain unchanged.
+The original text stays authoritative and supplies the fallback.
+It preserves the message ID, time, text, source references, replies, order, and completion watermarks.
+The checkpoint permits three attempts for each unchanged message, including after restart.
+Redacted diagnostics identify the message and generation outcome without message text or provider errors.
+Concurrent drains share generation, and shutdown prevents late presentation writes.
 Existing held revisions are not cleared or regenerated.
 An exact seen revision is not summarized again, including legacy messages without the new presentation marker.
 Only a new explicit completed-turn identity can produce another update.

@@ -55,6 +55,7 @@ export function createDisplayVoice({send,record,onLevel=(_level)=>{},startTimeou
   observe((async()=>{
    const file=await lease.recording.stop()
    if(active!==lease)return
+   if(lease.recording.speechDetected===false){await abort(lease);return}
    const bytes=await readAudio(file)
    if(active!==lease)return
    let seq=0

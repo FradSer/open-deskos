@@ -34,6 +34,12 @@ Skills and MEMORY cannot authorize payment, orders, cancellation, or credential 
 
 ## Suggested ride details
 
+The reminder's ride button starts a new interactive owner turn for the displayed planned route.
+It selects candidate endpoints for this trip, not the owner's physical location.
+Search both endpoints again and ask the owner to resolve incomplete or ambiguous places.
+Continue with current prices, product selection, and the later exact confirmation below.
+The button alone does not authorize an order.
+
 A background preview searches and estimates without changing the interactive quote or confirmation turn.
 It does not submit or cancel orders.
 Only actual returned cities and place coordinates enter its bounded projection.

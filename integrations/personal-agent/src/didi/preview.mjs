@@ -59,3 +59,25 @@ export function createRidePreview({ call, now = Date.now, ttlMs = 120000 }) {
     clear() { previews.clear() },
   }
 }
+
+export function rideEstimateReply(estimate) {
+  if (estimate.status === 'choose_places') return { message: '滴滴找到了多个匹配地点。请在对话中明确起点和终点，再查预估价。' }
+  if (estimate.status === 'needs_location') return { message: '滴滴未找到完整路线。请在对话中提供城市、起点和终点，再查预估价。' }
+  if (estimate.status !== 'quoted' || !estimate.items?.length) throw Error('Ride estimate unavailable')
+  const expiry = new Intl.DateTimeFormat('zh-CN', { timeZone: estimate.timeZone, timeStyle: 'medium' }).format(estimate.expiresAt)
+  const label = estimate.sandbox ? '滴滴模拟预估价' : '滴滴预估价'
+  const validUntil = `${expiry} 前有效`
+  const route=estimate.route ? `${estimate.route.from_name} → ${estimate.route.to_name}` : ''
+  const qualification=estimate.orderingUnavailable ? '计划路线，起点位置未核验。只读估价，订单状态未核验；不能据此下单。'
+    : estimate.interactive === true && estimate.readOnly !== true ? '计划路线，请核对本次上车点。预估价非最终车费；请选择车型，再确认叫车。'
+      : '计划路线，起点位置未核验。只读估价，非最终车费。'
+  const notes=[...(route ? [route,validUntil,qualification] : []),...(estimate.sandbox ? ['沙箱测试，不代表真实车辆或真实行程'] : [])]
+  const message = [`${label} · ${validUntil}`, ...(route ? [route] : []), '', ...estimate.items.map(({ productName, priceText }) => `- ${productName}　${priceText}`),
+    ...(route ? ['',qualification] : []),...(estimate.sandbox ? ['沙箱测试，不代表真实车辆或真实行程'] : [])].join('\n')
+  const readings = estimate.items.map(({ productName, priceText }) => ({
+    type: 'Reading', props: { label: productName, value: priceText }, children: [],
+  }))
+  const ui = { type: 'Suggestion', props: {}, children: [{ type: 'Readings', props: {}, children: readings },
+    ...notes.map(value=>({type:'Text',props:{value},children:[]}))] }
+  return { message, expiresAt: estimate.expiresAt, validUntil, presentation: { text: label, ui } }
+}

@@ -99,8 +99,8 @@ test('capture streams indefinite silence with no duration flag and finalizes a v
 })
 
 test('speech followed by 60 silent frames endpoints once and speech resets silence', async t => {
-  const { child, calls, capture } = await fixture(t, { classify: frame => frame === 4 || frame === 63 })
-  await feed(child, pcm(122))
+  const { child, calls, capture } = await fixture(t, { classify: frame => frame >= 4 && frame <= 6 || frame === 63 })
+  await feed(child, pcm(122, 1024))
   assert.equal(calls.signals.length, 0)
   await feed(child, pcm(1))
   await capture.done

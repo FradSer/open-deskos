@@ -41,6 +41,14 @@ test('cancel separately requires current user confirmation',async t=>{
 test('poll intervals and terminal stop',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);await f.engine.submit();assert.equal(f.timers.at(-1).ms,30000);f.status(2);await f.engine.status();assert.equal(f.timers.at(-1).ms,60000);f.status(5);await f.engine.status();assert.equal(f.engine.snapshot().phase,'terminal');
 });
+test('rate-limited polling waits for the provider cooldown without repeating a mutation',async t=>{
+ const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);f.fail();await f.engine.submit();await f.engine.close();
+ const engine=await createRideEngine({...f.options,call:async()=>{throw Object.assign(Error('limited'),{code:-32001,retryAfterMs:60000})}});t.after(()=>engine.close());
+ assert.equal(f.timers.at(-1).ms,30000);f.timers.at(-1).fn();await new Promise(setImmediate);
+ assert.equal(f.timers.at(-1).ms,60000);assert.equal(engine.snapshot().phase,'unknown');
+ assert.equal(f.calls.filter(call=>call.name==='taxi_create_order').length,1);
+ await engine.close();
+});
 test('concurrent submissions consume only one authorization',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);const results=await Promise.allSettled([f.engine.submit(),f.engine.submit()]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(f.calls.filter(c=>c.name==='taxi_create_order').length,1);
 });
@@ -75,6 +83,35 @@ test('cancel uncertainty stays sticky across unknown then active statuses',async
  f.status('UNRECOGNIZED');await engine.status();assert.equal(engine.snapshot().phase,'cancel_unknown');f.status(0);await engine.status();assert.equal(engine.snapshot().phase,'cancel_unknown');await assert.rejects(engine.proposeCancel());await engine.close();
 });
 test('unsearched endpoints are rejected',async t=>{const f=await fixture(t);await assert.rejects(f.engine.estimate({from_lng:'1',from_lat:'2',from_name:'invented',to_lng:'1',to_lat:'2',to_name:'B'}));});
+test('a new owner turn cannot estimate from an earlier turn search',async t=>{
+ const f=await fixture(t);await f.engine.search({keywords:'A',city:'北京市'});await f.engine.search({keywords:'B',city:'北京市'});
+ f.engine.beginTurn('a new request');await assert.rejects(f.engine.estimate({from_lng:'1',from_lat:'2',from_name:'A',to_lng:'1',to_lat:'2',to_name:'B'}));
+ assert.equal(f.calls.some(call=>call.name==='taxi_estimate'),false);
+});
+
+test('read-only estimates preserve active and uncertain transaction state',async t=>{
+ for(const mode of ['account-unverified','create-unknown','active']) {
+  const f=await fixture(t);
+  if(mode==='account-unverified') {
+   await f.engine.close();
+   f.engine=await createRideEngine({...f.options,call:(name,args)=>name==='taxi_query_order'
+    ? Promise.resolve({statusUnavailable:true,statusText:'您当前没有未完成的订单。'}) : f.options.call(name,args)});
+   t.after(()=>f.engine.close());await f.engine.status();assert.equal(f.timers.length,0);
+  } else {
+   const proposal=await f.quote();f.engine.beginTurn(proposal.confirmationPhrase);
+   if(mode==='create-unknown')f.fail();
+   await f.engine.submit();
+  }
+  const before=await readFile(f.options.stateFile,'utf8');const calls=f.calls.length;
+  await f.engine.search({keywords:'A',city:'北京市'});await f.engine.search({keywords:'B',city:'北京市'});
+  const quote=await f.engine.estimate({from_lng:'1',from_lat:'2',from_name:'A',to_lng:'1',to_lat:'2',to_name:'B'});
+  assert.equal(quote.readOnly,true);assert.equal(quote.orderingUnavailable,true);assert.equal(quote.items[0].priceText,'20元');
+  assert.equal(await readFile(f.options.stateFile,'utf8'),before);
+  assert.deepEqual(f.calls.slice(calls).map(call=>call.name),['maps_textsearch','maps_textsearch','taxi_estimate']);
+  await assert.rejects(f.engine.propose({productCategory:'1'}));await assert.rejects(f.engine.submit());
+  await f.engine.close();
+ }
+});
 
 test('Given active order, When query is text-only, Then identity stays blocked and polling continues until structured recovery',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);await f.engine.submit();await f.engine.close();

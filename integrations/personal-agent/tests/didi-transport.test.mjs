@@ -8,10 +8,46 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createDidiTransport, boundedDidiFetch } from '../src/didi/transport.mjs';
 
+test('transport receipts identify fresh provider results without private arguments or errors',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'didi-receipt-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const keyFile=join(dir,'key');await writeFile(keyFile,'fixture-secret-key',{mode:0o600});if(process.platform==='win32')protectProactivePath(keyFile);
+ const records=[];let fail=false;
+ const client={connect:async()=>{},close:async()=>{},callTool:async({name})=>{
+  if(fail)throw Error('https://private.invalid/?key=fixture-secret-key');
+  return name==='maps_textsearch'?{content:[{type:'text',text:JSON.stringify([{display_name:'private-place'}])}]}:{structuredContent:{traceId:'private-trace',items:[{}]}};
+ }};
+ const transport=await createDidiTransport({keyFile,sandbox:false,clientFactory:()=>client,transportFactory:()=>({}),onDiagnostic:record=>records.push(record)});
+ t.after(()=>transport.close());
+ await transport.call('maps_textsearch',{keywords:'private-place'});await transport.call('taxi_estimate',{from_name:'private-place'});
+ fail=true;await assert.rejects(transport.call('taxi_estimate',{}));
+ assert.deepEqual(records.map(({operation,outcome,sandbox})=>({operation,outcome,sandbox})),[
+  {operation:'connect',outcome:'success',sandbox:false},{operation:'maps_textsearch',outcome:'success',sandbox:false},
+  {operation:'taxi_estimate',outcome:'success',sandbox:false},{operation:'taxi_estimate',outcome:'failed',sandbox:false},
+ ]);
+ assert.equal(records[1].count,1);assert.equal(records[2].count,1);assert.match(records[2].traceHash,/^[a-f0-9]{64}$/);
+ assert.ok(records.every(record=>Number.isFinite(record.elapsedMs)&&record.elapsedMs>=0));
+ assert.doesNotMatch(JSON.stringify(records),/private-place|private-trace|fixture-secret-key|https/);
+});
+
 test('SDK initialized notification is covered by connection deadline',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'didi-connect-'));t.after(()=>rm(dir,{recursive:true,force:true}));const keyFile=join(dir,'key');await writeFile(keyFile,'test-only-key',{mode:0o600});if(process.platform==='win32') protectProactivePath(keyFile);let closed=false;
  const transport={start:async()=>{},close:async()=>{closed=true;},send:async message=>{if(message.method==='initialize')queueMicrotask(()=>transport.onmessage({jsonrpc:'2.0',id:message.id,result:{protocolVersion:'2025-03-26',capabilities:{},serverInfo:{name:'fake',version:'1'}}}));if(message.method==='notifications/initialized')await new Promise(()=>{});}};
  await assert.rejects(createDidiTransport({keyFile,connectTimeoutMs:25,transportFactory:()=>transport}));assert.equal(closed,true);
+});
+
+test('rate limiting preserves a safe code and stops requests until the cooldown ends',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'didi-rate-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const keyFile=join(dir,'key');await writeFile(keyFile,'fixture-secret',{mode:0o600});if(process.platform==='win32')protectProactivePath(keyFile);
+ let now=1000,calls=0;
+ const client={connect:async()=>{},close:async()=>{},callTool:async()=>{calls++;if(calls===1)throw Object.assign(Error('fixture-secret'),{code:-32001});return {content:[{type:'text',text:'[]'}]}}};
+ const transport=await createDidiTransport({keyFile,now:()=>now,clientFactory:()=>client,transportFactory:()=>({})});t.after(()=>transport.close());
+ await assert.rejects(transport.call('maps_textsearch',{}),error=>error.code===-32001&&error.retryAfterMs===60000&&!error.message.includes('fixture-secret'));
+ now+=30000;
+ await assert.rejects(transport.call('maps_textsearch',{}),error=>error.code===-32001&&error.retryAfterMs===30000);
+ assert.equal(calls,1);now+=30000;assert.deepEqual(await transport.call('maps_textsearch',{}),[]);assert.equal(calls,2);
+ client.callTool=async()=>{calls++;throw Object.assign(Error('SDK timeout'),{code:-32001,data:{timeout:20000}})};
+ await assert.rejects(transport.call('maps_textsearch',{}),error=>error.code===-32001&&error.retryAfterMs===undefined);
+ await assert.rejects(transport.call('maps_textsearch',{}));assert.equal(calls,4);
 });
 
 test('HTTP wrapper bounds streamed response bytes and forces redirect rejection',async()=>{

@@ -31,23 +31,53 @@ Feature: Bounded requests over runtime channels
     And Windows does not initialize a model or transcribe audio
 
   Scenario: Reply projection failure preserves a completed reply
-    Given the resident Personal Agent has completed a long reply
-    When the optional projection cannot start or clean up
+    Given the resident Personal Agent has completed a reply
+    When OpenUI generation fails or returns invalid output
     Then the service publishes the original reply exactly
-    And the service publishes no generated card
+    And the service can display the original in a read-only OpenUI Text component
+    And the resident records the failure phase without reply content
 
-  Scenario: A completed reply keeps its original text beside its optional card
+  Scenario: A completed reply keeps its original text beside its OpenUI presentation
     Given the resident Personal Agent completes an unbound reply
     When the service publishes its read-only card
     Then the status retains the original reply
     And the transport omits the card if it exceeds the status frame limit
     And replies bound to a task use their original acknowledgement without projection
 
+  Scenario: Short replies and code replies generate OpenUI
+    Given the resident Personal Agent completes a short reply or a reply with Markdown code
+    When the resident requests a read-only OpenUI projection
+    Then the model returns a component tree even for a single sentence
+    And a code reply keeps its exact Markdown in one Text component
+    And the projected text appears once in the message
+
+  Scenario: Hy4 projects a table into a read-only card
+    Given the resident uses Magpie Hy4 and an unbound reply contains a table
+    When the resident requests a projection
+    Then the projection explicitly disables provider reasoning
+    And the projection requests a JSON object from the provider
+    And the owner conversation retains its model settings
+    And the projection instructions specify the accepted properties for each node
+    And the card preserves exact labels and values from the reply
+
+  Scenario: A model can omit an empty leaf array
+    Given the resident model returns a known read-only leaf without children
+    When the resident parses the reply projection
+    Then the published node has an empty children array
+    And the host validates the complete OpenUI tree before publication
+
   Scenario: Reply projection retry retains its source
     Given the first projection result is invalid
     When the resident Personal Agent retries projection
     Then the worker receives the same original reply
     And the format correction remains separate from the reply
+
+  Scenario: A new OpenUI reply shows the result and exact readings with brief copy
+    Given a completed reply contains readings and explanatory paragraphs
+    When the first projected card exceeds the copy limits
+    Then the resident asks for a shorter card with the same source reply
+    And the new card keeps exact labels and values and any material qualification
+    And previously saved cards remain readable
 
   Scenario: Batched input retains the limit for each command
     Given two valid commands arrive in one bounded transport batch

@@ -83,6 +83,43 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When the owner sends an ordinary request
     Then the request still receives the Markdown
 
+  Scenario: A simple reply needs no OpenUI generation
+    Given the completed reply is the single phrase "验证场"
+    When the Personal Agent publishes the reply
+    Then it displays the original phrase once without a presentation model call
+    And a failed or unnecessary projection preserves the original reply
+
+  Scenario: OpenUI is optional and must improve the reply
+    Given a completed reply can use a structured read-only presentation
+    When the presentation model returns no UI
+    Then the original reply remains available as ordinary text
+    And a generated heading must not repeat a reading value
+    And a reading label must not repeat its own value
+    And distinct readings can have equal values
+
+  Scenario: A completed reply keeps its OpenUI presentation in public history
+    Given a public owner turn has a completed text reply and a validated OpenUI presentation
+    When the resident saves and reopens its conversation history
+    Then the presentation belongs to the same turn as the original text
+    And an older text-only turn remains readable
+    And an invalid or oversized presentation does not remove a text reply
+
+  Scenario: Reviewed remote updates can use a read-only OpenUI presentation
+    Given connected Pi reports have reviewed task updates with source bindings and citations
+    When the resident prepares the updates for its conversation
+    Then each update uses ordinary text or a validated read-only OpenUI presentation
+    And the original update text, source bindings, task names, and citations remain unchanged
+
+  Scenario: Normal replies can compare supported alternatives with shared primitives
+    Given a completed reply contains alternatives and material qualifications
+    When the tool-free OpenUI model composes its presentation
+    Then it can use text, readings, or read-only option lists without a fixed layout
+    And material qualifications survive even when they exceed a short copy target
+    And options grant no action authority
+    And visible numbers and code identifiers remain bound to the original reply
+    And display labels can describe exact source values without copying source wording
+    And a conclusion that repeats a visible detail requires correction
+
   Scenario: Mem0 extracts and recalls completed conversations
     Given an eligible completed owner exchange in the resident conversation
     When the background import reads the durable conversation

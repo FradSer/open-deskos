@@ -1,4 +1,4 @@
-import { isIntentRuleId } from './intents.mjs'
+import { estimateStepLabel, isIntentRuleId, isScheduledRideProposal, projectScheduledRideReminder } from './intents.mjs'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { rename, unlink } from 'node:fs/promises'
@@ -155,6 +155,7 @@ export class ProactiveWatch {
     this.intentClaims = structuredClone(restored.intentClaims ?? [])
     this.intentWatermarks = structuredClone(restored.intentWatermarks ?? {})
     this.intentArchive = structuredClone(restored.intentArchive ?? { count: 0, byStatus: {} })
+    this.ridePublications = structuredClone(restored.ridePublications ?? {})
     for (const claim of this.intentClaims) {
       if (['checking', 'preparing'].includes(claim.status)) claim.status = 'interrupted'
       else if (claim.status === 'ready') claim.status = 'expired'
@@ -216,7 +217,9 @@ export class ProactiveWatch {
       privateHandled.add(key)
     }
     pruneGmailRoutineBindings(this.gmailRoutineState, this.proposals)
-    this.saveState({ version: 1, feedbackMemory: structuredClone(this.feedbackMemory), privateHandledEvents: [...privateHandled], proposals: structuredClone(this.proposals), generationCache: structuredClone(this.generationCache), handledOccurrences: structuredClone(this.handledOccurrences), observationEpisodes: structuredClone(this.observationEpisodes), isolatedTopics: [...this.isolatedTopics], lastAttentionAt: this.lastAttentionAt, ...(this.scheduleState ? { scheduleConflict: structuredClone(this.scheduleState) } : {}), ...(this.hasIntentState ? { intentClaims: structuredClone(this.intentClaims), intentWatermarks: structuredClone(this.intentWatermarks), intentArchive: structuredClone(this.intentArchive) } : {}), ...(Object.keys(this.gmailRoutineState).length ? { gmailRoutines: structuredClone(this.gmailRoutineState) } : {}) })
+    this.saveState({ version: 1, feedbackMemory: structuredClone(this.feedbackMemory), privateHandledEvents: [...privateHandled], proposals: structuredClone(this.proposals), generationCache: structuredClone(this.generationCache), handledOccurrences: structuredClone(this.handledOccurrences), observationEpisodes: structuredClone(this.observationEpisodes), isolatedTopics: [...this.isolatedTopics], lastAttentionAt: this.lastAttentionAt, ...(this.scheduleState ? { scheduleConflict: structuredClone(this.scheduleState) } : {}), ...(this.hasIntentState ? { intentClaims: structuredClone(this.intentClaims), intentWatermarks: structuredClone(this.intentWatermarks), intentArchive: structuredClone(this.intentArchive) } : {}),
+      ...(Object.keys(this.ridePublications).length ? { ridePublications: { ...this.ridePublications } } : {}),
+      ...(Object.keys(this.gmailRoutineState).length ? { gmailRoutines: structuredClone(this.gmailRoutineState) } : {}) })
     this.privateHandledEvents = privateHandled
   }
   start() {
@@ -305,7 +308,10 @@ export class ProactiveWatch {
   fresh(p) {
     if (isScheduleProposal(p)) return this.scheduleConflict?.isReady(this.now()) === true && !this.scheduleConflict.expire(p, this.now())
     if (p.privateData === true && !this.privateSources?.valid(p.sourceSnapshot)) return false
-    if (isIntentRuleId(p.ruleId) && !this.intents?.valid(p)) return false
+    if (isIntentRuleId(p.ruleId)) {
+      if (!this.intents?.valid(p)) return false
+      if (this.intents.scheduledRide?.(p.ruleId)) return true
+    }
     return this.evidenceFresh(p)
   }
   evidenceFresh(p) {
@@ -323,7 +329,21 @@ export class ProactiveWatch {
           && !this.authorizedAction(p, this.rules().find(rule => rule.id === p.ruleId)))) p.status = 'expired'
     }
     return structuredClone(this.proposals.filter(p => !isScheduleProposal(p)
-      || (this.scheduleConflict.isReady(this.now()) && (p.status !== 'expired' || p.offered))))
+      || (this.scheduleConflict.isReady(this.now()) && (p.status !== 'expired' || p.offered)))
+      .map(p => {
+        const reminder = projectScheduledRideReminder(p, this.now())
+        if (this.storageFailure || !this.intents?.canEstimateRide?.(p)) return reminder
+        const rideEstimateLabel = estimateStepLabel(p.nextStep) ?? (/\p{Script=Han}/u.test(p.advice) ? '查看预估价' : 'Check current estimate')
+        return { ...reminder, rideStartAvailable: true, rideStartLabel: '打车', rideEstimateAvailable: true, rideEstimateLabel }
+      }))
+  }
+  async estimateRide(id, signal, ownsAgentTurn = false) {
+    if (this.closed || this.storageFailure || (this.busy && !ownsAgentTurn) || this.responding || !this.intents) throw Error('Ride estimate unavailable')
+    return this.intents.estimateRide(this.proposals.find(p => p.id === id), this, signal)
+  }
+  async startRide(id, signal, ownsAgentTurn = false) {
+    if (this.closed || this.storageFailure || (this.busy && !ownsAgentTurn) || this.responding || !this.intents) throw Error('Ride unavailable')
+    return this.intents.startRide(this.proposals.find(p => p.id === id), this, signal)
   }
   presentableProposals() {
     return this.list().filter(p => (p.privateData !== true || this.privateSources?.valid(p.sourceSnapshot) === true)
@@ -379,7 +399,7 @@ export class ProactiveWatch {
       eligible = eligible.slice(0, this.config.maxPush)
     }
     if (interaction && this.revealAll && !this.busy && !this.storageFailure && !this.generationError) eligible.push(...this.proposals.filter(p => p.status === 'expired' && p.ridePreview?.handle))
-    const priority = p => pending(p) ? (p.offered ? 1 : 0) : 2
+    const priority = p => pending(p) && !p.offered ? 0 : pending(p) || p.rideEstimateAvailable === true ? 1 : 2
     const display = []
     for (const p of this.presentableProposals().sort((a, b) => priority(a) - priority(b) || (generated ? proposalPriority(this, a, b) : 0))) {
       if (Buffer.byteLength(JSON.stringify([...display, p])) > 48000) continue
@@ -395,7 +415,8 @@ export class ProactiveWatch {
     if (popup && !interaction && !recovery && generated) this.lastAttentionAt = this.now()
     try { this.persist() } catch (error) {
       this.storageFailure = true
-      this.publish({ proposals: display.filter(p => !isScheduleProposal(p)), popup: false, interaction, hiddenCount: this.proposals.length - display.length, error: storageError(error) })
+      this.publish({ proposals: display.filter(p => !isScheduleProposal(p) && !isScheduledRideProposal(p)),
+        popup: false, interaction, hiddenCount: this.proposals.length - display.length, error: storageError(error) })
       return
     }
     if (popup) {

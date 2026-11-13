@@ -59,10 +59,13 @@ Feature: Owner-configured Overview preferences
     And the deadline is analysis context rather than a displayed fact
     And the daily change stays visible with its current local value
 
-  Scenario: Overview states whole numbers without decimal places
-    Given live sources declare percentages and a temperature with long float tails
-    When Overview compiles those measurements
-    Then each displayed number is a whole number with no decimal point
+  Scenario: Overview displays measurements with two decimal places
+    Given live sources declare numeric measurements, percentages, and counts
+    When Overview compiles those facts
+    Then measurements round to two decimal places and include trailing zeros
+    And counts display as whole numbers
+    And a change of 0.37 percent stays visible as a change
     And positive signed percentages keep their plus sign
     And negative signed percentages keep their minus sign
+    And a percentage that rounds to zero carries no sign
     And the units and percentage scale stay unchanged

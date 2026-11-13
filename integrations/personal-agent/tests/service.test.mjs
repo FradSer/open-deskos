@@ -330,7 +330,7 @@ test('cleanup failure is contained and produces safe error', async () => {
   assert.ok(!service.status.message.includes('private-path'))
 })
 
-test('reply presentation stays optional and belongs only to the completed turn', async () => {
+test('reply presentation belongs only to its completed turn and preserves failed projections', async () => {
   const original = 'The report is available. It contains the exact result and its limits.'
   const presentation = { text: 'Report available.', ui: { type: 'Suggestion', props: {}, children: [
     { type: 'Text', props: { value: 'The report is available.' }, children: [] },
@@ -363,6 +363,15 @@ test('reply presentation stays optional and belongs only to the completed turn',
   assert.equal(service.status.message, original)
   assert.equal(service.status.replyPresentation, undefined)
   assert.equal(attempts, 2)
+  await service.close()
+})
+
+test('a plain presentation choice stays plain through service publication', async () => {
+  const { service } = fixture({ prompt: async () => '验证场', projectReply: async answer => ({ text: answer, ui: undefined }) })
+  assert.equal(service.sendText('以后请回复验证场。'), true)
+  await service.pending
+  assert.equal(service.status.message, '验证场')
+  assert.equal(service.status.replyPresentation, undefined)
   await service.close()
 })
 
@@ -841,6 +850,43 @@ test('reply preparation never presents uncertain or late results as a draft', as
   }
 })
 
+test('a ride estimate request returns an owner-only reply and never runs a proposal action', async () => {
+  const { service } = fixture()
+  const id = '11111111-1111-4111-8111-111111111111'
+  let fail = true
+  service.attachWatch({
+    respond: () => assert.fail('Estimate cannot respond to or execute the proposal'),
+    estimateRide: async (selected, signal, ownsAgentTurn) => {
+      assert.equal(selected, id)
+      assert.equal(signal.aborted, false)
+      assert.equal(ownsAgentTurn, true)
+      if (fail) throw Object.assign(Error('private provider failure detail'),fail==='limited'?{code:-32001,retryAfterMs:60000}:{})
+      return { status: 'quoted', expiresAt: Date.parse('2026-10-17T03:42:00Z'), timeZone: 'Asia/Shanghai',
+        items: [{ productName: 'Fixture ride', priceText: '20' }] }
+    },
+  })
+  const command = { type: 'proposal_respond', id, decision: 'ride_estimate' }
+  await service.proposalCommand(command)
+  assert.equal(service.status.state, 'error')
+  assert.doesNotMatch(service.status.message, /private provider failure detail/)
+  fail = 'limited'
+  await service.proposalCommand(command)
+  assert.match(service.status.message, /一分钟/)
+  assert.doesNotMatch(service.status.message, /查询状态/)
+  fail = false
+  const estimating = service.proposalCommand(command)
+  assert.equal(service.status.state, 'thinking')
+  assert.equal(service.sendText('Concurrent input'), false)
+  await estimating
+  assert.equal(service.status.state, 'idle')
+  assert.equal(service.status.ownerOnly, true)
+  assert.match(service.status.message, /滴滴预估价 · 11:42:00 前有效/)
+  assert.match(service.status.message, /Fixture ride.*20/)
+  assert.deepEqual(service.status.proposalReply, { id, expiresAt: Date.parse('2026-10-17T03:42:00Z'), validUntil: '11:42:00 前有效' })
+  assert.deepEqual(service.status.replyPresentation.ui.children[0].children[0].props, { label: 'Fixture ride', value: '20' })
+  await service.close()
+})
+
 
 test('explicit local cancellation waits for cleanup and ignores late capture completion', async () => {
   let done, release, cleaned = 0, transcribed = 0
@@ -886,4 +932,53 @@ test('explicit authentication refresh follows the startup check and publishes on
  await service.close()
  await assert.rejects(service.refreshJevAuthentication())
  assert.equal(calls,2)
+})
+
+test('the reminder ride entry reaches the existing order engine only after a separate exact owner confirmation', async t => {
+  const { createRideEngine } = await import('../src/didi/engine.mjs')
+  const directory = await mkdtemp(join(tmpdir(), 'odk-ride-entry-'))
+  const providerCalls = []
+  const engine = await createRideEngine({ stateFile: join(directory, 'ride.json'), sandbox: false, call: async (name, args) => {
+    providerCalls.push({ name, args })
+    if (name === 'maps_textsearch') return [{ display_name: args.keywords, city: '测试市', location: { lng: 114, lat: 22 } }]
+    if (name === 'taxi_estimate') return { traceId: 'fixture-only-trace', items: [{ productName: '测试车型', productCategory: 'standard', priceText: '20元' }] }
+    assert.equal(name, 'taxi_create_order')
+    return { orderId: 'fixture-only-order', statusCode: 0 }
+  } })
+  const id = '11111111-1111-4111-8111-111111111111', request = '我要按本次计划路线打车：测试市，测试起点到测试终点。先查价，再选择车型和确认。'
+  let confirmation, ownerScope, projections = 0
+  const { service } = fixture({ projectReply: async answer => { projections++; return { text: '行程', ui: { type: 'Text', props: { value: answer }, children: [] } } }, prompt: async (text, _stream, _reply, owner) => {
+    engine.beginTurn(text)
+    if (text === request) {
+      ownerScope = owner
+      assert.equal(owner.readOnly, true)
+      for (const keywords of ['测试起点', '测试终点']) await engine.search({ keywords, city: '测试市' })
+      const quote = await engine.estimate({ from_name: '测试起点', from_lng: '114', from_lat: '22', to_name: '测试终点', to_lng: '114', to_lat: '22' })
+      return `测试起点 → 测试终点\n${quote.items[0].productName} ${quote.items[0].priceText}。请选择本次车型。`
+    }
+    assert.notEqual(owner.readOnly, true)
+    if (text === '选择测试车型') { const proposal = await engine.propose({ productCategory: 'standard' }); confirmation = proposal.confirmationPhrase; return confirmation }
+    assert.equal(text, confirmation)
+    const result = await engine.submit()
+    return result.phase === 'active' ? '测试适配器已确认订单。' : '订单结果尚未核实。'
+  } })
+  service.attachWatch({ startRide: async (selected, _signal, ownsTurn) => { assert.equal(selected, id); assert.equal(ownsTurn, true); return request }, setBusy() {}, interact() {}, close: async () => {} })
+  t.after(async () => { await service.close(); await engine.close(); await rm(directory, { recursive: true, force: true }) })
+  const started = service.proposalCommand({ type: 'proposal_respond', id, decision: 'ride_start' })
+  assert.equal(service.status.state, 'thinking')
+  await assert.rejects(service.proposalCommand({ type: 'proposal_respond', id, decision: 'ride_start' }), /progress/)
+  await started
+  assert.equal(service.status.ownerOnly, true)
+  assert.deepEqual(service.status.proposalReply, { id })
+  assert.ok(service.status.replyPresentation.ui)
+  assert.match(service.status.message, /测试车型.*20元/)
+  assert.throws(() => ownerScope.bind({ id: service.status.ownerTurnId }), /private/i)
+  assert.equal(providerCalls.filter(call => call.name === 'taxi_create_order').length, 0)
+  assert.equal(service.sendText('选择测试车型'), true); await service.pending
+  assert.match(confirmation, /^确认叫车 测试车型 \d{6}$/)
+  assert.equal(providerCalls.filter(call => call.name === 'taxi_create_order').length, 0)
+  assert.equal(service.sendText(confirmation), true); await service.pending
+  assert.equal(providerCalls.filter(call => call.name === 'taxi_create_order').length, 1)
+  assert.equal(engine.snapshot().phase, 'active')
+  assert.equal(projections, 3)
 })

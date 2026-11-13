@@ -1,5 +1,6 @@
 import { AudioLimitError } from './errors.mjs'
 import { randomUUID } from 'node:crypto'
+import { rideEstimateReply } from './didi/preview.mjs'
 
 const replyPersistenceFailure = 'Reply status could not be saved. Check its delivery receipt before sending again.'
 
@@ -16,6 +17,7 @@ function boundedText(text, limit, label) {
   const notice = `\n\n[${label} truncated]`
   return text.length <= limit ? text : text.slice(0, limit - notice.length) + notice
 }
+
 
 /** @typedef {{stop: () => Promise<string>, cleanup: () => Promise<void>, done: Promise<void>}} Recording */
 /** @typedef {{text: string, ui?: object}} ReplyPresentation */
@@ -40,6 +42,8 @@ export class PersonalAgentService {
     this.cancelStreaming = () => {}
     /** @type {{ proposals: any[], proposalPopup: boolean, proposalHiddenCount?: number, proposalError?: string, proposalPartialFailure?: true }} */
     this.proposalFrame = { proposals: [], proposalPopup: false }
+    /** @type {{ownerTurnId?: string, ownerOnly?: boolean, proposalReply?: {id: string, expiresAt?: number, validUntil?: string}, replyTo?: import('./session-replies.mjs').ReplyTo, threadId?: string}} */
+    this.replyFrame = {}
     this.watch = undefined
     this.home = undefined
     this.briefing = { state: 'unavailable', items: [], generatedAt: 0, omittedSources: 0 }
@@ -173,6 +177,45 @@ export class PersonalAgentService {
     if (command.type === 'proposal_presented') { await this.watch.presented(command.ids); return }
     if (command.type === 'proposal_list') { this.watch.interact(true); return }
     if (this.starting || !['idle', 'error'].includes(this.status.state)) throw Error('Personal Agent turn is in progress')
+    if (command.decision === 'ride_start') {
+      const ownerTurnId = randomUUID()
+      const watch = this.watch
+      this.replyFrame = { ownerTurnId, ownerOnly: true, proposalReply: { id: command.id } }
+      watch.setBusy?.(true)
+      this.setState('thinking', '', '打车')
+      this.pending = (async () => {
+        try {
+          const request = await watch.startRide(command.id, this.controller.signal, true)
+          if (this.closed || this.watch !== watch) return
+          const response = await this.promptResponse(request, undefined, Object.freeze({ ...this.ownerContext(ownerTurnId, () => {}), readOnly: true }))
+          if (this.watch === watch) await this.publishReply(response, undefined)
+        } catch {
+          if (!this.closed) this.setState('error', '暂时无法开始叫车，请检查当前行程后重试。')
+        } finally { watch.setBusy?.(false) }
+      })()
+      await this.pending
+      return
+    }
+    if (command.decision === 'ride_estimate') {
+      // The button requests discovery only. Keep route data in the owner view.
+      this.replyFrame = { ownerTurnId: randomUUID(), ownerOnly: true, proposalReply: { id: command.id } }
+      this.setState('thinking', '', '查看滴滴预估价')
+      this.pending = (async () => {
+        try {
+          const estimate = await this.watch.estimateRide(command.id, this.controller.signal, true)
+          if (!this.closed) {
+            const { message, expiresAt, validUntil, presentation } = rideEstimateReply(estimate)
+            if (presentation) this.replyFrame.proposalReply = { id: command.id, expiresAt, validUntil }
+            this.setState('idle', message, this.status.transcript, undefined, presentation)
+          }
+        } catch (error) {
+          if (!this.closed) this.setState('error', Number.isFinite(error?.retryAfterMs)
+            ? '滴滴查询频率受限，请一分钟后再试。' : '暂时无法获取滴滴预估价，请重试。')
+        }
+      })()
+      await this.pending
+      return
+    }
     const selected = command.decision === 'accept' ? this.watch.list?.().find(proposal => proposal.id === command.id) : undefined
     const draftReply = selected?.privateData === true && selected.action?.tool === 'private_source_prepare_reply'
     if (!draftReply) { await this.watch.respond(command.id, command.decision, command.confirmation ?? ''); return }
@@ -372,6 +415,7 @@ export class PersonalAgentService {
 
   ownerContext(id,onBound,applications = undefined) {
     return Object.freeze({id,...(applications ? { applications } : {}),bind:reply=>{
+      if(this.replyFrame.ownerOnly===true)throw Error('Private owner turns cannot bind to remote sessions')
       if(this.closed || this.status.state!=='thinking' || this.replyFrame.ownerTurnId!==id || reply.id!==id)throw Error('Owner reply binding is no longer active')
       onBound(reply)
       this.replyFrame={ownerTurnId:id,replyTo:reply.replyTo,threadId:reply.threadId}
@@ -397,7 +441,7 @@ export class PersonalAgentService {
     let presentation
     if (response && !boundReply && this.dependencies.projectReply) {
       try { presentation = await this.dependencies.projectReply(response, this.controller.signal) }
-      catch { /* The completed answer is independent of its optional presentation. */ }
+      catch { /* Preserve the completed answer if the projection worker fails. */ }
     }
     if (this.closed) return
     this.setState('idle', response, this.status.transcript, undefined, presentation?.ui ? presentation : undefined)

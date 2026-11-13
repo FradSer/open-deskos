@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 /** @typedef {{messageId:string, sourceKey:string, sourceRevision:string}} ReplyTo */
 /** @typedef {{id:string, replyTo:ReplyTo, threadId:string, text:string, source:{key:string,revision:string,machine:string,project:string,sessionId:string,control:string,target?:string,taskId?:string,taskRevision?:string}}} BoundSessionReply */
 /** @typedef {{host:{name:string,platform:string}, request:(command:string, params:object, signal?:AbortSignal)=>Promise<any>}} OriginatingApplications */
-/** @typedef {{id:string, bind:(reply:BoundSessionReply)=>void, requireDeliveryAcknowledgement?:()=>void, applications?:OriginatingApplications}} OwnerTurn */
+/** @typedef {{id:string, bind:(reply:BoundSessionReply)=>void, readOnly?:boolean, requireDeliveryAcknowledgement?:()=>void, applications?:OriginatingApplications}} OwnerTurn */
 const replyStatuses = ['queued','dispatching','delivered','unknown','answered','failed']
 export function validReplyTo(value) {
  return value && typeof value==='object' && !Array.isArray(value) && Object.keys(value).length===3 && Object.keys(value).every(key=>['messageId','sourceKey','sourceRevision'].includes(key))
@@ -26,9 +26,11 @@ export function sessionThread(source, target=undefined) {
  const host=target??(source.control==='configured'?source.target:undefined)
  return createHash('sha256').update(JSON.stringify([host?'configured':'reported',host??source.machine,source.project,source.sessionId])).digest('hex')
 }
-/** A reply cannot escape to another mutation tool, even through a remembered schema. */
-export function guardReplyTools(tools,getReply) {
+/** Host-owned restrictions apply even through a remembered tool schema.
+ * @param {()=>OwnerTurn|undefined} [getOwner] */
+export function guardReplyTools(tools,getReply,getOwner=()=>undefined) {
  return tools.map(tool=>({...tool,execute:async(...args)=>{
+  if(getOwner()?.readOnly===true && tool.annotations?.readOnlyHint!==true)throw Error('This owner turn is read-only; wait for a later owner selection')
   const reply=getReply()
   if(reply) {
    if(!['remote_pi_updates','remote_pi_followup'].includes(tool.name))throw Error('Reply is bound to its original session; another capability is unavailable')

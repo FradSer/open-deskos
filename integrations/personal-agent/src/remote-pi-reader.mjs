@@ -123,9 +123,12 @@ export async function attachRemoteConversation({agent,env,stateDir,publish=(_fra
   let reader
   try {
     reader=await createReader({env})
-    const remote=new RemoteConversation({file:join(stateDir,'personal-agent','remote-conversation.json'),read:cursor=>reader.read(cursor),synthesize:input=>agent.summarizeRemote(input),nameTasks:agent.nameRemoteTasks?input=>agent.nameRemoteTasks(input):undefined,publish,thread:source=>reader.thread?.(source)??sessionThread(source)})
+    const remote=new RemoteConversation({file:join(stateDir,'personal-agent','remote-conversation.json'),read:cursor=>reader.read(cursor),synthesize:input=>agent.summarizeRemote(input),nameTasks:agent.nameRemoteTasks?input=>agent.nameRemoteTasks(input):undefined,
+      projectPresentation:agent.projectReply?(original,context)=>agent.projectReply(original,undefined,{reviewedRemote:true,taskName:context?.taskName}):undefined,
+      onPresentationDiagnostic:event=>console.info(JSON.stringify({event:'remote_openui_projection',...event})),
+      publish,thread:source=>reader.thread?.(source)??sessionThread(source)})
     const ownerAttempts=new WeakSet()
-    agent.attachRemoteContext(()=>remote.context(),(offset,limit,sourceKey)=>sourceKey?remote.reference(sourceKey):remote.snapshot(offset,limit),
+    agent.attachRemoteContext(()=>remote.context(),(offset,limit,sourceKey)=>sourceKey?remote.reference(sourceKey):remote.snapshot(offset,limit,{includePresentation:false}),
       async (params,signal,reply,owner)=>{
         if(!reply) {
           if(!owner || typeof owner!=='object' || typeof owner.text!=='string' || !owner.text.trim())throw Error('A current owner instruction is required')

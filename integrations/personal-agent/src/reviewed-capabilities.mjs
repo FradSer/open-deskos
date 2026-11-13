@@ -1,6 +1,6 @@
 import { isAbsolute, normalize, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDidiController, createDidiTools } from './didi/index.mjs';
+import { createDidiController, createDidiTurn } from './didi/index.mjs';
 import { createBrowserSession, createBrowserTools } from './browser/index.mjs';
 import { createDesktopAgentClient } from './desktop-agent/client.mjs';
 import { createDesktopAgentTools } from './desktop-agent/tools.mjs';
@@ -38,10 +38,11 @@ const DESCRIPTORS = Object.freeze({
       if ([context.configPath, context.memoryFile, ...(context.skillPaths ?? [])].includes(value.keyFile)) throw invalid();
       return { environment: value.environment, keyFile: value.keyFile };
     },
-    async create(declaration, { stateDir, onRideUpdate }) {
+    async create(declaration, { stateDir, onRideUpdate, onRideDiagnostic }) {
       const controller = await createDidiController({ keyFile: declaration.keyFile, sandbox: declaration.environment === 'sandbox',
-        stateFile: join(stateDir, 'personal', declaration.environment, 'rides.json'), onUpdate: onRideUpdate });
-      return { tools: createDidiTools(controller), beginTurn: text => controller.beginTurn(text),
+        stateFile: join(stateDir, 'personal', declaration.environment, 'rides.json'), onUpdate: onRideUpdate, onDiagnostic: onRideDiagnostic });
+      const turn=createDidiTurn(controller);
+      return { tools: turn.tools, beginTurn: turn.beginTurn, rideTurn: turn.evidence,
         previewRide: (route, signal, valid) => controller.previewRide(route, signal, valid),
         close: () => controller.close(), rideStatus: () => controller.snapshot() };
     },
@@ -99,7 +100,7 @@ export function childCapabilityDeclarations(declarations) {
 }
 
 /** Compose only fixed reviewed factories; clean up already-created resources after startup failure. */
-export async function createReviewedCapabilities({ declarations = {}, stateDir, signal, onRideUpdate = undefined }) {
+export async function createReviewedCapabilities({ declarations = {}, stateDir, signal, onRideUpdate = undefined, onRideDiagnostic = undefined }) {
   const checked = normalizeCapabilityDeclarations({ profile: 'personal', capabilities: declarations });
   if (!localPath(stateDir)) throw invalid();
   const active = [];
@@ -111,7 +112,7 @@ export async function createReviewedCapabilities({ declarations = {}, stateDir, 
   try {
     for (const [id, declaration] of Object.entries(checked)) {
       signal?.throwIfAborted();
-      const runtime = await DESCRIPTORS[id].create(declaration, { stateDir, signal, onRideUpdate });
+      const runtime = await DESCRIPTORS[id].create(declaration, { stateDir, signal, onRideUpdate, onRideDiagnostic });
       active.push({ id, runtime });
       signal?.throwIfAborted();
     }
@@ -123,5 +124,6 @@ export async function createReviewedCapabilities({ declarations = {}, stateDir, 
     close,
     previewRide: (route, signal, valid) => { const didi = active.find(({ id }) => id === 'didi'); if (!didi) throw Error('Reviewed ride capability not enabled'); return didi.runtime.previewRide(route, signal, valid); },
     rideStatus: () => active.find(({ id }) => id === 'didi')?.runtime.rideStatus?.(),
+    rideTurn: () => active.find(({ id }) => id === 'didi')?.runtime.rideTurn?.(),
   };
 }

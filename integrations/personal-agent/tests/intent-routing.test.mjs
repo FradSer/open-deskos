@@ -410,6 +410,17 @@ test('descriptor intents gate reviewed tools without generic extension bypass', 
 
 test('host-bound replies still pass intent classification and cannot escape their original session tools',async()=>{
  const {guardReplyTools}=await import('../src/session-replies.mjs')
+ let owner={id:'read-only-preparation',readOnly:true,bind(){}}
+ let preparations=0
+ const preparation=guardReplyTools([
+  {name:'didi_estimate',annotations:{readOnlyHint:true},execute:async()=>{preparations++;return 'quote'}},
+  {name:'didi_propose',annotations:{readOnlyHint:false},execute:async()=>{preparations++;return 'selected'}},
+ ],()=>undefined,()=>owner)
+ assert.equal(await preparation[0].execute('quote',{}),'quote')
+ await assert.rejects(preparation[1].execute('premature',{}),/read-only/i)
+ assert.equal(preparations,1)
+ owner=undefined
+ assert.equal(await preparation[1].execute('later owner selection',{}),'selected')
  const reply={text:'用 adb 输入安卓',replyTo:{messageId:'a'.repeat(64),sourceKey:'source',sourceRevision:'b'.repeat(64)},threadId:'c'.repeat(64),source:{key:'source',revision:'b'.repeat(64),machine:'reported-host',project:'/synthetic',sessionId:'original-session'}}
  const f=routerFixture(response('session_continue')),turn=createIntentTurn({route:f.route,profile:'personal',tools:['remote_pi_updates','remote_pi_followup','coding_task_prompt','coding_task_start']})
  const prepared=await turn.prepare('用 adb 输入安卓',undefined,reply)

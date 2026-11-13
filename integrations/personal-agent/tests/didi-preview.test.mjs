@@ -2,6 +2,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRidePreview } from '../src/didi/preview.mjs'
 
+test('only current model tool calls establish owner quote evidence',async()=>{
+ const {createDidiTurn}=await import('../src/didi/index.mjs')
+ let resolve;const quote={expiresAt:Date.now()+120000,items:[{productName:'Fixture',priceText:'21元'}]}
+ const controller={beginTurn(){},snapshot:()=>({sandbox:false}),estimate:()=>new Promise(done=>{resolve=done}),propose:async()=>{throw Error('No selected product')}}
+ const turn=createDidiTurn(controller);const tool=turn.tools.find(tool=>tool.name==='didi_estimate')
+ turn.beginTurn('old request');const late=tool.execute('old',{})
+ assert.deepEqual(turn.evidence().calls,['estimate']);turn.beginTurn('new request');resolve(quote);await late
+ assert.deepEqual(turn.evidence(),{calls:[],quote:undefined})
+ const current=tool.execute('current',{});resolve(quote);await current
+ assert.deepEqual(turn.evidence().quote,{...quote,sandbox:false})
+ await turn.tools.find(tool=>tool.name==='didi_propose').execute('refused',{})
+ assert.deepEqual(turn.evidence().calls,['estimate','propose'])
+ assert.deepEqual(turn.evidence().completedCalls,['estimate'])
+ turn.beginTurn('');assert.deepEqual(turn.evidence(),{calls:[],quote:undefined})
+})
+
 test('Given mixed-city and ambiguous real places, preview never guesses or mutates an order', async () => {
   const calls = []; let now = 10
   const preview = createRidePreview({ now: () => now, call: async (name, args) => {
@@ -77,4 +93,15 @@ test('Given a quote request whose owner turn ended, a late preview estimate cann
   try { await Promise.race([entered, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Quote request never entered the provider')), 2000) })]) } finally { clearTimeout(timer) }
   assert.ok(release); engine.beginTurn(''); release()
   await assert.rejects(pending, /用户输入|user turn/); assert.equal(engine.snapshot().quote, null)
+})
+
+test('current interactive quotes distinguish order continuation from a read-only or uncertain estimate', async () => {
+  const { rideEstimateReply } = await import('../src/didi/preview.mjs')
+  const estimate = { status: 'quoted', interactive: true, sandbox: false, timeZone: 'Asia/Shanghai', expiresAt: Date.now() + 120000,
+    route: { from_name: '测试起点', to_name: '测试终点' }, items: [{ productName: '测试车型', priceText: '20元' }] }
+  const reply = rideEstimateReply(estimate)
+  assert.match(reply.message, /选择车型.*确认叫车/)
+  assert.doesNotMatch(reply.message, /只读估价/)
+  assert.match(rideEstimateReply({ ...estimate, readOnly: true }).message, /只读估价/)
+  assert.match(rideEstimateReply({ ...estimate, orderingUnavailable: true }).message, /不能据此下单/)
 })

@@ -36,6 +36,25 @@ test('the display waits for its matching start receipt and uploads a recording o
  f.voice.onFrame({v:1,type:'voice_result',requestId:id,leaseId,accepted:true});await tick();assert.equal(f.cleanups(),1)
 })
 
+test('unconfirmed speech cancels without upload while stop-drained speech can still submit', async t => {
+ const quiet = await fixture(t)
+ quiet.recording.speechDetected = false
+ const requestId = await quiet.accepted()
+ quiet.voice.onFrame({ v: 1, type: 'voice_stop', requestId, leaseId })
+ await until(() => quiet.frames.some(frame => frame.type === 'voice_cancel'))
+ assert.deepEqual(quiet.frames.map(frame => frame.type), ['voice_start', 'voice_cancel'])
+ assert.equal(quiet.frames[1].reason, undefined)
+ assert.equal(quiet.cleanups(), 1)
+ const speech = await fixture(t)
+ speech.recording.speechDetected = false
+ const stop = speech.recording.stop
+ speech.recording.stop = async () => { const file = await stop(); speech.recording.speechDetected = true; return file }
+ const id = await speech.accepted()
+ speech.voice.onFrame({ v: 1, type: 'voice_stop', requestId: id, leaseId })
+ await until(() => speech.frames.some(frame => frame.type === 'voice_end'))
+ assert.equal(speech.frames.filter(frame => frame.type === 'voice_end').length, 1)
+})
+
 test('a source stop frame returns synchronously while upload backpressure waits for later receipt frames',async t=>{
  let release;const frames=[]
  const f=await fixture(t,{send:async frame=>{frames.push(frame);if(frame.type==='voice_chunk')await new Promise(resolve=>{release=resolve})}})

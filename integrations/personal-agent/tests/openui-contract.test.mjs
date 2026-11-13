@@ -3,7 +3,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   generationSystemPrompt, parseSuggestionDocument, openuiFormatCorrection, OPENUI_EXAMPLE, OPENUI_EXAMPLES,
+  presentationRules, validateGeneratedBatch,
 } from '../src/recommendations/index.mjs'
+import { replyProjectionInstructions } from '../src/reply-projection.mjs'
 import {
   REGISTERED_PRIMITIVES, EMPTY_DOCUMENT, FULL_TREE_DOCUMENT, FULL_TREE_TYPE_COUNTS,
   componentNames, openuiSuggestion, uiNodes, uiTypes, uiTypeCounts,
@@ -19,7 +21,7 @@ test('the library generates the contract and carries host authority rules', () =
     /prefer the host prepare_reply action/,
     /Preparing a draft never sends it/,
     /One recommendation proposes one logical next step/,
-    /OptionSet is only for choosing necessary parameters/,
+    /OptionSet.*read-only.*alternatives/i,
     /Every number the owner can see/i,
     /Advice is one short sentence/i,
     /Omit a Suggestion.*no current need/i,
@@ -28,6 +30,38 @@ test('the library generates the contract and carries host authority rules', () =
     /session source on the left and a Reply control on the right/i,
   ]) assert.match(generationSystemPrompt, rule)
   assert.doesNotMatch(generationSystemPrompt, /preview\.items|boundedPreview|generationInstructions/)
+  assert.doesNotMatch(generationSystemPrompt, /Do not add alternative workflows|OptionSet is only for choosing necessary parameters/)
+})
+
+test('normal replies and proactive suggestions share composition rules and read-only alternatives', () => {
+  for (const rule of presentationRules) {
+    assert.ok(generationSystemPrompt.includes(rule))
+    assert.ok(replyProjectionInstructions.includes(rule))
+  }
+  assert.doesNotMatch(replyProjectionInstructions, /two to four Reading|under 72|under 96/)
+  const topic = { id: 'meeting', actions: [{ id: 'open', label: '查看会议' }], evidence: [
+    { id: 'e0', value: '公交到场约34分钟；也可线上参加。会议链接待确认。' },
+  ] }
+  const document = `root = Suggestions([s])
+s = Suggestion([a, choices, caveat, action],"meeting","compare",["e0"])
+a = Advice("参会方式可以比较。")
+choices = OptionSet([bus, online])
+bus = Option("搭公交到场 · 34分钟","bus")
+online = Option("线上参加","online")
+caveat = Text("会议链接待确认。")
+action = ApprovedAction("open")`
+  const raw = parseSuggestionDocument(document)
+  const [candidate] = validateGeneratedBatch(raw, [topic], 1)
+  assert.deepEqual(uiTypes(candidate.ui).filter(type => type === 'ApprovedAction' || type === 'OwnerStep'), ['ApprovedAction'])
+  assert.equal(uiTypes(candidate.ui).filter(type => type === 'Option').length, 2)
+  for (const invalid of [document.replace('34分钟', '40分钟'), document.replace('"open")', '"book")')]) {
+    assert.throws(() => validateGeneratedBatch(parseSuggestionDocument(invalid), [topic], 1))
+  }
+  for (const invalid of [
+    document.replace('OptionSet([bus, online])', 'OptionSet([])'),
+    document.replace('OptionSet([bus, online])', 'OptionSet([bus, online, action])').replace('[a, choices, caveat, action]', '[a, choices, caveat]'),
+    document.replace('[a, choices, caveat, action]', '[a, bus, online, caveat, action]').replace('choices = OptionSet([bus, online])\n', ''),
+  ]) assert.throws(() => parseSuggestionDocument(invalid))
 })
 
 test('the generated prompt distinguishes read-only Intent steps from approved actions', () => {
@@ -60,6 +94,8 @@ test('OPENUI_EXAMPLE is valid and uses at least six distinct primitives', () => 
 })
 
 test('the parsed ui keeps every emitted component node', () => {
+  const inline = parseSuggestionDocument(FULL_TREE_DOCUMENT.replace('Stack([text1, row1, options1])', 'Stack([text1, row1, options1],"inline")'))
+  assert.equal(uiNodes(inline.suggestions[0].ui).find(node => node.type === 'Stack').props.direction, 'inline')
   const { suggestions } = parseSuggestionDocument(FULL_TREE_DOCUMENT)
   assert.equal(suggestions.length, 1)
   const [s] = suggestions

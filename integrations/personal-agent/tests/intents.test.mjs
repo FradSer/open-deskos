@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, readFileSync, realpathSync, writeFileSync, existsS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
-import { createIntentStore, createIntentRuntime, ROUTINE_FILENAME } from '../src/recommendations/index.mjs'
+import { createIntentStore, createIntentRuntime, modelInput, parseSuggestionDocument, validateGeneratedBatch, ROUTINE_FILENAME } from '../src/recommendations/index.mjs'
 const wish = { wish: '每天十一点半考虑从公司去附近健身房，先看行程', condition: '有空并计划健身时', at: '11:30', timeZone: 'Asia/Shanghai', windowMinutes: 10, memoryKeys: ['habit'], observations: [], ride: { city: '测试城市', from: '公司', to: '健身房' } }
 const fixture = t => { const dir = realpathSync(mkdtempSync(join(tmpdir(), 'odk-intents-'))); protectProactivePath(dir); t.after(() => rmSync(dir, { recursive: true, force: true })); return createIntentStore(join(dir, ROUTINE_FILENAME)) }
 const time = '2026-10-17T03:31:00.000Z'
@@ -271,30 +271,102 @@ test('ordinary model condition identity survives the same bounded Intent occurre
 })
 
 
-async function readyPreviewFixture(t, { conditionGate, discoveryGate, generationGate } = {}) {
-  const { ProactiveWatch } = await import('../src/recommendations/index.mjs')
+async function readyPreviewFixture(t, { conditionGate, discoveryGate, generationGate, observations = [{ readingId: 'owner.context', fields: ['available'] }] } = {}) {
+  const { ProactiveWatch, proposalStateStore } = await import('../src/recommendations/index.mjs')
   const { createRidePreview } = await import('../src/didi/preview.mjs')
-  const store = fixture(t), entry = store.save({ ...wish, observations: [{ readingId: 'owner.context', fields: ['available'] }] })
+  const store = fixture(t), entry = store.save({ ...wish, observations })
+  const state = proposalStateStore(join(store.file, '..', 'state.json'))
   let clock = Date.parse(time), memoryRevision = 0
-  const calls = [], frames = []
+  const calls = [], frames = [], generation = []
   const previews = createRidePreview({ now: () => clock, call: async (name, args) => {
     calls.push(name)
     if (name === 'maps_textsearch') { await discoveryGate?.(); return [{ display_name: args.keywords, city: args.city, location: { lng: 1, lat: 2 } }] }
     assert.equal(name, 'taxi_estimate')
     return { traceId: 'private-provider-trace', items: [{ productName: 'Fixture ride', productCategory: '1', priceText: '20' }] }
   } })
-  const runtime = createIntentRuntime({ store, now: () => clock, memory: async () => ({ notes: { habit: 'Habit data only' }, version: String(memoryRevision) }), memoryVersion: () => String(memoryRevision),
+  const createRuntime = () => createIntentRuntime({ store, now: () => clock, memory: async () => ({ notes: { habit: 'Habit data only' }, version: String(memoryRevision) }), memoryVersion: () => String(memoryRevision),
     read: async id => ({ id, state: 'live', value: { available: true, measured_at: new Date(clock).toISOString() } }),
     judge: async () => { await conditionGate?.(); return { model: 'jev-test', status: 'true' } }, previewRide: previews.search })
-  const watch = new ProactiveWatch({ config: { version: 2, pollMs: 60000, maxAgeMs: 300000, cooldownMs: 60000, maxCandidates: 8, maxPush: 3, rules: [], suppressed: [], snoozed: {} },
-    now: () => clock, intents: runtime, publish: frame => frames.push(frame), save: async () => assert.fail('No owner config write'),
-    generate: async ({ topics }) => { await generationGate?.(); return { suggestions: [{ topicId: topics[0].id, key: 'ride-preview', advice: '查看当前行程方案。', nextStep: '查看候选并选择起终点。', evidenceIds: topics[0].evidence.map(e => e.id) }] } },
-    judge: async ({ candidates }) => ({ model: 'jev-test', answers: Object.fromEntries(candidates.map(c => [c.id, { probability: .95, groundingProbability: .95, threshold: .8 }])) }),
-    read: async () => assert.fail('Intent owns evidence'), execute: async () => assert.fail('Preview never executes an action') })
-  t.after(() => watch.close())
+  const createWatch = runtime => {
+    const watch = new ProactiveWatch({ config: { version: 2, pollMs: 60000, maxAgeMs: 300000, cooldownMs: 60000, maxCandidates: 8, maxPush: 3, rules: [], suppressed: [], snoozed: {} },
+      now: () => clock, intents: runtime, loadState: state.load, saveState: state.save,
+      publish: frame => frames.push(frame), save: async () => assert.fail('No owner config write'),
+      onGeneration: record => generation.push(record),
+      generate: async ({ topics }) => {
+        const override = await generationGate?.(topics[0])
+        return override ?? { suggestions: [{ topicId: topics[0].id, key: 'ride-preview', advice: '今天可以考虑午间健身。', nextStep: '查看当前行程方案。', evidenceIds: topics[0].evidence.map(e => e.id) }] }
+      },
+      judge: async ({ candidates }) => ({ model: 'jev-test', answers: Object.fromEntries(candidates.map(c => [c.id, { probability: .95, groundingProbability: .95, threshold: .8 }])) }),
+      read: async () => assert.fail('Intent owns evidence'), execute: async () => assert.fail('Preview never executes an action') })
+    t.after(() => watch.close())
+    return watch
+  }
+  const runtime = createRuntime(), watch = createWatch(runtime)
   const route = preview => previews.route({ handle: preview.handle, from: preview.from[0].handle, to: preview.to[0].handle })
-  return { watch, runtime, store, entry, calls, frames, route, changeMemory: () => { memoryRevision++ }, advance: ms => { clock += ms } }
+  return { watch, runtime, store, entry, calls, frames, route, generation, state, restart: () => createWatch(createRuntime()),
+    changeMemory: () => { memoryRevision++ }, advance: ms => { clock += ms } }
 }
+
+test('a scheduled ride publishes after the preview TTL without carrying its stale quote', async t => {
+  const f = await readyPreviewFixture(t, { generationGate: () => f.advance(150000) })
+  await f.watch.tick()
+  const [proposal] = f.watch.list()
+  assert.ok(proposal, 'the routine window is still open')
+  assert.equal(proposal.action, null)
+  assert.equal(proposal.nextStep, '查看当前行程方案。')
+  assert.equal(proposal.ridePreview, undefined)
+  assert.ok(proposal.evidence.every(row => row.field !== 'quote'))
+})
+
+test('a scheduled ride retries logged generation failures inside its window and publishes once', async t => {
+  let attempts = 0
+  const f = await readyPreviewFixture(t, { observations: [], generationGate: () => {
+    if (++attempts === 1) throw Object.assign(Error('fixture private failure detail'), { code: 'generation_timeout' })
+    if (attempts === 2) return { suggestions: [] }
+  } })
+  await f.watch.tick()
+  assert.equal(f.watch.list().length, 0)
+  assert.ok(f.generation.some(record => record.phase === 'failed' && record.failure.timedOut))
+  assert.doesNotMatch(JSON.stringify(f.generation), /fixture private failure detail/)
+  await f.watch.tick()
+  assert.equal(attempts, 1, 'a second trigger in the same minute cannot retry')
+  f.advance(60000)
+  await f.watch.tick()
+  assert.ok(f.generation.some(record => record.phase === 'failed' && record.failure.phase === 'validate'))
+  f.advance(300000)
+  await f.watch.tick()
+  const [proposal] = f.watch.list()
+  assert.ok(proposal, 'the reminder stays eligible for the full window without a fresh ride estimate')
+  await f.watch.presented([proposal.id])
+  f.advance(60000)
+  await f.watch.tick()
+  assert.equal(attempts, 3)
+  assert.deepEqual(f.watch.list().map(p => p.id), [proposal.id])
+  assert.equal(f.frames.filter(frame => frame.popup).length, 1)
+  assert.equal(f.state.load().ridePublications[f.entry.id], '2026-10-17')
+  await f.watch.close()
+  const restarted = f.restart()
+  await restarted.tick()
+  assert.deepEqual(restarted.list().map(p => p.id), [proposal.id])
+  assert.equal(attempts, 3)
+  assert.equal(f.frames.filter(frame => frame.popup).length, 1)
+})
+
+test('a scheduled ride that was never published can recover after restart but cannot publish after closing', async t => {
+  let attempts = 0
+  const f = await readyPreviewFixture(t, { observations: [], generationGate: () => {
+    if (++attempts === 1) throw Error('Provider unavailable')
+    f.advance(10 * 60000)
+  } })
+  await f.watch.tick()
+  await f.watch.close()
+  f.advance(60000)
+  const restarted = f.restart()
+  await restarted.tick()
+  assert.equal(attempts, 2)
+  assert.equal(restarted.list().length, 0)
+  assert.equal(f.state.load().ridePublications, undefined)
+})
 
 test('Given Useful feedback, completed Intent and manual previews retain pending proposals and actual route handles', async t => {
   const f = await readyPreviewFixture(t)
@@ -324,7 +396,7 @@ test('Given Useful feedback, completed Intent and manual previews retain pending
 })
 
 test('Given completed Intent previews, stable context changes still revoke proposals and route handles after Useful', async t => {
-  for (const boundary of ['memory', 'source', 'intent', 'window', 'expiry', 'close']) await t.test(boundary, async t => {
+  for (const boundary of ['memory', 'source', 'intent', 'window', 'close']) await t.test(boundary, async t => {
     const f = await readyPreviewFixture(t)
     await f.watch.tick()
     const proposal = f.watch.list()[0], preview = f.runtime.details(proposal.ruleId)
@@ -334,11 +406,126 @@ test('Given completed Intent previews, stable context changes still revoke propo
     if (boundary === 'source') f.watch.push(['owner.context'])
     if (boundary === 'intent') f.store.save({ ...f.entry, enabled: false })
     if (boundary === 'window') f.advance(11 * 60000)
-    if (boundary === 'expiry') f.advance(120001)
     if (boundary === 'close') await f.watch.close()
     assert.equal(f.runtime.rules().length, 0)
     assert.throws(() => f.route(preview), /changed|expired/)
   })
+})
+
+test('a published ride reminder remains in the window after its preview expires', async t => {
+  const f = await readyPreviewFixture(t)
+  await f.watch.tick()
+  const [proposal] = f.watch.list()
+  assert.ok(proposal.ridePreview)
+  f.advance(120001)
+  await f.watch.tick()
+  const [reminder] = f.watch.list()
+  assert.equal(reminder.id, proposal.id)
+  assert.equal(reminder.status, 'pending')
+  assert.equal(reminder.ridePreview, undefined)
+  assert.throws(() => f.route(proposal.ridePreview), /expired/)
+})
+
+test('a due ride keeps either generated OpenUI composition and its safe next step', async t => {
+  for (const layout of ['reading', 'stack']) await t.test(layout, async t => {
+    let generated, topic, doc
+    const f = await readyPreviewFixture(t, { observations: [], generationGate(inputTopic) {
+      topic = inputTopic
+      const input = modelInput({ topics: [topic] }).topics[0]
+      const route = topic.evidence.find(row => row.field === 'route')
+      const note = topic.evidence.find(row => row.field === 'routeNote')
+      assert.deepEqual(input.compactDetails, [route.id, note?.id])
+      doc = [
+        'root = Suggestions([s])',
+        `s = Suggestion([a, detail, step],${JSON.stringify(topic.id)},"gym",${JSON.stringify(input.compactDetails)})`,
+        'a = Advice("可以安排午间健身。")',
+        layout === 'reading' ? 'detail = Stack([readings, hint],"vertical")' : 'detail = Stack([route, hint],"vertical")',
+        ...(layout === 'reading' ? ['readings = Readings([route])'] : []),
+        layout === 'reading' ? `route = Reading("计划路线",${JSON.stringify(route.value)})` : `route = Text(${JSON.stringify(route.value)})`,
+        layout === 'reading' ? `hint = Text(${JSON.stringify(note.value)},"neutral")` : `hint = Badge(${JSON.stringify(note.value)},"neutral")`,
+        'step = OwnerStep("查询最新预估价")',
+      ].join('\n')
+      const raw = parseSuggestionDocument(doc)
+      generated = raw.suggestions[0].ui
+      return raw
+    } })
+    await f.watch.tick()
+    assert.ok(generated)
+    const invalid = replacement => validateGeneratedBatch(parseSuggestionDocument(replacement), [topic], 1)
+    assert.throws(() => invalid(doc.replace('查询最新预估价', '立即叫车')), /estimate/i)
+    assert.throws(() => invalid(doc.replace(JSON.stringify('公司 → 健身房'), '"另一个地点"')), /display fact/i)
+    assert.throws(() => invalid(doc.replace('a, detail, step', 'a, detail, hint, step')), /display fact/i)
+    const [proposal] = f.watch.list()
+    assert.equal(proposal.rideEstimateLabel, '查询最新预估价')
+    assert.deepEqual(proposal.ui, generated)
+    assert.equal(proposal.action, null)
+  })
+})
+
+test('an offered ride reminder resolves a fresh read-only estimate after the window and restart', async t => {
+  const f = await readyPreviewFixture(t, { observations: [] })
+  await f.watch.tick()
+  const [offered] = f.watch.list()
+  assert.equal(offered.rideEstimateAvailable, true)
+  assert.ok(offered.ridePreview)
+  const ui = { type: 'Suggestion', props: {}, children: [
+    { type: 'Advice', props: { text: offered.advice }, children: [] },
+    { type: 'OwnerStep', props: { text: offered.nextStep }, children: [] },
+    { type: 'Readings', props: {}, children: [] },
+  ] }
+  const stored = f.watch.proposals.find(p => p.id === offered.id)
+  // Emulate a stored record created before the compact detail evidence contract.
+  const originalEvidence = stored.evidence
+  stored.evidence = originalEvidence.filter(row => row.field !== 'routeNote')
+  stored.ui = ui
+  const [projected] = f.watch.list()
+  stored.evidence = originalEvidence
+  assert.deepEqual(projected.ui.children.map(node => node.type), ['Advice', 'OwnerStep', 'Text', 'Text'])
+  assert.deepEqual(projected.ui.children.slice(-2).map(node => node.props.value), ['公司 → 健身房', '计划路线 · 起点未核验'])
+  assert.ok(f.state.load().proposals[0].evidence.some(row => row.field === 'routeNote'))
+  await f.watch.presented([offered.id])
+  f.advance(11 * 60000)
+  await f.watch.close()
+
+  const restarted = f.restart()
+  const [reminder] = restarted.list()
+  assert.equal(reminder.id, offered.id)
+  assert.equal(reminder.status, 'expired')
+  assert.equal(reminder.rideEstimateAvailable, true)
+  assert.equal(reminder.ridePreview, undefined)
+  const before = f.state.load()
+  restarted.setBusy(true)
+  await assert.rejects(restarted.estimateRide(reminder.id), /unavailable/i)
+  const quote = await restarted.estimateRide(reminder.id, new AbortController().signal, true)
+  assert.equal(quote.status, 'quoted')
+  assert.deepEqual(quote.items, [{ productName: 'Fixture ride', priceText: '20' }])
+  assert.ok(quote.expiresAt > offered.ridePreview.expiresAt)
+  assert.equal(quote.handle, undefined)
+  assert.equal(quote.from, undefined)
+  assert.deepEqual(f.calls, ['maps_textsearch', 'maps_textsearch', 'taxi_estimate', 'maps_textsearch', 'maps_textsearch', 'taxi_estimate'])
+  assert.deepEqual(f.state.load(), before)
+  assert.equal(restarted.list().length, 1)
+  restarted.setBusy(false)
+
+  restarted.proposals.push(...Array.from({ length: 32 }, (_, index) => ({
+    ...reminder, id: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+    rideEstimateAvailable: undefined, ruleId: 'archived', ruleVersion: '{}',
+    status: 'expired', createdAt: '2026-10-16T03:31:00.000Z',
+    advice: 'Archived advice. '.repeat(50), result: 'Archived result. '.repeat(50),
+  })))
+  restarted.emit()
+  const frame = f.frames.at(-1)
+  assert.equal(frame.error, undefined)
+  assert.ok(frame.hiddenCount > 0, 'The status frame omits some terminal history')
+  assert.ok(frame.proposals.some(p => p.id === reminder.id && p.rideEstimateAvailable),
+    'The offered reminder still has a next step in the bounded status frame')
+
+  f.advance(24 * 60 * 60000)
+  await assert.rejects(restarted.estimateRide(reminder.id), /unavailable/i)
+  f.advance(-24 * 60 * 60000)
+  f.store.save({ ...f.entry, enabled: false })
+  assert.equal(restarted.list().find(p => p.id === reminder.id).rideEstimateAvailable, undefined)
+  await assert.rejects(restarted.estimateRide(reminder.id), /unavailable/i)
 })
 
 test('Given unfinished Intent condition, discovery or generation, actual owner feedback still cancels late output', async t => {
@@ -739,4 +926,29 @@ for (const format of ['JSON', 'YAML']) test(`ROUTINE.yaml upgrades version 1 ${f
   assert.deepEqual(createIntentStore(store.file).list(), [edited])
   writeFileSync(store.file, yaml.replace('version: 2', 'version: 2\nversion: 2'))
   assert.throws(() => store.list(), /Invalid|changed/, 'an invalid YAML file cannot restore a stale legacy routine')
+})
+
+test('an offered reminder starts a current-trip request without reusing preview coordinates or ordering', async t => {
+  const f = await readyPreviewFixture(t, { observations: [] })
+  await f.watch.tick()
+  const [reminder] = f.watch.list()
+  assert.equal(reminder.rideStartAvailable, true)
+  assert.equal(reminder.rideStartLabel, '打车')
+  const calls = [...f.calls], stored = f.state.load()
+  f.advance(11 * 60000)
+  const request = await f.watch.startRide(reminder.id, new AbortController().signal)
+  assert.match(request, /测试城市/); assert.match(request, /公司/); assert.match(request, /健身房/)
+  assert.match(request, /本轮不要下单/); assert.match(request, /不代表我的当前位置/)
+  assert.doesNotMatch(request, /private-provider-trace|productCategory|confirmationPhrase|from_lng|to_lng/)
+  assert.deepEqual(f.calls, calls); assert.deepEqual(f.state.load(), stored)
+  f.watch.setBusy(true)
+  await assert.rejects(f.watch.startRide(reminder.id), /unavailable/i)
+  assert.match(await f.watch.startRide(reminder.id, undefined, true), /打车/)
+  f.watch.setBusy(false)
+  f.advance(24 * 60 * 60000)
+  await assert.rejects(f.watch.startRide(reminder.id), /unavailable/i)
+  f.advance(-24 * 60 * 60000)
+  f.store.save({ ...f.entry, enabled: false })
+  assert.equal(f.watch.list().find(p => p.id === reminder.id).rideStartAvailable, undefined)
+  await assert.rejects(f.watch.startRide(reminder.id), /unavailable/i)
 })

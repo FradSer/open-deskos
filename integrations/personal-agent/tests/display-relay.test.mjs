@@ -18,10 +18,49 @@ async function until(check) {
   while (!check()) { if (Date.now() > deadline) assert.fail('Expected frame did not arrive'); await new Promise(resolve => setTimeout(resolve, 5)) }
 }
 
+test('display status carries local measured levels and rejects late recorder callbacks', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'odk-display-level-')), hubPath = endpoint(root, 'hub'), localPath = endpoint(root, 'local')
+  const sockets = [], levels = [], frames = []
+  const hub = net.createServer(socket => {
+    sockets.push(socket)
+    readFrames(socket, () => writeFrame(socket, { v: 1, type: 'status', state: 'recording', level: 0 }))
+  })
+  await new Promise(resolve => hub.listen(hubPath, resolve))
+  const relay = await createDisplayRelay({ endpoint: localPath, stateDir: root, token: fixtureToken, alias: 'cm5-agent',
+    connect: () => net.connect(hubPath), reconnectMs: 10,
+    createVoice: ({ onLevel }) => { levels.push(onLevel); return { onFrame: () => false, close: async () => {} } } })
+  const client = net.connect(localPath)
+  t.after(async () => { client.destroy(); await relay.close(); for (const socket of sockets) socket.destroy(); await new Promise(r => hub.close(r)); await rm(root, { recursive: true, force: true }) })
+  readFrames(client, frame => frames.push(frame))
+  await once(client, 'connect')
+  if (process.platform === 'win32') client.write(JSON.stringify({ v: 1, token: fixtureToken }) + '\n')
+  await writeFrame(client, { v: 1, type: 'status' })
+  await until(() => frames.some(frame => frame.state === 'recording'))
+  levels[0](0.25)
+  await until(() => frames.some(frame => frame.level === 0.25))
+  levels[0](Number.NaN)
+  levels[0](2)
+  await until(() => frames.some(frame => frame.level === 1))
+  await writeFrame(sockets[0], { v: 1, type: 'status', state: 'thinking', level: 0 })
+  await until(() => frames.at(-1)?.state === 'thinking')
+  levels[0](0.8)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(frames.at(-1).level, 0)
+  sockets[0].destroy()
+  await until(() => levels.length === 2 && frames.at(-1)?.state === 'recording')
+  levels[0](0.9)
+  levels[1](0.4)
+  await until(() => frames.at(-1)?.level === 0.4)
+  assert.equal(frames.some(frame => frame.level === 0.9 || !Number.isFinite(frame.level)), false)
+})
+
 test('both displays use one authority and reconnect never replays a lost-receipt mutation', {timeout:5000}, async t => {
   const root = await mkdtemp(join(tmpdir(), 'odk-display-'))
   const hubPath = endpoint(root, 'hub'), localPath = endpoint(root, 'display')
   const calls = [], upstreams = [], clients = []
+  const replyPresentation = { text: '已检查', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Text', props: { value: 'Synthetic display detail' }, children: [] },
+  ] } }
   let suppressReceipt = false
   const hub = net.createServer(socket => {
     upstreams.push(socket)
@@ -34,7 +73,7 @@ test('both displays use one authority and reconnect never replays a lost-receipt
       if (frame.type === 'text') {
         if (suppressReceipt) { socket.destroy(); return }
         await writeFrame(socket, {v:1,type:'text_receipt',requestId:frame.requestId,accepted:true})
-        await writeFrame(socket, {v:1,type:'conversation',conversation:{revision:1,turns:[{id:'owner',message:frame.text}]}})
+        await writeFrame(socket, {v:1,type:'conversation',conversation:{revision:1,turns:[{id:'owner',message:frame.text,replyPresentation}]}})
       }
     })
   })
@@ -77,6 +116,7 @@ test('both displays use one authority and reconnect never replays a lost-receipt
   assert.deepEqual(calls.find(f=>f.type==='text'),{v:1,type:'text',requestId,text:'只在 CM5 执行',replyTo})
   const late=await display()
   assert.equal(late.frames.find(f=>f.type==='conversation').conversation.turns[0].message,'只在 CM5 执行')
+  assert.deepEqual(late.frames.find(f=>f.type==='conversation').conversation.turns[0].replyPresentation,replyPresentation)
   suppressReceipt=true
   const lost=randomUUID()
   await writeFrame(b.client,{v:1,type:'text',requestId:lost,text:'不重发'})

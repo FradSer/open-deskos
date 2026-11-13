@@ -2,6 +2,19 @@ Feature: Owner controlled proactive Personal Agent proposals
   Proposals are read-only agent state, never plugin instructions or authorization.
   Generated text never supplies action authority. Owner-approved catalogs define executable actions.
 
+  Scenario: A ride reminder starts the real interactive ride workflow
+    Given an offered ride reminder belongs to the current enabled Intent
+    When the owner presses its ride button
+    Then a private owner turn selects that planned route for this trip
+    And the resident searches current places and quotes through the existing DiDi tools
+    And ambiguous pickup places require an explicit selection
+    And product selection and a later exact confirmation precede order submission
+    And the host restricts the button's preparation turn to read-only tools
+    And a later product selection reuses a valid quote and displays the exact confirmation phrase
+    And opening a reminder, expired preview, or button alone never places an order
+    And changed, muted, snoozed, and previous-day reminders cannot start the trip
+    And a refused premature product selection cannot hide a later current quote's route, expiry, or limitations
+
   Scenario: One approved Gmail action prepares an unsent reply
     Given a current Gmail recommendation offers review and reply preparation
     And the host has a reply preparation callback
@@ -656,9 +669,51 @@ Feature: Owner controlled proactive Personal Agent proposals
   Scenario: Intent revisions reserve discovery and invalidate stale results
     Given a private proposal checkpoint claims an Intent occurrence before discovery
     When the service restarts or another heartbeat occurs on the same local day
-    Then it does not repeat discovery or popup
+    Then it does not repeat an occurrence that was already published
     And editing or muting the Intent invalidates late responses
-    And failed occurrences remain queryable without replay
+    And an unpublished scheduled ride can retry inside its window
+
+  Scenario: A scheduled ride reminder outlives its read-only preview
+    Given a scheduled ride has passed its condition check and received a read-only preview
+    When OpenUI generation completes after the preview expires but inside the rule window
+    Then the Watch publishes one read-only suggestion with one next step
+    And the suggestion contains no expired price or route handles
+    And the same rule does not publish another reminder on that local date
+
+  Scenario: A scheduled ride can recover from failed OpenUI generation
+    Given a scheduled ride has passed its condition check and has not published a suggestion
+    When a generation attempt times out or fails output validation
+    Then the Watch records the sanitized failure phase
+    And a later check in the same window can publish the reminder once
+    And a result that arrives after the window closes cannot publish
+
+  Scenario: An offered ride reminder can request a fresh estimate
+    Given the owner received a scheduled ride reminder today
+    And its original preview and reminder window have expired
+    When the owner requests an estimate from that reminder
+    Then the resident resolves the unchanged rule from current route data
+    And it returns a fresh read-only estimate without reusing any old handle
+    And the request does not publish another reminder or authorize an order
+    And a muted, changed, or previous-day rule cannot supply the route
+
+  Scenario: A ride reminder presents the planned route concisely
+    Given a scheduled ride suggestion cites a planned route
+    When the resident projects the suggestion for display
+    Then the route and its pickup qualification use shared OpenUI text
+    And technical evidence stays available in the stored suggestion
+
+  Scenario: A short ride reminder keeps its generated OpenUI layout
+    Given the resident supplies a planned route and its pickup qualification as evidence
+    When OpenUI composes either a reading group or a text and badge stack
+    Then the resident publishes the validated tree without changing its structure
+    And the next step can name only the read-only estimate lookup
+    And unbound, repeated, or extra detail cannot publish
+
+  Scenario: Terminal history leaves room for a current estimate request
+    Given the private status frame cannot fit all historical suggestions
+    And an offered ride reminder can still provide a current estimate
+    When the resident publishes the bounded status frame
+    Then the reminder takes precedence over terminal history
 
   Scenario: Ride details cannot authorize a paid order
     Given real MCP search candidates and a current estimate
@@ -914,6 +969,14 @@ Feature: Owner controlled proactive Personal Agent proposals
     And no generated component grants execution permission or invents a fact
     And the host independently validates every candidate
 
+  Scenario: Supported alternatives do not add action authority
+    Given current observations support different ways to meet the owner goal
+    When OpenUI composes a proactive suggestion
+    Then it uses the same presentation rules as a normal reply
+    And it can compare those alternatives in a read-only option list
+    And it retains one host-approved action or one read-only owner step
+    And an option cannot contain an action or introduce an unsupported measurement
+
   Scenario: An observation can contain words from its action label
     Given the advice reports a source request that contains words from the approved action label
     When the host validates the generated card
@@ -928,6 +991,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     And a repeated reading or metric pair is refused
     And every number the owner can see resolves to a host-issued observation value
     And headings, prose, badges, stacks and option sets remain available to the model
+    And retained Stack direction strings remain valid
 
   Scenario: A read-only Intent uses the matching OpenUI next step
     Given a topic has intentPreview enabled and a current owner condition
@@ -1044,7 +1108,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     When the resident creates the Watch, Intent runtime, and configured sources
     Then recommendation modules resolve within one recommendations directory
     And the public entry declares each exported symbol explicitly
-    And shared host imports use only the reviewed private-file, model-validation, preview, and catalog peers
+    And shared host imports use only the reviewed private-file, model-validation, diagnostic, preview, and catalog peers
     And Pi Durable model execution remains in the resident adapters
     And existing owner configuration and persisted state keep their paths and formats
 
@@ -1071,3 +1135,10 @@ Feature: Owner controlled proactive Personal Agent proposals
     And it supplies the selected weather observation for factual claims
     And the named note and condition text stay with the host
     And the recommendation has one read-only next step
+
+  Scenario: Reconnected feedback uses the current memory store port
+    Given a recommendation was generated while the channel was offline
+    When the channel reconnects and the owner gives useful feedback
+    Then the same recommendation appears without another generation
+    And feedback is saved before its background memory write finishes
+    And the composer remains editable during the memory write

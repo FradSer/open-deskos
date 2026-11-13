@@ -90,8 +90,26 @@ Scenario: Native acceptance uses the configured endpoint directory
   Scenario: Previously reported legacy revisions are not presentation migrations
     Given retained legacy messages and exact seen revisions
     When completion subscriptions reconnect after an upgrade
-    Then those revisions do not call a model or rewrite retained history
+    Then those revisions do not resynthesize conclusions or append messages
     And only a new explicit terminal identity can produce another update
+
+  Scenario: Recent retained updates receive a composed OpenUI presentation
+    Given a reviewed retained update has no OpenUI presentation or only repeats a long reply in one Text node
+    When the resident drains its startup inventory
+    Then tool-free generation organizes its facts with shared OpenUI components
+    And a separate reviewer checks the visible content against the original update
+    And this review uses only the retained reply and its proposed presentation
+    And a rejected presentation gets one regeneration with the review feedback
+    And a second rejection preserves the original without publishing the presentation
+    And inline code identifiers do not force the full reply into one Text node
+    And code blocks retain their exact contents
+    And the original text remains authoritative and available as fallback
+    And the host preserves its ID, time, sources, replies, order, and completion watermarks
+    And only the newest eight retained assistant updates can request this repair
+    And an invalid or failed projection leaves the original update readable
+    And a redacted diagnostic identifies the message and generation outcome
+    And three attempts per unchanged message survive restart without an automatic retry loop
+    And closing during generation prevents a late presentation write
 
   Scenario: Remote assistants speak only for completed turns with a conclusion
     Given connected reported sessions and configured Hosted Pi tasks
@@ -220,6 +238,15 @@ Scenario: Native acceptance uses the configured endpoint directory
     And the task name describes the work without claiming completion or changing control identity
     And stored source names survive restart and bounded display projection
     And old messages remain readable without another model call
+
+  Scenario: A reviewed task update displays a read-only OpenUI presentation
+    Given a completed task reports document changes and a pending check
+    When synthesis provides an OpenUI layout for the exact reviewed update text
+    Then the update retains its text, task source, and presentation after restart
+    And the presentation adds no action authority
+    And a correction for invalid citations still requests OpenUI for each update
+    When review rejects the card and accepts the plain fallback
+    Then one read-only Text component displays the exact reviewed fallback
 
   Scenario: Retained tasks receive names without replaying their messages
     Given retained summaries have no generated task names

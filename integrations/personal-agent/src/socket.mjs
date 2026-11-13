@@ -229,7 +229,9 @@ export async function listen(path, service, options = {}) {
         }
         if (command.type.startsWith('proposal_')) {
           if (command.type === 'proposal_presented' && (!Array.isArray(command.ids) || command.ids.length > 64 || !command.ids.every(id => typeof id === 'string' && id.length === 36))) return client.destroy()
-          if (command.type === 'proposal_respond' && (typeof command.id !== 'string' || command.id.length !== 36 || !PROPOSAL_DECISIONS.includes(command.decision) || (command.confirmation !== undefined && (typeof command.confirmation !== 'string' || command.confirmation.length > 2048)))) return client.destroy()
+          if (command.type === 'proposal_respond' && (typeof command.id !== 'string' || command.id.length !== 36
+            || (['ride_estimate', 'ride_start'].includes(command.decision) ? command.confirmation !== undefined : !PROPOSAL_DECISIONS.includes(command.decision))
+            || (command.confirmation !== undefined && (typeof command.confirmation !== 'string' || command.confirmation.length > 2048)))) return client.destroy()
           void service.proposalCommand(command).then(() => sendStatus(client, service.status), () => {
             sendStatus(client, { ...service.status, proposalError: 'Suggestion response refused; check confirmation, source freshness and service availability.' })
           })

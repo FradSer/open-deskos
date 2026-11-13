@@ -121,7 +121,7 @@ test('an unresponsive judgment falls back to current local facts within three se
     assert.ok(performance.now() - start < 4000, 'judgment must not keep Overview waiting')
     assert.equal(observed.aborted, true)
     assert.equal(selections, 0)
-    assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24°C/)
+    assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24\.00°C/)
   } finally { release() }
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(selections, 0, 'a late judgment cannot start selection')
@@ -135,7 +135,7 @@ test('an invalid judgment response does not publish a false success', async () =
     choose: async () => { throw Error('unexpected selector') },
   })
   assert.equal(failure, true)
-  assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24°C/)
+  assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24\.00°C/)
 })
 
 test('a rejected judgment uses local facts without calling the selector', async () => {
@@ -146,7 +146,7 @@ test('a rejected judgment uses local facts without calling the selector', async 
     choose: async () => { selections++; throw Error('unexpected selector') },
   })
   assert.equal(selections, 0)
-  assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24°C/)
+  assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24\.00°C/)
 })
 
 test('Overview cancels a held judgment and never starts selection afterward', async () => {
@@ -279,7 +279,7 @@ test('a failed generation call cannot hide valid ranked source facts', async () 
     judge: async facts => facts.map(fact => ({ ...fact, attention: 80 })),
     choose: async () => { throw Error('synthetic generation outage') },
   })
-  assert.match(resolveHomeTemplate(result, readings).items[0].text, /24°C/)
+  assert.match(resolveHomeTemplate(result, readings).items[0].text, /24\.00°C/)
 })
 
 test('a minimum token length bucket remains bounded for empty local text', async () => {
@@ -398,5 +398,5 @@ test('a failing generation selector falls back to current local facts', async ()
   const result = await generateHomeSelection(readings, {
     choose: async () => { throw Error('synthetic generation outage') },
   })
-  assert.match(resolveHomeTemplate(result, readings).items[0].text, /24°C/)
+  assert.match(resolveHomeTemplate(result, readings).items[0].text, /24\.00°C/)
 })

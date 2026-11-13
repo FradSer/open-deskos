@@ -10,6 +10,17 @@ import { assistant, fixtureModel, offlineRuntime as offline, visibleTools } from
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { validateReplyProjection } from '../src/reply-projection.mjs'
+
+function withoutValidatedPresentations(value) {
+  return { ...value, updates: value.updates.map(({ replyPresentation, ...update }) => {
+    if (replyPresentation !== undefined) {
+      assert.ok(replyPresentation.ui, 'An optional presentation contains a valid UI')
+      assert.deepEqual(validateReplyProjection(replyPresentation, update.text, { requireUi: true }), replyPresentation)
+    }
+    return update
+  }) }
+}
 
 async function fixture(t) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-agent-plugin-integration-')))
@@ -500,7 +511,7 @@ test('remote providers create short Chinese task updates and review their own so
   return assistant(JSON.stringify({status:'passed',reason:'两条简短更新分别说明了各自任务的结果与阻塞，没有扩大核验范围。',citations}))
  })
  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
- try{const value=await bot.summarizeRemote({records,omitted:0,incomplete:false});assert.deepEqual(value,{updates,citations});assert.equal(summaries,1);assert.equal(reviews,1)}finally{await bot.close()}
+ try{const value=await bot.summarizeRemote({records,omitted:0,incomplete:false});assert.deepEqual(withoutValidatedPresentations(value),{updates,citations});assert.equal(summaries,1);assert.equal(reviews,1)}finally{await bot.close()}
 })
 
 test('a real zero-tool remote reviewer can hold swapped assignments and unreadable assistant updates',async t=>{
@@ -582,7 +593,7 @@ test('remote updates address the owner with concrete facts without claiming unar
   return assistant(JSON.stringify({status:'passed',reason:'直接说明配置事实和当前验证范围，没有来源叙述或未安排的承诺。',citations}))
  })
  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
- try{assert.deepEqual(await bot.summarizeRemote({records,omitted:0,incomplete:false}),{updates,citations});assert.equal(calls,2)}finally{await bot.close()}
+ try{assert.deepEqual(withoutValidatedPresentations(await bot.summarizeRemote({records,omitted:0,incomplete:false})),{updates,citations});assert.equal(calls,2)}finally{await bot.close()}
 })
 
 

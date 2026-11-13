@@ -61,6 +61,43 @@ Feature: Confirmed personal DiDi rides
     Given no map search has returned the proposed endpoints
     When the model asks for a quote using remembered coordinates
     Then the quote is rejected
+  Scenario: Order uncertainty does not block read-only estimates
+    Given an active order or an unverified account order status
+    When the owner requests an estimate using fresh map search results
+    Then the controller returns a read-only quote with ordering unavailable
+    And the persisted order, confirmation, and reconciliation state stay unchanged
+    And proposing, creating, and cancelling another order remain blocked
+  Scenario: Ride requests have private diagnostic receipts
+    Given the reviewed transport calls a DiDi operation
+    When the operation succeeds or fails
+    Then its receipt records the operation, environment, duration, and outcome
+    And an estimate receipt contains only a hash of its provider trace
+    And credentials, routes, provider text, and endpoint URLs never enter diagnostics
+  Scenario: Unverified account observations do not create an empty polling loop
+    Given an account query has no trusted order or local submission quote
+    When its response cannot establish order identity
+    Then the state remains unverified without automatic polling
+    And explicit read-only estimates remain available
+  Scenario: Rate limits have a bounded cooldown
+    Given DiDi reports rate limit code -32001
+    When another request arrives within the next minute
+    Then no request reaches DiDi and the caller receives the remaining delay
+    And automatic order polling waits for that delay
+    And the estimate control explains the cooldown without asking for an order query
+    And no mutation is retried
+  Scenario: Historical prices cannot become a current quote
+    Given a ride turn has historical prices but no new DiDi tool call
+    When the model claims to have checked the current price
+    Then the host withholds that text and requests one tool-based correction
+    And a second answer without a current call reports unavailable results
+    And no attempted ride operation is replayed
+  Scenario: Current quote presentation uses the current tool receipt
+    Given this owner turn receives a fresh read-only quote
+    When the reply is published
+    Then it shows three returned products, the planned route, and quote expiry
+    And OpenUI uses aligned readings rather than a repeated prose list
+    And projection failure retains those structured readings
+    And an expired result cannot display prices
   Scenario: Text-only query is information rather than machine-readable status
     Given a sandbox order with a trusted order ID
     When query returns only nonempty text content without structuredContent

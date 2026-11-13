@@ -274,6 +274,44 @@ function nextTimedWake(entries, now) {
 
 const usesDeskEvidence = entry => !entry.ride && entry.observations.length > 0
 const isTimed = entry => entry.at !== undefined || entry.schedule !== undefined
+const isScheduledRide = entry => entry.at !== undefined && Boolean(entry.ride)
+const rideReminder = item => !item.manual && isScheduledRide(item.entry)
+const previewExpired = (preview, instant) => preview?.expiresAt !== undefined && preview.expiresAt <= instant
+
+export function isScheduledRideProposal(proposal) {
+  if (!isIntentRuleId(proposal.ruleId)) return false
+  try { return JSON.parse(proposal.ruleVersion)?.scheduledRide === true } catch { return false }
+}
+
+const inChinese = text => /\p{Script=Han}/u.test(text)
+const pickupNote = text => inChinese(text) ? '计划路线 · 起点未核验' : 'Planned route · pickup unverified'
+
+export const scheduledRideDetails = evidence => evidence.filter(row => row.field === 'route' || row.field === 'routeNote')
+
+export function estimateStepLabel(text) {
+  const label = typeof text === 'string' ? text.trim().replace(/[。.!！]$/, '') : ''
+  const chinese = /^(?:查看|查询)(?:滴滴|当前|最新|行程|打车){0,3}(?:预估价|估价|报价)$/
+  const english = /^(?:check|view|get|see) (?:the )?(?:(?:current|latest|ride) ){0,2}(?:estimate|estimated fare)$/i
+  return label.length <= 40 && (chinese.test(label) || english.test(label)) ? label : undefined
+}
+
+export function projectScheduledRideReminder(proposal, instant) {
+  if (!isScheduledRideProposal(proposal)) return proposal
+  const reminder = { ...proposal }
+  if (previewExpired(reminder.ridePreview, instant)) delete reminder.ridePreview
+  if (proposal.evidence.some(row => row.field === 'routeNote')) return reminder
+  // Older records can contain the discovery diagnostics as prose. New records
+  // have already passed the compact evidence contract and keep their tree.
+  const route = proposal.evidence.find(row => row.field === 'route' && row.state === 'live' && typeof row.value === 'string')
+  if (!route || proposal.ui?.type !== 'Suggestion' || !Array.isArray(proposal.ui.children)) return reminder
+  const children = proposal.ui.children.filter(node => ['Advice', 'OwnerStep'].includes(node.type))
+  children.push(
+    { type: 'Text', props: { value: route.value }, children: [] },
+    { type: 'Text', props: { value: pickupNote(proposal.advice), tone: 'neutral' }, children: [] },
+  )
+  return { ...reminder, ui: { type: 'Suggestion', props: {}, children } }
+}
+
 const freshMeasurement = (measuredAt, now, maxAge) => {
   if (typeof measuredAt !== 'string') return false
   const age = now - Date.parse(measuredAt)
@@ -299,6 +337,9 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
     return [...keys]
   }
   const readNotes = async (keys, signal) => keys.length ? memory(keys, signal) : { notes: {}, version: undefined }, intervals = new Map()
+  const rideRoute = (entry, notes) => Object.fromEntries(['city', 'from', 'to']
+    .map(key => [key, entry.ride[key] ?? notes[entry.ride[`${key}MemoryKey`]]]))
+  const routeReady = route => ['city', 'from', 'to'].every(key => bounded(route[key], key === 'city' ? 80 : 120))
   let ownerWatch, wake
   function intervalFor(entry) {
     const cached = intervals.get(entry.id)
@@ -315,24 +356,56 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
   }
   const unchanged = entry => store.list().some(e => e.id === entry.id && e.revision === entry.revision && e.enabled)
   const current = entry => unchanged(entry) && windowFor(entry).due
-  const rule = (entry, manual = undefined) => ({ occurrenceDate: manual?.date ?? windowFor(entry).date, ...(manual ? { manualPreview: manual.handle } : {}), id: `intent-${entry.id}`, intentRevision: entry.revision, goal: entry.wish, ...(usesDeskEvidence(entry) ? { intentCondition: entry.condition } : {}), observations: entry.observations.length ? entry.observations : [{ readingId: `intent.${entry.id}`, fields: ['wish'] }], delivery: 'immediate', urgent: false })
+  function scheduledRideEntry(p) {
+    const instant = now()
+    if (!previewRide || !p?.offered || p.action !== null || !['pending', 'expired'].includes(p.status)
+        || (p.snoozedUntil ?? 0) > instant || !isScheduledRideProposal(p)) return undefined
+    const { intentRevision, occurrenceDate } = JSON.parse(p.ruleVersion)
+    return store.list().find(entry => entry.enabled && isScheduledRide(entry) && `intent-${entry.id}` === p.ruleId
+      && entry.revision === intentRevision && inWindow(entry, instant).date === occurrenceDate)
+  }
+  const rule = (entry, manual = undefined) => {
+    const scheduledRide = !manual && isScheduledRide(entry)
+    return { occurrenceDate: manual?.date ?? windowFor(entry).date, ...(manual ? { manualPreview: manual.handle } : {}),
+      id: `intent-${entry.id}`, intentRevision: entry.revision, goal: entry.wish,
+      ...(scheduledRide ? { scheduledRide: true } : {}),
+      ...(usesDeskEvidence(entry) || scheduledRide ? { intentCondition: entry.condition } : {}),
+      observations: entry.observations.length ? entry.observations : [{ readingId: `intent.${entry.id}`, fields: ['wish'] }],
+      delivery: 'immediate', urgent: false }
+  }
   const evidenceExpired = (item, instant) => item.evidenceExpiresAt !== undefined && item.evidenceExpiresAt <= instant
   const windowClosed = (item, instant) => !item.manual && !windowFor(item.entry, instant).due
   function available(item) {
-    try { return !evidenceExpired(item, now()) && (!item.valid || item.valid()) && (item.manual ? unchanged(item.entry) : current(item.entry)) && (!item.preview?.expiresAt || item.preview.expiresAt > now()) } catch { return false }
+    const instant = now()
+    try { return !evidenceExpired(item, instant) && (!item.valid || item.valid()) && (item.manual ? unchanged(item.entry) : current(item.entry))
+      && (rideReminder(item) || !previewExpired(item.preview, instant)) } catch { return false }
   }
   function refresh() {
     let changed = false
-    for (const [id, item] of ready) if (!available(item)) {
+    const instant = now()
+    for (const [id, item] of ready) {
+      if (available(item)) {
+        if (rideReminder(item) && previewExpired(item.preview, instant)) item.preview = undefined
+        continue
+      }
       if (item.claim.status === 'ready') {
-        const unchanged = store.list().some(e => e.id === item.entry.id && e.revision === item.entry.revision && e.enabled)
-        item.claim.status = unchanged && (evidenceExpired(item, now()) || windowClosed(item, now()) || (item.preview?.expiresAt && item.preview.expiresAt <= now())) ? 'expired' : 'superseded'
-        item.claim.updatedAt = new Date(now()).toISOString()
+        item.claim.status = unchanged(item.entry) && (evidenceExpired(item, instant) || windowClosed(item, instant) || previewExpired(item.preview, instant)) ? 'expired' : 'superseded'
+        item.claim.updatedAt = new Date(instant).toISOString()
         changed = true
       }
       ready.delete(id)
     }
     if (changed) ownerWatch?.persist()
+  }
+  const minute = () => Math.floor(now() / MINUTE_MS)
+  function published(watch, entry, date) {
+    if (watch.ridePublications?.[entry.id] >= date) return true
+    const id = `intent-${entry.id}`
+    const saved = watch.proposals?.some(p => p.ruleId === id && p.action === null && (
+      (p.subject.startsWith(id + ':occurrence-') && p.subject.endsWith('-' + date))
+      || (p.subject.startsWith(id + ':manual-') && inWindow(entry, Date.parse(p.createdAt)).date === date)))
+    if (saved) (watch.ridePublications ??= {})[entry.id] = date
+    return saved
   }
   return {
     store,
@@ -355,12 +428,12 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
       const key = JSON.stringify(timed.map(({ at, timeZone, windowMinutes }) => [at, timeZone, windowMinutes]))
       const from = now()
       if (wake?.key !== key || from < wake.from || from >= wake.at) wake = { key, from, at: nextTimedWake(timed, from) }
-      const expiries = [...ready.values()].map(item => item.evidenceExpiresAt).filter(at => at > from)
+      const expiries = [...ready.values()].flatMap(item => [item.evidenceExpiresAt, item.preview?.expiresAt]).filter(at => at > from)
       const intervalWakes = entries.filter(entry => entry.enabled && entry.schedule && !entry.gmail)
         .map(entry => intervalFor(entry).nextWake(from, true))
       return Math.min(wake.at, ...intervalWakes, ...expiries)
     },
-    hasExpiry: () => [...ready.values()].some(item => evidenceExpired(item, now()) || windowClosed(item, now())),
+    hasExpiry: () => [...ready.values()].some(item => evidenceExpired(item, now()) || windowClosed(item, now()) || previewExpired(item.preview, now())),
     sources: () => store.list().filter(e => e.enabled).flatMap(e => e.observations.map(o => o.readingId)),
     key: id => { const item = ready.get(id); return item ? item.manual ? `manual-${item.manual.handle}` : `occurrence-${item.entry.revision}-${windowFor(item.entry).date}` : undefined },
     rules({ timedOnly = false } = {}) {
@@ -369,10 +442,55 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
         .map(item => rule(item.entry, item.manual))
     },
     valid(p) { const item = ready.get(p.ruleId); return !!item && available(item) && (p.ruleVersion === undefined || p.ruleVersion === JSON.stringify(rule(item.entry, item.manual))) },
-    details(ruleId) { const item = ready.get(ruleId); return item && available(item) ? structuredClone(item.preview) : undefined },
+    scheduledRide(ruleId) { const item = ready.get(ruleId); return !!item && rideReminder(item) },
+    canGenerate(watch, rule) {
+      const item = ready.get(rule.id)
+      return !rule.scheduledRide || !!item && item.generationMinute !== minute() && !published(watch, item.entry, rule.occurrenceDate)
+    },
+    startGeneration(ruleId) {
+      const item = ready.get(ruleId)
+      if (item && rideReminder(item)) item.generationMinute = minute()
+    },
+    recordPublication(watch, rule) {
+      if (rule.scheduledRide) (watch.ridePublications ??= {})[rule.id.slice('intent-'.length)] = rule.occurrenceDate
+    },
+    details(ruleId) {
+      const item = ready.get(ruleId)
+      return item && available(item) && !previewExpired(item.preview, now()) ? structuredClone(item.preview) : undefined
+    },
     evidence(ruleId) { const item = ready.get(ruleId); return item && available(item) ? structuredClone(item.evidence) : null },
     awaitingEvidence: ruleId => ready.get(ruleId)?.currentSources?.() === false,
     invalidate(watch) { for (const item of ready.values()) { item.claim.status = 'superseded'; item.claim.updatedAt = new Date(now()).toISOString() } ready.clear(); watch.interactionRevision++; watch.revision++; for (const p of watch.proposals) if (p.ruleId.startsWith('intent-') && p.status === 'pending') p.status = 'expired'; watch.emit() },
+    canEstimateRide: p => Boolean(scheduledRideEntry(p)),
+    async startRide(p, watch, signal) {
+      const entry = scheduledRideEntry(p)
+      if (!entry) throw Error('Ride unavailable')
+      const keys = noteKeys(entry), revision = watch.interactionRevision
+      const { notes, version } = await readNotes(keys, signal)
+      if (watch.closed || signal?.aborted || watch.interactionRevision !== revision || !watch.proposals.includes(p)
+          || !scheduledRideEntry(p) || (version !== undefined && memoryVersion?.(keys) !== version)) throw Error('Ride unavailable')
+      const route = Object.fromEntries(Object.entries(rideRoute(entry, notes))
+        .filter(([key, value]) => bounded(value, key === 'city' ? 80 : 120)))
+      return `我要按这条提醒的计划路线打车：${JSON.stringify(route)}。这是本次拟选的路线，不代表我的当前位置。请用本次地点搜索核实城市和具体起终点；信息不完整或存在歧义时先让我明确选择。先查询当前车型和预估价，再让我选择车型，并在后续一轮完整回复确认口令后叫车。本轮不要下单，不要使用历史预览价格或坐标。`
+    },
+    async estimateRide(p, watch, signal) {
+      const entry = scheduledRideEntry(p)
+      if (!entry) throw Error('Ride estimate unavailable')
+      const keys = noteKeys(entry)
+      const revision = watch.interactionRevision
+      const { notes, version } = await readNotes(keys, signal)
+      const valid = () => !watch.closed && !signal?.aborted && watch.interactionRevision === revision
+        && watch.proposals.includes(p) && Boolean(scheduledRideEntry(p))
+        && (version === undefined || memoryVersion?.(keys) === version)
+      if (!valid()) throw Error('Ride estimate unavailable')
+      const route = rideRoute(entry, notes)
+      if (!routeReady(route)) return { status: 'needs_location' }
+      const preview = await previewRide(route, signal, valid)
+      if (!valid() || previewExpired(preview, now())) throw Error('Ride estimate unavailable')
+      const { status, sandbox, expiresAt } = preview
+      const items = preview.items?.slice(0, 3).map(({ productName, priceText }) => ({ productName, priceText }))
+      return { status, sandbox, expiresAt, items, timeZone: entry.timeZone }
+    },
     async refreshPreview(handle, watch, ownerText, signal, ownerCurrent = () => true) {
       const p = watch.proposals.find(p => p.ridePreview?.handle === handle && ['pending', 'expired'].includes(p.status))
       if (!p) throw Error('The saved ride preview is unavailable; ask for a new ride search')
@@ -390,8 +508,8 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
       const contextValid = () => !watch.closed && !watch.controller.signal.aborted && unchanged(entry) && (version === undefined || memoryVersion(keys) === version) && sources.every(([id, v]) => (watch.sourceRevisions?.get(id) ?? 0) === v)
       // The provider retains this callback with its read-only route handles.
       const valid = () => contextValid() && (prepared || (!signal?.aborted && watch.interactionRevision === revision && ownerCurrent()))
-      const route = Object.fromEntries(['city', 'from', 'to'].map(k => [k, entry.ride[k] ?? notes[entry.ride[`${k}MemoryKey`]]]))
-      if (!['city', 'from', 'to'].every(k => bounded(route[k], k === 'city' ? 80 : 120)) || !valid() || !ownerCurrent()) throw Error('Current route data is unavailable or changed')
+      const route = rideRoute(entry, notes)
+      if (!routeReady(route) || !valid() || !ownerCurrent()) throw Error('Current route data is unavailable or changed')
       const preview = await previewRide(route, signal, valid)
       if (!valid() || !ownerCurrent()) throw Error('Intent context or owner turn changed during the new search')
       const measuredAt = new Date(now()).toISOString()
@@ -418,10 +536,15 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
         const key = `${entry.id}:${entry.revision}:${clock.date}`
         let claim = watch.intentClaims.find(c => c.key === key)
         const strict = usesDeskEvidence(entry)
-        const previous = strict && claim?.status === 'ready' ? ready.get(`intent-${entry.id}`) : undefined
+        const scheduledRide = isScheduledRide(entry)
+        const ruleId = `intent-${entry.id}`
+        if (scheduledRide && (published(watch, entry, clock.date) || ready.has(ruleId))) continue
+        const previous = strict && claim?.status === 'ready' ? ready.get(ruleId) : undefined
         // A push may revalidate a visible card, but only a new slot may evaluate the rule.
         if (clock.slot && (readingIds ? !previous : claim?.checkSlot >= clock.slot)) continue
-        if (claim && !previous && !['condition_false', 'condition_unknown'].includes(claim.status)) continue
+        if (claim && !previous && !['condition_false', 'condition_unknown'].includes(claim.status)) {
+          if (!scheduledRide || ['checking', 'preparing'].includes(claim.status) || Math.floor(Date.parse(claim.updatedAt) / MINUTE_MS) === minute()) continue
+        }
         if (!claim) {
           watch.intentWatermarks ??= {}
           watch.intentArchive ??= { count: 0, byStatus: {} }
@@ -447,7 +570,7 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
         if (clock.slot && !readingIds) claim.checkSlot = clock.slot
         if (claim.status === 'checking' || (clock.slot && !readingIds)) watch.persist()
         const keys = noteKeys(entry)
-        let notesVersion
+        let notesVersion, evidenceExpiresAt
         const revision = watch.interactionRevision
         const sourceRevisions = entry.observations.map(o => [o.readingId, watch.sourceRevisions?.get(o.readingId) ?? 0])
         const currentSources = () => sourceRevisions.every(([id, version]) => (watch.sourceRevisions?.get(id) ?? 0) === version)
@@ -456,6 +579,7 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
         // rechecks it. New generation still requires the latest source revision.
         const contextValid = () => (notesVersion === undefined || memoryVersion(keys) === notesVersion) && windowFor(entry).date === clock.date
           && ((prepared && strict) || currentSources()) && !watch.closed && !watch.controller.signal.aborted && current(entry)
+          && (!scheduledRide || evidenceExpiresAt === undefined || evidenceExpiresAt > now())
         // Owner interaction cancels preparation, not a completed read-only preview.
         const valid = () => contextValid() && (prepared || watch.interactionRevision === revision)
         const discardCondition = () => {
@@ -494,7 +618,8 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
           }
           if (!valid()) { if (!previous) discardCondition(); continue }
           const live = observations.every(item => item.state === 'live')
-          const evidenceExpiresAt = strict && live ? Math.min(...observations.map(source => Date.parse(source.measuredAt))) + maxAge + 1 : undefined
+          const observedAt = strict && live || scheduledRide ? observations.filter(source => source.state === 'live').map(source => Date.parse(source.measuredAt)) : []
+          evidenceExpiresAt = observedAt.length ? Math.min(...observedAt) + maxAge + 1 : undefined
           if (previous) {
             if (live && observationKey(previous.evidence) === observationKey(deskEvidence)) {
               Object.assign(previous, { evidence: deskEvidence, evidenceExpiresAt, currentSources })
@@ -519,14 +644,21 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
           if (!decision || !['true', 'false', 'unknown'].includes(decision.status) || !isJudgmentModel(decision.model)) throw Error('Invalid Intent judgment')
           claim.model = decision.model
           if (decision.status !== 'true') { update(`condition_${decision.status}`); continue }
-          // Persist before the first external lookup. A crash or error cannot replay it.
+          // Reserve discovery before the read. Publication has a separate receipt.
           update('preparing')
-          const route = entry.ride ? Object.fromEntries(['city', 'from', 'to'].map(k => [k, entry.ride[k] ?? selected[entry.ride[`${k}MemoryKey`]]])) : undefined
-          const routeReady = route && ['city', 'from', 'to'].every(k => bounded(route[k], k === 'city' ? 80 : 120))
-          const preview = entry.ride ? (routeReady && previewRide ? await previewRide(route, watch.controller.signal, valid) : { status: 'needs_location', message: '请明确城市和门店；尚未搜索或报价。' }) : undefined
+          const route = entry.ride ? rideRoute(entry, selected) : undefined
+          const hasRoute = route && routeReady(route)
+          const preview = entry.ride ? (hasRoute && previewRide ? await previewRide(route, watch.controller.signal, valid) : { status: 'needs_location', message: '请明确城市和门店；尚未搜索或报价。' }) : undefined
           if (!valid()) { update('superseded'); continue }
           const measuredAt = new Date(now()).toISOString()
-          const values = { wish: entry.wish, condition: entry.condition, conditionStatus: 'The supplied context was judged sufficient now; not current pickup-location proof', ...(preview ? { rideStatus: `${preview.status}; ${preview.sandbox === true ? '沙箱测试，不代表真实车辆或真实行程' : 'Read-only preview, not an order'}`, route: `${route?.from ?? 'Unknown pickup'} → ${route?.to ?? 'Unknown destination'}`, quote: preview.items?.map(i => `${i.productName}: ${i.priceText}`).join('; ') || 'No confirmed quote; inspect place candidates first' } : {}) }
+          const plannedRoute = `${route?.from ?? 'Unknown pickup'} → ${route?.to ?? 'Unknown destination'}`
+          const rideEvidence = scheduledRide ? (hasRoute ? { route: plannedRoute, routeNote: pickupNote(entry.wish) }
+            : { routeNote: inChinese(entry.wish) ? '查价前需明确城市、起点和终点' : 'City, pickup and destination required' })
+            : preview ? { rideStatus: `${preview.status}; ${preview.sandbox === true ? '沙箱测试，不代表真实车辆或真实行程' : 'Read-only preview, not an order'}`,
+              route: plannedRoute, quote: preview.items?.map(i => `${i.productName}: ${i.priceText}`).join('; ') || 'No confirmed quote; inspect place candidates first' } : {}
+          const values = { wish: entry.wish, condition: entry.condition,
+            ...(!scheduledRide ? { conditionStatus: 'The supplied context was judged sufficient now; not current pickup-location proof' } : {}),
+            ...rideEvidence }
           const evidence = strict ? deskEvidence : Object.entries(values).map(([f, value]) => ({ readingId: `intent.${entry.id}`, ruleId: rule(entry).id, field: f, value: String(value).slice(0, 256), measuredAt, state: 'live' }))
           ready.set(rule(entry).id, { entry, preview, evidence, valid, claim, evidenceExpiresAt, ...(strict ? { currentSources } : {}) })
           update('ready')

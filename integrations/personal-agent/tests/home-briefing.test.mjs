@@ -8,6 +8,24 @@ import { compileHomeSelection, homeFactVariables, homeTemplateVariables, generat
 const reading = (value = 2) => ({ id: 'odk.tile.pi-sessions', label: 'Pi Sessions', kind: 'tile', state: 'live', updatedAt: 1000, value: { count: value } })
 const output = { items: [{ text: 'Two sessions are visible.', readingIds: ['odk.tile.pi-sessions'] }] }
 
+test('continuous source pushes refresh current facts within one second without another selection', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 })
+  let count = 2, calls = 0
+  const home = new HomeBriefing({ requireBindings: true, list: async () => [reading(count)], read: async () => reading(count),
+    generate: async ({ readings }) => { calls++; return compileHomeSelection({ items: [{ sources: [0] }] }, homeFactVariables(readings)) }, publish() {} })
+  t.after(() => home.close())
+  home.start(); await home.pending
+  for (let i = 0; i < 4; i++) {
+    count++
+    home.invalidate()
+    t.mock.timers.tick(250)
+    await new Promise(setImmediate)
+  }
+  await home.pending
+  assert.match(home.frame.items[0].text, /6/)
+  assert.equal(calls, 1)
+})
+
 test('Pi activity bursts update selected identities without another model call inside fifteen minutes', async t => {
   let now = 1000, calls = 0
   let task = { taskId: 'build', name: 'Build', state: 'running', activity: 'Starting' }
@@ -398,9 +416,9 @@ test('a push during confirmation cannot publish an old bound Weather value as li
   publish: frame => frames.push(frame) })
   t.after(() => home.close())
   await home.refresh()
-  assert.ok(!frames.some(frame => frame.state === 'live' && frame.items.some(item => item.text.includes('24°C'))))
+  assert.ok(!frames.some(frame => frame.state === 'live' && frame.items.some(item => item.text.includes('24.00°C'))))
   await home.refresh()
-  assert.match(home.frame.items[0].text, /40°C/)
+  assert.match(home.frame.items[0].text, /40\.00°C/)
 })
 
 test('a newly connected error source participates and updates coverage', async () => {
@@ -611,7 +629,7 @@ test('an excluded plugin becoming required invalidates pending coverage', async 
 
 test('concise portfolio copy validates without repeating the source label', () => {
   const source = { id: 'futu', label: 'Futu holdings', state: 'live', value: { todayChangePercent: -0.63 }, home: { mode: 'required', priority: 100, icon: 'portfolio', fields: ['todayChangePercent'] } }
-  const text = '-1% today'
+  const text = '-0.63% today'
   const output = { items: [{ text, readingIds: ['futu'], segments: [{ text, icon: 'portfolio' }] }] }
   assert.equal(validateHomeBriefing(output, [source]).length, 1)
 })
@@ -619,13 +637,14 @@ test('concise portfolio copy validates without repeating the source label', () =
 test('percentage-only portfolio coverage rejects amounts and stale percentages', () => {
   const source = { id: 'futu', label: 'Futu holdings', state: 'live', value: { todayChangePercent: -0.63 }, home: { mode: 'required', priority: 100, icon: 'portfolio', fields: ['todayChangePercent'] } }
   const output = text => ({ items: [{ text, readingIds: ['futu'], segments: [{ text, icon: 'portfolio' }] }] })
-  assert.throws(() => validateHomeBriefing(output('Futu holdings -1%, worth $48,000.'), [source]), /Invalid portfolio percentage/)
+  assert.throws(() => validateHomeBriefing(output('Futu holdings -0.63%, worth $48,000.'), [source]), /Invalid portfolio percentage/)
+  assert.throws(() => validateHomeBriefing(output('Futu holdings -1% today.'), [source]), /Invalid portfolio percentage/)
   assert.throws(() => validateHomeBriefing(output('Futu holdings -2% today.'), [source]), /Invalid portfolio percentage/)
   assert.throws(() => validateHomeBriefing(output('Futu holdings 1% today.'), [source]), /Invalid portfolio percentage/)
-  const extra = output('Futu holdings -1% today. Worth $48,000 in 11 positions.')
-  extra.items[0].segments = [{ text: 'Futu holdings -1% today.', icon: 'portfolio' }, { text: ' Worth $48,000 in 11 positions.', icon: 'portfolio' }]
+  const extra = output('Futu holdings -0.63% today. Worth $48,000 in 11 positions.')
+  extra.items[0].segments = [{ text: 'Futu holdings -0.63% today.', icon: 'portfolio' }, { text: ' Worth $48,000 in 11 positions.', icon: 'portfolio' }]
   assert.throws(() => validateHomeBriefing(extra, [source]), /Invalid portfolio percentage/)
-  assert.equal(validateHomeBriefing(output('Futu holdings -1% today.'), [source])[0].text, 'Futu holdings -1% today.')
+  assert.equal(validateHomeBriefing(output('Futu holdings -0.63% today.'), [source])[0].text, 'Futu holdings -0.63% today.')
 })
 
 test('two percentage portfolio sources keep separate visible coverage', () => {
@@ -713,7 +732,7 @@ test('a retained template cannot clear failure cooldown without another successf
   now += 15 * 60000; fail = false; await home.refresh()
   assert.equal(home.frame.state, 'live'); assert.deepEqual(home.frame.items, modelItems); assert.equal(calls, 3)
   sources = [source(true)]; now += 15 * 60000; fail = true; await home.refresh()
-  assert.equal(home.frame.state, 'error'); assert.equal(home.frame.items[0].text, 'Running is 1.')
+  assert.equal(home.frame.state, 'error'); assert.equal(home.frame.items[0].text, 'Running is 1.00.')
 })
 
 test('busy Pi activity publishes current bound facts and reselects with new completion qualifiers', async t => {

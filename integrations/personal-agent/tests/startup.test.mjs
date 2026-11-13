@@ -17,6 +17,19 @@ const STARTUP_PLACEHOLDER = 'Configure Open DeskOS workspace, STT credential and
 const STABLE_SAMPLES = 3
 const residentRole = { skip: process.platform === 'win32' ? 'Windows runs the CM5 display client; resident startup belongs to CM5' : false }
 
+test('display capture preflight loads native privacy and VAD without opening a microphone', async () => {
+  const { checkDisplayCaptureDependencies } = await import('../src/display-client.mjs')
+  let closed = 0
+  const dependencies = { createPrivatePaths: () => () => {}, createVad: async () => ({ close() { closed++ } }) }
+  assert.deepEqual(await checkDisplayCaptureDependencies(dependencies), { ok: true, nativePrivacy: true, voiceActivity: true })
+  const failure = await checkDisplayCaptureDependencies({ ...dependencies,
+    createPrivatePaths() { throw Error('PRIVATE_NATIVE_PATH must not be reported') } })
+  assert.deepEqual(failure, { ok: false, nativePrivacy: false, voiceActivity: true })
+  assert.equal(closed, 2)
+  assert.deepEqual(await checkDisplayCaptureDependencies({ ...dependencies, createVad: async () => { throw Error('VAD unavailable') } }),
+    { ok: false, nativePrivacy: true, voiceActivity: false })
+})
+
 function readStatus(client, timeout = 2000) {
   return new Promise(resolve => {
     const onData = data => {

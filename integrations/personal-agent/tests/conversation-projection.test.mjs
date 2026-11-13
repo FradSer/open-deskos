@@ -40,9 +40,14 @@ test('pending turns become unconfirmed once on restart without replay',async t=>
 test('retention and complete public frames stay within byte and count budgets',async t=>{
  const file=await fixture(t),p=await createConversationProjection({file})
  for(let i=0;i<180;i++)p.observe({...status(randomUUID(),'idle','中'.repeat(16000)),transcript:'中'.repeat(4000)})
- p.observe({...status(randomUUID(),'idle','\\"'.repeat(8192)),transcript:'\\'.repeat(4096)})
+ const id=randomUUID()
+ const replyPresentation={text:'合成回复',ui:{type:'Suggestion',props:{},children:Array.from({length:9},(_,i)=>({type:'Text',props:{value:'中'.repeat(500-i)},children:[]}))}}
+ p.observe({...status(id,'idle','这是合成回复。'+'中'.repeat(16000)),transcript:'中'.repeat(4000),replyPresentation})
  const frame=p.snapshot();assert.ok(frame.conversation.turns.length<=8);assert.ok(Buffer.byteLength(JSON.stringify(frame))<=60*1024)
+ assert.equal(frame.conversation.turns.at(-1).id,id);assert.equal(Boolean(frame.conversation.turns.at(-1).replyPresentation),false)
  assert.equal(await p.close(),true);const stored=JSON.parse(await readFile(file,'utf8'));assert.ok(stored.turns.length<=128);assert.ok(Buffer.byteLength(JSON.stringify(stored))<=1024*1024)
+ assert.equal(stored.turns.at(-1).replyPresentation,undefined,'the previous reader can still open the text checkpoint')
+ assert.ok(JSON.parse(await readFile(file+'.openui','utf8'))[id],'frame overflow does not remove the validated presentation from storage')
 })
 test('invalid input and storage failure never throw into the service or overwrite foreign files',async t=>{
  const file=await fixture(t),p=await createConversationProjection({file});p.observe(status(randomUUID()));await p.close()
@@ -57,19 +62,25 @@ test('malformed private checkpoints are preserved without importing their data',
  assert.equal(await readFile(file,'utf8'),'{"v":1,"turns":[{"memory":"private"}]}')
 })
 
-test('actual public service frames preserve the owner answer across background notifications',async t=>{
+test('actual public service frames preserve the owner answer and OpenUI detail across restart',async t=>{
  const file=await fixture(t),p=await createConversationProjection({file});let finish
  const gate=new Promise(resolve=>{finish=resolve})
- const service=new PersonalAgentService({record:async()=>{throw Error('not used')},transcribe:async()=>'',prompt:async()=>{await gate;return '这是本轮回答'}})
+ const replyPresentation={text:'已完成',ui:{type:'Suggestion',props:{},children:[{type:'Metric',props:{label:'检查项',value:'3 项'},children:[]}]}}
+ const answer='这是本轮回答。检查项为 3 项。'
+ const service=new PersonalAgentService({record:async()=>{throw Error('not used')},transcribe:async()=>'',prompt:async()=>{await gate;return answer},projectReply:async()=>replyPresentation})
  const detach=service.subscribe(frame=>p.observe(frame))
  assert.equal(service.sendText('本轮问题'),true)
  assert.equal(p.snapshot().conversation.turns[0].transcript,'本轮问题')
  finish();await service.pending
  assert.equal(p.snapshot().conversation.turns[0].state,'idle')
  service.setState('recording','background capture','old text');service.notify('background notice')
- assert.equal(p.snapshot().conversation.turns[0].message,'这是本轮回答')
+ assert.equal(p.snapshot().conversation.turns[0].message,answer)
+ assert.deepEqual(p.snapshot().conversation.turns[0].replyPresentation,replyPresentation)
  detach();await service.close();assert.equal(await p.close(),true)
- const q=await createConversationProjection({file});assert.equal(q.snapshot().conversation.turns.length,1);assert.equal(q.snapshot().conversation.turns[0].message,'这是本轮回答');await q.close()
+ const q=await createConversationProjection({file});assert.equal(q.snapshot().conversation.turns.length,1);assert.equal(q.snapshot().conversation.turns[0].message,answer);assert.deepEqual(q.snapshot().conversation.turns[0].replyPresentation,replyPresentation);await q.close()
+ const id=q.snapshot().conversation.turns[0].id
+ await writeFile(file+'.openui',JSON.stringify({[id]:{...replyPresentation,text:'不存在的 99 项'}}))
+ const r=await createConversationProjection({file});assert.equal(r.snapshot().conversation.turns[0].message,answer);assert.equal(r.snapshot().conversation.turns[0].replyPresentation,undefined);await r.close()
 })
 
 test('an actual service shutdown does not turn a pending owner request into a blank completed turn',async t=>{

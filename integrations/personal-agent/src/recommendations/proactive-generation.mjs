@@ -1,8 +1,10 @@
 import { feedbackFor, feedbackPending } from './proactive-feedback-memory.mjs'
 import { visibleUiText, visibleUiPairs, validateSuggestionUI, walkUi } from './openui-contract.mjs'
+import { estimateStepLabel, scheduledRideDetails } from './intents.mjs'
 import { randomUUID } from 'node:crypto'
 import {privateRule,privateEventReceiptKey} from './private-proposal-sources.mjs'
 import { generationKey, identifyCandidate, observationKey, sameOccurrence, timeWindow } from './proactive-lifecycle.mjs'
+import { judgmentFailureRecord, projectJudgmentDiagnostic } from '../errors.mjs'
 
 const KEY = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/
 // Unresolved prompt/secret templates ({{x}}, ${x}, {%x%}, {x}) never name a host key.
@@ -25,13 +27,14 @@ export function modelInput(input) {
   const { topics, ...rest } = input ?? {}
   if (!Array.isArray(topics)) return input
   const projected = topics.map(topic => {
-    const { cacheKey, observationKey, episodeSequence, urgent, delivery, at, intentCondition, evidence, ...keep } = topic
+    const { cacheKey, observationKey, episodeSequence, urgent, delivery, at, intentCondition, scheduledRide, evidence, ...keep } = topic
     const rows = Array.isArray(evidence) ? evidence : []
     const state = rows[0]?.state
     const measuredAt = rows[0]?.measuredAt
     const uniform = rows.length > 0 && rows.every(row => row.state === state && row.measuredAt === measuredAt)
     return { ...keep,
       ...(keep.intentPreview === true && intentCondition ? { intentConditionMet: true } : {}),
+      ...(scheduledRide ? { compactDetails: scheduledRideDetails(rows).map(row => row.id) } : {}),
       ...(uniform && state !== undefined ? { state } : {}),
       ...(uniform && measuredAt !== undefined ? { measuredAt } : {}),
       evidence: rows.map(row => {
@@ -162,9 +165,33 @@ function validateCardText(s, evidence) {
   return text
 }
 
+function validateCompactRide(s, facts, cited) {
+  if (!estimateStepLabel(s.nextStep))
+    throw Object.assign(Error('Use a short read-only estimate label'), { code: 'compact_estimate_step' })
+  const values = []
+  let valid = true
+  let count = 0
+  walkUi(s.ui, node => {
+    count++
+    if (['Suggestion', 'Suggestions', 'Advice', 'OwnerStep', 'Stack', 'Row', 'Readings'].includes(node.type)) return
+    if (!['Heading', 'Text', 'Badge', 'Reading'].includes(node.type) || (node.props.tone && node.props.tone !== 'neutral')) valid = false
+    const fact = facts.find(item => item.value === node.props.value)
+    if (fact?.field === 'route' && node.type === 'Badge') valid = false
+    if (fact?.field === 'routeNote' && !(['Text', 'Badge'].includes(node.type) && node.props.tone === 'neutral')) valid = false
+    if (node.type === 'Reading' && !/^(?:计划路线|路线|行程|planned route|route|trip)$/i.test(node.props.label)) valid = false
+    values.push(node.props.value)
+  })
+  if (!valid || count > 10 || s.advice.length > 88 || values.length !== facts.length
+      || !facts.every(fact => cited.includes(fact) && values.filter(value => value === fact.value).length === 1))
+    throw Object.assign(Error('Compact suggestion must show each cited display fact exactly once'), { code: 'compact_display_facts' })
+}
+
 /** OpenUI owns the tree; the host validates only its visible claims before publication. */
 export function validateGeneratedBatch(raw, topics, maxCandidates) {
   if (!exact(raw, ['suggestions']) || !Array.isArray(raw.suggestions) || raw.suggestions.length > maxCandidates || Buffer.byteLength(JSON.stringify(raw)) > 16384) throw Error('Invalid generated suggestions')
+  if (topics.some(topic => topic.scheduledRide && raw.suggestions.filter(suggestion => suggestion?.topicId === topic.id).length !== 1)) {
+    throw Error('A due ride reminder requires one suggestion')
+  }
   const seen = new Set()
   return raw.suggestions.map(s => {
     if (s && typeof s === 'object' && !Array.isArray(s) && (typeof s.advice !== 'string' || !s.advice.trim())) throw new MissingAdviceError()
@@ -198,6 +225,7 @@ export function validateGeneratedBatch(raw, topics, maxCandidates) {
     let uiText = s.ui ? validateCardText(s, evidence) : []
     if (s.ui) {
       validateSuggestionUI(s)
+      if (topic.scheduledRide) validateCompactRide(s, scheduledRideDetails(topic.evidence), cited)
       const ui = formatReadingUnits(s.ui, cited)
       if (ui !== s.ui) {
         candidate = { ...s, ui }
@@ -224,6 +252,7 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
   }
   for (const rule of rules) {
     if (rule.intentRevision && watch.intents?.awaitingEvidence?.(rule.id)) continue
+    if (rule.scheduledRide && !watch.intents?.canGenerate(watch, rule)) continue
     const dependencies = rule.coding ? [`pi-tasks.${rule.coding.target}`] : rule.observations.map(o => o.readingId)
     if (trigger.kind === 'service_push' && !dependencies.some(id => trigger.readingIds.includes(id))) continue
     revisions.set(rule.id, dependencies.map(source => [source, watch.sourceRevisions.get(source) ?? 0]))
@@ -288,6 +317,7 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
       continue
     }
     topics.push({ ...(rule.intentRevision ? { intentPreview: true, ...(rule.intentCondition ? { intentCondition: rule.intentCondition } : {}) } : { actions: actions.map(({ id, label }) => ({ id, label })) }), id: rule.id, ...(privateRule(rule) ? { sourceSnapshot: watch.privateSources.snapshot(rule) } : {}), goal: rule.goal, ...(feedbackMemory ? { feedbackMemory } : {}), urgent: rule.urgent, delivery: rule.delivery, ...(rule.at ? { at: rule.at } : {}),
+      ...(rule.scheduledRide ? { scheduledRide: true } : {}),
       observationKey: observed, episodeSequence, cacheKey, evidence: evidence.map(e => ({ id: `e${evidenceIndex++}`, ...e })) })
   }
   if (!current()) return
@@ -297,14 +327,14 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
   }
   // Fairly rotate deferred topics. A large catalog never disappears behind an input slice.
   topics.sort((a, b) => (watch.generationAttempts.get(a.id) ?? 0) - (watch.generationAttempts.get(b.id) ?? 0))
-  const recentFor = selected => watch.proposals.filter(p => selected.some(t => t.id === p.ruleId)).slice(-16)
+  const recentFor = selected => watch.proposals.filter(p => selected.some(t => t.id === p.ruleId && !t.scheduledRide)).slice(-16)
     .map(({ ruleId, subject, advice, status, presented, evidence, feedback }) => ({ ruleId, key: subject.split(':').slice(1).join(':'), advice, status, presented, evidence, ...(feedback ? { feedback } : {}) }))
   const inputFor = selected => ({ trigger, context, topics: selected.map(({ sourceSnapshot, ...topic }) => topic), recent: recentFor(selected), maxCandidates: watch.config.maxCandidates ?? 8, signal: watch.controller.signal })
   const fits = selected => Buffer.byteLength(JSON.stringify({ ...inputFor(selected), signal: undefined })) <= 32768
   const batches = []
   let batch = []
   for (const topic of topics) {
-    if (Object.hasOwn(topic, 'sourceSnapshot') || watch.isolatedTopics.has(topic.id)) {
+    if (topic.scheduledRide || Object.hasOwn(topic, 'sourceSnapshot') || watch.isolatedTopics.has(topic.id)) {
       if (batch.length) { batches.push(batch); batch = [] }
       if (fits([topic])) batches.push([topic])
       else { watch.failedGeneration.add(topic.id); watch.generationError = '部分建议生成暂不可用。' }
@@ -357,11 +387,14 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
       const binding = { action, confirmation, ...(approved ? { actionId: approved.id, nextStep: approved.label } : {}) }
       if (existing) {
         if (!rule?.intentRevision && (existing.actionId !== candidate.actionId || JSON.stringify(existing.action) !== JSON.stringify(action))) continue
-        Object.assign(existing, record, binding, { status: 'pending' }); continue
+        Object.assign(existing, record, binding, { status: 'pending' })
+        if (rule?.scheduledRide) watch.intents.recordPublication(watch, rule)
+        continue
       }
+      const ridePreview = watch.intents?.details(candidate.ruleId)
       watch.proposals.push({ id, ruleId: candidate.ruleId, ruleVersion: candidate.ruleVersion, subject: `${candidate.ruleId}:${candidate.key}`,
         status: 'pending', ...record, ...binding, offered: false, presented: false, createdAt: new Date(watch.now()).toISOString(), result: '',
-        ...(watch.intents?.details(candidate.ruleId) ? { ridePreview: watch.intents.details(candidate.ruleId) } : {}) })
+        ...(ridePreview ? { ridePreview } : {}) })
       if (watch.proposals.length > 64) {
         const removable = watch.proposals.findIndex(p => !feedbackPending(watch, p) && (p.status === 'expired'
           || (!p.occurrenceKey && ['ignored', 'completed'].includes(p.status))
@@ -371,8 +404,10 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
           watch.proposals.pop()
           delete watch.generationCache[candidate.ruleId]
           watch.generationError = '建议容量已满；请先处理已有建议。未删除已有建议或执行状态。'
+          continue
         }
       }
+      if (rule?.scheduledRide) watch.intents.recordPublication(watch, rule)
     }
     for (const receipt of codingReceipts.filter(r => active.some(t => t.id === r.rule.id))) watch.consumeCoding(receipt.rule, receipt.identity, receipt.evidence)
     for (const topic of active.filter(t => t.sourceSnapshot && topicCurrent(t.id))) {
@@ -384,13 +419,19 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
   }
   const evaluate = async selected => {
     if (!current() || attempts >= budget) return
+    if (selected[0].scheduledRide && !topicCurrent(selected[0].id)) return
     attempts++
-    for (const t of selected) watch.generationAttempts.set(t.id, ++watch.generationSequence)
-    let candidates
+    for (const t of selected) {
+      watch.generationAttempts.set(t.id, ++watch.generationSequence)
+      if (t.scheduledRide) watch.intents.startGeneration(t.id)
+    }
+    const topicIds = selected.map(t => t.id)
+    let candidates, diagnostic, failurePhase = 'prompt'
     try {
       generationCalls++
-      const raw = await watch.generate(inputFor(selected))
+      const raw = await watch.generate(inputFor(selected), value => { diagnostic = projectJudgmentDiagnostic(value) })
       if (!current()) return
+      failurePhase = 'validate'
       const unique = new Map(), intentTopics = new Set()
       for (const s of validateGeneratedBatch(raw, selected, watch.config.maxCandidates ?? 8)) {
         const occurrence = watch.intents?.key(s.topicId)
@@ -400,14 +441,16 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
         if (!equivalent && topicCurrent(s.topicId)) unique.set(candidate.occurrenceKey, candidate)
       }
       candidates = [...unique.values()].map((c, i) => ({ ...c, id: `c${i}` }))
-      auditGeneration({ phase: 'generated', candidates: candidates.length, topics: selected.map(t => t.id), cachedTopics, budget })
+      auditGeneration({ phase: 'generated', candidates: candidates.length, topics: topicIds, cachedTopics, budget })
     } catch (error) {
+      const timedOut = error?.code === 'generation_timeout'
+      const cancelled = error?.code === 'generation_cancelled'
+      auditGeneration({ phase: 'failed', topics: topicIds, failure: diagnostic ?? judgmentFailureRecord(failurePhase, error, { timedOut, cancelled }), cachedTopics, budget })
       if (!current()) return
       fail(selected)
       // A time budget covers the whole batch. Re-running each topic would start
       // fresh sessions against the same exhausted deadline and cannot succeed.
-      const deadlineFailure = error?.code === 'generation_timeout' || error?.code === 'generation_cancelled'
-      if (!deadlineFailure && selected.length > 1) {
+      if (!timedOut && !cancelled && selected.length > 1) {
         for (const t of selected) watch.isolatedTopics.add(t.id)
         for (const t of selected) { if (attempts >= budget) break; await evaluate([t]) }
       }
@@ -415,7 +458,8 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
     }
     try {
       await complete(selected, candidates)
-    } catch {
+    } catch (error) {
+      auditGeneration({ phase: 'failed', topics: topicIds, failure: judgmentFailureRecord('normalize', error), cachedTopics, budget })
       if (current()) fail(selected)
     }
   }

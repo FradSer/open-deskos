@@ -97,6 +97,17 @@ function fieldValue(source, path) {
   return value
 }
 
+const measurementFormat = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+  signDisplay: 'negative',
+})
+
+export function roundHomeNumber(value) {
+  return Number(measurementFormat.format(value))
+}
+
 function formatValue(value, format) {
   if (format === 'text') {
     if (typeof value !== 'string' && typeof value !== 'boolean') throw Error('Invalid home text variable')
@@ -120,12 +131,13 @@ function formatValue(value, format) {
     if (value < 0 || value > 100) throw Error('Invalid soil moisture')
     return value < 20 ? 'dry' : value < 35 ? 'low' : value < 60 ? 'OK' : value < 80 ? 'good' : 'wet'
   }
-  if (format === 'integer' && !Number.isSafeInteger(value)) throw Error('Invalid home integer variable')
-  // Overview is prose for a person. State whole numbers and keep signed
-  // percentages honest: a small negative reading rounds to -1, never +0.
-  const whole = Math.sign(value) * Math.round(Math.abs(value)) || 0
-  if (format === 'signedPercent') return `${whole > 0 ? '+' : ''}${whole}%`
-  return `${whole}${format === 'celsius' ? '°C' : format === 'percent' ? '%' : ''}`
+  if (format === 'integer') {
+    if (!Number.isSafeInteger(value)) throw Error('Invalid home integer variable')
+    return String(value)
+  }
+  const measurement = measurementFormat.format(value)
+  if (format === 'signedPercent') return `${Number(measurement) > 0 ? '+' : ''}${measurement}%`
+  return `${measurement}${format === 'celsius' ? '°C' : format === 'percent' ? '%' : ''}`
 }
 
 /** Bind only declared, cited plugin fields; the model never owns displayed values. */

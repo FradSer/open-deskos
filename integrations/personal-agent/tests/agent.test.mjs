@@ -192,6 +192,34 @@ test('a proposal start retains the transport-owned unknown receipt without retry
   assert.deepEqual(f.activity(), { routes: 1, prompts: 0 })
 })
 
+test('ride turns withhold historical quotes and bind structured prices to this turn',async t=>{
+ for(const corrected of [false,true,'attempted','failed-propose']) {
+  const dir=await mkdtemp(join(tmpdir(),'odk-ride-grounding-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  let listener,prompts=0,evidence={calls:[],quote:undefined};const snapshots=[];
+  const quote={expiresAt:Date.now()+120000,route:{from_name:'Fixture origin',to_name:'Fixture destination'},items:[
+   {productName:'Fixture A',priceText:'21元'},{productName:'Fixture B',priceText:'22元'},{productName:'Fixture C',priceText:'23元'},{productName:'Fixture D',priceText:'24元'}]};
+  const bot=await createPersonalAgent({stateDir:join(dir,'state'),env:{},personal:{profile:'personal',memoryFile:join(dir,'notes.json'),skillPaths:[]}}, {
+   createIntentRouter:()=>async()=>({intent:'ride'}),createRuntime:async()=>({getAvailable:async()=>[{provider:'fixture',id:'model'}]}),
+   composeReviewed:async()=>({tools:[{name:'didi_search',description:'Fixture search',parameters:{type:'object',properties:{}},execute:async()=>({content:[],details:{}})}],skillPaths:[],
+    beginTurn:text=>{if(text)evidence={calls:[],quote:undefined}},rideTurn:()=>evidence,close:async()=>{}}),
+   createSession:async()=>({session:{isStreaming:false,bindExtensions:async()=>{},setActiveToolsByName(){},
+    subscribe:callback=>{listener=callback;return()=>{listener=undefined}},abort:async()=>{},dispose(){},
+    async prompt(){prompts++;if(corrected==='attempted')evidence={calls:['search'],quote:undefined};else if(corrected&&prompts===2)evidence={calls:corrected==='failed-propose'?['propose','search','estimate']:['search','estimate'],completedCalls:['search','estimate'],quote};listener({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'当前报价999元'}],stopReason:'stop'}})},
+   }}),
+  });
+  try {
+   const answer=await bot.prompt('请只查计划路线的当前价格',text=>snapshots.push(text));
+   assert.equal(prompts,corrected==='attempted'?1:2);assert.doesNotMatch(answer,/999/);assert.ok(snapshots.every(text=>!text.includes('999')));
+   if(corrected===true || corrected==='failed-propose'){
+    assert.match(answer,/Fixture A.*21元/);assert.match(answer,/前有效/);assert.doesNotMatch(answer,/Fixture D/)
+    const projection=await bot.projectReply(answer)
+    assert.deepEqual(projection.ui.children[0].children.map(node=>node.props),quote.items.slice(0,3).map(({productName,priceText})=>({label:productName,value:priceText})))
+   }
+   else assert.match(answer,/未获取|没有获取/);
+  } finally {await bot.close()}
+ }
+});
+
 test('a routed conversation stays concise when completion and learning are enabled', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'odk-conversation-verification-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -691,7 +719,7 @@ test('invalid optional Jev configuration does not stop dialogue or local Overvie
   t.after(() => home.close())
   await home.refresh()
   assert.equal(home.frame.state, 'error')
-  assert.match(home.frame.items[0].text, /24°C/)
+  assert.match(home.frame.items[0].text, /24\.00°C/)
 })
 
 test('Jev health uses the same runtime as Overview classification', async t => {
@@ -765,7 +793,7 @@ test('a failed Overview judgment publishes local facts as an error through Home'
   assert.equal(generationCalls, 0)
   assert.equal(home.frame.state, 'error')
   assert.equal(home.frame.generatedAt, 0)
-  assert.match(home.frame.items[0].text, /24°C/)
+  assert.match(home.frame.items[0].text, /24\.00°C/)
 })
 
 test('Home generation accepts finite source selections and returns the existing bound template',async t=>{
@@ -908,6 +936,7 @@ test('qualified Intent generation receives the check result and scoped evidence 
 
 test('Intent generation cannot substitute a next step for advice after its one correction', async t => {
   let calls = 0
+  const diagnostics = []
   const topic = { id: 'intent-ride', intentPreview: true, evidence: [{ id: 'e0', value: 'Read-only preview' }] }
   const bot = await generationFixture(t, {}, async emit => {
     calls++
@@ -915,8 +944,10 @@ test('Intent generation cannot substitute a next step for advice after its one c
 s1 = Suggestion([n1],"${topic.id}","ride-preview",["e0"])
 n1 = OwnerStep("查看行程候选。")`) })
   })
-  await assert.rejects(bot.generateProposals({ topics: [topic], maxCandidates: 1 }), error => error.code === 'advice_required')
+  await assert.rejects(bot.generateProposals({ topics: [topic], maxCandidates: 1 }, record => diagnostics.push(record)),
+    error => error.code === 'advice_required')
   assert.equal(calls, 2)
+  assert.deepEqual(diagnostics.map(record => [record.phase, record.attempt, record.timedOut]), [['parse', 2, false]])
 })
 
 test('Given different service and process environments When generating suggestions Then the service timeout controls the injected SDK session', { timeout: 5000 }, async t => {
@@ -1306,6 +1337,205 @@ test('the resident model receives the originating desk and lifecycle tools retai
   assert.equal(results[0].structuredContent.apps[0].id, 'win-clock')
 })
 
+test('task update review checks the exact OpenUI text and can fall back to reviewed prose', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'odk-remote-openui-review-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const source = { key: 'docs', revision: 'a'.repeat(64), conclusion: 'SPEC.md 已更新，独立验收仍待完成。' }
+  const citations = [{ key: source.key, revision: source.revision, quote: source.conclusion }]
+  const replyPresentation = { text: '文档已更新。', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Reading', props: { label: '更新文件', value: 'SPEC.md' }, children: [] },
+    { type: 'Text', props: { value: '独立验收仍待完成。' }, children: [] },
+  ] } }
+  const update = { text: source.conclusion, taskName: '文档更新', sourceKeys: [source.key], replyPresentation }
+  const cardText = '文档已更新。\n更新文件\nSPEC.md\n独立验收仍待完成。'
+  const reviewed = []
+  let rejectCard = false
+  let invalidCitation = true
+  const bot = await generationFixture(t, {}, (emit, raw) => {
+    const request = JSON.parse(raw.slice(raw.indexOf('{')))
+    let result = { updates: [update], citations }
+    if (request.updates) {
+      const [draft] = request.updates
+      assert.equal(draft.replyPresentation, undefined)
+      assert.equal(draft.layout, draft.text === cardText ? 'openui' : undefined)
+      reviewed.push(draft.text)
+      result = { status: rejectCard && draft.text === cardText ? 'needs_review' : 'passed', reason: 'Fixture review.', citations }
+    } else if (invalidCitation) {
+      invalidCitation = false
+      result = { ...result, citations: [] }
+    } else if (!rejectCard) {
+      assert.match(request.formatCorrection, /read-only OpenUI replyPresentation only when/)
+      assert.match(request.formatCorrection, /exactly 1 citations/)
+    }
+    emit({ type: 'message_end', message: assistant(JSON.stringify(result)) })
+  }, undefined, false, {}, {
+    personal: { profile: 'personal', memoryFile: join(dir, 'memory.json'), skillPaths: [],
+      agentPlugins: { enabled: ['completion', 'remote_conversation'], autoLearn: false } },
+  })
+  const input = { records: [source], omitted: 0, incomplete: false }
+  assert.deepEqual((await bot.summarizeRemote(input)).updates[0], { ...update, text: cardText })
+  rejectCard = true
+  const { replyPresentation: _card, ...plain } = update
+  assert.deepEqual((await bot.summarizeRemote(input)).updates[0], plain)
+  assert.deepEqual(reviewed, [cardText, cardText, plain.text])
+})
+
+test('reply projection requests JSON without reasoning on Magpie Hy4', async t => {
+  const model = { provider: 'magpie', id: 'hunyuan-eval/hy4-dev', api: 'openai-completions' }
+  const original = 'The following table contains the exact readings from a synthetic sample. '.repeat(3)
+    + '\n| Sensor | Reading |\n| --- | --- |\n| Temperature | 18.47°C |'
+  const presentation = {
+    text: '已整理合成观测样本。',
+    ui: { type: 'Suggestion', props: {}, children: [
+      { type: 'Reading', props: { label: 'Temperature', value: '18.47°C' }, children: [] },
+    ] },
+  }
+  let workerRuntime, requestModel, payload
+  const runtime = {
+    async streamSimple(_model, _context, options = {}) {
+      return await options.onPayload?.({}) ?? {}
+    },
+  }
+  const bot = await generationFixture(t, {}, async emit => {
+    payload = await workerRuntime.streamSimple(requestModel, {}, {})
+    const [{ type, props }] = presentation.ui.children
+    const draft = { ...presentation, ui: { ...presentation.ui, children: [{ type, props }] } }
+    emit({ type: 'message_end', message: assistant(JSON.stringify(draft)) })
+  }, options => {
+    workerRuntime = options.modelRuntime
+    requestModel = options.model
+    assert.equal(options.ephemeral, true)
+    assert.deepEqual(options.tools, [])
+    assert.deepEqual(options.customTools, [])
+  }, false, runtime)
+  await bot.configureSelection({ model, thinkingLevel: 'off' })
+  assert.deepEqual(await bot.projectReply(original), presentation)
+  assert.equal(requestModel, model)
+  assert.deepEqual(payload, { reasoning_effort: 'none', response_format: { type: 'json_object' } })
+  assert.deepEqual(await workerRuntime.streamSimple({ ...model, provider: 'fixture' }, {}, {}), {})
+  assert.deepEqual(bot.selection, { model, thinkingLevel: 'off' })
+  assert.deepEqual(await runtime.streamSimple(model, {}), {})
+})
+
+test('a short reply is published once without a presentation model call', async t => {
+  const original = '验证场'
+  const presentation = { text: '', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Text', props: { value: original }, children: [] },
+  ] } }
+  let calls = 0
+  const bot = await generationFixture(t, {}, async emit => {
+    calls++
+    emit({ type: 'message_end', message: assistant(JSON.stringify(presentation)) })
+  })
+  assert.deepEqual(await bot.projectReply(original), { text: original, ui: undefined })
+  assert.equal(calls, 0)
+})
+
+test('a presentation model can choose ordinary text without changing the authoritative reply', async t => {
+  const original = '保留原回复及其限制。'.repeat(30)
+  const bot = await generationFixture(t, {}, async emit => {
+    emit({ type: 'message_end', message: assistant(JSON.stringify({ text: '', ui: null })) })
+  })
+  assert.deepEqual(await bot.projectReply(original), { text: original, ui: undefined })
+})
+
+test('a retained inline-code update gets a composed layout and an independent faithful review', async t => {
+  const original = '当前副本：`SPEC.md`；历史归档：`~/.sdlc/`。独立验收待确认。'
+  const projection = { text: '当前副本与历史归档分开保存。', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Readings', props: {}, children: [
+      { type: 'Reading', props: { label: '当前副本', value: 'SPEC.md' }, children: [] },
+      { type: 'Reading', props: { label: '历史归档', value: '~/.sdlc/' }, children: [] },
+    ] },
+    { type: 'Text', props: { value: '独立验收待确认。' }, children: [] },
+  ] } }
+  const calls=[], prompts=[]
+  let reviewStatus='passed'
+  const bot = await generationFixture(t, {}, async (emit, raw) => {
+    const input=JSON.parse(raw.slice(raw.indexOf('{')))
+    calls.push(input)
+    const record=input.records?.[0]
+    const result=record?{status:Array.isArray(reviewStatus)?reviewStatus.shift():reviewStatus,reason:'Check the retained source.',citations:[{key:record.key,revision:record.revision,quote:original}]}:projection
+    emit({type:'message_end',message:assistant(JSON.stringify(result))})
+  },options=>{
+    assert.deepEqual(options.tools,[]);assert.deepEqual(options.customTools,[])
+    prompts.push(options.resourceLoader.getSystemPrompt())
+  })
+  const options={reviewedRemote:true,taskName:'SDLC 文档'}
+  assert.deepEqual(await bot.projectReply(original,undefined,options),projection)
+  assert.equal(calls.length,2)
+  assert.match(prompts[1],/authoritative retained reply/)
+  assert.equal(calls[1].records[0].conclusion,original)
+  assert.equal(calls[1].updates[0].layout,'openui')
+  assert.match(calls[1].updates[0].text,/独立验收待确认/)
+  assert.notEqual(calls[1].updates[0].text,original)
+  reviewStatus=['needs_review','passed']
+  assert.deepEqual(await bot.projectReply(original,undefined,options),projection)
+  assert.equal(calls[4].reply,original)
+  assert.equal(calls[4].reviewFeedback,'Check the retained source.')
+  reviewStatus='needs_review'
+  await assert.rejects(bot.projectReply(original,undefined,options),/review/i)
+})
+
+test('retained reply projection generates an exact Text copy and rejects a changed or failed result', async t => {
+  const original = 'The original reviewed result remains authoritative. Acceptance is still pending. '.repeat(4)
+  const presentation = { text: '', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Text', props: { value: original }, children: [] },
+  ] } }
+  let calls = 0
+  const bot = await generationFixture(t, {}, async emit => {
+    calls++
+    const result = calls === 1 ? { ...presentation, ui: { ...presentation.ui, children: [
+      { type: 'Text', props: { value: 'Acceptance passed.' }, children: [] },
+    ] } } : presentation
+    emit({ type: 'message_end', message: assistant(JSON.stringify(result)) })
+  }, options => {
+    assert.deepEqual(options.tools, [])
+    assert.deepEqual(options.customTools, [])
+  })
+  assert.deepEqual(await bot.projectReply(original, undefined, { preserveText: true }), presentation)
+  assert.equal(calls, 2)
+  const invalid = await generationFixture(t, {}, async emit => {
+    emit({ type: 'message_end', message: assistant('{"text":"Changed wording."}') })
+  })
+  await assert.rejects(invalid.projectReply(original, undefined, { preserveText: true }))
+})
+
+test('reply projection reports a redacted validation failure and preserves the original', async t => {
+  const original = 'Private sample reply with a result that needs a longer explanation. '.repeat(4)
+  const diagnostics = []
+  const bot = await generationFixture(t, {}, async emit => {
+    const draft = { text: '已整理。', ui: { type: 'Suggestion', props: {}, children: [
+      { type: 'ApprovedAction', props: { value: 'private model content' } },
+    ] } }
+    emit({ type: 'message_end', message: assistant(JSON.stringify(draft)) })
+  }, undefined, false, {}, { onReplyProjectionDiagnostic: record => diagnostics.push(record) })
+  const fallback = await bot.projectReply(original)
+  assert.deepEqual(fallback, { text: original, ui: undefined })
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].phase, 'validate')
+  assert.equal(diagnostics[0].attempt, 2)
+  assert.doesNotMatch(JSON.stringify(diagnostics), /Private sample|private model content|ApprovedAction/)
+})
+
+test('reply projection retries a string beyond the transport limit with the same readings', async t => {
+  const original = 'The report is based on a synthetic sample and cannot verify the device. '.repeat(3)
+    + '\n| Sensor | Reading |\n| --- | --- |\n| Temperature | 18.47°C |'
+  const reading = { type: 'Reading', props: { label: 'Temperature', value: '18.47°C' }, children: [] }
+  const caveat = { type: 'Text', props: { value: '样本仅用于演示，无法据此验收设备。' }, children: [] }
+  const compact = { text: '读数已整理。', ui: { type: 'Suggestion', props: {}, children: [reading, caveat] } }
+  const requests = []
+  const bot = await generationFixture(t, {}, async (emit, input) => {
+    requests.push(JSON.parse(input.slice(input.indexOf('{'))))
+    const draft = requests.length > 1 ? compact : { ...compact, ui: { ...compact.ui, children: [
+      reading, { ...caveat, props: { value: caveat.props.value.repeat(40) } },
+    ] } }
+    emit({ type: 'message_end', message: assistant(JSON.stringify(draft)) })
+  })
+  assert.deepEqual(await bot.projectReply(original), compact)
+  assert.deepEqual(requests.map(request => request.reply), [original, original])
+  assert.match(requests[1].formatCorrection, /at most 600 characters/)
+})
+
 test('Overview disables Model Studio thinking at the SDK request boundary without changing the resident model', async t => {
   const { streamSimple } = await import('@earendil-works/pi-ai/api/openai-completions')
   const { fixtureModel } = await import('./helpers/pi-fixture.mjs')
@@ -1451,5 +1681,5 @@ test('an empty model selection cannot blank a desk that has current facts', asyn
     home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }]
   const result = await bot.generateBriefing({ readings })
   assert.equal(result.items.length, 1)
-  assert.match(resolveHomeTemplate(result, readings).items[0].text, /24°C/)
+  assert.match(resolveHomeTemplate(result, readings).items[0].text, /24\.00°C/)
 })

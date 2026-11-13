@@ -106,7 +106,11 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
         if (registered) clearTimeout(deadline)
         attempt = 0
         status = frame
-        voice ??= createVoice?.({ send })
+        voice ??= createVoice?.({ send, onLevel(level) {
+          if (active !== upstream || !ready || !registered || status.state !== 'recording' || !Number.isFinite(level)) return
+          status = { ...status, level: Math.max(0, Math.min(1, level)) }
+          broadcast(status)
+        } })
         voice?.onFrame(frame)
       } else if (!ready) throw Error('Main status required')
       else if (voice?.onFrame(frame)) return

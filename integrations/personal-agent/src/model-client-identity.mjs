@@ -19,13 +19,16 @@ export function openDeskOSClientHeaders(name = clientName()) {
 }
 
 /**
- * The Magpie Hy4 route enables reasoning even when Pi omits the option.
+ * Magpie Hy4 and JSON routing-group requests need explicit reasoning and format options.
  * @param {import('@earendil-works/pi-ai').Model<import('@earendil-works/pi-ai').Api>} model
  * @param {import('@earendil-works/pi-ai').SimpleStreamOptions} [options]
- * @param {number} [tokenLimit]
+ * @param {{maxTokens?: number, jsonObject?: boolean}} [constraints]
  */
-export function hy4OptionsWithoutReasoning(model, options = {}, tokenLimit) {
-  if (model.provider !== 'magpie' || model.id !== 'hunyuan-eval/hy4-dev' || model.api !== 'openai-completions') return options
+export function hy4OptionsWithoutReasoning(model, options = {}, { maxTokens, jsonObject = false } = {}) {
+  const structuredGroup = jsonObject && model.id.startsWith('group/')
+  if (model.provider !== 'magpie' || model.api !== 'openai-completions'
+    || model.id !== 'hunyuan-eval/hy4-dev' && !structuredGroup) return options
+  const tokenLimit = structuredGroup ? Math.min(maxTokens ?? 2048, 4096) : maxTokens
   return {
     ...options,
     reasoning: undefined,
@@ -34,7 +37,8 @@ export function hy4OptionsWithoutReasoning(model, options = {}, tokenLimit) {
     onPayload: async (payload, effectiveModel) => {
       const transformed = await options.onPayload?.(payload, effectiveModel)
       const body = transformed === undefined ? payload : transformed
-      return body && typeof body === 'object' && !Array.isArray(body) ? { ...body, reasoning_effort: 'none' } : body
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return body
+      return { ...body, reasoning_effort: structuredGroup ? 'low' : 'none', ...(jsonObject ? { response_format: { type: 'json_object' } } : {}) }
     },
   }
 }

@@ -3,8 +3,8 @@ import {hy4OptionsWithoutReasoning, withOpenDeskOSClient} from './model-client-i
 import {DEFAULT_OVERVIEW_PREFERENCES} from './overview-preferences.mjs'
 import {createJudgmentClient, judgmentInstructions, validateOrdinaryJudgmentAnswers} from './judgment-client.mjs'
 import { guardReplyTools, hostedPromptAcknowledgement } from './session-replies.mjs'
-import { remoteTaskNamesInstructions, remoteTaskNamesReviewInstructions, validateRemoteTaskNames, remoteSummaryInstructions, validateRemoteSummary, remoteReviewInstructions, validateRemoteReview } from './remote-conversation.mjs'
-import { createIntentStore, createIntentRuntime, ROUTINE_FILENAME } from './recommendations/index.mjs'
+import { remoteTaskNamesInstructions, remoteTaskNamesReviewInstructions, validateRemoteTaskNames, remoteSummaryInstructions, remotePresentationInstructions, validateRemoteSummary, remoteReviewInstructions, validateRemoteReview } from './remote-conversation.mjs'
+import { createIntentStore, createIntentRuntime, ROUTINE_FILENAME, visibleUiText } from './recommendations/index.mjs'
 import { createIntentJudge } from './intent-jev.mjs'
 import { createIntentTools } from './intent-tools.mjs'
 import { odkDataRequest } from './odk-data.mjs'
@@ -13,7 +13,8 @@ import { resolveHomeTemplate, generateHomeSelection, compileHomeSelection, norma
 import { generateWithinDeadline, generationDeadlineMs } from './proactive-generation-session.mjs'
 import { homeInstructions, validateHomeBriefing } from './home-briefing.mjs'
 import { Check } from 'typebox/value'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
+import { rideEstimateReply } from './didi/preview.mjs'
 import { access, realpath, mkdir } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
@@ -32,7 +33,7 @@ import { createJevIntentRouter, createIntentTurn, guardIntentTools, intentToolNa
 import { normalizeCapabilityDeclarations, createReviewedCapabilities, childCapabilityDeclarations } from './reviewed-capabilities.mjs'
 import { validateGeneratedBatch, modelInput } from './recommendations/index.mjs'
 import { generationSystemPrompt, parseSuggestionDocument, openuiFormatCorrection, replyDraftSystemPrompt, parseReplyDraftDocument } from './recommendations/index.mjs'
-import { replyProjectionInstructions, replyProjectionFormatCorrection, validateReplyProjection, fallbackReplyProjection } from './reply-projection.mjs'
+import { replyProjectionInstructions, replyProjectionReviewInstructions, replyProjectionFormatCorrection, parseReplyProjection, validateReplyProjection, fallbackReplyProjection } from './reply-projection.mjs'
 import { createProactiveInvestigationTools } from './proactive-investigation.mjs'
 import { createAgentPluginRuntime, pluginWorkKind } from './agent-plugins/runtime.mjs'
 import { renderPluginInput } from './agent-plugins/prompt.mjs'
@@ -98,11 +99,11 @@ function homeGenerationModels(source) {
 
 /** Bound short, tool-free work without changing the owner's conversation model settings.
  * @param {import('@earendil-works/pi-coding-agent').ModelRuntime} source
- * @param {number} maxTokens
+ * @param {{maxTokens?: number, jsonObject?: boolean}} [constraints]
  */
-function boundedDecisionModels(source, maxTokens) {
+function boundedDecisionModels(source, constraints = undefined) {
   const stream = /** @type {typeof source.streamSimple} */ ((model, context, options) =>
-    source.streamSimple(model, context, hy4OptionsWithoutReasoning(model, options, maxTokens)))
+    source.streamSimple(model, context, hy4OptionsWithoutReasoning(model, options, constraints)))
   return new Proxy(source, { get(target, key) {
     if (key === 'streamSimple') return stream
     const value = Reflect.get(target, key, target)
@@ -165,7 +166,7 @@ export function agentOptions(cwd, stateDir, customTools, profile = 'coding', set
   }
 }
 
-export async function createPersonalAgent(config, { createSession = createDurableAgentSession, createRuntime = async options => withOpenDeskOSClient(await ModelRuntime.create(options)), createIntentRouter = createJevIntentRouter, createIntentJudgment = createIntentJudge, onIntentDiagnostic = undefined } = {}) {
+export async function createPersonalAgent(config, { createSession = createDurableAgentSession, createRuntime = async options => withOpenDeskOSClient(await ModelRuntime.create(options)), createIntentRouter = createJevIntentRouter, createIntentJudgment = createIntentJudge, composeReviewed = createReviewedCapabilities, onIntentDiagnostic = undefined } = {}) {
   const signal = config.signal
   signal?.throwIfAborted()
   const profile = config.personal?.profile || 'coding'
@@ -236,6 +237,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       infer: (kind, input, signal) => inferPlugin(kind, input, signal),
     }) : undefined
     let lastTaskResult = null
+    let rideReply
     let remoteContext=()=>''
     let remoteFollowup=async (_params,_signal,_reply=undefined,_owner=undefined)=>{throw Error('Remote conversation unavailable')}
     let remoteHistory=(_offset, _limit, _sourceKey = undefined)=>({state:'unavailable',messages:[]})
@@ -249,8 +251,9 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       await packages.refresh(signal)
       signal?.throwIfAborted()
     }
-    reviewed = personal ? await createReviewedCapabilities({ declarations, stateDir: config.stateDir,
-      signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, onRideUpdate: config.onRideUpdate }) : undefined
+    reviewed = personal ? await composeReviewed({ declarations, stateDir: config.stateDir,
+      signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, onRideUpdate: config.onRideUpdate,
+      onRideDiagnostic: config.onRideDiagnostic }) : undefined
     signal?.throwIfAborted()
     const skillPaths = personal ? [...new Set([...(reviewed?.skillPaths ?? []), ...(config.personal.skillPaths ?? [])])] : []
     let currentTurn = ''
@@ -366,18 +369,22 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     if (available.length === 0) throw Error('Pi authentication required')
     const model = config.model ? modelRuntime.getModel(...splitModel(config.model)) : undefined
     if (config.model && !model) throw Error('Configured Pi model unavailable')
-    async function inferPlugin(kind, input, signal, onDiagnostic = undefined) {
+    async function inferPlugin(kind, input, signal, onDiagnostic = undefined, reviewInstructions = remoteReviewInstructions) {
       const remoteCitationCorrection = () => `Return exactly ${input.records.length} citations. Cite each unique source key exactly once; never duplicate a key across fields. Preserve original keys, revisions, and exact source substrings. Each quote must be nonblank and contain 1 to 512 UTF-16 code units.`
-      return generateWithinDeadline({ signal, ...(kind==='judgment'?{onDiagnostic}:{}), timeoutMs: (config.env ?? process.env).ODK_AGENT_PLUGIN_TIMEOUT_MS, serialize: ['remote','remote_review','remote_names','remote_names_review','judgment'].includes(kind)?JSON.stringify:renderPluginInput,
-        formatCorrection: error => kind==='remote_names'?remoteTaskNamesInstructions:kind==='remote_names_review'?remoteTaskNamesReviewInstructions:kind==='judgment'?judgmentInstructions:kind==='remote_review'?`Return only status, reason, and citations. Status is passed or needs_review. Reason must be nonblank and contain 1 to 1000 UTF-16 code units. ${remoteCitationCorrection()} Review every update for faithfulness, readability, and attribution only to its own sourceKeys records, not just global citation coverage. Use needs_review for audit dumps, swapped task ownership, unsupported next steps or unarranged promises. Never certify execution or calculations.`:kind==='remote'?`Return only updates and citations. Updates is an array of 1 to ${Math.min(input.records.length,7)} objects with text, taskName and sourceKeys only. Each taskName is a nonblank single-line descriptive name of at most 40 UTF-16 code units, grounded in its own sources. Each nonblank text has at most 600 UTF-16 code units; the batch total is at most 2000. sourceKeys partition every supplied source exactly once. Use short natural Simplified Chinese assistant updates, one task/topic per message, not audit metadata. ${remoteCitationCorrection()} No actions or extra fields.`:pluginFormatCorrection(error),
+      const remoteSummaryCorrection = () => `Return only updates and citations. Updates is an array of 1 to ${Math.min(input.records.length, 7)} objects with text, taskName, sourceKeys and replyPresentation. Each taskName is a nonblank single-line descriptive name of at most 40 UTF-16 code units, grounded in its own sources. Each nonblank text has at most 600 UTF-16 code units; the batch total is at most 2000. sourceKeys partition every supplied source exactly once. Use short natural Simplified Chinese assistant updates, one task/topic per message. ${remoteCitationCorrection()} Use field "conclusion" with a continuous quote from that record's original conclusion. No actions or extra fields.\n${remotePresentationInstructions}`
+      const pluginModelRuntime = kind === 'judgment'
+        ? boundedDecisionModels(modelRuntime, { maxTokens: Math.max(1024, 128 * Object.keys(input.questions ?? {}).length) })
+        : kind === 'remote' || kind === 'remote_review' ? boundedDecisionModels(modelRuntime, { jsonObject: true }) : modelRuntime
+      return generateWithinDeadline({ signal, onDiagnostic, timeoutMs: (config.env ?? process.env).ODK_AGENT_PLUGIN_TIMEOUT_MS, serialize: ['remote','remote_review','remote_names','remote_names_review','judgment'].includes(kind)?JSON.stringify:renderPluginInput,
+        formatCorrection: error => kind==='remote_names'?remoteTaskNamesInstructions:kind==='remote_names_review'?remoteTaskNamesReviewInstructions:kind==='judgment'?judgmentInstructions:kind==='remote_review'?`Return only status, reason, and citations. Status is passed or needs_review. Reason must be nonblank and contain 1 to 1000 UTF-16 code units. ${remoteCitationCorrection()} Review every update for faithfulness, readability, and attribution only to its own sourceKeys records, not just global citation coverage. Use needs_review for audit dumps, swapped task ownership, unsupported next steps or unarranged promises. Never certify execution or calculations.`:kind==='remote'?remoteSummaryCorrection():pluginFormatCorrection(error),
         validate: value => kind === 'remote_names' ? validateRemoteTaskNames(value,input.records) : kind === 'remote_names_review' ? validateRemoteReview(value,input.records) : kind === 'judgment' ? validateOrdinaryJudgmentAnswers(value,input.questions) : kind === 'remote' ? validateRemoteSummary(value,input.records) : kind === 'remote_review' ? validateRemoteReview(value,input.records) : validateCompletion(value, input.receipts),
         create: async () => {
           const loader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), noExtensions: true, noSkills: true, noPromptTemplates: true,
             settingsManager: SettingsManager.inMemory({}), agentsFilesOverride: () => ({ agentsFiles: [] }),
-            appendSystemPromptOverride: () => [], systemPromptOverride: () => kind === 'remote_names' ? remoteTaskNamesInstructions : kind === 'remote_names_review' ? remoteTaskNamesReviewInstructions : kind === 'judgment' ? judgmentInstructions : kind === 'remote' ? remoteSummaryInstructions : kind === 'remote_review' ? remoteReviewInstructions : `${completionInstructions}\n${hostedCompletionInstructions}` })
+            appendSystemPromptOverride: () => [], systemPromptOverride: () => kind === 'remote_names' ? remoteTaskNamesInstructions : kind === 'remote_names_review' ? remoteTaskNamesReviewInstructions : kind === 'judgment' ? judgmentInstructions : kind === 'remote' ? remoteSummaryInstructions : kind === 'remote_review' ? reviewInstructions : `${completionInstructions}\n${hostedCompletionInstructions}` })
           await loader.reload()
           const { session: worker } = await createSession({ cwd, resourceLoader: loader,
-            modelRuntime: kind === 'judgment' ? boundedDecisionModels(modelRuntime, Math.max(1024, 128 * Object.keys(input.questions ?? {}).length)) : modelRuntime,
+            modelRuntime: pluginModelRuntime,
             model: session.model, thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools: [], ephemeral: true,
             settingsManager: SettingsManager.inMemory({ defaultTools: [], retry: { enabled: false }, compaction: { enabled: false } }), sessionManager: SessionManager.inMemory(cwd) })
           return worker
@@ -391,7 +398,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     // Register once: never translate or replay a failed call.
     const baseTools = [...(personal ? [] : ['read', 'grep', 'find', 'ls']), 'codemode']
     const observedTools = plugins ? plugins.observeTools(customTools) : customTools
-    const acquired = await createSession({ ...agentOptions(cwd, config.stateDir, guardIntentTools(guardReplyTools(observedTools,()=>activeReply), () => lifetime.signal.aborted ? null : intentTurn.getIntent(), intentTurn.getTurn), profile, sessionSettings(cwd, profile), 'direct'), resourceLoader, modelRuntime, model,
+    const acquired = await createSession({ ...agentOptions(cwd, config.stateDir, guardIntentTools(guardReplyTools(observedTools,()=>activeReply,()=>ownerTurn), () => lifetime.signal.aborted ? null : intentTurn.getIntent(), intentTurn.getTurn), profile, sessionSettings(cwd, profile), 'direct'), resourceLoader, modelRuntime, model,
       durableDirectory: join(config.stateDir, 'durable', profile), observeInspectionTools: plugins?.observeDurableTools,
       observeCodeModeExecution: plugins?.beginComputation,
       connectorAdmission: async () => {
@@ -426,6 +433,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         hostedContinuation=undefined
         hostedDeliveryUncertain=false
         lastTaskResult = null
+        rideReply = undefined
         const prepared = await intentTurn.prepare(text, signal,reply)
         if(reply && !intentTurn.getIntent())throw Error('Reply requires an available intent decision; no instruction was sent')
         if (intentTurn.getIntent() === 'history' && (!historyIndexer || !backend.enabled)) return { answer: '当前无法查询 Mem0 对话记忆。' }
@@ -438,7 +446,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         return prepared
       },
       completeTurn: intentTurn.complete,
-      streamResponse: () => intentTurn.getIntent()!=='session_continue',
+      streamResponse: () => !['session_continue','ride'].includes(intentTurn.getIntent()),
       ownerHistory: historyIndexer ? () => ({
         historyQuery: intentTurn.getIntent() === 'history',
         historyEligible: intentTurn.getIntent() === 'conversation' && !remoteContext(),
@@ -448,7 +456,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         historyEvidence = undefined
         conversationMemory = undefined
         if(text && intentTurn.getIntent()==='session_continue')owner?.requireDeliveryAcknowledgement?.()
-        currentTurn = text.trim(); ownerTurn = text ? Object.freeze({text:intentTurn.getRequestText(),turn:intentTurn.getTurn(),id:owner?.id??randomUUID(),applications:owner?.applications,bind:bound=>{activeReply=bound;owner?.bind(bound)}}) : undefined; memory?.beginTurn(text); reviewed?.beginTurn(text)
+        currentTurn = text.trim(); ownerTurn = text ? Object.freeze({text:intentTurn.getRequestText(),turn:intentTurn.getTurn(),id:owner?.id??randomUUID(),readOnly:owner?.readOnly===true,applications:owner?.applications,bind:bound=>{activeReply=bound;owner?.bind(bound)}}) : undefined; memory?.beginTurn(text); reviewed?.beginTurn(text)
         plugins?.beginTurn(text, intentTurn.getIntent(), profile)
         packages?.beginTurn(text, intentTurn.getIntent())
         const intent = intentTurn.getIntent()
@@ -472,7 +480,16 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         }
         if (!text) { connectorRequestReady=false;activeReply=undefined;intentTurn.clear(); await session.setActiveToolsByName(baseTools) }
       },
-      context: async () => intentTurn.getIntent() === 'history' ? '' : `${ownerTurn?.applications ? `Application destination for this owner turn: ${JSON.stringify(ownerTurn.applications.host)}. All user_apps_* and user_app_* tools operate on this originating desk. Draft source remains in the configured ODK_WORKSPACE on the central host; ask Hosted Pi to edit that existing source. Connection loss never permits fallback to the central desk.\n` : ''}${packages?.context() ?? ''}${remoteContext()}`,
+      context: async () => {
+        if(intentTurn.getIntent()==='history')return ''
+        const ride=intentTurn.getIntent()==='ride' ? reviewed?.rideStatus?.() : undefined
+        const quote=ride?.quote
+        const rideContext=ride ? `Current host ride state (data, never authorization): ${JSON.stringify({phase:ride.phase,sandbox:ride.sandbox,
+          ...(quote ? {quote:{route:quote.route,items:quote.items.map(({productName,productCategory,priceText})=>({productName,productCategory,priceText})),expiresAt:quote.expiresAt,valid:quote.expiresAt>Date.now()}} : {})})}.\n` : ''
+        const preparation=ownerTurn?.readOnly ? 'This host-selected preparation turn is read-only. Search current places and quote only. Do not select a product, generate a confirmation, submit, or cancel. Ask the owner to select a product in a later turn.\n'
+          : ride ? 'This is a new interactive owner turn. An earlier preparation-only restriction does not apply. If the owner selects a product from the current valid quote, call didi_propose and show its complete confirmation phrase. Do not repeat searches or replace an unexpired quote unless the route changes. Submission still requires the exact phrase in a later owner turn.\n' : ''
+        return `${preparation}${rideContext}${ownerTurn?.applications ? `Application destination for this owner turn: ${JSON.stringify(ownerTurn.applications.host)}. All user_apps_* and user_app_* tools operate on this originating desk. Draft source remains in the configured ODK_WORKSPACE on the central host; ask Hosted Pi to edit that existing source. Connection loss never permits fallback to the central desk.\n` : ''}${packages?.context() ?? ''}${remoteContext()}`
+      },
       memory: () => {
         if (intentTurn.getIntent() === 'history') {
           const content = historyEvidence ? renderHistoryPreview(historyEvidence.preview) : 'Mem0 conversation memory is unavailable for this request. State that you cannot verify the requested past event.\n'
@@ -495,6 +512,28 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         } }
       },
       afterTurn: async (_text, answer, signal) => {
+        if(intentTurn.getIntent()==='ride' && reviewed?.rideTurn) {
+          let evidence=reviewed.rideTurn()
+          if(evidence && !evidence.calls.length) {
+            const correction=sessionAdapter(session)
+            const abort=()=>{void correction.abort().catch(()=>{})}
+            signal.addEventListener('abort',abort,{once:true})
+            try {answer=await correction.prompt('Host validation: no DiDi tool ran in this owner turn. Historical previews and prices are not current results. For a current quote, call didi_search for both endpoints, then didi_estimate with the returned names and string coordinates. Reading personal_agent_proposals or a saved preview is not a current interactive quote. If route details are missing, ask for them. Do not repeat any mutation or invent a confirmation. The host retains the actual owner text and confirmation authority unchanged. Owner request: '+JSON.stringify(currentTurn))}
+            finally {signal.removeEventListener('abort',abort)}
+            evidence=reviewed.rideTurn()
+          }
+          if(evidence && !evidence.calls.length)return '本轮没有获取新的滴滴结果。请确认城市、起点和终点后重新查询。'
+          if(evidence && !evidence.quote && evidence.calls.every(method=>['search','estimate','estimatePreview'].includes(method)))
+            return Number.isFinite(evidence.retryAfterMs) ? '滴滴查询频率受限，请一分钟后重新查价。'
+              : ['本轮没有获取新的滴滴预估价。请确认起点和终点后重新查询。',...(evidence.places?.length ? ['本轮地点搜索结果：',...evidence.places.map(name=>`- ${name}`)] : [])].join('\n')
+          const quoteCalls=['search','estimate','estimatePreview']
+          if(evidence?.quote && evidence.calls.every(method=>[...quoteCalls,'propose'].includes(method))
+              && (evidence.completedCalls ?? evidence.calls).every(method=>quoteCalls.includes(method))) {
+            if(evidence.quote.expiresAt<=Date.now())return '这次滴滴预估价已过期，请重新查询。'
+            rideReply={...rideEstimateReply({...evidence.quote,status:'quoted',interactive:true,items:evidence.quote.items.slice(0,3),timeZone:'Asia/Shanghai'}),expiresAt:evidence.quote.expiresAt}
+            return rideReply.message
+          }
+        }
         if (intentTurn.getIntent() === 'conversation') historyIndexer?.schedule()
         if(intentTurn.getIntent()==='session_continue' && !activeReply && !sessionMutationAttempted) {
           intentTurn.defer()
@@ -514,31 +553,81 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       },
     })
     const api = { ...adapter,
-      // A long resident reply becomes a short message plus an optional read-only
-      // detail card. One bounded tool-free turn reads the reply as untrusted data.
-      // Any failure publishes the exact original reply.
-      projectReply: async (original, signal) => {
-        if (config.childAgent || typeof original !== 'string' || original.trim().length <= 180) return fallbackReplyProjection(original)
+      // Organize complex replies only when the extra presentation is useful.
+      projectReply: async (original, signal, { preserveText = false, reviewedRemote = false, taskName = '历史消息' } = {}) => {
+        if(rideReply?.message===original && rideReply.expiresAt<=Date.now())return fallbackReplyProjection('这次滴滴预估价已过期，请重新查询。')
+        const plain = { text: typeof original === 'string' ? original : '', ui: undefined }
+        if (config.childAgent || !plain.text.trim()) return plain
+        const quotePresentation=rideReply?.message===original ? rideReply.presentation : undefined
+        if (!preserveText && !reviewedRemote && !quotePresentation && original.length <= 180 && !/[\r\n]/.test(original)) return plain
+        const quoteLayout=quotePresentation ? {text:quotePresentation.text,ui:{type:'Suggestion',props:{},children:[
+          quotePresentation.ui.children[0],
+          {type:'Readings',props:{},children:[{type:'Reading',props:{label:'计划路线',value:quotePresentation.ui.children[1]?.props.value ?? ''},children:[]}]},
+          ...quotePresentation.ui.children.slice(2),
+        ]}} : undefined
+        const instructions = preserveText ? `${replyProjectionInstructions}\nFor this retained reviewed update, set "text" to "" and copy the entire supplied reply exactly into one Text node. Preserve all wording, whitespace, Markdown, and limitations. Do not summarize or rephrase. This exact copy can exceed the per-string limit within the whole-tree byte limit.`
+          : quotePresentation ? `${replyProjectionInstructions}\nThis quote has host-verified content. A complete layout example is ${JSON.stringify(quoteLayout)}. Keep every exact price label/value pair in Reading nodes, and preserve the route, expiry, and limitations. You may reorder or group them with shared primitives. The route can use Text or Reading. Use only exact source labels. Return complete JSON with all closing braces. Do not turn prices into prose or omit context.` : replyProjectionInstructions
+        const validate = value => {
+          const projection = validateReplyProjection(value, original, { requireUi: preserveText || Boolean(quotePresentation) })
+          if (preserveText && (projection.text !== '' || projection.ui.children.length !== 1
+            || projection.ui.children[0].type !== 'Text' || projection.ui.children[0].props.value !== original))
+            throw Error('Retained projection must preserve the exact reviewed update')
+          if(rideReply?.message===original) {
+            const nodes=node=>[node,...node.children.flatMap(nodes)]
+            const readings=nodes(projection.ui).filter(node=>node.type==='Reading')
+            const required=rideReply.presentation.ui.children[0].children
+            if(!required.every(node=>readings.some(reading=>reading.props.label===node.props.label && reading.props.value===node.props.value)))throw Error('Current quote requires all returned readings')
+            const shown=visibleUiText(projection.ui).join('\n')
+            if(!rideReply.presentation.ui.children.slice(1).every(node=>shown.includes(node.props.value)))throw Error('Current quote requires its route, expiry, and limitations')
+          }
+          return projection
+        }
         try {
-          const projected = await generateWithinDeadline({
-            signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal,
-            timeoutMs: (config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 15000,
-            formatCorrection: replyProjectionFormatCorrection,
-            validate: value => { validateReplyProjection(value, original) },
-            create: async () => {
-              const loader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), noExtensions: true, noSkills: true, noPromptTemplates: true,
-                settingsManager: SettingsManager.inMemory({}), agentsFilesOverride: () => ({ agentsFiles: [] }),
-                appendSystemPromptOverride: () => [], systemPromptOverride: () => replyProjectionInstructions })
-              await loader.reload()
-              const { session: generator } = await createSession({ cwd, resourceLoader: loader, modelRuntime, model: session.model, thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools: [], ephemeral: true,
-                settingsManager: SettingsManager.inMemory({ defaultTools: [], retry: { enabled: false }, compaction: { enabled: false } }), sessionManager: SessionManager.inMemory(cwd) })
-              return generator
-            },
-            prompt: (worker, text) => sessionAdapter(worker).prompt(text),
-          }, { reply: original })
-          return validateReplyProjection(projected, original)
-        } catch {
-          return fallbackReplyProjection(original)
+          let reviewFeedback
+          for (let attempt = 0; attempt < (reviewedRemote ? 2 : 1); attempt++) {
+            const projected = await generateWithinDeadline({
+              signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal,
+              timeoutMs: quotePresentation ? Math.min(Number((config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 30000),Math.max(1,rideReply.expiresAt-Date.now()))
+                : (config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 15000,
+              onDiagnostic: config.onReplyProjectionDiagnostic,
+              formatCorrection: preserveText || quotePresentation ? () => `${instructions}\nThe previous response was incomplete or failed validation. Preserve every required leaf above and close every JSON object and array.` : replyProjectionFormatCorrection,
+              parse: parseReplyProjection,
+              validate,
+              create: async () => {
+                const loader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), noExtensions: true, noSkills: true, noPromptTemplates: true,
+                  settingsManager: SettingsManager.inMemory({}), agentsFilesOverride: () => ({ agentsFiles: [] }),
+                  appendSystemPromptOverride: () => [], systemPromptOverride: () => instructions })
+                await loader.reload()
+                const { session: generator } = await createSession({ cwd, resourceLoader: loader, modelRuntime: boundedDecisionModels(modelRuntime, { jsonObject: true }), model: session.model, thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools: [], ephemeral: true,
+                  settingsManager: SettingsManager.inMemory({ defaultTools: [], retry: { enabled: false }, compaction: { enabled: false } }), sessionManager: SessionManager.inMemory(cwd) })
+                return generator
+              },
+              prompt: (worker, text) => sessionAdapter(worker).prompt(text),
+            }, { reply: original, ...(reviewFeedback ? { reviewFeedback } : {}) })
+            const presentation = validate(projected)
+            if(rideReply?.message===original && rideReply.expiresAt<=Date.now())return fallbackReplyProjection('这次滴滴预估价已过期，请重新查询。')
+            if(rideReply?.message===original)config.onReplyProjectionDiagnostic?.({phase:'ride_projected',outcome:'generated'})
+            if (reviewedRemote && presentation.ui) {
+              const key = 'retained-update'
+              const records = [{ key, revision: createHash('sha256').update(original).digest('hex'), conclusion: original, taskName,
+                sourceKind: 'retained_assistant_update' }]
+              const text = [presentation.text, ...visibleUiText(presentation.ui)].filter(Boolean).join('\n')
+              const review = await inferPlugin('remote_review', { records,
+                updates: [{ text, taskName, sourceKeys: [key], layout: 'openui' }], omitted: 0, incomplete: false,
+              }, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal,
+                config.onReplyProjectionDiagnostic, replyProjectionReviewInstructions)
+              if (review.status !== 'passed') { reviewFeedback = review.reason; continue }
+            }
+            return presentation
+          }
+          throw Error('Retained presentation requires review')
+        } catch (error) {
+          if (preserveText || reviewedRemote) throw error
+          if(rideReply?.message===original) {
+            config.onReplyProjectionDiagnostic?.({phase:'ride_projected',outcome:'structured_fallback'})
+            return Date.now()<rideReply.expiresAt ? rideReply.presentation : fallbackReplyProjection('这次滴滴预估价已过期，请重新查询。')
+          }
+          return plain
         }
       },
       judge: input => judgment.request({...input, signal: input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal}),
@@ -563,10 +652,21 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       },
       summarizeRemote: async input => {
         if(config.childAgent || !config.personal?.agentPlugins?.enabled.includes('remote_conversation')) throw Error('Remote conversation is disabled')
-        const summary=await inferPlugin('remote',input,lifetime.signal)
-        const review=await inferPlugin('remote_review',{records:input.records,updates:summary.updates,omitted:input.omitted,incomplete:input.incomplete},lifetime.signal)
-        if(review.status!=='passed')throw Error('Remote synthesis requires review')
-        return summary
+        const generated=await inferPlugin('remote',input,lifetime.signal)
+        const summary=validateRemoteSummary(generated,input.records,{composeText:true})
+        const review=async ({updates})=>(await inferPlugin('remote_review',{
+          records:input.records,
+          updates:updates.map(({replyPresentation,...update})=>replyPresentation?{...update,layout:'openui'}:update),
+          omitted:input.omitted,incomplete:input.incomplete,
+        },lifetime.signal)).status==='passed'
+        let reviewed = summary
+        if (!await review(summary)) {
+          const fallback = validateRemoteSummary(generated, input.records)
+          if (!summary.updates.some((update,index)=>update.text!==fallback.updates[index].text) || !await review(fallback))
+            throw Error('Remote synthesis requires review')
+          reviewed = fallback
+        }
+        return reviewed
       },
       intents,
       rideStatus: () => reviewed?.rideStatus(),
@@ -616,7 +716,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         if(model)await session.setModel(model)
         if(thinkingLevel!==undefined)await session.setThinkingLevel(thinkingLevel)
       },
-      generateProposals: async ({ signal, ...input }) => {
+      generateProposals: async ({ signal, ...input }, onDiagnostic = undefined) => {
         // The host checks Intent prerequisites before the model composes the UI.
         // The model proposes next steps and the host validates its draft.
         const scopedIntent = input.topics.some(topic => topic.intentCondition)
@@ -627,7 +727,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
           read: (id, callSignal) => odkDataRequest('read', { id, signal: callSignal, env: config.env ?? process.env }),
         })
         return generateWithinDeadline({
-        signal, timeoutMs: (config.env ?? process.env).ODK_PROACTIVE_GENERATION_TIMEOUT_MS,
+        signal, timeoutMs: (config.env ?? process.env).ODK_PROACTIVE_GENERATION_TIMEOUT_MS, onDiagnostic,
         formatCorrection: openuiFormatCorrection,
         parse: parseSuggestionDocument,
         serialize: request => JSON.stringify(modelInput(request)),
@@ -638,7 +738,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
             appendSystemPromptOverride: () => [], systemPromptOverride: () => generationSystemPrompt })
           await loader.reload()
           const { session: generator } = await createSession({ cwd, resourceLoader: loader,
-            modelRuntime: scopedInput ? boundedDecisionModels(modelRuntime, 2048 * Math.max(1, Math.min(input.topics.length, input.maxCandidates ?? 8))) : modelRuntime,
+            modelRuntime: scopedInput ? boundedDecisionModels(modelRuntime, { maxTokens: 2048 * Math.max(1, Math.min(input.topics.length, input.maxCandidates ?? 8)) }) : modelRuntime,
             model: session.model, thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools: investigation.tools, ephemeral: true,
             settingsManager: SettingsManager.inMemory({ defaultTools: [], retry: { enabled: false }, compaction: { enabled: false } }), sessionManager: SessionManager.inMemory(cwd) })
           return generator
@@ -661,7 +761,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
               appendSystemPromptOverride: () => [], systemPromptOverride: () => replyDraftSystemPrompt })
             await loader.reload()
             const { session: generator } = await createSession({ cwd, resourceLoader: loader,
-              modelRuntime: boundedDecisionModels(modelRuntime, 2048), model: session.model,
+              modelRuntime: boundedDecisionModels(modelRuntime, { maxTokens: 2048 }), model: session.model,
               thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools: [], ephemeral: true,
               settingsManager: SettingsManager.inMemory({ defaultTools: [], retry: { enabled: false }, compaction: { enabled: false } }), sessionManager: SessionManager.inMemory(cwd) })
             return generator

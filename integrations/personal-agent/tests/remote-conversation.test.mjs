@@ -42,6 +42,131 @@ test('fake source IDs, changed quotes, and raw actions cannot authorize synthesi
  assert.throws(()=>validateRemoteSummary({updates:updates('done',records),citations:[],action:'execute'},records))
 })
 
+test('startup projects only the newest eight retained updates without replaying their conclusions',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-retained-openui-')))
+ protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const file=join(directory,'remote.json'),{conclusion,...source}=row('sdlc')
+ const messages=Array.from({length:10},(_,i)=>({id:i.toString(16).padStart(64,'0'),at:i,text:'Document '+i+' uses `PLAN.md`. Independent acceptance is pending. '+'Source facts remain reported. '.repeat(5),sources:[{...source,taskName:'SDLC 文档'}],presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:'passed',omitted:0}))
+ messages[9].replyPresentation={text:'',ui:{type:'Suggestion',props:{},children:[{type:'Text',props:{value:messages[9].text},children:[]}]}}
+ const prior={version:1,seen:[{key:source.key,revision:source.revision,updatedAt:1}],attempted:[],messages,cursor:null}
+ await writeFile(file,JSON.stringify(prior),{mode:0o600});protectProactivePath(file)
+ const projected=[],published=[]
+ const options={file,read:async()=>({ok:true,records:[],total:0,nextCursor:null}),synthesize:async()=>{throw Error('Do not replay conclusions')},publish:frame=>published.push(frame),projectPresentation:async original=>{
+   projected.push(original)
+   return {text:'',ui:{type:'Suggestion',props:{},children:[
+     {type:'Readings',props:{},children:[{type:'Reading',props:{label:'Document',value:original.match(/Document (\d+)/)[1]},children:[]},{type:'Reading',props:{label:'uses',value:'PLAN.md'},children:[]}]},
+     {type:'Text',props:{value:'Independent acceptance is pending. Source facts remain reported.'},children:[]},
+   ]}}
+ }}
+ const remote=new RemoteConversation(options);await remote.drain()
+ assert.deepEqual(projected,messages.slice(-8).reverse().map(message=>message.text))
+ const disk=JSON.parse(await readFile(file,'utf8'))
+ assert.deepEqual(disk.messages.map(({replyPresentation,replyPresentationReview,...message})=>message),messages.map(({replyPresentation,...message})=>message))
+ assert.deepEqual(disk.seen,prior.seen);assert.deepEqual(disk.attempted,prior.attempted)
+ assert.equal(disk.messages.filter(message=>message.replyPresentationReview==='passed').length,8)
+ assert.equal(published.at(-1).messages[0].replyPresentation.ui.children[0].type,'Readings')
+ assert.equal(published.at(-1).messages[0].text,messages.at(-1).text)
+ const restored=new RemoteConversation(options);await restored.drain()
+ assert.equal(projected.length,8,'accepted presentation survives restart without regeneration')
+})
+
+test('a retained presentation can choose plain text once without regenerating across restarts',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-retained-plain-')))
+ protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const file=join(directory,'remote.json'),{conclusion,...source}=row('sdlc')
+ const message={id:'c'.repeat(64),at:1,text:'Original result. Acceptance is pending. '.repeat(8),sources:[source],presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:'passed'}
+ await writeFile(file,JSON.stringify({version:1,seen:[],attempted:[],messages:[message],cursor:null}),{mode:0o600});protectProactivePath(file)
+ let calls=0
+ for(let restart=0;restart<3;restart++) {
+  const remote=new RemoteConversation({file,read:async()=>({ok:true,records:[],total:0}),synthesize:async()=>{throw Error('No source replay')},publish:()=>{},projectPresentation:async original=>{
+   calls++;return {text:original,ui:undefined}
+  }})
+  await remote.drain()
+  assert.equal(remote.snapshot().messages[0].text,message.text)
+  assert.equal(remote.snapshot().messages[0].replyPresentation,undefined)
+  await remote.close()
+ }
+ assert.equal(calls,1)
+})
+
+test('retained presentation failures preserve text and stop after three attempts across restarts',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-retained-openui-failure-')))
+ protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const file=join(directory,'remote.json'),{conclusion,...source}=row('sdlc')
+ const message={id:'c'.repeat(64),at:1,text:'Private original with `PLAN.md`. Acceptance is pending.',sources:[source],presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:'passed'}
+ await writeFile(file,JSON.stringify({version:1,seen:[],attempted:[],messages:[message],cursor:null}),{mode:0o600});protectProactivePath(file)
+ let calls=0;const diagnostics=[]
+ for(let restart=0;restart<5;restart++) {
+   const remote=new RemoteConversation({file,read:async()=>({ok:true,records:[],total:0}),synthesize:async()=>{throw Error()},publish:()=>{},onPresentationDiagnostic:event=>diagnostics.push(event),projectPresentation:async()=>{
+     calls++
+     if(calls===1)throw Error('private provider details must not reach diagnostics')
+     return {text:'',ui:{type:'Suggestion',props:{},children:[{type:'ApprovedAction',props:{value:'Acceptance passed.'},children:[]}]}}
+   }})
+   await remote.drain()
+   assert.deepEqual(remote.data.messages,[message])
+ }
+ assert.equal(calls,3)
+ assert.equal(diagnostics.filter(event=>event.phase==='failed').length,3)
+ assert.doesNotMatch(JSON.stringify(diagnostics),/Private original|private provider|Acceptance passed/)
+})
+
+test('retained projection shares concurrent drains and closes without late writes',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-retained-openui-close-')))
+ protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const file=join(directory,'remote.json'),{conclusion,...source}=row('sdlc')
+ const message={id:'c'.repeat(64),at:1,text:'Original retained update.',sources:[source],presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:'passed'}
+ await writeFile(file,JSON.stringify({version:1,seen:[],attempted:[],messages:[message],cursor:null}),{mode:0o600});protectProactivePath(file)
+ let calls=0,started;const releases=[]
+ const ready=new Promise(resolve=>{started=resolve})
+ const remote=new RemoteConversation({file,read:async()=>({ok:true,records:[],total:0}),synthesize:async()=>{throw Error()},publish:()=>{},projectPresentation:async original=>{
+   calls++;started();await new Promise(resolve=>{releases.push(resolve)})
+   return {text:'',ui:{type:'Suggestion',props:{},children:[{type:'Text',props:{value:original},children:[]}]}}
+ }})
+ const pending=remote.drain();await ready
+ const concurrent=remote.drain();await new Promise(resolve=>setImmediate(resolve))
+ try {assert.equal(calls,1,'concurrent startup drains share the same model request')}
+ finally {const closing=remote.close();for(const release of releases)release();await Promise.all([pending,concurrent,closing])}
+ assert.deepEqual(JSON.parse(await readFile(file,'utf8')).messages,[message])
+})
+
+test('a reviewed task layout survives delivery and restart with the original text and source',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-remote-openui-')))
+ protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const source={...row('sdlc'),conclusion:'文档已更新。\n独立验收待确认。'}
+ const lead='文档已更新。', caveat='独立验收待确认。'
+ const ui={type:'Suggestion',props:{},children:[{type:'Text',props:{value:caveat},children:[]}]}
+ const replyPresentation={text:lead,ui}
+ const text=source.conclusion
+ const citations=[{key:source.key,revision:source.revision,quote:text}]
+ const update={text,taskName:'SDLC 文档',sourceKeys:[source.key],replyPresentation}
+ const result={updates:[update],citations}
+ const options={file:join(directory,'remote.json'),read:async()=>({ok:true,records:[source],total:1,nextCursor:null}),synthesize:async()=>result,publish:()=>{}}
+ const remote=new RemoteConversation(options)
+ await remote.poll()
+ const [message]=remote.snapshot().messages
+ assert.equal(message?.text,text)
+ assert.deepEqual(message.replyPresentation,replyPresentation)
+ assert.equal(message.sources[0].taskName,'SDLC 文档')
+ assert.equal(message.sources[0].revision,source.revision)
+ assert.equal(remote.snapshot(0,8,{includePresentation:false}).messages[0].replyPresentation,undefined)
+ assert.doesNotMatch(remote.context(),/"replyPresentation"/)
+ const recovered=new RemoteConversation(options)
+ assert.deepEqual(recovered.snapshot().messages,[message])
+ for(const node of [
+  {type:'Text',props:{value:'独立验收通过。'},children:[]},
+  {type:'Text',props:{value:'验收待确认。'},children:[]},
+  {type:'ApprovedAction',props:{label:caveat},children:[]},
+ ]) {
+  const invalid={...update,replyPresentation:{text:lead,ui:{...ui,children:[node]}}}
+  const validated=validateRemoteSummary({updates:[invalid],citations},[source]).updates[0]
+  assert.equal(validated.text,text)
+  assert.equal(validated.replyPresentation,undefined)
+ }
+ const legacyLeaf={type:'Text',props:{value:caveat}}
+ const normalized=validateRemoteSummary({updates:[{...update,replyPresentation:{text:lead,ui:{...ui,children:[legacyLeaf]}}}],citations},[source])
+ assert.deepEqual(normalized.updates[0].replyPresentation,replyPresentation)
+})
+
 test('failed synthesis is durably held, not secretly retried by later pushes',async t=>{
  const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-remote-held-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
  let calls=0;const file=join(directory,'remote.json'),read=async()=>({ok:true,records:[row('one')],total:1,nextCursor:null,omitted:0})

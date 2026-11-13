@@ -60,3 +60,25 @@ test('actual channels admit Windows audio and CM5 audio through one resident and
  assert.equal(transcriptions,2);assert.equal(history.snapshot().conversation.turns.length,2)
 
 })
+
+test('the Windows display relay forwards the ride button to a private CM5 owner turn', { timeout: 5000, skip: process.platform === 'win32' ? 'The central resident uses a private Unix socket' : false }, async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-ride-relay-')))
+  const id = '11111111-1111-4111-8111-111111111111', frames = [], requests = []
+  const service = new PersonalAgentService({ record: async () => assert.fail('No audio'), transcribe: async () => '', prompt: async text => { requests.push(text); return '本次路线已查询，请选择车型。' },
+    projectReply: async text => ({ text: '本次行程', ui: { type: 'Text', props: { value: text }, children: [] } }) })
+  service.attachWatch({ startRide: async selected => { assert.equal(selected, id); return '我要按本次提醒的计划路线打车，先查询当前价格。' }, setBusy() {}, interact() {}, close: async () => {} })
+  service.setState('idle', 'Ride relay ready')
+  const hub = await listen(endpoint(directory, 'hub'), service, { token: fixtureToken })
+  const relay = await createDisplayRelay({ endpoint: endpoint(directory, 'display'), stateDir: directory, alias: 'cm5-agent', token: fixtureToken, connect: () => net.connect(endpoint(directory, 'hub')) })
+  const client = net.connect(endpoint(directory, 'display'))
+  readFrames(client, frame => frames.push(frame), { maxFrame: 131072, maxBatch: 524288 })
+  t.after(async () => { client.destroy(); await relay.close(); await hub.close(); await service.close(); await rm(directory, { recursive: true, force: true }) })
+  await once(client, 'connect'); await writeFrame(client, { v: 1, type: 'status' })
+  await until(() => frames.some(frame => frame.message === 'Ride relay ready'))
+  await writeFrame(client, { v: 1, type: 'proposal_respond', id, decision: 'ride_start' })
+  await until(() => frames.some(frame => frame.ownerOnly && frame.state === 'idle' && frame.proposalReply?.id === id))
+  const result = frames.findLast(frame => frame.ownerOnly && frame.state === 'idle')
+  assert.equal(requests.length, 1)
+  assert.match(result.message, /选择车型/)
+  assert.ok(result.replyPresentation.ui)
+})

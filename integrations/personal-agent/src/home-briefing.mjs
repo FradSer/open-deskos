@@ -1,6 +1,6 @@
 import { DEFAULT_OVERVIEW_PREFERENCES } from './overview-preferences.mjs'
 import { projectHydraSnapshot } from './producer-readings.mjs'
-import { resolveHomeTemplate, homeTemplateVariables, homeFactVariables, compileHomeSelection, homeSelectionInstructions, homeAttention, fallbackHomeSelection, rebindHomeSelection, stripHomeJoiner } from './home-template.mjs'
+import { resolveHomeTemplate, homeTemplateVariables, homeFactVariables, compileHomeSelection, homeSelectionInstructions, homeAttention, fallbackHomeSelection, rebindHomeSelection, stripHomeJoiner, roundHomeNumber } from './home-template.mjs'
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const STATES = new Set(['live', 'stale', 'unavailable', 'unconfigured', 'unauthorized', 'error'])
 const ICONS = new Set(['sessions', 'plants', 'weather', 'mail', 'calendar', 'tasks', 'reading', 'portfolio', 'quota', 'apps', 'status'])
@@ -75,10 +75,9 @@ export function validateHomeBriefing(raw, readings, { requireSegments = false } 
     const labelled = segments.filter(segment => segment.text.includes(source.label))
     if (segments.length > 1 && segments.some(segment => !readings.some(reading => reading.home?.icon === 'portfolio' && segment.text.includes(reading.label)))) throw Error('Invalid portfolio percentage')
     const facts = labelled.length ? labelled : segments.length === 1 ? segments : []
-    const reading = source.value.todayChangePercent
-    const expected = Math.sign(reading) * Math.round(Math.abs(reading)) || 0
+    const expected = roundHomeNumber(source.value.todayChangePercent)
     if (facts.length !== 1) throw Error('Invalid portfolio percentage')
-    const matches = [...facts[0].text.matchAll(/([+-]?\d+)%/g)]
+    const matches = [...facts[0].text.matchAll(/([+-]?\d+(?:\.\d{1,2})?)%/g)]
     if (matches.length !== 1 || Number(matches[0][1]) !== expected || (expected !== 0 && !/^[+-]/.test(matches[0][1])) || /[\d$€£¥]/.test(facts[0].text.replace(matches[0][0], ''))) throw Error('Invalid portfolio percentage')
   }
   return raw.items.map(item => {
@@ -179,9 +178,8 @@ export class HomeBriefing {
   }
 
   schedule() {
-    if (!this.started || this.closed) return
-    clearTimeout(this.timer)
-    this.timer = setTimeout(() => { void this.refresh() }, 1000)
+    if (!this.started || this.closed || this.timer) return
+    this.timer = setTimeout(() => { this.timer = null; void this.refresh() }, 1000)
   }
 
   recordHydra(readings) {

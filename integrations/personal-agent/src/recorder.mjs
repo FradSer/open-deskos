@@ -6,6 +6,9 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createWebRtcVad } from './vad.mjs'
 
+const SPEECH_ONSET_FRAMES = 3
+const SPEECH_ONSET_RMS = 0.003
+
 function wavHeader(bytes) {
   if (bytes > 0xffffffff - 36) throw Error('WAV size limit exceeded')
   const header = Buffer.alloc(44)
@@ -24,10 +27,11 @@ function wavHeader(bytes) {
   return header
 }
 
-function analyzeFrames(vad, onLevel, endpoint) {
+function analyzeFrames(vad, onLevel, endpoint, onSpeech) {
   const frame = Buffer.alloc(640)
   let used = 0
   let spoken = false
+  let voiced = 0
   let silence = 0
   let ended = false
   let frames = 0
@@ -41,9 +45,14 @@ function analyzeFrames(vad, onLevel, endpoint) {
       if (used !== 640) continue
       used = 0
       const speech = vad.process(frame)
-      spoken ||= speech
       silence = speech ? 0 : silence + 1
-      for (let i = 0; i < 320; i++) energy += (frame.readInt16LE(i * 2) / 32768) ** 2
+      let frameEnergy = 0
+      for (let i = 0; i < 320; i++) frameEnergy += (frame.readInt16LE(i * 2) / 32768) ** 2
+      energy += frameEnergy
+      // DirectShow startup can produce an impulse followed by VAD hangover over
+      // near-silent samples. Confirm 60 ms of audible speech before endpointing.
+      voiced = speech && frameEnergy / 320 >= SPEECH_ONSET_RMS ** 2 ? Math.min(SPEECH_ONSET_FRAMES, voiced + 1) : 0
+      if (!spoken && voiced === SPEECH_ONSET_FRAMES) { spoken = true; onSpeech() }
       if (++frames % 5 === 0) { onLevel(Math.sqrt(energy / 1600)); energy = 0 }
       if (!ended && spoken && silence >= 60) { ended = true; endpoint() }
     }
@@ -109,9 +118,9 @@ function trackProcess(child, quit) {
   } }
 }
 
-async function streamWav(child, path, vad, onLevel, process, createOutput, platform = process.platform) {
+async function streamWav(child, path, vad, onLevel, process, createOutput, platform, voiceState) {
   let bytes = 0
-  const analyze = analyzeFrames(vad, onLevel, () => process.stop())
+  const analyze = analyzeFrames(vad, onLevel, () => process.stop(), () => { voiceState.speechDetected = true })
   const frames = new Transform({
     construct(callback) { this.push(wavHeader(0)); callback() },
     transform(chunk, _encoding, callback) {
@@ -171,12 +180,14 @@ export async function record(directory, device = 'default', onLevel = _level => 
     await rm(temporary, { recursive: true, force: true })
     throw Error('Microphone unavailable')
   }
-  const done = streamWav(child, path, vad, onLevel, process, createOutput, platform)
+  const voiceState = { speechDetected: false }
+  const done = streamWav(child, path, vad, onLevel, process, createOutput, platform, voiceState)
   void done.catch(() => {})
   const stop = async () => { process.stop(); await done; return path }
   let cleaning
   return {
     done,
+    get speechDetected() { return voiceState.speechDetected },
     stop,
     cleanup: () => {
       cleaning ??= (async () => {

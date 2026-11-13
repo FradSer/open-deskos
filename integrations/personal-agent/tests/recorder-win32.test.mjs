@@ -10,6 +10,23 @@ import { pcm } from './helpers/pcm.mjs'
 
 const DIRECTSHOW_DEVICE = 'Microphone (2- USB Audio Device)'
 
+test('a startup impulse and low-energy VAD hangover do not submit before sustained speech', async t => {
+  const { child, calls, capture } = await fixture(t, { platform: 'win32',
+    classify: frame => frame <= 8 || frame >= 92 && frame <= 101 })
+  await feed(child, pcm(1, 16384))
+  await feed(child, pcm(90, 40))
+  assert.deepEqual(calls.writes, [], 'Startup noise must not stop listening')
+  assert.equal(capture.speechDetected, false)
+  await feed(child, pcm(10, 1024))
+  assert.equal(capture.speechDetected, true)
+  await feed(child, pcm(59, 40))
+  assert.deepEqual(calls.writes, [])
+  await feed(child, pcm(1, 40))
+  await capture.done
+  assert.deepEqual(calls.writes, ['q\n'])
+  assert.equal((await readFile(await capture.stop())).readUInt32LE(40), 161 * 640)
+})
+
 async function fixture(t, { platform, device = 'test-device', classify, onQuit, onKill, ...dependencies } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'voice-win32-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -179,17 +196,17 @@ for (const platform of ['linux', 'win32']) {
   })
 
   test(`${platform} capture endpoints once after 60 silent frames and removes the capture directory`, async t => {
-    const { directory, child, calls, capture } = await fixture(t, { platform, classify: frame => frame === 4 })
+    const { directory, child, calls, capture } = await fixture(t, { platform, classify: frame => frame >= 4 && frame <= 6 })
     await feed(child, pcm(1))
     assert.deepEqual(calls.writes, [])
     assert.equal(calls.signals.length, 0)
-    await feed(child, pcm(63))
+    await feed(child, pcm(65, 1024))
     await capture.done
-    assert.equal(calls.frames, 64)
+    assert.equal(calls.frames, 66)
     if (platform === 'win32') assert.deepEqual(calls.writes, ['q\n'])
     else assert.deepEqual(calls.signals, ['SIGINT'])
     const wav = await readFile(await capture.stop())
-    assert.equal(wav.readUInt32LE(40), 64 * 640)
+    assert.equal(wav.readUInt32LE(40), 66 * 640)
     await Promise.all([capture.cleanup(), capture.cleanup(), capture.stop()])
     assert.equal(calls.freed, 1)
     assert.deepEqual(await readdir(directory), [])

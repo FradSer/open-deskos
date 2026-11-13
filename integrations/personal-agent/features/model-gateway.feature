@@ -1,5 +1,12 @@
 Feature: One Open deskOS model gateway
 
+  Scenario: Read-only OpenUI generation uses a Magpie routing group
+    Given the selected model is a Magpie OpenAI-compatible routing group
+    When a read-only generation turn requests JSON
+    Then the transport requests one JSON object with low reasoning effort
+    And the output limit is at most 4096 tokens
+    And ordinary group turns retain their requested reasoning options
+
   Scenario: Every chat model in open-deskos and CM5 uses the same gateway
     Given the operator supplies the gateway key through an approved secret store
     When the Open deskOS model configuration is applied to a Pi agent directory

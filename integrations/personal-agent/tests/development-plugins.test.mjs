@@ -268,7 +268,7 @@ test('independent selected Home preserves service pushes, unavailable readings, 
             const items = [readings.slice(0, 4), readings.slice(4)].filter(group => group.length).map(group => {
               const segments = group.flatMap((source, index) => {
                 const text = source.state !== 'live' ? source.label + ' is ' + source.state
-                  : source.home.icon === 'weather' ? source.label + ' ' + source.value.temperatureC + '°C'
+                  : source.home.icon === 'weather' ? source.label + ' ' + source.value.temperatureC.toFixed(2) + '°C'
                     : source.label + ' ' + source.value.count + ' sessions'
                 return [...(index ? [{ text: ' and ' }] : []), { text, icon: source.home.icon }]
             })
@@ -359,7 +359,7 @@ test('independent selected Home preserves service pushes, unavailable readings, 
       await writeFile(input, JSON.stringify([omitted, hidden, secondary, weather, pi]))
       await push(frame => frame?.state === 'live')
       assert.deepEqual(service.status.briefing.items.flatMap(item => item.sources.map(source => source.id)), ['omitted', 'secondary', 'weather', 'pi'])
-      assert.equal(service.status.briefing.items[0].text, 'Omitted 8 sessions and Secondary 4 sessions and Weather 25°C and Pi 5 sessions.')
+      assert.equal(service.status.briefing.items[0].text, 'Omitted 8 sessions and Secondary 4 sessions and Weather 25.00°C and Pi 5 sessions.')
       assert.equal(service.status.briefing.omittedSources, 0)
       assert.doesNotMatch(JSON.stringify(service.status.briefing), /Hidden|excluded private field/)
       const sizedReading = (size, mode) => {

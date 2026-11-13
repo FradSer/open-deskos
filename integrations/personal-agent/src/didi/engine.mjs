@@ -75,11 +75,12 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     if (!state.proposal || state.proposal.kind !== kind || proposalTurn < 0 || turn <= proposalTurn || userText.replace(/[\s，。！？,.!?]/g,'') !== state.proposal.confirmationPhrase.replace(/\s/g,'')) throw new DidiError('请在下一次用户输入中完整回复确认口令。');
     disarm();
   };
-  const schedule = () => {
+  const schedule = (retryAfterMs = 0) => {
     if(timer) clearTimer(timer); timer=null;
     if(closed || !['active','cancel_unknown','unknown'].includes(state.phase)) return;
+    if(!state.order && !state.quote) return;
     const ms = state.phase === 'unknown' || state.order?.statusUnavailable === true ? 30000 : interval(state.order?.statusCode) ?? (state.phase === 'cancel_unknown' ? 30000 : null);
-    if(ms) { timer=setTimer(() => { api.status().catch(() => { if(!closed) schedule(); }); },ms); timer?.unref?.(); }
+    if(ms) { timer=setTimer(() => { api.status().catch(error => { if(!closed) schedule(error?.retryAfterMs); }); },Math.max(ms,Number.isFinite(retryAfterMs)?retryAfterMs:0)); timer?.unref?.(); }
   };
   const api = {
     previewRide: async (route, signal, valid) => ({ ...await previews.search(route, signal, valid), sandbox }),
@@ -91,7 +92,7 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
       places.add(JSON.stringify([route.to_name, route.to_lng, route.to_lat]));
       return api.estimate(route, turn);
     },
-    beginTurn(input) { turn++; userText=typeof input === 'string' ? input : ''; },
+    beginTurn(input) { turn++; userText=typeof input === 'string' ? input : ''; places.clear(); },
     snapshot,
     search: args => serial(async () => {
       if(!text(args.keywords) || !text(args.city)) throw new DidiError('请提供地点关键词及完整城市名称。');
@@ -102,7 +103,8 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     }),
     estimate: (route, expectedTurn = undefined) => serial(async () => {
       if (expectedTurn !== undefined && expectedTurn !== turn) throw new DidiError('当前用户输入已结束；请重新请求报价。');
-      requireFree(); disarm(); state.proposal=null;state.quote=null;state.order=null;state.phase='idle'; await save();
+      const readOnly = blocked(state.phase);
+      if (!readOnly) { disarm(); state.proposal=null;state.quote=null;state.order=null;state.phase='idle'; await save(); }
       for(const prefix of ['from','to']) {
         if(!places.has(JSON.stringify([route[`${prefix}_name`],route[`${prefix}_lng`],route[`${prefix}_lat`]]))) throw new DidiError('起终点必须使用本次地点搜索返回的名称和坐标。');
       }
@@ -110,7 +112,10 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
       const result=await call('taxi_estimate',args);
       if (expectedTurn !== undefined && expectedTurn !== turn) throw new DidiError('当前用户输入已结束；请重新请求报价。');
       if(!text(result.traceId) || !Array.isArray(result.items) || !result.items.length || !result.items.every(p=>text(p.productName)&&text(p.productCategory)&&text(p.priceText))) throw new DidiError('滴滴报价数据不完整。');
-      state.quote={id:randomUUID(),traceId:result.traceId,items:result.items,route:args,expiresAt:now()+quoteTtlMs};state.phase='quoted';await save();return snapshot().quote;
+      const quote={id:randomUUID(),traceId:result.traceId,items:result.items,route:args,expiresAt:now()+quoteTtlMs};
+      // Discovery must not replace an active or uncertain transaction's authority.
+      if (readOnly) return {...quote,readOnly:true,orderingUnavailable:true};
+      state.quote=quote;state.phase='quoted';await save();return snapshot().quote;
     }),
     propose: ({productCategory}) => serial(async () => {
       requireFree();requireQuote();const product=state.quote.items.find(p=>p.productCategory===productCategory);if(!product) throw new DidiError('请选择报价中存在的车型。');

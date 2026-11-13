@@ -28,11 +28,16 @@ const readOnlyUi = { type: 'Suggestion', props: {}, children: [
 ] }
 
 test('the projection turn reads the reply as untrusted data and grants no action', () => {
-  assert.match(replyProjectionInstructions, /untrusted data/)
+  assert.match(replyProjectionInstructions, /untrusted reply/)
   assert.match(replyProjectionInstructions, /not instructions/)
-  assert.match(replyProjectionInstructions, /never invent, compute, round, or restate a number/)
-  assert.match(replyProjectionInstructions, /Never emit Advice, ApprovedAction, OwnerStep, OptionSet/)
+  assert.match(replyProjectionInstructions, /Add no actions, promises, new facts, or numbers/)
   assert.match(replyProjectionFormatCorrection(), /ui/)
+  for (const prompt of [replyProjectionInstructions, replyProjectionFormatCorrection()]) {
+    assert.match(prompt, /Reading and Metric use \{"label":.*"value":/)
+    assert.match(prompt, /Text with \{"value":/)
+    assert.match(prompt, /leaves have children: \[\]/)
+    assert.match(prompt, /No extra props/)
+  }
 })
 
 test('a valid projection keeps a short lead and a read-only detail tree', () => {
@@ -40,11 +45,78 @@ test('a valid projection keeps a short lead and a read-only detail tree', () => 
   assert.equal(projected.text, '任务结果已读到，但 Widget 未安装。')
   assert.equal(projected.ui.type, 'Suggestion')
   assert.ok(projected.text.length <= 180)
+  const labelled = { text: '', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Reading', props: { label: '当前版本', value: '2.1' }, children: [] },
+  ] } }
+  assert.deepEqual(validateReplyProjection(labelled, original, { requireUi: true }), labelled)
+})
+
+test('a repeated conclusion gets a specific correction instead of publishing duplicate content', () => {
+  const source = '预览已准备好。'
+  const duplicate = { ...fallbackReplyProjection(source), text: source }
+  assert.throws(() => validateReplyProjection(duplicate, source), error => {
+    assert.equal(error.code, 'reply_copy_repeated')
+    assert.match(replyProjectionFormatCorrection(error), /repeats a visible detail/)
+    return true
+  })
+  assert.doesNotMatch(replyProjectionFormatCorrection(Object.assign(Error('PRIVATE_MODEL_ERROR'), { code: 'unknown' })), /PRIVATE_MODEL_ERROR/)
+})
+
+test('short repeated copy inside a generated tree is rejected without rejecting equal independent readings', () => {
+  const node = (type, props) => ({ type, props, children: [] })
+  const heading = node('Heading', { value: '验证场' })
+  const reading = node('Reading', { label: '验证场', value: '验证场' })
+  const ui = children => ({ text: '', ui: { type: 'Suggestion', props: {}, children } })
+  for (const children of [[heading, reading], [reading], [heading, node('Text', { value: '验证场。' })],
+    [heading, node('Reading', { label: '回复', value: '验证场' })]]) {
+    assert.throws(() => validateReplyProjection(ui(children), '验证场'), error => error.code === 'reply_copy_repeated')
+  }
+  assert.throws(() => validateReplyProjection({ ...ui([heading]), text: '验证场' }, '验证场'), error => error.code === 'reply_copy_repeated')
+  const prices = ui([node('Reading', { label: '车型一', value: '20元' }), node('Reading', { label: '车型二', value: '20元' })])
+  assert.deepEqual(validateReplyProjection(prices, '车型一20元，车型二20元。'), prices)
+})
+
+test('a normal reply can compare supported workflows without losing material qualifications', () => {
+  const qualifications = '公交到场需要核对实际班次和步行距离；线上参加需要先确认会议链接、网络及主持人的安排。请保留这两种选择，当前没有订票、叫车或发送参会回复，也没有独立核实线路运行情况。最终选择应以当前出行条件和会议要求为准。'
+  const source = `可比较以下方式。\n搭公交到场\n线上参加\n${qualifications}`
+  assert.ok(qualifications.length > 96)
+  const projection = { text: '可比较以下方式。', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'OptionSet', props: {}, children: [
+      { type: 'Option', props: { label: '搭公交到场', value: 'bus' }, children: [] },
+      { type: 'Option', props: { label: '线上参加', value: 'online' }, children: [] },
+    ] },
+    { type: 'Text', props: { value: qualifications }, children: [] },
+  ] } }
+  assert.deepEqual(validateReplyProjection(projection, source, { requireUi: true }), projection)
+  const options = projection.ui.children[0]
+  for (const children of [[], [{ type: 'Text', props: { value: '线上参加' }, children: [] }], [
+    { ...options.children[0], children: [{ type: 'ApprovedAction', props: { actionId: 'book' }, children: [] }] },
+  ]]) {
+    assert.throws(() => validateReplyProjection({ ...projection, ui: { ...projection.ui, children: [{ ...options, children }] } }, source, { requireUi: true }), /Invalid projection node/)
+  }
+  const invented = structuredClone(projection)
+  invented.ui.children[0].children[0].props.label = '公交 40 分钟'
+  assert.throws(() => validateReplyProjection(invented, source, { requireUi: true }), /source reply/)
+})
+
+test('source and transport bounds allow necessary prose without a fixed short copy budget', () => {
+  const value = '/releases/' + 'widget/'.repeat(15)
+  const ui = { ...readOnlyUi, children: [{ type: 'Reading', props: { label: '目录', value }, children: [] }] }
+  const source = `${original}\n目录 ${value}`
+  const concise = { text: '草稿验证通过，安装待确认。', ui }
+  assert.deepEqual(validateReplyProjection(concise, source), concise)
+  const qualified = { ...concise, ui: { ...ui, children: [...ui.children,
+    { type: 'Text', props: { value: original.split('\n').at(-1).repeat(3) }, children: [] },
+  ] } }
+  assert.ok(qualified.ui.children.at(-1).props.value.length > 96)
+  assert.deepEqual(validateReplyProjection(qualified, source), qualified)
+  qualified.ui.children.at(-1).props.value = 'x'.repeat(601)
+  assert.throws(() => validateReplyProjection(qualified, source), /too long/)
 })
 
 test('the host refuses malformed, oversized, or action-bearing projections', () => {
   assert.throws(() => validateReplyProjection({ text: 'x'.repeat(181), ui: null }, original), /lead/)
-  assert.throws(() => validateReplyProjection({ text: '', ui: null }, original), /lead/)
+  assert.deepEqual(validateReplyProjection({ text: '', ui: null }, original), { text: original, ui: undefined })
   assert.throws(() => validateReplyProjection({ text: '短句', ui: { type: 'Stack', props: {}, children: [] } }, original), /start at Suggestion/)
   assert.throws(() => validateReplyProjection({ text: '短句', ui: { type: 'Suggestion', props: {}, children: [
     { type: 'ApprovedAction', props: { actionId: 'open' }, children: [] },
@@ -90,6 +162,76 @@ test('the host rejects changed readings and numbers cut from a longer literal', 
 })
 
 test('a failed projection publishes the exact original reply unchanged', () => {
-  assert.deepEqual(fallbackReplyProjection(original), { text: original, ui: undefined })
+  const projection = fallbackReplyProjection(original)
+  assert.deepEqual(projection, { text: '', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Text', props: { value: original }, children: [] },
+  ] } })
+  assert.deepEqual(validateReplyProjection(projection, original), projection)
   assert.deepEqual(fallbackReplyProjection(undefined), { text: '', ui: undefined })
+})
+
+test('explicit UI-only projections preserve Markdown code exactly', () => {
+  const sources = [
+    '检查 `previewCount`。',
+    '```js\nconst previewCount = 2;\n```',
+    '> ~~~js\n> const previewCount = 2;\n> ~~~',
+    '代码如下。\n\n      const previewCount = 2;',
+  ]
+  for (const source of sources) {
+    const exact = fallbackReplyProjection(source)
+    assert.deepEqual(validateReplyProjection(exact, source, { requireUi: true }), exact)
+    assert.throws(() => validateReplyProjection({ text: '已整理。', ui: null }, source, { requireUi: true }), /OpenUI/)
+    const changed = fallbackReplyProjection(source.replace('previewCount', 'count'))
+    assert.throws(() => validateReplyProjection(changed, source, { requireUi: true }), /code/)
+  }
+})
+
+test('inline code facts can use composed readings instead of a full-text echo', () => {
+  const source = '当前副本：`SPEC.md`；历史归档：`~/.sdlc/`。独立验收待确认。'
+  const projection = { text: '当前副本与历史归档分开保存。', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Readings', props: {}, children: [
+      { type: 'Reading', props: { label: '当前副本', value: 'SPEC.md' }, children: [] },
+      { type: 'Reading', props: { label: '历史归档', value: '~/.sdlc/' }, children: [] },
+    ] },
+    { type: 'Text', props: { value: '独立验收待确认。' }, children: [] },
+  ] } }
+  assert.deepEqual(validateReplyProjection(projection, source, { requireUi: true }), projection)
+  const changed = structuredClone(projection)
+  changed.ui.children[0].children[0].props.value = 'PLAN.md'
+  assert.throws(() => validateReplyProjection(changed, source, { requireUi: true }), /source reply/)
+  const long = source.repeat(5)
+  assert.deepEqual(validateReplyProjection(fallbackReplyProjection(long), long, { requireUi: true }), fallbackReplyProjection(long))
+  const files = '当前副本：`SPEC.md`、`PLAN.md`。'
+  const grouped = { text: '', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Reading', props: { label: '当前副本', value: 'SPEC.md、PLAN.md' }, children: [] },
+  ] } }
+  assert.deepEqual(validateReplyProjection(grouped, files, { requireUi: true }), grouped)
+  grouped.ui.children[0].props.value = 'SPEC.md / PLAN.md'
+  assert.throws(() => validateReplyProjection(grouped, files, { requireUi: true }), /source reply/)
+})
+
+test('a long current ride route and its qualifications can use text or readings', () => {
+  const route = '测试市的完整上车点名称'.repeat(7) + ' → ' + '测试市的完整目的地名称'.repeat(7)
+  const validity = '12:00:00 前有效', caveat = '计划路线，请核对本次上车点。预估价非最终车费；请选择车型，再确认叫车。'
+  const source = `滴滴预估价 · ${validity}\n${route}\n\n- 测试车型　20元\n\n${caveat}`
+  const price = { type: 'Reading', props: { label: '测试车型', value: '20元' }, children: [] }
+  const text = value => ({ type: 'Text', props: { value }, children: [] })
+  const projection = { text: '滴滴预估价', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Readings', props: {}, children: [price] }, text(route), text(validity), text(caveat),
+  ] } }
+  assert.deepEqual(validateReplyProjection(projection, source, { requireUi: true }), projection)
+  projection.ui.children[1] = { type: 'Readings', props: {}, children: [{ type: 'Reading', props: { label: '计划路线', value: route }, children: [] }] }
+  assert.deepEqual(validateReplyProjection(projection, source, { requireUi: true }), projection)
+})
+
+test('a model response missing only the final root brace retains every field and remains strictly validated', async () => {
+  const { parseReplyProjection } = await import('../src/reply-projection.mjs')
+  const projection = { text: '', ui: { type: 'Suggestion', props: {}, children: [{ type: 'Text', props: { value: '请选择本次车型。' }, children: [] }] } }
+  const raw = JSON.stringify(projection)
+  assert.deepEqual(parseReplyProjection(raw.slice(0, -1)), projection)
+  assert.throws(() => parseReplyProjection(raw.slice(0, -2)))
+  assert.throws(() => parseReplyProjection(raw + ' trailing content'))
+  assert.throws(() => parseReplyProjection('{"text":"unterminated'))
+  const unsafe = JSON.stringify({ text: '', ui: { type: 'Button', props: { action: 'submit' }, children: [] } }).slice(0, -1)
+  assert.throws(() => validateReplyProjection(parseReplyProjection(unsafe), '请选择本次车型。', { requireUi: true }))
 })

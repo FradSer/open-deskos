@@ -1,4 +1,24 @@
 Feature: Resident push-to-talk coding agent
+  Scenario: A capture startup impulse does not become a spoken turn
+    Given microphone startup produces one loud frame and low-energy classifier hangover
+    When classified silence follows before confirmed speech
+    Then listening remains active without submitting audio
+    And speech starts only after three consecutive voiced frames above the noise floor
+    And all audio remains in the recording, including the first speech frames
+
+  Scenario: A display never uploads unconfirmed speech
+    Given a recording contains no confirmed speech
+    When the owner submits it or the display reaches its recording bound
+    Then the display cancels its lease without audio upload or transcription
+    And speech confirmation includes samples drained during stop
+
+  Scenario: A Windows display shows its measured microphone level
+    Given the central service has reserved a recording turn for the display
+    When the display recorder measures audio amplitude
+    Then local status subscribers receive its finite bounded level
+    And ending recording resets the level to zero
+    And a disconnected or retired recorder cannot change the level
+
   Scenario: A display records only after the central service reserves its turn
     Given local and display microphones share one central owner turn
     When a display requests recording through its authenticated connection

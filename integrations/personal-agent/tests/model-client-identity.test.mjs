@@ -1,9 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
-import { ODK_CLIENT_NAME, clientName, openDeskOSClientHeaders, withOpenDeskOSClient } from '../src/model-client-identity.mjs'
+import { ODK_CLIENT_NAME, clientName, openDeskOSClientHeaders, withOpenDeskOSClient, hy4OptionsWithoutReasoning } from '../src/model-client-identity.mjs'
 
 const ESCAPED = 'Open\u00c2\u00a0deskOS'
+
+test('JSON generation through a Magpie group bounds reasoning without changing ordinary turns', async () => {
+  const model={provider:'magpie',id:'group/lite',api:'openai-completions'}
+  const ordinary={reasoning:'high',maxTokens:8000,onPayload:async payload=>({...payload,temperature:0})}
+  assert.equal(hy4OptionsWithoutReasoning(model,ordinary),ordinary)
+  const bounded=hy4OptionsWithoutReasoning(model,ordinary,{jsonObject:true,maxTokens:2048})
+  assert.equal(bounded.reasoning,undefined)
+  assert.equal(bounded.maxTokens,2048)
+  assert.equal(bounded.maxRetries,0)
+  assert.deepEqual(await bounded.onPayload({model:'group/lite'}),{model:'group/lite',temperature:0,reasoning_effort:'low',response_format:{type:'json_object'}})
+  assert.equal(hy4OptionsWithoutReasoning(model,ordinary,{jsonObject:true}).maxTokens,2048)
+  assert.equal(ordinary.reasoning,'high')
+})
 
 test('every installation names the client without a configured models.json', () => {
   assert.equal(ODK_CLIENT_NAME, 'Open deskOS')
