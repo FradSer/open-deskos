@@ -1,8 +1,86 @@
 import {createJevIntentRouter} from './helpers/isolated-provider.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { INTENTS, createIntentTurn, guardIntentTools, intentToolNames, proposalConfirmations } from '../src/intent-routing.mjs'
 import { sessionAdapter } from '../src/agent.mjs'
+
+test('complex plugin creation guides both inputs through draft and candidate stages without Service authority', async () => {
+  for (const intent of ['widget_create', 'app_create']) {
+    const turn = createIntentTurn({ profile: 'personal', route: async () => ({ intent }),
+      tools: ['coding_task_start', 'user_app_install', 'odk_data', 'service_enable', 'service_install'] })
+    const prepared = await turn.prepare('创建一个持续刷新的持仓插件，包含 Widget 和 App')
+    assert.match(prepared.context, /plugin\.json/)
+    assert.match(prepared.context, /service draft/)
+    assert.match(prepared.context, /needs-build/)
+    assert.match(prepared.context, /service candidate/)
+    assert.match(prepared.context, /needs-operator-trust/)
+    assert.match(prepared.context, /odk_data/)
+    assert.match(prepared.context, /one Hosted Pi task/)
+    assert.match(prepared.context, /standalone creation or edit/)
+    assert.match(prepared.context, /use the installed App page/)
+    assert.doesNotMatch(prepared.context, /"service_enable"|"service_install"/)
+  }
+})
+
+test('creation delegates the request and a host quality brief through the existing task tools', async () => {
+  const authoring = await readFile(new URL('../../../.agents/skills/odk-widget/SKILL.md', import.meta.url), 'utf8')
+  assert.match(authoring, /new or changed interface copy[\s\S]*references\/unslop\.md/)
+  assert.doesNotMatch(authoring, /coding_skill_read|\$HOME/)
+  const copyReview = await readFile(new URL('../../../.agents/skills/odk-widget/references/unslop.md', import.meta.url), 'utf8')
+  assert.match(copyReview, /Audit first\./)
+  assert.match(copyReview, /A scanner match alone never authorizes an edit\./)
+
+  for (const [name, otherIntent] of [['coding_task_start', 'coding_work'], ['coding_task_prompt', 'session_continue']]) {
+    const params = Object.freeze({ target: 'mac', project: '/test/project', taskId: 'fixture-task', prompt: '创建一个会刷新的持仓摘要和明细。' })
+    const calls = []
+    let intent, turn = 0
+    const [tool] = guardIntentTools([{ name, execute: async (_id, input) => { calls.push(input); return 'accepted' } }],
+      () => intent, () => turn)
+    for (const create of ['widget_create', 'app_create']) {
+      intent = create
+      turn++
+      assert.equal(await tool.execute('request', params), 'accepted')
+      const delivered = calls.at(-1)
+      assert.deepEqual({ ...delivered, prompt: params.prompt }, params)
+      assert(delivered.prompt.startsWith(params.prompt + '\n\n'))
+      assert.match(delivered.prompt, /USER_APPLICATIONS\.md#generation-quality/)
+      assert.match(delivered.prompt, /DESIGN\.md#desktop-typography/)
+      assert.match(delivered.prompt, /USER_APPLICATIONS\.md#creation-in-one-request/)
+      assert.match(delivered.prompt, /one brief/)
+      assert.match(delivered.prompt, /primary App action/)
+      assert.match(delivered.prompt, /source failure and recovery/)
+      assert.match(delivered.prompt, /odk-widget\/references\/generated-components\.md/)
+      assert.match(delivered.prompt, /odk-widget\/components\/inline\.cjs/)
+      assert.match(delivered.prompt, /\.agents\/skills\/odk-widget\/SKILL\.md/)
+      assert.match(delivered.prompt, /Read \.agents\/skills\/odk-widget\/references\/unslop\.md.*before assembly/)
+      assert.ok(delivered.prompt.indexOf('references/unslop.md') < delivered.prompt.indexOf('components/inline.cjs'))
+      assert.match(delivered.prompt, /USER_APPLICATIONS\.md#futu-display-reading/)
+      assert.match(delivered.prompt, /three largest positions with price and daily ratio/)
+      assert.match(delivered.prompt, /Use row order to show rank\. Omit the Top 3 label/)
+      assert.match(delivered.prompt, /Use green for gains and red for losses in both the Widget and App/)
+      assert.match(delivered.prompt, /Omit USD from displayed prices\. Show other reported currency codes/)
+      assert.match(delivered.prompt, /Keep the live view to short labels, essential readings, and supported actions/)
+      assert.match(delivered.prompt, /Omit unavailable optional metadata and routine success messages/)
+      assert.match(delivered.prompt, /desk check requires 64 pixels at reference size/)
+      assert.match(delivered.prompt, /An operator grants the display reading to the exact installed revision/)
+      assert.match(delivered.prompt, /coding_check.*check-package-typography\.cjs/)
+      assert.match(delivered.prompt, /typography.*incomplete/)
+      assert.doesNotMatch(delivered.prompt, /coding_skill_read|\$HOME/)
+      assert.match(delivered.prompt, /service draft/)
+      assert.match(delivered.prompt, /two different/)
+      assert.match(delivered.prompt, /keyboard/)
+    }
+    intent = otherIntent
+    turn++
+    assert.equal(await tool.execute('request', params), 'accepted')
+    assert.strictEqual(calls.at(-1), params)
+    intent = 'app_create'
+    turn++
+    await assert.rejects(tool.execute('large', { ...params, prompt: 'x'.repeat(16384) }), /quality brief/)
+    assert.equal(calls.length, 3)
+  }
+})
 
 function response(choice = 'task_query', overrides = {}) {
   return { model: 'jev-fixture', answers: { intent: { type: 'choice', choice, confidence: 0.96,
@@ -98,6 +176,14 @@ test('uncertain, no-match and conflicting distributions ask for clarification', 
   for (const result of [response('clarify'), response('task_query', { confidence: 0.3 }), response('task_query', { probabilities: Object.fromEntries(Object.keys(INTENTS).map(key => [key, ['task_query', 'session_continue'].includes(key) ? 0.5 : 0])) })]) {
     assert.equal((await routerFixture(result).route({ text: '继续那个', profile: 'coding' })).intent, 'clarify')
   }
+})
+
+test('intent criteria assign paired surface creation to one App route', async () => {
+  const f = routerFixture(response('app_create'))
+  await f.route({ text: '做一个持仓小组件和配套的应用，先生成草稿。', profile: 'personal' })
+  const { criteria } = f.requests[0].body.questions.intent
+  assert.match(criteria.app_create, /Widget and its companion App.*regardless of order/)
+  assert.match(criteria.widget_create, /paired creation.*app_create/)
 })
 
 test('delegation criteria distinguish an existing child from identity edits and direct connector calls', async () => {

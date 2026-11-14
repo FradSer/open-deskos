@@ -259,6 +259,7 @@
             </div>
             <p class="pi-view-subtitle" id="pi-view-subtitle"></p>
           </div>
+          <input id="pi-search" class="app-search" type="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off" maxlength="200">
           <p class="pi-view-facts" id="pi-view-facts"></p>
         </header>
 
@@ -546,10 +547,11 @@
     return PAGE_INPUT[listIsOpen ? 'list' : 'detail'][input] || 'ignore'
   }
 
-  function emptyCopy({ scan, filter, setSize, sourceLabel }) {
+  // The Pi Sessions page's own copy for the states it can be in.
+  function emptyCopy({ scan, filter, query, setSize, sourceLabel }) {
     if (scan === null) return 'Loading Pi sessions...'
     if (scan.ok === false) return `${sourceLabel || 'Pi sessions'} unavailable. Retrying automatically.`
-    if (setSize === 0) return `No session matches ${filterTitle(filter)}.`
+    if (setSize === 0) return query ? 'No sessions match your search.' : `No session matches ${filterTitle(filter)}.`
     return 'No session selected.'
   }
   function announcement(session, filter, setSize, fallback) {
@@ -845,6 +847,7 @@
     const subtitleEl = el.querySelector('#pi-view-subtitle')
     const factsEl = el.querySelector('#pi-view-facts')
     const filtersEl = el.querySelector('#pi-overview-filters')
+    const searchEl = el.querySelector('#pi-search')
     const statusEl = el.querySelector('#pi-status')
     const filterButtons = [...el.querySelectorAll('.pi-filter-btn')]
     const detail = detailView({
@@ -862,22 +865,26 @@
 
     let scan = null
     let filter = DEFAULT_FILTER
+    let query = ''
     let selectedKey = null
     let selectedIndex = 0
     let lastDirection = 'right'
     let eventsState = { reason: 'loading', ok: false, events: [] }
     let scanToken = 0
+    let appliedScan = 0
     let eventToken = 0
     let disposed = false
     let tickCount = 0
     const orderSessions = createSessionOrder()
 
-    const currentSet = () => sessionSet(scan, filter)
+    const currentSet = () => sessionSet(scan, filter).filter((session) => !query || [
+      session.latestGoal, session.cwd, session.workspaceName, session.sessionId, session.uuid, session.id,
+    ].some((value) => String(value ?? '').toLowerCase().includes(query)))
     const selected = () => currentSet().find((session) => sessionKey(session) === selectedKey) || null
     const sourceLabel = () => scan?.source?.label || ''
 
     function pageCopy() {
-      return emptyCopy({ scan, filter, setSize: currentSet().length, sourceLabel: sourceLabel() })
+      return emptyCopy({ scan, filter, query, setSize: currentSet().length, sourceLabel: sourceLabel() })
     }
 
     function regionHtml() {
@@ -886,7 +893,7 @@
       // the title row is where that condition is stated.
       if (scan.ok === false) return ''
       if (currentSet().length > 0) return ''
-      return escapeHtml(`No session matches ${filterTitle(filter)}.`)
+      return escapeHtml(pageCopy())
     }
 
     // This page is one App page in a shell of pages, so its spinner only runs
@@ -930,6 +937,7 @@
       const session = selected()
       factsEl.textContent = ''
       filtersEl.hidden = !showing
+      searchEl.hidden = !showing
       if (showing) {
         titleTextEl.textContent = 'Pi Sessions'
         titleSpinnerEl.hidden = true
@@ -998,6 +1006,21 @@
       renderAll()
       publishRemote()
       loadEvents()
+    }
+
+    function onSearch() {
+      const next = searchEl.value.trim().toLowerCase()
+      if (next === query) return
+      const previousKey = selectedKey
+      query = next
+      reconcileSelection()
+      const selectionChanged = selectedKey !== previousKey
+      if (selectionChanged) {
+        eventsState = { reason: 'loading', ok: false, events: [] }
+        detail.restart()
+      }
+      renderAll()
+      if (selectionChanged) loadEvents()
     }
 
     function reconcileSelection() {
@@ -1093,7 +1116,8 @@
       } catch {
         response = null
       }
-      if (disposed || token !== scanToken) return
+      if (disposed || token < appliedScan) return
+      appliedScan = token
       const previousKey = selectedKey
       const previousSource = JSON.stringify(scan?.source)
       scan = validScan(response)
@@ -1134,6 +1158,14 @@
         const activeIndex = [...document.querySelectorAll('#dots .dot')].findIndex((dot) => dot.getAttribute('aria-current') === 'page')
         if (Number(page.dataset.page) !== activeIndex) return
       }
+      if (event.target === searchEl && event.key === 'Escape' && (searchEl.value || event.isComposing)) {
+        event.stopPropagation()
+        if (event.isComposing) return
+        event.preventDefault()
+        searchEl.value = ''
+        onSearch()
+        return
+      }
       if (event.key === 'Escape' && overview.isOpen()) {
         event.preventDefault()
         event.stopPropagation()
@@ -1169,6 +1201,7 @@
     el.addEventListener('odk-remote-page-input', onRemotePageInput)
     el.addEventListener('odk-page-shown', onPageShown)
     el.addEventListener('keydown', onKeydown)
+    searchEl.addEventListener('input', onSearch)
     ctx?.trackCleanup?.(() => {
       disposed = true
       clearInterval(spinnerTimer)
@@ -1179,6 +1212,7 @@
       el.removeEventListener('odk-remote-page-input', onRemotePageInput)
       el.removeEventListener('odk-page-shown', onPageShown)
       el.removeEventListener('keydown', onKeydown)
+      searchEl.removeEventListener('input', onSearch)
       ctx?.publishPageRemote?.(el, null)
     })
 

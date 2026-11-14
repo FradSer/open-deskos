@@ -11,7 +11,7 @@ test('Home fits one Overview row and two Widget rows in the same square canvas',
     assert.equal(metrics.rows, 2)
     assert.equal(metrics.cellW, metrics.cellH)
     assert.ok(metrics.cellDim >= 186)
-    assert.ok(3 * metrics.cellDim + 64 <= deskHeight - 48)
+    assert.ok(3 * metrics.cellDim + 3 * metrics.widgetGap + 44 + 48 <= deskHeight)
     assert.ok(metrics.gridW <= deskWidth - 32)
     assert.deepEqual(computeDesk(width, height, deskWidth, 720, 6, deskHeight), metrics)
   }
@@ -33,7 +33,7 @@ test('the handheld fits the complete three-row canvas without vertical scrolling
     const metrics = computeDesk(1280, height, 857, deskHeight - 48, 6, deskHeight, 217)
     assert.equal(metrics.cols, 3)
     assert.equal(metrics.cellW, metrics.cellH)
-    assert.ok(3 * metrics.cellDim + 64 <= deskHeight - 48)
+    assert.ok(3 * metrics.cellDim + 3 * metrics.widgetGap + 44 + 48 <= deskHeight)
   }
 })
 

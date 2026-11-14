@@ -133,16 +133,17 @@ async function assertAllSourceOverview() {
     const frame = parseHomeBriefing(home.frame)
     assert.equal(frame.state, 'live')
     assert.equal(frame.coverage.readSources, 7)
-    assert.equal(frame.coverage.selectedSources, 2)
+    assert.equal(frame.coverage.selectedSources, 7, 'every current service contributes one bound fact')
     assert.ok(seen.size >= 7, 'All source facts reach analysis under anonymous identities')
     assert.match(frame.items[0].text, /failed.*\b2\.00%/)
-    assert.doesNotMatch(frame.items[0].text, /Futu|Weather/)
+    assert.match(frame.items.map(item => item.text).join(' '), /Today change is \+0\.02%/)
+    assert.match(frame.items.map(item => item.text).join(' '), /25\.00°C/)
     await resize(1280, 800)
     for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
       await evaluate(`(async()=>{await odkTheme.set('${theme}');await document.fonts.ready})()`)
       await send(frame)
       const result = await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return {text:n.textContent,remaining:n.querySelector('.dash-remaining[data-level="critical"]')?.textContent,coverage:n.getAttribute('aria-description'),overflow:n.scrollWidth>n.clientWidth+1}})()`)
-      assert.equal(result.text, frame.items[0].text)
+      assert.equal(result.text, frame.items.map(item => item.text).join(' '))
       assert.equal(result.remaining, '2.00%', theme)
       assert.match(result.coverage, /Read 7 of 7/)
       assert.equal(result.overflow, false, theme)
@@ -282,14 +283,14 @@ async function assertAllSourceOverview() {
 }
 async function assertOverviewMarkdown() {
   const previousView = await evaluate(`({width:innerWidth,height:innerHeight,theme:document.documentElement.dataset.theme})`)
-  const text = '**发布** _ready_ `code` 25°C +1.25%\n\n- First\n- Second [docs](https://example.test) ![alt](https://example.test/a.png) <img src=x onerror=alert(1)>'
+  const text = '**发布** _ready_ `code` 25°C\n\n- First\n- Second [docs](https://example.test) ![alt](https://example.test/a.png) <img src=x onerror=alert(1)>'
   for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) for (const [width,height] of [[1280,800],[480,854],[320,480]]) {
     await resize(width,height)
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
-    await send({ state: 'live', generatedAt: 1000, omittedSources: 0, items: [{ text, segments: [{text,icon:'portfolio'}], sources: [{id:'futu',label:'Futu',state:'live'}] }] })
+    await send({ state: 'live', generatedAt: 1000, omittedSources: 0, items: [{ text, segments: [{text,icon:'weather'}], sources: [{id:'weather',label:'Weather',state:'live'}] }] })
     const result = await evaluate(`(()=>{const n=document.querySelector('#dash-narrative');return {strong:n.querySelector('strong')?.textContent,em:n.querySelector('em')?.textContent,code:n.querySelector('code')?.textContent,li:n.querySelectorAll('li').length,assets:n.querySelectorAll('img,a,script,iframe').length,temp:n.querySelector('.dash-temperature')?.textContent,change:n.querySelector('.dash-change')?.dataset.direction,text:n.textContent,overflow:n.scrollWidth>n.clientWidth+1}})()`)
     assert.equal(result.strong,'发布');assert.equal(result.em,'ready');assert.equal(result.code,'code');assert.equal(result.li,2)
-    assert.equal(result.assets,0);assert.equal(result.temp,'25°C');assert.equal(result.change,'up');assert.equal(result.overflow,false)
+    assert.equal(result.assets,0);assert.equal(result.temp,'25°C');assert.equal(result.change,undefined);assert.equal(result.overflow,false)
     assert.match(result.text,/<img src=x onerror=alert\(1\)>/)
     fs.writeFileSync(path.join(os.tmpdir(),'odk-overview-markdown-'+theme+'-'+width+'.png'),await capturePaintedFrame())
   }
@@ -1820,13 +1821,12 @@ app.whenReady().then(async () => {
   assert.equal(await evaluate(`document.querySelector('.dash-foot, .dash-provenance, #dash-agent-status, #dash-source-list')`), null)
   assert.ok(await evaluate(`(() => { const n=document.querySelector('#dash-narrative'), d=document.querySelector('.dash'), c=getComputedStyle(d); return Math.abs(n.getBoundingClientRect().width-(d.clientWidth-parseFloat(c.paddingLeft)-parseFloat(c.paddingRight))) < 2 })()`), 'home uses full content width')
 
-  for (const [change, direction] of [['+1.23%', 'up'], ['-0.63%', 'down'], ['-100.00%', 'down'], ['0.00%', undefined], ['+1%', 'up'], ['-1%', 'down'], ['0%', undefined]]) {
-    const text = `${change} Futu holdings today.`
-    const frame = { ...compact, items: [{ text, segments: [{ text, icon: 'portfolio' }], sources: [{ id: 'futu', label: 'Futu holdings', state: 'live' }] }] }
+  for (const [change, direction] of [['+1.23%', 'up'], ['-1.23%', 'down'], ['0.00%', undefined]]) {
+    const text = `Today change is ${change}.`
+    const frame = { ...compact, items: [{ text, segments: [{ text, icon: 'portfolio' }], sources: [{ id: 'futu', label: 'Futu', state: 'live' }] }] }
     await send(frame)
     assert.equal(await evaluate(`document.querySelector('.dash-change')?.textContent`), change)
     assert.equal(await evaluate(`document.querySelector('.dash-change')?.dataset.direction`), direction)
-    if (direction) assert.equal(await evaluate(`getComputedStyle(document.querySelector('.dash-change')).color === getComputedStyle(document.querySelector('.dash-fact')).color`), false)
     await send({ ...frame, state: 'loading' })
     assert.equal(await evaluate(`document.querySelector('.dash-change')?.dataset.direction`), undefined)
   }

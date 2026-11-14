@@ -249,3 +249,121 @@ Feature: Sandboxed self-contained user applications
     Then both receive their declared projections over the same versioned protocol
     And only the granted App action can change the settings
     And a replaced frame or revoked grant cannot receive a late response
+
+  Scenario: Read granted Service data through the opaque frame
+    Given an installed revision declares reading dependencies and has private host grants
+    When its authenticated frame reads a declared reading
+    Then the host reads the existing registry with fixed package identity and revision
+    And a package with public API sources cannot read private Service data
+    And undeclared readings, revoked grants, and late results are refused
+    And the iframe retains its network restriction and legacy publication interface
+
+  Scenario: Render shared readings and operate an accessible generated App table
+    Given the installed Widget and App read the same declared source
+    When a live measurement supplies values and its measurement time
+    Then the Widget gives the primary value its own readable space
+    And the App displays the measurements in a labeled table
+    When the user filters the table and activates a column sort with the keyboard
+    Then the App updates the rows and keeps focus on the active control
+    When the source becomes stale, unavailable, or unauthorized
+    Then both surfaces clear their previous private values
+    When the source recovers with a new measurement
+    Then both surfaces display the new values and measurement time
+    And the App preserves the filter and sort across data updates
+
+  Scenario: Continue the portfolio reading in a generated App
+    Given the Portfolio Widget and App drafts declare readings from the same portfolio source
+    When current readings are available
+    Then the Widget shows the daily ratio and the App shows its direction and measurement time
+    And the App offers a check for a new reading
+    And the Widget heading, reading, and holding rows use the desktop type sizes
+    And App controls and status are at least 24 pixels at the reference size
+    And the controls and reading remain visible at compact sizes
+    And the shared registry still contains only portfolio direction and availability
+    When access is lost and then returns
+    Then both surfaces discard the previous reading and show the new one
+    And the Shell can return from the Portfolio App page to the Widget
+
+  Scenario: Show a privately granted Futu portfolio summary in a Widget
+    Given the operator grants the Futu display reading to the installed package revision
+    When the Futu source publishes a live portfolio with more than three positions
+    Then the Widget shows the full portfolio daily ratio and at most three positions
+    And each visible row shows its symbol, price, and daily ratio
+    And the headline and rows fit inside the four Widget insets
+    And the reference typography check rejects a short ratio below 64 pixels
+    And Open DeskOS Data keeps the qualitative summary
+    When the source becomes unavailable or the display grant is revoked
+    Then the next read clears the previous prices and ratios
+    And a regular registry grant cannot authorize the display reading
+    And packages with the Futu display reading cannot declare a registry publication
+
+  Scenario: Read signed returns and prices in Futu packages
+    Given a generated Futu Widget and App have the same live display reading
+    When a ratio is positive, negative, or zero
+    Then both surfaces use green for gains, red for losses, and neutral text for zero
+    And both surfaces keep the plus and minus signs
+    And USD prices omit the currency code
+    And prices in other currencies retain their currency codes
+
+  Scenario: Read the Futu portfolio at a glance
+    Given a live portfolio has a daily ratio and three ranked positions
+    When the Widget and App render without an optional measurement time
+    Then both surfaces emphasize the daily ratio and the position rows
+    And both surfaces use row order to show rank without a visible count label
+    And the live view omits explanatory copy and missing metadata placeholders
+    And the App offers a refresh action
+    When the source becomes unavailable
+    Then both surfaces clear the figures and show a short status
+    And the App can refresh the reading after recovery
+
+  Scenario: Reflow a generated App with a live trend
+    Given an installed App draws a trend from its declared reading
+    When the App frame becomes narrower
+    Then the trend redraws within the available width
+    And the page has no horizontal overflow
+
+  Scenario: Check desk readability on the assembled package before installation
+    Given the assembled Widget and App have populated and unavailable preview fixtures
+    When the authoring check loads their exact bytes in opaque preview frames
+    Then it measures visible text in each appearance at reference and compact sizes
+    And its report identifies the package revision and preview cases
+    When a compact layout shrinks a visible action below the desk floor
+    Then the check fails and identifies that action and its measured size
+    And the preview uses no installed catalog or live source
+
+  Scenario: Check the four Widget content insets
+    Given a generated Widget uses the shared desk layout
+    When the authoring check renders reference and compact frames in each appearance
+    Then the title, readings, and footer stay inside the Shell's four content insets
+    When the draft moves visible text toward a card edge
+    Then the report identifies each edge below its required inset
+
+  Scenario: Reject ineffective typography evidence
+    Given a package declares a data source and a preview case names a permanent heading
+    When the populated case never receives a live fixture for a declared source
+    Then the typography check reports the missing preview input
+    When the draft uses a CSS transform to shrink text below its type floor
+    Then the typography check reports the scaled size
+
+  Scenario: Apply the Pixel treatment to generated Widgets and Apps
+    Given an installed Widget and App use the shared ODK components
+    When the Shell switches to Pixel
+    Then both frames show a static square texture behind their content
+    And the App trend uses the local pixel sampling filter inside the plot area
+    And data labels, controls, and keyboard focus remain readable
+    When the Shell switches to Instrument
+    Then the texture and sampling filter disappear without reloading either frame
+
+  Scenario: Distinguish unavailable data from an empty generated table
+    Given the user has filtered and sorted a generated App table
+    When the declared reading becomes unavailable
+    Then the App clears the rows and reports that data is unavailable
+    When a live reading returns
+    Then the table reapplies the filter and sort
+    And a live empty result is shown as no rows
+
+  Scenario: The generated portfolio uses concrete copy across both surfaces
+    Given the generated Widget and App use the same portfolio reading
+    When the reading is unavailable, stale, or requires access
+    Then both surfaces identify the holdings and the source state
+    And the App labels its read action as Check holdings

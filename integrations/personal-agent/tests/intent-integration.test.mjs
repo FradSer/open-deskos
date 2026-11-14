@@ -78,6 +78,12 @@ for (const profile of ['coding', 'personal']) {
               await assert.rejects(guardedTools.find(tool => tool.name === name).execute('test', {}), /selected intent/)
             }
           }
+          if (selected === 'widget_create' || selected === 'app_create') {
+            const contextText = JSON.stringify(context.messages)
+            assert.match(contextText, /both surfaces in one Hosted Pi task/)
+            assert.match(contextText, /standalone creation or edit/)
+            assert.match(contextText, /use the installed App page/)
+          }
           if (selected === 'session_continue') await assert.rejects(guardedTools.find(tool => tool.name === 'coding_task_start').execute('test', {}), /selected intent/)
           if (selected === 'odk_data') {
             assert.match(JSON.stringify(context.messages), /await tools\.<exact name>\(args\)/, 'all routes teach the actual Pi v1 call entry')
@@ -98,7 +104,7 @@ for (const profile of ['coding', 'personal']) {
       },
     })
     t.after(() => agent.close())
-    for (const [intent, text] of [['task_query', '现在任务怎样了'], ['session_continue', '继续那个 Pi 会话'], ['widget_create', '创建天气 widget'], ['app_create', '创建 App'], ['odk_data', '今天花怎么样'], ['odk_data', '现在花怎么样']]) {
+    for (const [intent, text] of [['task_query', '现在任务怎样了'], ['session_continue', '继续那个 Pi 会话'], ['widget_create', '做个持仓 Widget，点进去看明细并筛选'], ['app_create', '创建 App'], ['odk_data', '今天花怎么样'], ['odk_data', '现在花怎么样']]) {
       selected = intent
       const snapshots=[]
       assert.equal(await agent.prompt(text,snapshot=>snapshots.push(snapshot)), intent==='session_continue'?'这条需求要交给哪个 Pi 任务？告诉我任务名称即可。':'offline routed response')

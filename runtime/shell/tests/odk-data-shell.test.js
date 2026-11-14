@@ -378,3 +378,18 @@ test('Pi home includes lifecycle counts and current Agent activity', async () =>
   const { reading } = await desk.registry.read('odk.app.pi-sessions')
   assert.deepEqual(reading.value.counts, { running: 2, settled: 1 })
 })
+
+test('Overview and the display agree when a portfolio mixes unconverted currencies', async () => {
+  const { projectFutuPresentation } = require('../src/plugins/readings/futu')
+  const reading = { state: 'live', updatedAt: 1700000000000, snapshot: {
+    positions: [{ code: 'US.TEST', currency: 'USD', dayRatio: 0.01 }, { code: 'HK.TEST', currency: 'HKD', dayRatio: -0.02 }],
+    totals: { plRatio: 0.0123, dayByCcy: { USD: 1, HKD: -2 } },
+  } }
+  const data = shellOdkData({ futu: { snapshot: () => reading } })
+  const result = await data.registry.read('futu-poller')
+  assert.equal(result.reading.value.todayChangePercent, null)
+  assert.equal(result.reading.value.totals.todayChangePercent, null)
+  assert.equal(projectFutuPresentation(reading).todayRatio, null)
+  assert.equal(result.reading.value.positions[0].dayChangePercent, 1)
+  assert.equal(result.reading.value.positions[1].dayChangePercent, -2)
+})

@@ -281,7 +281,7 @@ Filesystem ownership authenticates Unix sockets; they need no token handshake.
 | --- | --- | --- |
 | Unix socket path | `/run/user/1000/odk/futu-poller.sock` | no |
 | Windows named pipe | `\\.\pipe\odk-futu-poller` | yes |
-| TCP address | `tcp://100.82.50.70:8790` | yes |
+| TCP address | `tcp://192.0.2.1:8790` | yes |
 
 For a pipe or `tcp://` endpoint, send the exact shared handshake as the first line:
 
@@ -322,7 +322,7 @@ install -m 600 rsa_private.pem ~/.config/odk/futu-rsa.pem
 
 # 3. configuration (mode 0600; values never enter the package)
 cat > ~/.config/odk/futu-poller.env <<'EOF'
-FUTU_HOST=10.10.0.195
+FUTU_HOST=<operator-selected-gateway>
 FUTU_PORT=11111
 FUTU_RSA_FILE=/home/orangepi/.config/odk/futu-rsa.pem
 FUTU_TRADE_PWD=<trade-unlock-password>
@@ -335,7 +335,7 @@ chmod 600 ~/.config/odk/futu-poller.env
 cat > ~/.config/odk/futu-targets.json <<'EOF'
 {"targets":[
   {"name":"local","endpoint":"/run/user/1000/odk/futu-poller.sock"},
-  {"name":"handheld","endpoint":"tcp://100.82.50.70:8790",
+  {"name":"handheld","endpoint":"tcp://192.0.2.1:8790",
    "tokenFile":"/home/orangepi/.config/odk/handheld-channel.token"}
 ]}
 EOF

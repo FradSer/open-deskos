@@ -3,6 +3,31 @@
 const { isoTime, pick, READING_LIMIT } = require('./common')
 const { sourceHealth } = require('../health')
 
+const FUTU_DISPLAY_READING = 'odk.display.futu-holdings.v1'
+
+const { finiteNumber, summarize, projectFutuPresentation } = require('./futu-presentation')
+
+// This projection goes to an authorized package frame. It is never registered.
+function projectFutuDisplay(source) {
+  const portfolio = source?.state === 'live' ? summarize(source.snapshot) : null
+  let state = 'unavailable'
+  if (portfolio) state = 'live'
+  else if (['syncing', 'needs-auth', 'unconfigured'].includes(source?.state)) state = source.state
+  const positions = portfolio?.positions.slice(0, 3).flatMap(({ code, currency, price, dayRatio }) => {
+    const symbol = code.includes('.') ? code.slice(code.indexOf('.') + 1) : code
+    if (!/^[a-z0-9][a-z0-9._-]{0,15}$/i.test(symbol)) return []
+    const quote = finiteNumber(price)
+    return [{ symbol, currency: typeof currency === 'string' && /^[A-Z]{3}$/.test(currency) ? currency : null,
+      price: quote > 0 ? quote : null, dayRatio: finiteNumber(dayRatio) }]
+  })
+  return { ok: true, reading: {
+    id: FUTU_DISPLAY_READING, kind: 'service', state,
+    value: portfolio ? { todayRatio: portfolio.todayRatio, positions } : null,
+    ...(Number.isFinite(source?.updatedAt) ? { updatedAt: source.updatedAt } : {}),
+  } }
+}
+
+
 /**
  * A ratio the tile draws as a percent.
  *
@@ -35,8 +60,11 @@ const projectPosition = position => pick(position, {
   dayChangePercent: position => percent(position.dayRatio),
 })
 
+const portfolioPercent = reading => summarize(reading?.snapshot)?.summary.mixedCurrencies
+  ? null : percent(reading?.snapshot?.totals?.plRatio) ?? null
+
 const projectHoldings = snapshot => ({
-  todayChangePercent: percent(snapshot?.snapshot?.totals?.plRatio) ?? null,
+  todayChangePercent: portfolioPercent(snapshot),
   asOf: isoTime(snapshot?.updatedAt) ?? undefined,
   positions: (Array.isArray(snapshot?.snapshot?.positions) ? snapshot.snapshot.positions : []).slice(0, READING_LIMIT).map(projectPosition),
   totals: snapshot?.snapshot?.totals ? pick(snapshot.snapshot.totals, {
@@ -47,7 +75,7 @@ const projectHoldings = snapshot => ({
     dayProfitLossByCurrency: totals => totals.dayByCcy,
     // The poller's totals ratio is the day's change over yesterday's base, so it
     // is named as the day it is rather than as an overall profit.
-    todayChangePercent: totals => percent(totals.plRatio),
+    todayChangePercent: () => portfolioPercent(snapshot),
   }) : null,
 })
 
@@ -83,4 +111,4 @@ function getFutuHealth(source, declarations = {}) {
   return { state: 'healthy', components }
 }
 
-module.exports = { createFutuServiceReadings, getFutuHealth }
+module.exports = { createFutuServiceReadings, getFutuHealth, projectFutuPresentation, projectFutuDisplay, FUTU_DISPLAY_READING }

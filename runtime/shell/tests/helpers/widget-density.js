@@ -113,7 +113,7 @@ function collectWidgetContent() {
       for (const box of range.getClientRects()) add(rect(box), text.parentElement)
     }
     for (const el of widget.querySelectorAll('svg, .meter')) {
-      if (visible(el)) add(rect(el.getBoundingClientRect()), el.parentElement)
+      if (!el.closest('.widget-launch') && visible(el)) add(rect(el.getBoundingClientRect()), el.parentElement)
     }
     return { id: widget.dataset.widget, name: widget.dataset.app, frame, boxes, clipped }
   })

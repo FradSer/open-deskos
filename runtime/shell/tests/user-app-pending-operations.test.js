@@ -177,7 +177,7 @@ test('runtime release waits for verifier ownership after installation requests s
   gate.resolve()
   await stopping
   assert.equal(releasedBeforeVerifier, false)
-  assert.deepEqual(handlersBeforeVerifier, ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-publish'])
+  assert.deepEqual(handlersBeforeVerifier, ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-publish', 'odk-user-apps-read-data'])
   assert.equal(f.handlers.size, 0)
   assert.equal(f.counts().closes, 1)
 })
@@ -190,7 +190,7 @@ test('failed catalog verification drain retains the production Host provider for
   await f.stop()
   assert.equal(f.host.list().find(record => record.manifest.id === 'odk.system.user-apps').state, 'cleanup-failed')
   assert.equal(f.providerReleases(), 0)
-  assert.deepEqual([...f.handlers.keys()].sort(), ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-publish'])
+  assert.deepEqual([...f.handlers.keys()].sort(), ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-publish', 'odk-user-apps-read-data'])
   await f.stop()
   assert.equal(attempts, 2)
   assert.equal(f.providerReleases(), 1)

@@ -67,3 +67,11 @@ Feature: Package appearance context
     When each case completes its palette and retained App checks
     Then its receipt reports four completed themes
     And each case stores screenshots and measurements in its own evidence directory
+
+  Scenario: Pixel owns the graphic filter in the Shell and installed packages
+    Given a graphic in the Shell and an installed package with no filter code
+    When the active appearance is Pixel
+    Then the theme samples images and marked artwork into square cells
+    And a chart can supply a plot rectangle that excludes its axis labels
+    When the active appearance changes
+    Then the mounted graphics keep their layout and lose the Pixel filter

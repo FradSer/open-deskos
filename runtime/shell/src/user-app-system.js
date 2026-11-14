@@ -8,6 +8,8 @@ const { resolveShellHost } = require('./platform')
 const { readOrCreateToken } = require('./local-channel')
 const { createUserAppApi } = require('./user-app-api')
 const { createUserAppDevices, isActiveDeviceFrame } = require('./user-app-devices')
+const { createUserAppData, loadFutuDisplayGrants } = require('./user-app-data')
+const { FUTU_DISPLAY_READING } = require('./plugins/readings/futu')
 const { NATIVE_PLUGIN_SCHEME, NATIVE_PLUGIN_PRIVILEGES } = require('./native-renderer-assets')
 
 // supportFetchAPI + corsEnabled are what let a sandboxed frame (opaque origin) load the
@@ -35,7 +37,7 @@ function registerUserAppScheme(protocol) {
     { scheme: NATIVE_PLUGIN_SCHEME, privileges: NATIVE_PLUGIN_PRIVILEGES }])
 }
 
-async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env = process.env, smokeMode = false, odkData = null, store: selectedStore, isStopping = () => app.isQuitting === true, onCleanup, appearancePlugins, desktopGeometry, deviceGateway, shellDocument }) {
+async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env = process.env, smokeMode = false, odkData = null, store: selectedStore, isStopping = () => app.isQuitting === true, onCleanup, appearancePlugins, desktopGeometry, deviceGateway, shellDocument, dataGrants = async () => [], readFutuDisplay }) {
   let stopped = false
   let server = null
   let opening = null
@@ -43,6 +45,7 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   let verifier = null
   let packageApi = null
   let packageDevices = null
+  let packageData = null
   const releases = new Set()
   const pending = new Set()
   const stopping = () => stopped || isStopping() || app.isQuitting === true
@@ -57,6 +60,7 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   }
   const stop = () => {
     stopped = true
+    packageData?.close()
     if (releasing) return releasing
     releasing = (async () => {
       // A cancelled acquisition can still return an owned listener. Keep it
@@ -82,7 +86,8 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   }
   if (onCleanup) onCleanup(stop)
   else app.once('before-quit', () => { void stop().catch(error => console.error(error.message)) })
-  const surface = resolveUserAppSurface({ env })
+  const host = resolveShellHost({ env })
+  const surface = resolveUserAppSurface({ host })
   if (!selectedStore) verifier = createUserAppVerifier({ electronPath: process.execPath })
   const store = smokeMode
     ? { list: async () => [], getContent: async () => ({ ok: false, error: 'not-found' }) }
@@ -92,6 +97,28 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   const isActive = identity => !stopping() && isActiveDeviceFrame(identity.event, identity, BrowserWindow.getAllWindows(), shellDocument)
   packageApi = createUserAppApi({ store, publicDns: env.ODK_PACKAGE_API_PUBLIC_DNS === 'cloudflare', stateDir: hostState, runtimeDir: env.XDG_RUNTIME_DIR, isActive })
   packageDevices = createUserAppDevices({ store, gateway: deviceGateway, grantsFile: path.join(hostState, 'device-grants.json'), isActive })
+  packageData = createUserAppData({ store, registry: odkData?.registry, readFutuDisplay })
+  function grantRefresh(load, replace) {
+    let generation = 0, latest
+    return () => {
+      const current = ++generation
+      latest = Promise.resolve().then(load).then(records => {
+        if (stopping()) return false
+        if (current !== generation) return latest
+        replace(records)
+        return true
+      }).catch(() => {
+        if (stopping()) return false
+        if (current !== generation) return latest
+        replace([])
+        return false
+      })
+      return latest
+    }
+  }
+  const refreshDataGrants = grantRefresh(dataGrants, packageData.replaceGrants)
+  const futuGrantsFile = env.ODK_FUTU_DISPLAY_GRANTS_FILE
+  const refreshFutuGrants = grantRefresh(() => loadFutuDisplayGrants(futuGrantsFile), packageData.replaceFutuDisplayGrants)
   const control = createUserAppControl(store, () => {
     if (stopping()) return
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send('odk-user-apps-changed')
@@ -124,6 +151,13 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
     const identity = { appId: request?.appId, revision: request?.revision, frameToken: request?.frameToken, event }
     return packageApi.read(identity.appId, identity.revision, request?.sourceId, identity, request?.invocation)
   })
+  bind('odk-user-apps-read-data', (event, request) => {
+    const identity = { appId: request?.appId, revision: request?.revision, frameToken: request?.frameToken }
+    return packageData.read(identity.appId, identity.revision, request?.readingId, {
+      refreshGrants: request?.readingId === FUTU_DISPLAY_READING ? refreshFutuGrants : refreshDataGrants,
+      isActive: () => !stopping() && isActiveDeviceFrame(event, identity, BrowserWindow.getAllWindows(), shellDocument),
+    })
+  })
   bind('odk-user-apps-device', (event, value) => {
     const identity = { appId: value?.appId, revision: value?.revision, frameToken: value?.frameToken, event }
     const request = value?.request
@@ -142,7 +176,6 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   if (smokeMode || !surface.controlEndpoint) return
   try {
     if (stopping()) return
-    const host = resolveShellHost({ env })
     // The endpoint's authentication is the channel's own, so the token is read
     // where this host needs one and left alone where ownership already proves it.
     const channelToken = await readOrCreateToken({ stateDir: host.stateDir })

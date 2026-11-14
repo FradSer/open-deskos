@@ -1,0 +1,27 @@
+/* Shared by the Shell and each opaque package document. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  :root[data-theme="pixel"] {
+    --odk-graphic-texture: conic-gradient(at 2px 2px, transparent 75%, color-mix(in srgb, var(--odk-primary) 6%, transparent) 0);
+    --odk-graphic-texture-size: 6px 6px;
+  }
+}
+
+@media (forced-colors: none) {
+  :root[data-theme="pixel"] { --odk-graphic-stroke-width: 3; }
+
+  :root[data-theme="pixel"] :is(img:not([data-odk-graphic="icon"]), [data-odk-graphic="media"]) {
+    filter: url(#odk-pixel-media-compact);
+  }
+
+  :root[data-theme="pixel"] [data-odk-graphic="region"] {
+    filter: var(--odk-graphic-region-filter, none);
+  }
+}
+
+.odk-pixel-filter-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}

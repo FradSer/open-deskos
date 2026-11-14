@@ -13,6 +13,7 @@
 // can actually carry — four-figure prices, four-character symbols, long CJK
 // titles, long prompts, a long source label — because a responsive property proven
 // on thin content proves nothing.
+const { projectFutuPresentation } = require('../../src/plugins/readings/futu')
 const NARROW_POSITIONS = [
   { code: 'US.TEM', marketVal: 7311, dayRatio: 0.031 },
   { code: 'US.SDGR', marketVal: 5373, dayRatio: -0.012 },
@@ -74,7 +75,7 @@ function installGeometryFixtures(ipcMain, { state = 'unavailable', wide = false,
   ipcMain.handle('odk-hydra-status', () => (live
     ? { configured: true, connected: true, env: { tempC: 31.3, humidity: 79.8, pressureHpa: 998.9, lux: 1234, updatedAt: Date.now(), stale: false }, nodes: [{ id: 1, online: true, pump: false, soilPercent: 62 }, { id: 2, online: true, pump: false, soilPercent: 48 }] }
     : { configured: true, connected: true, env: { tempC: 24.5, humidity: 61, pressureHpa: 1002, lux: 800, updatedAt: Date.now(), stale: true }, nodes: [{ id: 1, online: true, pump: false, soilPercent: 55 }, { id: 2, online: false, pump: false, soilPercent: null }] }))
-  ipcMain.handle('odk-futu-holdings', () => (live
+  ipcMain.handle('odk-futu-holdings', () => projectFutuPresentation(live
     ? {
       state: 'live', service: 'futu-poller', updatedAt: Date.now(),
       snapshot: {

@@ -55,6 +55,18 @@ test('a selector cannot drop a required Futu holding', async () => {
   assert.match(text, /Today change is \+6\.40%/)
 })
 
+test('natural wording keeps owner preferences while covering every visible service', () => {
+  const readings = [futu(), quota(), pi(), source('weather', 'weather', { temperatureC: 24 }), source('weread', 'reading', { title: 'Book' })]
+  const preferences = prefs(['odk.service.futu-main'], ['odk.app.pi-sessions'])
+  const raw = fallbackHomeSelection(readings, Date.now(), preferences)
+  const ids = raw.items.flatMap(item => item.readingIds)
+  assert.deepEqual(new Set(ids), new Set(readings.map(reading => reading.id)))
+  const text = resolveHomeTemplate(raw, readings).items.map(item => item.text).join(' ')
+  assert.match(text, /Today change is \+6\.40%/)
+  assert.doesNotMatch(text, /Private goal|Project 1/)
+  assert.match(text, /Sessions is 5/)
+})
+
 test('the displayed value stays bound to the current local reading', () => {
   const readings = [futu()]
   const preferences = prefs(['odk.service.futu-main'], ['odk.app.pi-sessions'])

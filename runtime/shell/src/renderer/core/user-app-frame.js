@@ -111,6 +111,14 @@
         ).catch(() => {})
         return
       }
+      if (data.type === 'odk-user-app-data-read') {
+        if (disposed || !Number.isSafeInteger(data.requestId) || data.requestId < 1 || typeof data.readingId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(data.readingId)) return
+        void Promise.resolve().then(() => root.odkUserApps?.readData?.(id, revision, token, data.readingId)).then(
+          result => { if (!disposed) frame.contentWindow?.postMessage({ type: 'odk-user-app-data-result', token, requestId: data.requestId, result: result || { ok: false, state: 'unavailable', error: 'data-unavailable' } }, '*') },
+          () => { if (!disposed) frame.contentWindow?.postMessage({ type: 'odk-user-app-data-result', token, requestId: data.requestId, result: { ok: false, state: 'unavailable', error: 'data-unavailable' } }, '*') },
+        ).catch(() => {})
+        return
+      }
       if (data.type === 'odk-user-app-device') {
         if (disposed || !Number.isSafeInteger(data.requestId) || data.requestId < 1 || !data.request || typeof data.request !== 'object' || Array.isArray(data.request)) return
         void Promise.resolve().then(() => root.odkUserApps?.deviceRequest?.(id, revision, token, data.request)).then(

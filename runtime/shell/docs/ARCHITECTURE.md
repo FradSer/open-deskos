@@ -374,19 +374,21 @@ The configured gateway must support the System One protocol for Jev requests.
 A separate address uses the selected Pi provider credentials and headers.
 An authentication address that conflicts with an explicit Jev address causes a configuration error.
 A remote custom Jev address requires HTTPS.
+Overview uses the generation endpoint only and makes no Jev classification request.
+Jev remains available to intent routing, proposals, and other judgment consumers.
 
 For Overview, the host sends anonymous source and service identifiers.
 It replaces free text with a fixed marker and sends coarse numeric ranges.
 State words, data categories, length ranges, and timing can still reveal information.
-The host ranks returned scores and binds display text to current local source templates.
-A judged glance shows at most three services near the highest score.
+The generation model returns finite selectors.
+The host admits one complete fact from every service that fits the shared display budget.
+A partial selection is completed in importance order.
 An empty model selection keeps the most important current facts.
 Plant, weather, holding, and quota copy omits repeated source labels and window words; the icon names the service.
 Those bindings do not verify the source or guarantee correct ranking.
 
-Overview waits at most three seconds for the complete judgment.
-If judgment fails or times out, the host selects local source facts and reports an error state.
-Local fallback shows at most three services without a score band; local attention is coarse.
+If generation fails, the host selects local source facts and reports an error state.
+Local fallback admits current facts up to the same display budget; local attention is coarse.
 An explicit cancellation stops the request instead of publishing a fallback.
 Other Agent requests have their own data and fallback contracts.
 
@@ -673,15 +675,15 @@ The host assembles one Overview Sentence from a Selection of Facts. The host joi
 
 **Considered Options**: Per-source sentence templates were rejected. They add a special case for each new source. Free-form model sentences were rejected. They break local value binding. A fixed three-line layout was rejected. It changes the measured Overview density.
 
-**Consequences**: A new source needs no wording change. The literal-word allowlist grows with Syntactic Roles, not with sources. Connectors use the subdued Tone Tier. Fact text uses the primary Tone Tier. Values and state words use state tokens. The 240-character limit and the three-service glance limit stay unchanged.
+**Consequences**: A new source needs no wording change. The literal-word allowlist grows with Syntactic Roles, not with sources. Connectors use the subdued Tone Tier. Fact text uses the primary Tone Tier. Values and state words use state tokens. The 240-character limit and the one-fact-per-service rule stay unchanged.
 
 <a id="adr-0041"></a>
 ### ADR-0041: Voice-created plugin compositions with isolated Services
 
-**Status:** Accepted target design, 2026-11-06. The complete creation workflow is not implemented.
-This decision permits architecture and BDD work. It authorizes no deployment, service activation, provider migration, or credential collection.
-The [planned scenarios](../../../integrations/service-runtime/features/generated-plugins.feature) have no executable step bindings yet.
-Current HTML and operator service contracts remain in force until each implementation gate passes.
+**Status:** Accepted design with a restricted local implementation, 2026-11-06. Complete voice-to-device acceptance remains pending.
+Implementation work is authorized; deployment, provider migration, credential collection, and production activation retain separate authorization.
+The [acceptance scenarios](../../../integrations/service-runtime/features/generated-plugins.feature) include implemented public-interface checks and pending provider/device gates.
+Gherkin has no executable step bindings. The [runtime contract](../../../integrations/service-runtime/README.md#generated-plugin-implementation) identifies current interfaces and limits.
 
 #### Decision and alternatives
 
@@ -711,13 +713,69 @@ The composition record contains revision references and lifecycle ownership. It 
 | Private binding | Operator configuration owns destination identity, credential references, grant versions, and execution host selection. |
 
 An HTML revision does not execute Service code or acquire network, filesystem, preload, or secret access.
-The existing HTML manifest stays compatible. A future composition format must not reinterpret old manifests as execution grants.
+The existing HTML manifest stays compatible. The separate `plugin.json` format does not reinterpret old manifests as execution grants.
 One composition can reference separate existing Widget and App entries, each with its own UI revision and reading grant.
 The renderer uses shared text, status, attributes, selectors, and buttons. Backend Services own domain logic.
 An App action needs a separately reviewed action interface. Readings cannot become arbitrary executable tools.
 UI-only updates preserve compatible running Services. Service updates require exact new execution approval.
 First deployment of platform support remains separate. Later plugin operations require no Shell rebuild, source edit, or process restart.
 Host support remains explicit. CM5 acceptance does not establish Windows, macOS, or remote-host capability.
+
+#### Plugin settings and run inputs
+
+An installed composition can declare a bounded settings schema and its version.
+The host owns saved values per installation. Package revisions own the schema and defaults.
+Keep private bindings in operator storage. A settings value grants no provider, credential, or reading access.
+
+| Change | Owner and effect |
+| --- | --- |
+| Move, resize, or hide a Widget | The catalog changes placement. The Service and its results retain their identity. |
+| Change a display preference | The host updates the affected surface. The analysis settings revision stays current. |
+| Install or update a Widget or App | The catalog verifies the UI revision and its declared read scope. |
+| Change a model or selected symbols | The host validates and commits new settings. The next run uses the new values. |
+| Change an endpoint, credential, or read grant | The operator reviews the new private binding. |
+
+Use one host settings surface for keyboard, touch, and authorized owner commands.
+Reuse the host control channel with `v`, `id`, and `command`.
+`settings.get` returns the current revision, schema, values, and allowed choices.
+`settings.save` supplies the expected settings revision and values.
+The host saves the values atomically and returns a new revision.
+A stale editor receives a conflict and reads the current values before another save.
+An incompatible schema needs an explicit migration before activation.
+A code rollback retains settings and checks the older schema against the current values.
+
+A run uses a host-issued ID and an immutable input record.
+Bind it to the installed Service revision, activation generation, settings revision, and input revision.
+Record the selected model, resolved symbols, and analysis date in that input.
+Resolve named models through the approved connector. The setting cannot select a URL or pass a key.
+The connector checks model calls against the model bound to the admitted run.
+Capture the inputs before dispatch. A retry of the current request returns the same run receipt.
+Reject requests that refer to an older current run.
+A Widget read, layout edit, or settings save does not submit a run.
+
+TradingAgents starts with a user-selected list of market symbols.
+An empty list is a valid setting. It prevents analysis until the owner selects symbols.
+An optional Futu source requires a separate read grant and a fresh registry reading.
+The host selects permitted symbols from that reading and records its measurement time.
+Send only the permitted symbols to the sandbox.
+Map market-qualified symbols with the approved provider mapping. Reject unsupported mappings before dispatch.
+Treat an unavailable or stale granted reading as unavailable input.
+Never substitute a different account or use a prior snapshot silently.
+
+Services use the producer channel below with `v`, `id`, and `operation`.
+The host authorizes each operation for the admitted Service generation.
+The host gives a native one-shot worker its exact run input through a read-only job file or the same private channel.
+Installed Widget and App frames use `odkPackageData.read` for declared registry projections.
+Use a compact summary for the Widget and bounded per-symbol results for the App.
+Both projections identify the same run. A frame does not open the Service socket.
+
+Recheck the run identity before admitting a result.
+When the model or selected symbols change, mark the prior run superseded in the current view.
+An old run can retain its private report. Its late result cannot replace the current reading.
+A Futu refresh that leaves the resolved symbol set unchanged does not supersede a run.
+If the resolved set changes, withdraw old symbols from the current projections.
+Withdraw the holdings-backed reading if the source expires or the grant is revoked.
+Stop further calls when the worker observes supersession. In-flight provider calls can still finish.
 
 #### Provider deployment is not Service execution
 
@@ -748,7 +806,9 @@ Missing isolation support refuses execution. A unit-file assertion alone does no
 
 Each Service receives only its bounded state and IPC paths, a restricted identity, and enforceable resource limits.
 Manager metadata, retained revisions, peer data, host homes, and general runtime sockets stay inaccessible.
-The host also limits aggregate memory, CPU, processes, storage, request size, and request rate.
+The target also requires host aggregate limits for memory, CPU, processes, storage, request size, and request rate.
+The first profile caps four generated instances per manager root and bounds temporary storage and channel traffic.
+It does not enforce a machine-wide quota across separate manager roots or bound retained image storage.
 Shell startup never awaits Service readiness, Docker availability, provider login, or model inference.
 
 Generated workers have no direct network route by default.
@@ -805,9 +865,11 @@ Reading state and receive time belong to the host. Source measurement time remai
 Discovery reads declarations without starting Services or contacting providers. Reads retain bounded deadlines and the source's existing refresh policy.
 
 Widget, App, `odk_data`, and Overview use the same registered source and refresh policy.
+The [Futu display reading](USER_APPLICATIONS.md#futu-display-reading) gives approved frames a limited view of the existing Futu source.
+Overview retains the numeric daily percentage from the shared Futu source.
 Closing UI does not stop Service refresh. UI does not republish Service values to keep them alive.
 Source-owned refresh caches remain allowed. Consumers create no second authoritative snapshot.
-The future data schema supports explicitly bounded collections for complex Apps.
+The Service data schema supports explicitly bounded collections for complex Apps.
 Existing `data.fields` remains a flat publication contract; it cannot represent a complete holdings collection today.
 A granted frame reads only its declared reading scope for its active UI revision.
 The first private-data UI profile cannot also declare public API sources, which could encode private values through request timing.
@@ -850,8 +912,8 @@ External providers, private state, credentials, and recovery material remain pre
 
 #### BDD-first delivery and authorization
 
-Write failing public-interface tests for the tagged planned scenarios before implementing each stage.
-The feature file is the acceptance intent, not evidence that those tests currently exist or pass.
+Write failing public-interface tests before implementing each acceptance behavior.
+The feature file states acceptance intent; the runtime contract identifies executable checks and pending gates.
 
 | Stage | Deliverable and existing owner | Exit evidence |
 | --- | --- | --- |
@@ -867,6 +929,13 @@ Initial implementation does not add an intent per provider or load arbitrary gen
 New runtime tools, private data disclosure, persistent migrations, and broader provider actions need explicit product authorization.
 Deployment, host provisioning, service installation, activation, rollback, and real account access retain separate operational authorization.
 Support for native OpenD and Linux sandbox execution must pass their own host acceptance; neither follows from this architecture decision.
+
+The local implementation uses network-free Docker, a fixed Python standard-library builder, and protected expiring build and execution evidence.
+A dedicated channel supplies named registry queries and bounded publication without provider secrets or raw connections.
+Composition commands coordinate exact catalog and Service revisions with durable journals and guarded selection changes.
+The existing creation intents can request that candidate; no resident Service mutation tool was added.
+Actual local Docker checks cover isolation, image construction, and synthetic container-to-registry data.
+General secret collection, credential-bearing private connectors, native sandboxes, real model drafting, and provider/device acceptance remain pending.
 
 #### Evidence and references
 

@@ -345,7 +345,7 @@ test('the served package document publishes data through the system bridge it al
     setTimeout, clearTimeout,
   }
   packageWindow.parent = { postMessage: (message) => posted.push(message) }
-  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], { window: packageWindow, globalThis: packageWindow, document: packageWindow.document, parent: packageWindow.parent, setTimeout, clearTimeout, AbortController })
+  vm.runInNewContext(html.match(/<script>(\/\* Open DeskOS user-app readiness handshake \*\/[\s\S]*?)<\/script>/)[1], { window: packageWindow, globalThis: packageWindow, document: packageWindow.document, parent: packageWindow.parent, setTimeout, clearTimeout, AbortController })
   assert.equal(typeof packageWindow.odkPackageData?.publish, 'function', 'a package needs no new API surface to publish')
   packageWindow.odkPackageData.publish({ remaining_seconds: 90 })
   const dataMessages = () => posted.filter(message => message.type === 'odk-user-app-data')
@@ -413,7 +413,7 @@ test('the opaque bootstrap shares the detector and accepts Home capability only 
   const root = new EventTarget(), parent = { postMessage: message => posted.push(message) }, posted = []
   const documentElement = { dataset: {}, style: { setProperty() {} }, contains: target => target === documentElement }
   const document = { documentElement, readyState: 'complete' }
-  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], { window: root, document, parent, AbortController })
+  vm.runInNewContext(html.match(/<script>(\/\* Open DeskOS user-app readiness handshake \*\/[\s\S]*?)<\/script>/)[1], { window: root, document, parent, AbortController })
   function message(source, token) {
     const event = new Event('message'); Object.assign(event, { source, data: { type: 'odk-user-app-theme', token, returnHome: true } }); root.dispatchEvent(event)
   }
@@ -462,3 +462,149 @@ for (const [name, html, expectedCode] of [
     if (expectedCode === 1) assert.match(result.error, /controlled lifecycle failure/)
   })
 }
+
+test('authoring kit emits exact single-file ODK components and opts into uPlot', () => {
+  const { assemble } = require('../../../.agents/skills/odk-widget/components/inline.cjs')
+  const draft = `<!doctype html><html><head><meta charset="utf-8"><!-- odk:components --></head><body><main>Reading</main></body></html>`
+  const appDraft = draft.replace('<!-- odk:components -->', '<!-- odk:basecoat --><!-- odk:components --><!-- odk:trend -->')
+  const widget = assemble(draft)
+  const app = assemble(appDraft)
+  assert.match(widget, /odkComponents/)
+  assert.doesNotMatch(widget, /--odk-graphic-texture|conic-gradient/)
+  assert.match(app, /odkAppearanceGraphics\?\.setRegion/)
+  assert.doesNotMatch(app, /feMorphology|odk-trend-pixelate/)
+  assert.doesNotMatch(widget, /Basecoat/)
+  assert.doesNotMatch(widget, /odkTrend/)
+  assert.match(app, /odkTrend/)
+  assert.match(app, /\.btn/)
+  assert.match(app, /uPlot/)
+  assert.doesNotMatch(app, /<script[^>]*\ssrc\s*=|<link[^>]*\shref\s*=/i)
+  assert.ok(Buffer.byteLength(app) < 256 * 1024)
+  assert.equal(app, assemble(appDraft))
+  assert.throws(() => assemble(draft.replace('</head>', '<!-- odk:components --></head>')), /one component marker/)
+  assert.throws(() => assemble(draft.replace('</head>', '</head><!-- odk:trend -->')), /head/)
+  assert.throws(() => assemble(appDraft.replace('Reading', 'x'.repeat(200 * 1024))), /256 KiB/)
+})
+
+test('the Portfolio drafts assemble separate display and summary reads of one source', () => {
+  const { buildPortfolioDrafts, readingId } = require('./fixtures/generated-portfolio/drafts.cjs')
+  const { FUTU_DISPLAY_READING } = require('../src/plugins/readings/futu')
+  const [widget, app] = buildPortfolioDrafts()
+
+  assert.match(feature, /Continue the portfolio reading in a generated App/)
+  assert.deepEqual([widget.manifest.kind, app.manifest.kind], ['widget', 'app'])
+  assert.notEqual(widget.manifest.id, app.manifest.id)
+  assert.deepEqual(widget.manifest.dataReads, [FUTU_DISPLAY_READING])
+  assert.deepEqual(app.manifest.dataReads, [readingId])
+  for (const { manifest, html } of [widget, app]) {
+    assert.equal(manifest.data, undefined)
+    assert.match(html, /odkPackageData\?\.read\(portfolioReadingId\)/)
+    assert.doesNotMatch(html, /<script[^>]*\ssrc\s*=|<link[^>]*\shref\s*=/i)
+    assert.ok(Buffer.byteLength(html) < 256 * 1024)
+  }
+  for (const draft of [widget, app]) {
+    assert.match(draft.source, /data-odk-message-unavailable="Holdings unavailable"/)
+    assert.match(draft.source, /data-odk-message-unauthorized="Holdings access required"/)
+    assert.match(draft.source, /data-odk-message-stale="Holdings out of date"/)
+  }
+  assert.doesNotMatch(widget.source, /<button\b/)
+  assert.match(app.source, /Check holdings/)
+  assert.doesNotMatch(app.source, /odkTrend\.mount|totalValue|profitLoss|quantity|history/)
+  assert.doesNotMatch(widget.source, /totalValue|profitLoss|quantity|history/)
+})
+
+test('the draft typography command checks both frames and rejects compact action text', { timeout: 60000 }, async t => {
+  assert.match(feature, /Check desk readability on the assembled package before installation/)
+  assert.match(feature, /Check the four Widget content insets/)
+  const { mkdtemp, mkdir, readFile, writeFile, rm } = fs.promises
+  const { createHash } = require('node:crypto')
+  const { runCommand } = require('./helpers/hydra-wire-lifecycle')
+  const { buildPortfolioDrafts, readingId, displaySnapshot } = require('./fixtures/generated-portfolio/drafts.cjs')
+  const { FUTU_DISPLAY_READING, projectFutuDisplay } = require('../src/plugins/readings/futu')
+  const { THEMES } = require('../src/user-app-context')
+  const root = await mkdtemp(path.join(require('node:os').tmpdir(), 'odk-type-test-'))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 2 }))
+  const command = path.resolve(__dirname, '../scripts/check-package-typography.cjs')
+  const fixtures = path.join(root, 'preview.json')
+  const previewCases = {
+    populated: { ready: '[data-odk-state="live"] [data-odk-primary]', readings: {
+      [readingId]: { ok: true, reading: { state: 'live', measuredAt: '2026-11-08T10:00:00Z',
+        value: { hasHoldings: true, mixedCurrencies: false, todayDirection: 'up' } } },
+      [FUTU_DISPLAY_READING]: projectFutuDisplay({ state: 'live', snapshot: displaySnapshot }),
+    } },
+    unavailable: { ready: '[data-odk-state="unavailable"] [data-odk-status]' },
+  }
+  await writeFile(fixtures, JSON.stringify(previewCases))
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
+  async function check(directory, expectedCode) {
+    const report = path.join(root, `${require('node:crypto').randomUUID()}.json`)
+    const launch = runCommand(electronPath, [command, directory, fixtures, '--report', report], { env, signal: t.signal, timeout: 30000 })
+    if (expectedCode === 0) await launch
+    else await assert.rejects(launch, { code: expectedCode })
+    return JSON.parse(await readFile(report, 'utf8'))
+  }
+  for (const { manifest, html } of buildPortfolioDrafts()) {
+    const directory = path.join(root, manifest.id)
+    await mkdir(directory)
+    const manifestBytes = JSON.stringify(manifest)
+    await writeFile(path.join(directory, 'manifest.json'), manifestBytes)
+    const file = path.join(directory, 'index.html')
+    await writeFile(file, html)
+    const result = await check(directory, 0)
+    assert.equal(result.ok, true)
+    assert.equal(result.revision, createHash('sha256').update(manifestBytes).update(html).digest('hex').slice(0, 32))
+    assert.equal(result.cases.length, THEMES.length * 4)
+    assert.deepEqual(new Set(result.cases.map(item => item.state)), new Set(['populated', 'unavailable']))
+    assert.deepEqual(new Set(result.cases.map(item => item.theme)), new Set(THEMES))
+    if (manifest.kind === 'widget') {
+      for (const item of result.cases) {
+        const expectedInset = item.layout === 'reference' ? 27.2 : 16
+        assert.ok(Math.abs(item.minimumInset - expectedInset) < 0.1)
+        if (item.layout === 'reference' && item.state === 'populated') {
+          assert.ok(item.minimums.primary >= 68)
+          assert.equal(item.minimums.title, 26)
+          assert.equal(item.minimums.metadata, 18)
+        }
+        for (const side of ['top', 'right', 'bottom', 'left']) {
+          assert.ok(item.insets[side] >= expectedInset - 1, JSON.stringify(item))
+        }
+      }
+      await writeFile(file, html.replace('</head>', '<style>@media(min-width:300px){[data-odk-primary]{font-size:52px!important}}</style></head>'))
+      const smallRatio = await check(directory, 1)
+      for (const item of smallRatio.cases.filter(item => item.layout === 'reference' && item.state === 'populated')) {
+        assert(item.violations.some(issue => issue.role === 'primary' && issue.actual === 52 && issue.minimum === 64))
+      }
+      await writeFile(file, html.replace('</head>', `<style>
+        #portfolio { padding: 0; }
+        #portfolio-title { position: absolute; top: 0; left: 0; }
+        [data-odk-meta]:not([hidden]) { display: block; position: absolute; bottom: 0; right: 0; }
+      </style></head>`))
+      const edge = await check(directory, 1)
+      for (const item of edge.cases) {
+        const sides = new Set(item.violations.filter(issue => issue.type === 'widget-inset').map(issue => issue.side))
+        for (const side of item.state === 'populated' ? ['top', 'right', 'bottom', 'left'] : ['top', 'left']) {
+          assert.ok(sides.has(side), JSON.stringify(item))
+        }
+      }
+      continue
+    }
+    await writeFile(file, html
+      .replace('</head>', '<style>@media(max-width:500px){#check-reading-label{font-size:12px} #portfolio-title{transform:scale(.25)}}</style></head>')
+      .replace('>Check holdings</button>', '><span id="check-reading-label">Check holdings</span></button>')
+      .replace('</main>', '<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);font-size:10px">More holdings details</span></main>'))
+    const undersized = await check(directory, 1)
+    assert.equal(undersized.ok, false)
+    assert.deepEqual(undersized.cases.filter(item => item.layout === 'reference').flatMap(item => item.violations), [])
+    const compact = undersized.cases.filter(item => item.layout === 'compact')
+    assert.equal(compact.length, THEMES.length * 2)
+    for (const item of compact) {
+      assert(item.violations.some(issue => issue.element === 'span#check-reading-label' && issue.actual === 12 && issue.minimum === 20))
+      assert(item.violations.some(issue => issue.element === 'h1#portfolio-title' && issue.actual === 9 && issue.minimum === 24))
+    }
+    await writeFile(file, html)
+    await writeFile(fixtures, JSON.stringify({ ...previewCases, populated: { ready: 'h1' } }))
+    const unpopulated = await check(directory, 1)
+    assert(unpopulated.cases.some(item => item.state === 'populated' && item.violations.some(issue => issue.type === 'preview-data-not-read')))
+  }
+})

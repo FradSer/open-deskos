@@ -465,6 +465,32 @@ app.whenReady().then(async () => {
       assert.equal(await js("odkAppPlatform.openApp({ appId: 'pi-sessions' })"), true, 'Pi App must open independently of the selected page')
       await wait(`document.querySelectorAll('#app-runtime .pi-overview-cell').length === 2 && document.querySelectorAll('#app-runtime .pi-event').length === 5`)
       assert.deepEqual(await js(`[...document.querySelectorAll('#app-runtime .pi-state-text')].map(node => node.textContent)`), ['Working...', 'Idle'])
+      if (releasedViews && size[0] === 1920 && theme === 'instrument') {
+        const startHeldScan = async (rows) => {
+          const gate = { channel: 'odk-pi-sessions', entered: Promise.withResolvers(), release: Promise.withResolvers(), completed: Promise.withResolvers() }
+          heldReply = gate
+          scanResponse = snapshot(rows)
+          await js(`(() => {
+            const tick = piViewTicks.findLast(value => value.id === 'odk.app.pi-sessions');
+            for (let index = 0; index < 5; index++) tick.callback();
+          })()`)
+          await gate.entered.promise
+          return gate
+        }
+        const first = await startHeldScan([{ ...sessions[0], cwd: '/fixture/slow-completed-scan' }])
+        const second = await startHeldScan(sessions)
+        releaseReply = () => { first.release.resolve(); second.release.resolve() }
+        try {
+          first.release.resolve()
+          await first.completed.promise
+          await wait("document.querySelector('#app-runtime .pi-overview-path')?.textContent.includes('slow-completed-scan')")
+        } finally {
+          second.release.resolve()
+          releaseReply = null
+        }
+        await second.completed.promise
+        await wait("document.querySelectorAll('#app-runtime .pi-overview-cell').length === 2")
+      }
       await js(`document.querySelector('#app-runtime .pi-filter-btn[data-filter="exited"]').click()`)
       await wait(`document.querySelectorAll('#app-runtime .pi-overview-cell').length === 1 && document.querySelector('#app-runtime .pi-state-text').textContent === 'Exited'`)
       await js(`(() => { const cell = document.querySelector('#app-runtime .pi-overview-cell'); cell.focus();

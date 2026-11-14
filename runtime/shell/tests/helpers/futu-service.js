@@ -27,10 +27,10 @@ async function signedSelection(root) {
   const bundle = path.join(root, 'bundle')
   await fs.mkdir(path.join(bundle, 'readings'), { recursive: true })
   for (const name of ['manifest.json', 'entry.cjs']) await fs.copyFile(path.join(__dirname, '../fixtures/futu-service-replacement', name), path.join(bundle, name))
-  for (const name of ['futu', 'common']) await fs.copyFile(path.join(__dirname, '../../src/plugins/readings', `${name}.js`), path.join(bundle, 'readings', `${name}.js`))
+  for (const name of ['futu', 'common', 'futu-presentation']) await fs.copyFile(path.join(__dirname, '../../src/plugins/readings', `${name}.js`), path.join(bundle, 'readings', `${name}.js`))
   await fs.copyFile(path.join(__dirname, '../../src/plugins/health.js'), path.join(bundle, 'health.js'))
   const keys = crypto.generateKeyPairSync('ed25519')
-  const files = await Promise.all(['entry.cjs', 'health.js', 'manifest.json', 'readings/common.js', 'readings/futu.js'].map(async name => ({
+  const files = await Promise.all(['entry.cjs', 'health.js', 'manifest.json', 'readings/common.js', 'readings/futu.js', 'readings/futu-presentation.js'].sort().map(async name => ({
     path: name, sha256: crypto.createHash('sha256').update(await fs.readFile(path.join(bundle, name))).digest('hex'),
   })))
   const payload = { schemaVersion: 1, keyId: 'fixture', replace: true, files }

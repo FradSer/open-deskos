@@ -5,6 +5,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
 const { createUserAppStore } = require('../src/user-app-store')
+const { FUTU_DISPLAY_READING } = require('../src/plugins/readings/futu')
 
 const roots = []
 test.after(async () => { await Promise.all(roots.map(root => fs.rm(root, { recursive: true, force: true }))) })
@@ -36,6 +37,18 @@ test('device declarations persist exact metadata and invalid Widget writes canno
   await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, kind: 'widget', devices: { send: ['02:11:22:33:44:55'] } }))
   assert.equal((await store.update('sensor')).ok, false)
   assert.equal((await store.getContent('sensor')).app.revision, installed.app.revision)
+})
+
+test('packages with the Futu display reading cannot declare a registry publication', async () => {
+  const f = await fixture()
+  await draft(f.workspace, 'holdings', '1')
+  const file = path.join(f.workspace, 'apps/holdings/manifest.json')
+  const manifest = { ...JSON.parse(await fs.readFile(file, 'utf8')), dataReads: [FUTU_DISPLAY_READING] }
+  const store = createUserAppStore({ ...f, verify: () => true })
+  await fs.writeFile(file, JSON.stringify({ ...manifest, data: { fields: { ratio: { type: 'number' } } } }))
+  assert.equal((await store.install('holdings')).error, 'invalid-manifest')
+  await fs.writeFile(file, JSON.stringify(manifest))
+  assert.equal((await store.install('holdings')).ok, true)
 })
 
 test('installs immutable content, updates, restarts, rolls back, and removes without user data loss', async () => {
@@ -230,4 +243,63 @@ test('imports local packages without a workspace and serializes their verified s
   assert.equal((await restarted.getContent('one')).html, '<p>one</p>')
   assert.equal((await restarted.getContent('two')).html, '<p>two</p>')
   assert.deepEqual(await restarted.addFromPath('../relative'), { ok: false, error: 'unsafe-package' })
+})
+
+test('Service dependencies persist without grants and cannot share outbound APIs or device sends', async () => {
+  const f = await fixture(); await draft(f.workspace, 'portfolio-ui', '1')
+  const manifestPath = path.join(f.workspace, 'apps/portfolio-ui/manifest.json')
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'))
+  const dataReads = ['portfolio.holdings']
+  await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, dataReads }))
+  const store = createUserAppStore({ ...f, verify: () => true })
+  const installed = await store.install('portfolio-ui')
+  assert.equal(installed.ok, true); assert.deepEqual(installed.app.dataReads, dataReads)
+  const restarted = createUserAppStore({ ...f, verify: () => true })
+  assert.deepEqual((await restarted.getContent('portfolio-ui')).app.dataReads, dataReads)
+  for (const extra of [
+    { dataReads: ['portfolio.holdings', 'portfolio.holdings'] },
+    { api: { public: { url: 'https://example.com/', refreshMs: 10000 } } },
+    { devices: { send: ['02:11:22:33:44:55'] } },
+  ]) {
+    await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, dataReads, ...extra }))
+    assert.equal((await store.update('portfolio-ui')).ok, false)
+    assert.equal((await store.getContent('portfolio-ui')).app.revision, installed.app.revision)
+  }
+})
+
+test('expected revision admission refuses changed imports, drafts and rollback before verification', async () => {
+  const f = await fixture(); let verifications = 0
+  const store = createUserAppStore({ ...f, verify: () => { verifications++; return true } })
+  await draft(f.workspace, 'exact-ui', '1')
+  const first = await store.install('exact-ui')
+  const pathToDraft = path.join(f.workspace, 'apps/exact-ui')
+  assert.equal((await store.install('exact-ui', undefined, first.app.revision)).ok, true)
+  await draft(f.workspace, 'exact-ui', '2')
+  const catalogBefore = await fs.readFile(path.join(f.stateDir, 'user-apps.json'), 'utf8')
+  const verifiedBefore = verifications
+  for (const expected of [first.app.revision, 'invalid', '', null, 'a'.repeat(64)]) {
+    assert.deepEqual(await store.install('exact-ui', undefined, expected), { ok: false, error: 'revision-changed' })
+    assert.deepEqual(await store.addFromPath(pathToDraft, undefined, expected), { ok: false, error: 'revision-changed' })
+    assert.deepEqual(await store.updateInstalled('exact-ui', undefined, expected), { ok: false, error: 'revision-changed' })
+  }
+  assert.equal(verifications, verifiedBefore)
+  assert.equal(await fs.readFile(path.join(f.stateDir, 'user-apps.json'), 'utf8'), catalogBefore)
+  const second = await store.addFromPath(pathToDraft)
+  assert.equal(second.ok, true)
+  assert.deepEqual(await store.rollback('exact-ui', second.app.revision), { ok: false, error: 'revision-changed' })
+  assert.equal((await store.getContent('exact-ui')).app.revision, second.app.revision)
+  assert.equal((await store.rollback('exact-ui', first.app.revision)).ok, true)
+})
+
+test('removal admits only the selected expected revision inside the catalog queue', async () => {
+  const f = await fixture(); await draft(f.workspace, 'exact-remove', '1')
+  const store = createUserAppStore({ ...f, verify: () => true })
+  const first = await store.install('exact-remove')
+  await draft(f.workspace, 'exact-remove', '2')
+  const second = await store.update('exact-remove')
+  for (const expected of [first.app.revision, 'invalid', null]) {
+    assert.deepEqual(await store.remove('exact-remove', expected), { ok: false, error: 'revision-changed' })
+    assert.equal((await store.getContent('exact-remove')).app.revision, second.app.revision)
+  }
+  assert.equal((await store.remove('exact-remove', second.app.revision)).ok, true)
 })

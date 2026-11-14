@@ -11,22 +11,17 @@ Feature: Calm and truthful Futu holdings styling
     Then its scroll listener and hide timer are released
 
 
-  # The expanded row is kept as long as it genuinely fits, and the break point is
-  # measured rather than chosen per device. At the 20px holdings floor the three
-  # values need about 207px in the Pixel theme and about 256px in Instrument, while
-  # symbol and change together need about 127px and 158px. The two supported hosts
-  # compute very different cells from one layout model — a 1280x776 handheld lands
-  # on a 186px cell with 152px of content, and a 1920x1280 reference host lands on a
-  # 340px cell with 306px — so the narrow cell is on the collapsed side of that
-  # break and the wide cell is on the expanded side. The tile measures its own row
-  # and neither host is named anywhere in it.
+  Scenario: Holdings show prices and daily returns
+    Given Futu supplies positions with prices, quantities, and daily returns
+    When the built-in Widget and App show the positions
+    Then each visible row shows the symbol, price, and signed daily return
+    And the main reading shows the aggregate daily return
+    And the same prices and returns are in the accessible names
+    And an absent or invalid measurement uses an unavailable marker
+    And quantities remain inside the source
+    When Personal Agent reads Open DeskOS Data
+    Then it receives only the direction and availability summary
 
-  Scenario: Three holdings show current prices
-    Given Futu supplies three positions with current prices
-    When the tile is rendered at a cell wide enough for symbol, price, and daily change
-    Then all three positions show symbol, current price, and daily change
-    And missing or invalid prices show -- rather than a fabricated zero
-    And cached prices remain visibly stale
   Scenario: Futu shares the neighboring widgets' content frame
     Given the Shell already supplies the widget inset
     When Futu is rendered beside Weather and Hydra
@@ -35,8 +30,8 @@ Feature: Calm and truthful Futu holdings styling
   Scenario: Live holdings emphasize the main reading
     Given the Futu tile has live gains and losses
     When the tile is rendered
-    Then the primary ratio uses the matching semantic trend color
-    And holding ratios have transparent backgrounds and aligned tabular numerals
+    Then the aggregate return uses the matching semantic trend color
+    And holding returns have transparent backgrounds
     And supporting state text is readable
 
   Scenario: State captions stay whole in a narrow cell
@@ -44,10 +39,17 @@ Feature: Calm and truthful Futu holdings styling
     Then each state caption renders on one line without an ellipsis
     And each caption still says what is true about the holdings
 
+  Scenario: Holdings copy identifies missing data and the retry action
+    Given the Futu source reports an empty portfolio, an invalid reading, or missing access
+    When the Widget and App render the source state
+    Then their labels distinguish those states
+    When the source is unavailable and the App has no cached reading
+    Then its status names Refresh as the retry action
+
   Scenario: Cached holdings do not look live
     Given a stale snapshot contains gains and losses
     When the tile is rendered
-    Then both the main ratio and holding ratios use a neutral readable color
+    Then both the aggregate return and holding returns use a neutral readable color
     And the stale label remains visible
 
   Scenario: Themes preserve compact readability
@@ -58,21 +60,49 @@ Feature: Calm and truthful Futu holdings styling
     And data remains contained
     And Pixel numerals have normal letter spacing
 
-  Scenario: A narrow cell shows every holding whole instead of a clipped symbol
-    Given a holdings snapshot whose symbol, price, and daily change do not fit on one line
-    When the tile is rendered in a cell too narrow for all three values
-    Then every holding shows its whole symbol and its whole daily change
-    And no holding row overflows and no symbol is ellipsized
-    And the expanded row is kept wherever all three values genuinely fit
-    And holdings type is not reduced below the readable data floor to make room
+  Scenario: Holdings typography follows desktop reading roles
+    Given the Widget and App render at the reference desk size
+    Then the Widget heading uses the desktop body size
+    And the App heading uses the desktop heading size
+    And filter labels, controls, and status use at least the desktop body size
+    When the App opens at a compact width
+    Then the controls retain the compact body size and stay in the pane
 
-  Scenario: A holding that leaves out its price still states it
-    Given a holding whose price is not part of the narrow cell's row
-    When the row is announced
-    Then its symbol, price, and daily change are all present in its accessible name
+  Scenario: A narrow Cell keeps complete readings
+    Given a holding has a four-digit price and a double-digit daily return
+    When the Widget renders in a narrow Cell
+    Then each visible row keeps the symbol, price, and daily return
+    And the rows fit without horizontal or vertical scrolling
+    And the Widget directs the user to the App when more holdings are available
+    When the theme changes without a resize
+    Then the same fields remain readable
 
-  Scenario: The layout follows the cell, not the host
-    Given the same holdings rendered in a narrow cell and in a wide cell
-    When both are measured
-    Then each cell carries the layout its own width supports
-    And the choice is made from measured content rather than from a device identity
+  Scenario: Mixed currency holdings have no combined daily return
+    Given a holdings snapshot contains positions in more than one currency
+    When the Widget or App shows the current or retained snapshot
+    Then it identifies the mixed currencies and omits the combined return
+    And each visible position retains its own price and daily return
+
+  Scenario: Find and sort holdings in the App
+    Given the Futu App shows a portfolio with symbols and company names
+    When the user searches or changes the sort order
+    Then the App shows the matching holdings
+    And unknown directions stay after reported directions
+    And the aggregate daily return still describes the full portfolio
+    When the reading becomes stale or recovers
+    Then the App keeps the search and order
+    And an empty search result differs from an empty portfolio
+    And the Widget continues to show up to three complete rows
+
+  Scenario: Existing snapshot consumers keep the shared Futu protocol
+    Given the Futu source supplies a snapshot through the existing holdings endpoint
+    When the Widget or App renders that response
+    Then one shared projection retains prices, daily percentages, and mixed-currency availability
+    And existing endpoint consumers retain the snapshot fields
+
+  Scenario: Compact holdings retain a useful scrolling list
+    Given the holdings App opens at 320 by 480 pixels
+    When its search and sorting controls occupy the header
+    Then the holdings list retains at least two complete rows
+    And keyboard and wheel input scroll the list
+    And the App can scroll to its remaining controls

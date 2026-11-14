@@ -18,7 +18,7 @@
                   <span class="weread-date" hidden></span>
                 </div>
                 <div class="weread-cover-wrap" hidden>
-                  <canvas class="weread-cover"></canvas>
+                  <canvas class="weread-cover" data-odk-graphic="media"></canvas>
                 </div>
               </div>
             </div>
@@ -31,13 +31,13 @@
       let observer
       let frame = null
       let image = null
+      let decoded = false
+      let paintedWidth = 0
       let coverSource = ''
-      let drawnTheme = ''
-      let loadingTheme = null
       const alive = () => !released && !context.signal?.aborted
-      const theme = () => root.odkTheme?.get?.() || document.documentElement.dataset.theme || ''
       function discardImage() {
-        loadingTheme = null
+        decoded = false
+        paintedWidth = 0
         if (!image) return
         image.onload = image.onerror = null
         image.src = ''
@@ -86,50 +86,40 @@
           nodes.text.scrollTop = event.key === 'Home' ? 0 : nodes.text.scrollHeight
         }
       })
+      function paintCover() {
+        if (!decoded) return
+        const width = image.naturalWidth || 250
+        const height = image.naturalHeight || 346
+        const targetWidth = Math.max(1, Math.round(nodes['cover-wrap'].clientWidth || 168))
+        if (paintedWidth === targetWidth) return
+        paintedWidth = targetWidth
+        const canvas = nodes.cover
+        canvas.width = targetWidth
+        canvas.height = Math.max(1, Math.round(targetWidth * height / width))
+        canvas.style.aspectRatio = `${width} / ${height}`
+        const paint = canvas.getContext('2d')
+        paint.imageSmoothingEnabled = true
+        paint.imageSmoothingQuality = 'high'
+        paint.drawImage(image, 0, 0, canvas.width, canvas.height)
+      }
       function draw() {
         if (!alive()) return
         discardImage()
         if (!coverSource) { nodes['cover-wrap'].hidden = true; fit(); return }
         const candidate = new Image()
         image = candidate
-        loadingTheme = theme()
         const current = () => alive() && image === candidate
         candidate.onerror = () => {
           if (!current()) return
-          loadingTheme = null
+          discardImage()
           nodes['cover-wrap'].hidden = true
           fit()
         }
         candidate.onload = () => {
           if (!current()) return
-          loadingTheme = null
-          drawnTheme = theme()
-          const width = candidate.naturalWidth || 250
-          const height = candidate.naturalHeight || 346
+          decoded = true
           nodes['cover-wrap'].hidden = false
-          const targetWidth = Math.max(1, Math.round(nodes['cover-wrap'].clientWidth || 168))
-          const targetHeight = Math.max(1, Math.round(targetWidth * height / width))
-          const canvas = nodes.cover
-          canvas.width = targetWidth
-          canvas.height = targetHeight
-          canvas.style.aspectRatio = `${width} / ${height}`
-          const paint = canvas.getContext('2d')
-          paint.imageSmoothingEnabled = true
-          paint.imageSmoothingQuality = 'high'
-          paint.drawImage(candidate, 0, 0, targetWidth, targetHeight)
-          if (drawnTheme === 'pixel') {
-            try {
-              const pixels = paint.getImageData(0, 0, targetWidth, targetHeight)
-              const original = new Uint8ClampedArray(pixels.data)
-              for (let y = 0; y < targetHeight; y++) for (let x = 0; x < targetWidth; x++) {
-                const sampleX = Math.min(Math.floor(x / 2) * 2 + 1, targetWidth - 1)
-                const sampleY = Math.min(Math.floor(y / 2) * 2 + 1, targetHeight - 1)
-                const offset = (sampleY * targetWidth + sampleX) * 4
-                pixels.data.set(original.subarray(offset, offset + 4), (y * targetWidth + x) * 4)
-              }
-              paint.putImageData(pixels, 0, 0)
-            } catch { /* Keep the decoded cover if pixel processing is unavailable. */ }
-          }
+          paintCover()
           fit()
         }
         candidate.src = coverSource
@@ -145,7 +135,7 @@
         const highlight = state.highlight
         nodes.body.classList.toggle('weread-unconfigured', state.status === 'unconfigured')
         const nextCover = highlight?.cover || ''
-        if (nextCover !== coverSource) { coverSource = nextCover; draw() }
+        if (nextCover !== coverSource || (nextCover && !image)) { coverSource = nextCover; draw() }
         const fields = state.status === 'unconfigured'
           ? ['Connect WeRead', '', '', 'Connect WeRead, then open to refresh.']
           : highlight ? [String(highlight.title || '').replace(/^[\s《〈【『]+|[\s》〉】』]+$/g, '').trim() || 'WeRead',
@@ -162,15 +152,18 @@
         return root.odkPlatform?.getWeReadHighlight?.().then(display).catch(() => display({ status: 'error', error: 'Sync failed' }))
       }
       if (typeof ResizeObserver !== 'undefined') {
-        observer = new ResizeObserver(fit)
+        observer = new ResizeObserver(() => {
+          if (!alive()) return
+          paintCover()
+          fit()
+        })
         observer.observe(element)
+        observer.observe(nodes['cover-wrap'])
       }
       refresh()
       let ticks = 0
       context.onTick(() => {
         if (!alive()) return
-        const selectedTheme = theme()
-        if (coverSource && selectedTheme !== drawnTheme && loadingTheme !== selectedTheme) draw()
         schedule()
         if (ticks++ % 60 === 0) refresh()
       })

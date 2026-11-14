@@ -1,4 +1,12 @@
 Feature: Managed Python services use owned user units
+  Scenario: Every managed unit carries the Linux sandbox profile
+    Given an available Linux user service manager
+    When the runtime enables a prepared Python revision
+    Then its unit protects the host filesystem, kernel, and control groups
+    And it denies privilege escalation and unused address families
+    And it keeps the exact executable arguments and owner identity
+    And the profile uses no image, daemon, or new package
+
   Scenario: An enabled revision starts through the runtime manager
     Given an available Linux user service manager and an unused unit identity
     When the operator enables a prepared Python revision

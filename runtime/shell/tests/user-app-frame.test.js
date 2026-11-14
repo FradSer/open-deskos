@@ -199,3 +199,17 @@ test('API requests bind frame identity and revision and reject forged or release
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(h.posted.length, before, 'late data cannot reach a released frame')
 })
+
+test('Service read bridge fixes frame identity and ignores disposed replies', async () => {
+  const h = create(); let received, release
+  h.root.odkUserApps = { readData: (...args) => { received = args; return new Promise(resolve => { release = resolve }) } }
+  const mounted = h.mount(h.container, { id: 'portfolio-ui', revision: 'a'.repeat(32), url: 'odk-user-app://app/portfolio-ui/revision' })
+  const message = { type: 'odk-user-app-data-read', token: 'token', requestId: 1, readingId: 'portfolio.holdings', appId: 'forged' }
+  for (const listener of h.listeners) listener({ source: {}, data: message })
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(received, undefined)
+  for (const listener of h.listeners) listener({ source: h.frame.contentWindow, data: message })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(received, ['portfolio-ui', 'a'.repeat(32), 'token', 'portfolio.holdings'])
+  const before = h.posted.length; disposeQuietly(mounted); release({ ok: true })
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(h.posted.length, before)
+})

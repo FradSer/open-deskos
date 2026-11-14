@@ -12,9 +12,11 @@ if (process.platform === 'darwin') app.dock.hide()
 const profile = fs.mkdtempSync(
   path.join(os.tmpdir(), 'odk-app-gallery-profile-'),
 )
-const evidence = fs.mkdtempSync(
-  path.join(os.tmpdir(), 'odk-app-gallery-evidence-'),
-)
+const evidence = process.argv.find(arg => arg.startsWith('--capture-dir='))?.slice('--capture-dir='.length)
+  || fs.mkdtempSync(path.join(os.tmpdir(), 'odk-app-gallery-evidence-'))
+const captureWidgets = process.argv.includes('--capture-widgets')
+const widgetsOnly = process.argv.includes('--widgets-only')
+fs.mkdirSync(evidence, { recursive: true })
 app.setPath('userData', profile)
 let win
 const timer = setTimeout(() => finish(1, Error('App gallery timed out')), 90000)
@@ -158,7 +160,9 @@ app
     await js(
       `window.galleryUntil=async f=>{const end=performance.now()+5000;while(!f()){if(performance.now()>end)throw Error('Gallery readiness: '+f);await new Promise(r=>setTimeout(r,20))}};void 0`,
     )
+    assert(!widgetsOnly || captureWidgets, 'Widget-only gallery requires captures')
     const report = []
+    const widgetReports = []
     const failures = []
     const customSize = process.argv
       .find((arg) => arg.startsWith('--size='))
@@ -196,7 +200,71 @@ app
           'odk.tile.pomodoro', 'odk.tile.quota', 'odk.tile.weather',
           'odk.tile.weread', 'odk.tile.year',
         ].sort())
+        const frameMaterial = await js(`[...document.querySelectorAll('#pages-track .widget')].map(node => getComputedStyle(node).backgroundImage)`)
+        for (const [index, background] of frameMaterial.entries()) {
+          if (background.includes('conic-gradient') !== (theme === 'pixel')) {
+            failures.push(theme + ' ' + width + ' ' + widgets[index].id + ': Pixel frame texture')
+          }
+        }
+        const supporting = await js(`(() => {
+          const selectors = ['.pomodoro-context', '.pi-widget-tag-label', '.pi-widget-summary',
+            '.year-context', '.quota-tile-context', '.w-weather-condition', '.w-weather-place',
+            '.hydra-plant-name', '.hydra-env-label', '.weread-title'];
+          return selectors.flatMap(selector => [...document.querySelectorAll(selector)]
+            .filter(node => node.checkVisibility())
+            .map(node => ({ selector, size: parseFloat(getComputedStyle(node).fontSize) })));
+        })()`)
+        const bodyFloor = 14
+        for (const reading of supporting) {
+          if (reading.size < (reading.selector === '.hydra-env-label' ? 12 : bodyFloor) - 0.1) failures.push(theme + ' ' + width + ': small supporting text ' + reading.selector)
+        }
+        if (sourceState === 'live' && !stress) {
+          const hierarchy = await js(`(async () => {
+            const quote = document.querySelector('.weread-text'), title = document.querySelector('.weread-title');
+            try {
+              await galleryUntil(() => parseFloat(getComputedStyle(quote).fontSize) > parseFloat(getComputedStyle(title).fontSize));
+            } catch (error) {
+              const copy = quote.closest('.weread-copy'), foot = copy.querySelector('.weread-foot');
+              throw Error(error.message + ' ' + JSON.stringify({
+                quote: getComputedStyle(quote).fontSize, title: getComputedStyle(title).fontSize,
+                quoteBox: quote.getBoundingClientRect().toJSON(), copyBox: copy.getBoundingClientRect().toJSON(),
+                footHeight: foot.offsetHeight, text: quote.textContent,
+              }));
+            }
+            return parseFloat(getComputedStyle(quote).fontSize) > parseFloat(getComputedStyle(title).fontSize);
+          })()`)
+          if (!hierarchy) failures.push(theme + ' ' + width + ': Reading excerpt priority')
+          const successLabels = await js(`[...document.querySelectorAll('.quota-state')]
+            .filter(node => ['Live', 'Available'].includes(node.textContent.trim()) && node.checkVisibility())
+            .map(node => node.textContent)`)
+          if (successLabels.length) failures.push(theme + ' ' + width + ': redundant success labels')
+        }
         for (const widget of widgets) {
+          if (captureWidgets) {
+            const widgetBounds = await js(`(async()=>{
+              const track=document.getElementById('pages-track'),page=document.querySelector('[data-page-id="${widget.page}"]');
+              document.querySelectorAll('.dot')[[...track.children].indexOf(page)].click();
+              await Promise.allSettled(track.getAnimations().map(animation=>animation.finished));
+              document.getElementById('home-desk').scrollTop=0;page.scrollTop=0;
+              const tile=page.querySelector('[data-widget="${widget.id}"]');
+              tile.scrollIntoView({block:'nearest'});await document.fonts.ready;
+              await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+              return tile.getBoundingClientRect().toJSON();
+            })()`)
+            const x = Math.max(0, Math.round(widgetBounds.x * zoom))
+            const y = Math.max(0, Math.round(widgetBounds.y * zoom))
+            const bounds = { x, y, width: Math.min(Math.round(widgetBounds.width * zoom), width - x),
+              height: Math.min(Math.round(widgetBounds.height * zoom), height - y) }
+            assert(widgetBounds.x >= -1 && widgetBounds.y >= -1 &&
+              widgetBounds.right <= width / zoom + 1 && widgetBounds.bottom <= height / zoom + 1,
+              widget.id + ' must be fully visible before capture')
+            assert(bounds.width > 0 && bounds.height > 0, widget.id + ' must be visible')
+            const frame = await paintedFrame()
+            const file = `${theme}-${width}-widget-${widget.appId}.png`
+            fs.writeFileSync(path.join(evidence, file), frame.crop(bounds).toPNG())
+            widgetReports.push({ widget: widget.id, app: widget.appId, theme, viewport: [width, height], bounds, file })
+          }
+          if (widgetsOnly) continue
           await js(
             `(async()=>{const page=document.querySelector('[data-page-id="${widget.page}"]'),pages=[...document.querySelectorAll('#pages-track>.page')];document.querySelectorAll('.dot')[pages.indexOf(page)].click();document.querySelector('[data-widget="${widget.id}"] .widget-launch').click();await galleryUntil(()=>odkAppPlatform.active()?.sourceWidget==='${widget.id}'&&!document.getElementById('app-view').hidden);await galleryUntil(()=>!document.querySelector('#app-runtime .reading-refresh:disabled, .weread-app[aria-busy="true"]'));await document.fonts.ready;document.getElementById('app-view').scrollIntoView({block:'center'});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`,
           )
@@ -206,9 +274,13 @@ app
           if (process.argv.includes('--verify')) {
             const checks = await js(`(()=>{
       const frame=document.getElementById('app-view').getBoundingClientRect(),root=document.querySelector('#app-view .runtime-app'),r=root.getBoundingClientRect(),s=getComputedStyle(root),app='${widget.appId}';
-      const result={inset:r.left+parseFloat(s.paddingLeft)-frame.left<=33,header:document.querySelector('#app-view>.app-header').getBoundingClientRect().height===0,handle:frame.bottom<=document.querySelector('#dots .dot.active').getBoundingClientRect().top};
+      const result={texture:getComputedStyle(document.getElementById('app-view')).backgroundImage.includes('conic-gradient')===('${theme}'==='pixel'),inset:r.left+parseFloat(s.paddingLeft)-frame.left<=33,header:document.querySelector('#app-view>.app-header').getBoundingClientRect().height===0,handle:frame.bottom<=document.querySelector('#dots .dot.active').getBoundingClientRect().top};
       if(app==='pi-sessions'){result.detailHidden=getComputedStyle(document.querySelector('#app-view .pi-detail')).visibility==='hidden';const main=document.querySelector('#app-view .pi-main').getBoundingClientRect();result.height=main.height>=frame.height*.55;if(innerWidth>=1280)result.filters=document.querySelector('#app-view .pi-overview-filters').getBoundingClientRect().height<=62;}
-      if(app==='pomodoro')result.hasTimer=!!root.querySelector('.pomodoro-dial')&&!!root.querySelector('button');
+      if(app==='pomodoro'){
+        const timer=root.querySelector('.pomodoro-dial'),range=document.createRange();
+        result.hasTimer=!!timer&&!!root.querySelector('button');
+        if(timer){range.selectNodeContents(timer);result.timerLine=range.getClientRects().length===1&&range.getBoundingClientRect().width<=timer.clientWidth;}
+      }
       if(app==='year')result.progress=!!root.querySelector('progress');
       if(app==='weather')result.hero=!!root.querySelector('.weather-reading');
       if(app==='hydra')result.plants=!!root.querySelector('.plant-readings');
@@ -273,7 +345,7 @@ app
     fs.writeFileSync(
       path.join(evidence, 'report.json'),
       JSON.stringify(
-        { synthetic: true, liveProviders: false, runs: report },
+        { synthetic: true, liveProviders: false, widgets: widgetReports, runs: report },
         null,
         2,
       ),

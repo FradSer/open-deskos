@@ -247,7 +247,14 @@
             }
           }
         } catch {
-          if (!released) { live = false; status.textContent = labels.unavailable; remoteStatus.textContent = 'S3 state unavailable.'; values.replaceChildren(); peers.replaceChildren() }
+          if (!released) {
+            live = false
+            result.textContent = ''
+            status.textContent = labels.unavailable
+            remoteStatus.textContent = 'S3 state unavailable.'
+            values.replaceChildren()
+            peers.replaceChildren()
+          }
         } finally {
           pending = false
           if (!released) { refreshButton.disabled = false; pingButton.disabled = !live || acting }

@@ -9,13 +9,25 @@ An entry has an ID, label, owner kind and read function. Kinds are `tile`, `app`
 | Owner | Reading ID |
 | --- | --- |
 | Built-in source | Its plugin ID, such as `odk.tile.hydra`, `odk.tile.weather`, `odk.tile.weread`, `odk.app.pi-sessions` or `odk.page.quota` |
-| Service Plugin | Its declared service ID, such as `futu-poller` |
+| Existing Service Plugin | Its declared service ID, such as `futu-poller` |
+| Generated Service | A namespaced reading ID, such as `odk.portfolio.holdings` |
 | Installed package | Its package ID |
 | Installed catalog | `odk.plugins.installed` |
 
 The Futu tile and poller share one service reading. The tile IPC handler and registry call the same source object. A read can perform I/O under that source's refresh policy. It cannot force a refresh. Weather keeps its ten-minute interval and in-flight deduplication. Hydra reads its [shared ESP-NOW source](HYDRA_ESPNOW.md).
 
 `list` reports IDs, labels and kinds without reading any source. It cannot trigger scans/provider refreshes or claim an unread state. `read` obtains the current value and source state. It does not return an agent cache. Keep `live`, `stale`, `unavailable`, `unconfigured` and source-specific equivalents truthful. A nonlive Service Plugin presents no holdings.
+
+## Portfolio data
+
+The built-in Futu reading retains `todayChangePercent` for Overview and Personal Agent.
+It uses the same source measurement as the Widget and App.
+Percentages retain two decimal places and their sign.
+Mixed currencies leave the aggregate percentage unavailable.
+Position prices and daily ratios remain available through the host-owned display projection.
+Generated Services can declare bounded portfolio readings under their own namespaced identities.
+Their declarations grant no source access or execution authority.
+Installed packages can request the [private Futu display reading](USER_APPLICATIONS.md#futu-display-reading).
 
 ## Declared source readings
 
@@ -36,9 +48,6 @@ The refresh plugin calls available provider refresh methods, then reconciles dec
 A refresh failure is reported and does not prevent other providers from refreshing.
 Repeated ticks share one active refresh operation.
 Shutdown and provider replacement wait for that operation before releasing provider resources.
-Futu retains its existing holdings projection, labels, state handling, and IPC channel.
-Direct callers can still supply the previous Futu arguments.
-
 Source, service, and package contributions cannot replace another owner's reading identity.
 Open DeskOS Data validates each incoming contribution set before changing retained entries.
 A failed declaration or identity collision leaves existing readings and package publications unchanged.
@@ -96,15 +105,65 @@ Private owner configuration owns thresholds, combinations, quiet hours, cooldown
 
 The registry adds no binary readings, provider credentials, history, scheduling or remote-desk sharing. Reads still obey source refresh policy.
 
-## Generated Service data target
+## Generated Service data
 
-[ADR-0041](ARCHITECTURE.md#one-data-path) defines future Service producers, bounded collections, scoped frame reads, and activation generation checks.
-Those interfaces are not supplied by current package `data.fields` or trusted Main factory ports.
-The [planned scenarios](../../../integrations/service-runtime/features/generated-plugins.feature) require executable tests before implementation.
-Keep current IDs, publication validation, refresh ownership, and the read-only `odk_data` contract compatible during that work.
+[ADR-0041](ARCHITECTURE.md#one-data-path) defines the accepted composition boundary and remaining implementation gates.
+The host now supplies a generic external producer adapter and a scoped frame read bridge.
+These interfaces preserve the existing registry and read-only `odk_data` channel.
+They do not load package JavaScript into Main or expand legacy `data.fields` into a Service schema.
+
+The private file selected by `ODK_GENERATED_PLUGIN_CONFIG` declares admitted Services and exact UI reading grants.
+Missing, unsafe, malformed, or unapproved configuration grants no access.
+The [Service runtime guide](../../../integrations/service-runtime/README.md#composition-and-data) owns configuration and operational authorization.
+Background reconciliation does not wait for Docker or provider readiness during Shell startup.
+
+Each admitted execution receives a dedicated Unix socket and a separate token.
+The container receives neither the host Runtime Channel token nor access to other host sockets.
+The host binds publication authority to Service identity, revision, activation generation, and declared reading IDs.
+Each publication requires current operator approval.
+Revocation or generation replacement rejects previous publishers and prevents old source references from returning live data.
+Transport disconnection removes previous values.
+A new publication can restore live data after an authorized reconnection.
+Unknown endpoint ownership requires explicit operator reconciliation.
+Shell restart does not delete saved endpoints automatically.
+
+Publications contain `readingId`, `state`, `value`, and Unix-millisecond `measuredAt`.
+The source records host reception time separately as `updatedAt`.
+Expired readings return `unavailable` with `value: null`.
+Invalid publications preserve the previous accepted value without extending its freshness.
+The source owns its latest measurement; the registry reads that source without another snapshot cache.
+
+- A Service declares at most 16 namespaced readings.
+- Each schema has an object root, at most 128 nodes, and a maximum depth of four.
+- Each object declares at most 32 properties and rejects undeclared properties.
+- Arrays require an item schema and `maxItems` from 1 to 128.
+- Strings require `maxLength` from 1 to 4096 UTF-8 bytes.
+- Numbers must be finite; booleans retain their type.
+- Schema bytes cannot exceed 8 KiB; publications and channel frames have separate 64 KiB limits.
+- Service `home` declarations permit only `optional` or `hidden`, with priority zero and declared scalar fields.
+
+Readings retain `untrusted: true` and host-owned Service, revision, and generation provenance.
+The Widget, Personal Agent, and Overview read the same registered source.
+Overview selects declared facts; model output remains a set of selectors.
+Source declarations and values grant no control or provider authority.
+
+The operator can separately grant a Service named registry queries through its dedicated channel.
+The query broker permits only reads of those exact IDs, with bounded requests, results, concurrency, and deadlines.
+It grants no raw connections, provider commands, secrets, arbitrary registry listing, or mutations.
+Generated workers retain the network-free Docker profile.
+Private destinations, credential collection, and a general credential vault remain outside this implemented path.
+
+[USER_APPLICATIONS](USER_APPLICATIONS.md#service-data-reads) owns the `dataReads` manifest field, frame API, and exact UI grant checks.
+Local source and channel tests use synthetic data.
+The local Docker integration exercises a restricted worker and a test registry on Linux.
+It does not establish macOS Shell socket mounts, Windows support, real Futu access, or CM5 deployment acceptance.
 
 ## Verification
 
 Test dispatch and publication at the control boundary. Test `odk_data` over a real local channel for list/read, unknown IDs, unavailable channels and bounds. Drive tile IPC and registry from one source to prove shared readings. Keep source tests for Hydra/weather/WeRead/Futu and host endpoint tests. Assertions concern returned values, state and trust labels, not private storage.
 
 Use `tests/odk-data.test.js`, `tests/odk-data-shell.test.js`, `tests/odk-data-wiring.test.js` and the package declaration/frame tests. The bot client tests are in `integrations/personal-agent/tests/odk-data.test.mjs`. Fixture passes do not prove spoken/model/device acceptance.
+
+Generated data checks include [source tests](../tests/service-data.test.js), [channel tests](../tests/service-data-channel.test.js), and [platform tests](../tests/generated-service-platform.test.js).
+[Frame grant tests](../tests/user-app-data.test.js) and [revision race tests](../tests/generated-service-review.test.js) cover authorization boundaries.
+The [Docker channel test](../../../integrations/service-runtime/tests/test_generated_data_channel.py) owns its local container evidence.

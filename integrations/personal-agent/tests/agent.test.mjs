@@ -658,7 +658,8 @@ test('all fact batches and their final selection use the isolated SDK generator'
   const result = await bot.generateBriefing({ readings })
   assert.equal(seen.size, 300)
   assert.ok(calls >= 3)
-  assert.deepEqual(result.items[0].readingIds, ['source-299'])
+  assert.equal(result.items.flatMap(item => item.readingIds)[0], 'source-299')
+  assert.ok(result.items.flatMap(item => item.readingIds).length > 1, 'the final selection covers current facts up to the display budget')
 })
 
 test('home generation uses an isolated zero-tool SDK session and its own schema', async t => {
@@ -682,13 +683,12 @@ test('Overview model requests omit private source text and identifiers while loc
   const secretText = 'Avery Chen avery@example.test /home/avery/private-project'
   const privateId = 'private-source-avery'
   const captured = []
+  let classifications = 0
   const runtime = {
     getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
     getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
-    classify: async (_model, context) => {
-      captured.push(JSON.stringify(context))
-      return { model: 'jev-latest', stopReason: 'stop', answers: Object.fromEntries(Object.keys(context.questions).map(id => [id, { type: 'bool', probability: 0.9 }])) }
-    },
+    classify: async (_model, context) => { classifications++; return { model: 'jev-latest', stopReason: 'stop',
+      answers: Object.fromEntries(Object.keys(context.questions).map(id => [id, { type: 'bool', probability: 0.9 }])) } },
   }
   const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async (emit, text) => {
     captured.push(text)
@@ -698,23 +698,19 @@ test('Overview model requests omit private source text and identifiers while loc
     value: { subject: secretText }, home: { mode: 'optional', priority: 0, icon: 'mail', fields: ['subject'] } }]
   const previous = [{ text: secretText, readingIds: [privateId] }]
   const result = await bot.generateBriefing({ readings, previous })
-  assert.equal(captured.length, 1, 'successful classification does not require a generation request')
-  const fallback = await generationFixture(t, { ODK_JEV_PROVIDER: 'disabled' }, async (emit, text) => {
-    captured.push(text)
-    emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
-  })
-  await fallback.generateBriefing({ readings, previous })
-  assert.equal(captured.length, 2, 'both classifier and disabled-Jev generation requests are inspected')
+  assert.equal(classifications, 0, 'Overview makes no Jev classification request')
+  assert.equal(captured.length, 1, 'the generation model receives the minimized facts')
   for (const request of captured) assert.doesNotMatch(request, /Avery|avery|private-project|private-source|example\.test/)
   assert.match(resolveHomeTemplate(result, readings).items[0].text, /Avery Chen/)
 })
 
-test('private text equal to a status word stays private at both Overview endpoints', async t => {
+test('private text equal to a status word stays private in the Overview generation request', async t => {
   const requests = []
+  let classifications = 0
   const runtime = {
     getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
     getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
-    classify: async (_model, context) => { requests.push(JSON.stringify(context)); return { model: 'jev-latest', stopReason: 'stop',
+    classify: async (_model, context) => { classifications++; return { model: 'jev-latest', stopReason: 'stop',
       answers: Object.fromEntries(Object.keys(context.questions).map(id => [id, { type: 'bool', probability: 0.7 }])) } },
   }
   const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async (emit, text) => {
@@ -724,26 +720,17 @@ test('private text equal to a status word stays private at both Overview endpoin
   const readings = [{ id: 'mail', label: 'Mail', state: 'live', value: { subject: 'failed' },
     home: { mode: 'optional', priority: 0, icon: 'mail', fields: ['subject'] } }]
   await bot.generateBriefing({ readings })
-  const fallback = await generationFixture(t, { ODK_JEV_PROVIDER: 'disabled' }, async (emit, text) => {
-    requests.push(text)
-    emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
-  })
-  await fallback.generateBriefing({ readings })
-  assert.equal(requests.length, 2)
+  assert.equal(classifications, 0)
+  assert.equal(requests.length, 1)
   for (const request of requests) assert.doesNotMatch(request, /subject: failed/)
 })
 
-test('the classifier distinguishes critical and low percentages without exact values', async t => {
+test('coarse numeric ranges reach the generation model without exact values', async t => {
   let texts
-  const runtime = {
-    getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
-    getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
-    classify: async (_model, context) => { texts = Object.values(context.state.candidates).map(candidate => candidate.text); return { model: 'jev-latest', stopReason: 'stop',
-      answers: Object.fromEntries(Object.keys(context.questions).map(id => [id, { type: 'bool', probability: 0.7 }])) } },
-  }
-  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async emit => {
+  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async (emit, text) => {
+    texts = JSON.parse(text.slice(text.indexOf('{'))).variables.map(variable => variable.text)
     emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
-  }, () => {}, false, runtime)
+  })
   const readings = [3, 9].map((value, index) => ({ id: `quota-${index}`, label: 'Quota', state: 'live', value: { remainingPercent: value },
     home: { mode: 'optional', priority: 0, icon: 'quota', fields: ['remainingPercent'] } }))
   await bot.generateBriefing({ readings })
@@ -751,51 +738,27 @@ test('the classifier distinguishes critical and low percentages without exact va
   assert.ok(texts.every(text => !/\b[39]\b/.test(text)))
 })
 
-test('the classifier and selector see the same unavailable plant measurement', async t => {
-  let candidates, variables
-  const runtime = {
-    getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
-    getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
-    classify: async (_model, context) => { candidates = Object.values(context.state.candidates); return { model: 'jev-latest', stopReason: 'stop',
-      answers: Object.fromEntries(Object.keys(context.questions).map(id => [id, { type: 'bool', probability: 0.7 }])) } },
-  }
+test('the generation model sees an unavailable plant measurement', async t => {
+  let variables
   const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async (emit, text) => {
     variables = JSON.parse(text.slice(text.indexOf('{'))).variables
     emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
-  }, () => {}, false, runtime)
+  })
   const reading = { id: 'odk.tile.hydra', label: 'Hydra', state: 'live', value: { plants: [{ id: 1, name: 'Plant 1', online: false }] },
     home: { mode: 'optional', priority: 0, icon: 'plants', fields: ['plants'] } }
   await bot.generateBriefing({ readings: [reading] })
-  const fallback = await generationFixture(t, { ODK_JEV_PROVIDER: 'disabled' }, async (emit, text) => {
-    variables = JSON.parse(text.slice(text.indexOf('{'))).variables
-    emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
-  })
-  await fallback.generateBriefing({ readings: [reading] })
-  assert.ok(candidates.some(candidate => candidate.text.includes('unavailable')))
   assert.ok(variables.some(candidate => candidate.text.includes('unavailable')))
 })
 
-test('the classifier and selector see the same unavailable source status', async t => {
-  let candidate, variables
-  const runtime = {
-    getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
-    getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
-    classify: async (_model, context) => { candidate = context.state.candidates.q0; return { model: 'jev-latest', stopReason: 'stop',
-      answers: { q0: { type: 'bool', probability: 0.7 } } } },
-  }
+test('the generation model sees an unavailable source status and binds it locally', async t => {
+  let variables
   const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async (emit, text) => {
     variables = JSON.parse(text.slice(text.indexOf('{'))).variables
     emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
-  }, () => {}, false, runtime)
+  })
   const reading = { id: 'weather', label: 'Weather', state: 'unavailable', value: null,
     home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }
   const result = await bot.generateBriefing({ readings: [reading] })
-  const fallback = await generationFixture(t, { ODK_JEV_PROVIDER: 'disabled' }, async (emit, text) => {
-    variables = JSON.parse(text.slice(text.indexOf('{'))).variables
-    emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
-  })
-  await fallback.generateBriefing({ readings: [reading] })
-  assert.match(candidate.text, /unavailable/)
   assert.match(variables[0].text, /unavailable/)
   assert.match(resolveHomeTemplate(result, [reading]).items[0].text, /unavailable/)
 })
@@ -822,8 +785,10 @@ test('Overview generation does not disclose exact private text length', async t 
   assert.ok(request.variables.every(fact => fact.characters % 32 === 0))
 })
 
-test('invalid optional Jev configuration does not stop dialogue or local Overview', async t => {
-  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'unknown' })
+test('invalid optional Jev configuration does not stop dialogue or generated Overview', async t => {
+  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'unknown' }, async emit => {
+    emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
+  })
   assert.equal(await bot.prompt('Hello'), 'fixture reply')
   const reading = { id: 'weather', label: 'Weather', state: 'live', value: { temperatureC: 24 },
     home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }
@@ -831,11 +796,11 @@ test('invalid optional Jev configuration does not stop dialogue or local Overvie
     generate: bot.generateBriefing, publish() {} })
   t.after(() => home.close())
   await home.refresh()
-  assert.equal(home.frame.state, 'error')
+  assert.equal(home.frame.state, 'live')
   assert.match(home.frame.items[0].text, /24\.00°C/)
 })
 
-test('Jev health uses the same runtime as Overview classification', async t => {
+test('Jev health uses the shared runtime without an Overview dependency', async t => {
   let checks = 0
   const runtime = {
     getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
@@ -848,8 +813,8 @@ test('Jev health uses the same runtime as Overview classification', async t => {
   assert.equal(checks, 1)
 })
 
-test('Overview respects failed Jev health until verified reauthentication', async t => {
-  let classifications = 0
+test('Overview generation stays independent of failed Jev health', async t => {
+  let classifications = 0, generationCalls = 0
   const runtime = {
     getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
     getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
@@ -857,53 +822,53 @@ test('Overview respects failed Jev health until verified reauthentication', asyn
       answers: Object.fromEntries(Object.keys(questions).map(id => [id, { type: 'bool', probability: 0.9 }])) } },
   }
   const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async emit => {
+    generationCalls++
     emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
   }, () => {}, false, runtime)
   const readings = [{ id: 'weather', label: 'Weather', state: 'live', value: { temperatureC: 24 },
     home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }]
   bot.setJevHealth({ status: 'auth_rejected' })
-  await assert.rejects(bot.generateBriefing({ readings }))
-  await assert.rejects(bot.generateBriefing({ readings }))
+  const selection = await bot.generateBriefing({ readings })
   assert.equal(classifications, 0)
+  assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24\.00°C/)
   bot.resetJevHealth({ status: 'verified' })
   await bot.generateBriefing({ readings })
-  assert.equal(classifications, 1)
+  assert.equal(classifications, 0, 'Overview never classifies facts through Jev')
+  assert.ok(generationCalls > 0)
 })
 
-test('an Overview-only classification failure does not disable other Jev judgments', async t => {
-  let calls = 0
+test('Overview selection does not consume or disable other Jev judgments', async t => {
+  let classifications = 0, overviewRequests = 0
   const runtime = {
     getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
     getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
-    classify: async (_model, { questions }) => {
-      if (++calls === 1) return { model: 'jev-latest', stopReason: 'error', answers: {} }
-      return { model: 'jev-latest', stopReason: 'stop', answers: Object.fromEntries(Object.keys(questions).map(id => [id, { type: 'bool', probability: 0.9 }])) }
-    },
+    classify: async (_model, { questions }) => { classifications++; return { model: 'jev-latest', stopReason: 'stop',
+      answers: Object.fromEntries(Object.keys(questions).map(id => [id, { type: 'bool', probability: 0.9 }])) } },
   }
-  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async () => {}, () => {}, false, runtime)
-  await assert.rejects(bot.generateBriefing({ readings: [{ id: 'weather', label: 'Weather', state: 'live', value: { temperatureC: 24 },
-    home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }] }))
-  const result = await bot.judge({ state: {}, questions: { check: { type: 'noul', instructions: 'Check' } } })
-  assert.equal(result.model, 'jev-latest')
-  assert.equal(calls, 2)
+  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async emit => {
+    overviewRequests++
+    emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
+  }, () => {}, false, runtime)
+  const readings = [{ id: 'weather', label: 'Weather', state: 'live', value: { temperatureC: 24 },
+    home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }]
+  const selection = await bot.generateBriefing({ readings })
+  assert.match(resolveHomeTemplate(selection, readings).items[0].text, /24\.00°C/)
+  assert.equal(classifications, 0)
+  assert.equal(overviewRequests, 1)
+  assert.deepEqual(await bot.checkJevAuthentication(), { status: 'verified' })
+  assert.equal(classifications, 1, 'the shared Jev runtime remains usable outside Overview')
 })
 
-test('a failed Overview judgment publishes local facts as an error through Home', async t => {
-  let judgmentCalls = 0, generationCalls = 0
-  const runtime = {
-    getModelOfType: () => ({ api: 'typesafe-system-one', id: 'jev-latest', provider: 'typesafe' }),
-    getAuth: async () => ({ auth: { apiKey: 'synthetic' } }),
-    classify: async () => { judgmentCalls++; return { model: 'jev-latest', stopReason: 'error', answers: {} } },
-  }
-  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'typesafe' }, async () => { generationCalls++ }, () => {}, false, runtime)
-  const reading = { id: 'weather', label: 'Weather', state: 'live', value: { temperatureC: 24 },
-    home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }
-  const home = new HomeBriefing({ requireBindings: true, list: async () => [reading], read: async () => reading,
-    generate: bot.generateBriefing, publish() {} })
+test('a failed generation model publishes local facts as an error through Home', async t => {
+  let generationCalls = 0
+  const home = new HomeBriefing({ requireBindings: true,
+    list: async () => [{ id: 'weather', label: 'Weather', state: 'live', value: { temperatureC: 24 },
+      home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }],
+    read: async () => ({ id: 'weather', state: 'live', value: { temperatureC: 24 } }),
+    generate: async () => { generationCalls++; throw Error('synthetic generation outage') }, publish() {} })
   t.after(() => home.close())
   await home.refresh()
-  assert.equal(judgmentCalls, 1)
-  assert.equal(generationCalls, 0)
+  assert.equal(generationCalls, 1)
   assert.equal(home.frame.state, 'error')
   assert.equal(home.frame.generatedAt, 0)
   assert.match(home.frame.items[0].text, /24\.00°C/)

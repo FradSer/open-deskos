@@ -29,6 +29,12 @@
 #home-desk #app-runtime > :is(.runtime-app, .card)::after { content: none; }
 
 html[data-theme='pixel'] #home-desk { --odk-frame-radius: 0px; }
+html[data-theme='pixel'] #home-desk :is(.widget[data-interaction='display-only'], #app-view),
+html[data-theme='pixel'] #home-desk #pages-track > .page-app > :is(.runtime-app, .card, .installed-app-card) {
+  background-image: var(--odk-graphic-texture, none);
+  background-size: var(--odk-graphic-texture-size, auto);
+}
+
 html[data-theme='liquid-glass'] #home-desk {
   --odk-frame-border: var(--odk-glass-edge);
   --odk-frame-radius: var(--odk-radius-card);

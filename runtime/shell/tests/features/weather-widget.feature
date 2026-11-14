@@ -363,3 +363,11 @@ Feature: Weather instrument on the Home grid
     Then it accepts at most one pixel of difference on each axis
     And it still requires a device scale and page zoom of one
     And density, clipping, and content keep their existing assertions
+
+  Scenario: The Weather App shows a short forecast from the current source
+    Given the configured location has three daily forecasts
+    When the Weather App shows current conditions
+    Then it lists the dates, conditions, and low and high temperatures
+    And the Widget keeps its current conditions and today's range
+    And a cached forecast is identified as previous after a source failure
+    And an older cache without forecasts still shows today's range

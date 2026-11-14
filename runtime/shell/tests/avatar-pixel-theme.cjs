@@ -82,7 +82,7 @@ function geometryScript() {
     const capsule=r(q('.agent-capsule')), bs=r(q('.bs-avatar')), composer=r(q('.agent-composer'));
     const svg=q('.agent-avatar .bs-avatar svg'), box=svg.getBBox(), matrix=svg.getScreenCTM();
     const artTop=new DOMPoint(box.x,box.y).matrixTransform(matrix).y;
-    const defs=q('#odk-avatar-pixelate');
+    const defs=q('#odk-pixel-media');
     // The live engine removes the static fallback; probe the selector without
     // leaving a node in the composition.
     const probe=document.createElement('img');probe.className='agent-avatar-fallback';
@@ -137,7 +137,7 @@ app.whenReady().then(async () => {
     const compact = row.width <= 639
     if (row.activeTheme !== row.theme) failures.push(`${where}: requested theme did not apply (${row.activeTheme})`)
     if (row.avatarWidth !== (compact ? 64 : 96)) failures.push(`${where}: unexpected Onee size ${row.avatarWidth}`)
-    const expected = pixel ? (compact ? 'odk-avatar-pixelate-compact' : 'odk-avatar-pixelate') : null
+    const expected = pixel ? (compact ? 'odk-pixel-media-compact' : 'odk-pixel-media') : null
     if (expected) {
       if (!/url\(/.test(row.filter) || !row.filter.includes(expected)) failures.push(`${where}: live avatar lacks ${expected} (${row.filter})`)
       if (!row.fallbackFilter.includes(expected)) failures.push(`${where}: fallback lacks the Pixel treatment (${row.fallbackFilter})`)

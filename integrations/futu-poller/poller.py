@@ -12,7 +12,7 @@ code. The endpoint forms are:
   /run/user/1000/odk/futu-poller.sock   a Unix socket (ownership is the
                                                 authentication; no token)
   \\\\.\\pipe\\odk-futu-poller            a Windows named pipe (token)
-  tcp://100.82.50.70:8790                       a network address (token)
+  tcp://192.0.2.1:8790                          a documentation address (token)
 
 A token is read from the file a target names (``tokenFile``) or from
 ``ODK_CHANNEL_TOKEN_FILE``, trimmed, and refused when absent or empty; it is
@@ -23,7 +23,7 @@ still accepts a client that omits it.
 Secrets arrive only from the environment (later: the system vault). They are
 never printed, logged, or placed in the package.
 
-  FUTU_HOST          gateway address (default 10.10.0.195)
+  FUTU_HOST          explicit gateway address (required; no default)
   FUTU_PORT          gateway API port (default 11111)
   FUTU_RSA_FILE      client copy of the gateway RSA private key
   FUTU_TRADE_PWD     trade unlock password (positions require unlock)
@@ -682,8 +682,8 @@ def snapshot_from_frames(position_frames, fund_frames):
             "currency": str(entry.get("currency", "") or "").upper(),
         })
     positions.sort(key=lambda p: abs(p["marketVal"]), reverse=True)
-    positions = positions[:MAX_POSITIONS]
-    for p in positions:
+    published = positions[:MAX_POSITIONS]
+    for p in published:
         base = p["marketVal"] - p["dayPlVal"]
         p["dayRatio"] = (p["dayPlVal"] / base) if base else 0.0
     # Today ratio: the day's profit over yesterday's base. It freezes at close,
@@ -701,7 +701,7 @@ def snapshot_from_frames(position_frames, fund_frames):
         "dayByCcy": day_by_ccy,
         "plRatio": (day_pl / day_base) if day_base else 0.0,
     }
-    return {"positions": positions, "totals": totals}
+    return {"positions": published, "totals": totals}
 
 
 def poll_once(trade_contexts):
@@ -732,6 +732,10 @@ class FutuGateway:
         self.contexts = []
         self._close_failures = {}
         settings = context.capability("futu.credentials")
+        destination = settings.get("host")
+        if not isinstance(destination, str) or not destination.strip():
+            raise ValueError("FUTU_HOST must be explicitly configured")
+        destination = destination.strip()
         self.trade_pwd = settings["password"]
         context.on_cleanup(self.close)
         # SDK import installs an immediate-exit SIGINT handler on the main thread.
@@ -750,7 +754,7 @@ class FutuGateway:
             SysConfig.set_init_rsa_file(settings["rsa_file"])
         for market in (TrdMarket.HK, TrdMarket.US):
             trade = OpenSecTradeContext(
-                filter_trdmarket=market, host=settings["host"], port=settings["port"],
+                filter_trdmarket=market, host=destination, port=settings["port"],
                 security_firm=SecurityFirm.FUTUSECURITIES,
             )
             self.contexts.append(trade)
@@ -935,7 +939,7 @@ def create_poller(
     service = env.get("SERVICE_ID", "futu-poller")
     revision = env.get("ODK_FUTU_SERVICE_REVISION", "dev")
     credentials = {
-        "host": env.get("FUTU_HOST", "10.10.0.195"),
+        "host": env.get("FUTU_HOST", ""),
         "port": int(env.get("FUTU_PORT", "11111")),
         "rsa_file": env.get("FUTU_RSA_FILE", ""),
         "password": env.get("FUTU_TRADE_PWD", ""),

@@ -1,23 +1,21 @@
 # External service runtime handoff
 
-Updated: 2026-11-06 for architecture work. Deployment sections below retain historical evidence.
+Updated: 2026-11-15 for integration with the current Shell.
 
-## Architecture handoff
+## Integration handoff
 
-The owner requested repository architecture, BDD scenarios, and a staged route for voice-created plugins.
-[ADR-0041](../../runtime/shell/docs/ARCHITECTURE.md#adr-0041) owns that target and its implementation gates.
-[Planned scenarios](features/generated-plugins.feature) have no executable step bindings yet.
-This work changes no runtime code, deployment, credential, or running service.
-The existing NAS Docker OpenD remains external to plugin lifecycle ownership.
-The separate `cm5-linux-sandbox` worktree contains unfinished Python unit hardening; preserve its uncommitted work.
-It does not prove isolation of preparation, workers, probes, private files, or egress.
-Next work starts with Stage 1 and failing public-interface tests. Operational authorization remains separate.
-Last verification: local references, sentence limits, Gherkin syntax, and the existing documentation consumer check passed. The 26 planned scenarios were not executed.
-The official STE Issue 9 PDF returned HTTP 403. Full dictionary and word-meaning compliance remains unverified.
+The candidate includes generated Service lifecycle, scoped data channels, and Python unit hardening.
+Overview retains concrete Futu percentages, and the name capsule retains its fill and outline.
+The shared display projection preserves the existing holdings snapshot endpoint.
+Private operator approval remains necessary for generated Service execution.
+NAS OpenD and the deployed poller remain external dependencies.
+Checks passed: Service Runtime 186, Futu poller 315, Personal Agent 1,883, and Agent type checking.
+Shell rendering and Windows/CM5 acceptance continue. Evidence: `/tmp/odk-integrate-20261115`.
+Original branches and dirty worktrees retain their source bytes.
+The following sections contain historical evidence, not current device acceptance.
 
 ## Prior service work
 
-The [runtime contract](README.md) owns implemented commands and trust limits.
 The [Futu guide](../futu-poller/README.md#external-service-package) owns worker configuration.
 Original worktree: `/Users/FradSer/.codex/worktrees/external-service-runtime/open-deskos`; branch: `codex/external-service-runtime`; base: `75ee6abf574997f526ff1faf0cb8386e5e9ef962`.
 

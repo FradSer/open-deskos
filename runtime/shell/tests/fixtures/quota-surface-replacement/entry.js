@@ -138,7 +138,7 @@
           : recovery + (list.length && status.state !== 'available' ? ' Showing the previous response; quotas may be out of date.' : '')
         if (!list.length) {
           signature = ''
-          const message = status.state === 'unauthorized' ? 'Quota service rejected the management key. Check the CM5 device credential.'
+          const message = status.state === 'available' ? 'No connected accounts.' : status.state === 'unauthorized' ? 'Quota service rejected the management key. Check the CM5 device credential.'
             : status.reason || 'Actual quotas have not been retrieved.'
           metrics.replaceChildren(make('div', 'provider-quota-empty', message)); return
         }

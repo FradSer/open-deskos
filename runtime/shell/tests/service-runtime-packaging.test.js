@@ -14,7 +14,7 @@ const scriptsDir = fs.existsSync(path.join(root, 'runtime/shell/scripts'))
 const integrationsDir = fs.existsSync(path.join(root, 'integrations'))
   ? path.join(root, 'integrations')
   : root
-const allowed = ['service_runtime.py', ...['__init__','__main__','cli','docker_backend','manifest','manager','python_backend','systemd_controller'].map(n => `odk_service_runtime/${n}.py`)]
+const allowed = ['service_runtime.py', ...['__init__','__main__','cli','admission','builder','composition','docker_backend','manifest','manager','python_backend','systemd_controller'].map(n => `odk_service_runtime/${n}.py`)]
 function fixture() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-manager-seal-')))
   const source = path.join(dir, 'integrations')

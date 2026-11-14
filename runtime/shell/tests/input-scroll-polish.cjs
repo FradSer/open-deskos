@@ -1,3 +1,4 @@
+const { projectFutuPresentation } = require('../src/plugins/readings/futu')
 const { app, BrowserWindow, ipcMain, session } = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -167,14 +168,14 @@ app.whenReady().then(async () => {
   const endpoint = createAppManagerEndpoint()
   ipcMain.handle('odk-app-manager-intent', (_event, intent) => endpoint.dispatch(intent))
   ipcMain.removeHandler('odk-futu-holdings')
-  ipcMain.handle('odk-futu-holdings', () => ({ state: 'live', updatedAt: Date.now(), snapshot: {
+  ipcMain.handle('odk-futu-holdings', () => projectFutuPresentation({ state: 'live', updatedAt: Date.now(), snapshot: {
     totals: { plRatio: 0.0123 }, positions: Array.from({ length: 24 }, (_, i) => ({ code: `US.HOLD${i + 1}`, price: 1234.56, dayRatio: -0.0123 })),
   } }))
   win = new BrowserWindow({ width: 1280, height: 800, show: false, frame: false, useContentSize: true,
     webPreferences: { preload: path.resolve(__dirname, '../src/preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } })
   await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'))
   await js('window.odkShellReady')
-  await js(`window.polishUntil=async f=>{const end=performance.now()+4000;while(!f()){if(performance.now()>end)throw Error('Readiness: '+f);await new Promise(r=>setTimeout(r,20))}};void 0`)
+  await js(`window.polishUntil=async f=>{const end=performance.now()+4000;while(!f()){if(performance.now()>end)throw Error('Readiness: '+f+' '+JSON.stringify(window.polishList?{viewport:[innerWidth,innerHeight],scrollTop:polishList.scrollTop,scrollHeight:polishList.scrollHeight,clientHeight:polishList.clientHeight,rect:polishList.getBoundingClientRect().toJSON(),active:document.activeElement?.id}:{}));await new Promise(r=>setTimeout(r,20))}};void 0`)
   win.webContents.debugger.attach('1.3')
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
   if (process.argv.includes('--glass-controls-only')) {

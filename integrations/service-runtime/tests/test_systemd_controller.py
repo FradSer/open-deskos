@@ -294,3 +294,21 @@ class SystemdControllerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SandboxProfileTests(SystemdControllerTests):
+    def test_unit_carries_linux_sandbox_profile(self) -> None:
+        self.start()
+        text = Path(self.fake.fragment).read_text(encoding="utf-8")
+        for setting in ["ProtectSystem=strict", "ProtectHome=read-only", "PrivateTmp=true",
+                        "NoNewPrivileges=true",
+                        "RestrictSUIDSGID=true", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+                        "LockPersonality=true", "MemoryDenyWriteExecute=true",
+                        "ReadWritePaths="]:
+            self.assertIn(setting, text)
+        self.assertNotIn("docker", text.lower())
+        self.assertNotIn("ProtectHome=true", text)
+        self.assertNotIn("ProtectKernelModules=", text)
+        self.assertNotIn("ProtectControlGroups=", text)
+        self.assertIn("ReadWritePaths=", text)
+        self.assertIn("space-", text)

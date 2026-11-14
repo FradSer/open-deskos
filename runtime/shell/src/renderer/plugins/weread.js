@@ -24,7 +24,7 @@
                   <span class="weread-date" hidden></span>
                 </div>
                 <div class="weread-cover-wrap" hidden>
-                  <canvas class="weread-cover"></canvas>
+                  <canvas class="weread-cover" data-odk-graphic="media"></canvas>
                 </div>
               </div>
             </div>
@@ -40,9 +40,11 @@
       let resizeObserver
       let fitFrame = null
       let currentImage = null
-      let pendingImageTheme = null
+      let decoded = false
+      let paintedWidth = 0
       const releaseImage = () => {
-        pendingImageTheme = null
+        decoded = false
+        paintedWidth = 0
         if (!currentImage) return
         currentImage.onload = null
         currentImage.onerror = null
@@ -100,14 +102,30 @@
       const observeResize = () => {
         if (typeof ResizeObserver === 'undefined' || !el) return
         resizeObserver = new ResizeObserver(() => {
-          if (active) fitText(textEl())
+          if (!active) return
+          paintCover()
+          fitText(textEl())
         })
         resizeObserver.observe(el)
+        resizeObserver.observe(coverWrap)
       }
       let currentCoverSrc = ''
-      let currentTheme = ''
+      const paintCover = () => {
+        if (!decoded) return
+        const naturalW = currentImage.naturalWidth || 250
+        const naturalH = currentImage.naturalHeight || 346
+        const width = Math.max(1, Math.round(coverWrap.clientWidth || 168))
+        if (width === paintedWidth) return
+        paintedWidth = width
+        cover.width = width
+        cover.height = Math.max(1, Math.round(width * naturalH / naturalW))
+        cover.style.aspectRatio = `${naturalW} / ${naturalH}`
+        const paint = cover.getContext('2d')
+        paint.imageSmoothingEnabled = true
+        paint.imageSmoothingQuality = 'high'
+        paint.drawImage(currentImage, 0, 0, cover.width, cover.height)
+      }
       const drawCover = () => {
-        if (!active) return
         releaseImage()
         if (!currentCoverSrc) {
           coverWrap.hidden = true
@@ -116,65 +134,16 @@
         }
         const img = new Image()
         currentImage = img
-        pendingImageTheme = root.odkTheme?.get?.() || document.documentElement.dataset.theme || ''
         img.onload = () => {
           if (!active || currentImage !== img) return
-          pendingImageTheme = null
-          const theme = root.odkTheme?.get?.() || document.documentElement.dataset.theme || ''
-          currentTheme = theme
-          const isPixel = theme === 'pixel'
-          const naturalW = img.naturalWidth || 250
-          const naturalH = img.naturalHeight || 346
-          const ratio = naturalW / naturalH
+          decoded = true
           coverWrap.hidden = false
-          const targetW = Math.max(1, Math.round(coverWrap.clientWidth || 168))
-          const targetH = Math.max(1, Math.round(targetW / ratio))
-          cover.width = targetW
-          cover.height = targetH
-          cover.style.aspectRatio = `${naturalW} / ${naturalH}`
-          const ctx = cover.getContext('2d')
-          ctx.imageSmoothingEnabled = true
-          ctx.imageSmoothingQuality = 'high'
-          ctx.drawImage(img, 0, 0, targetW, targetH)
-          if (isPixel) {
-            const blockSize = 2
-            try {
-              const imgData = ctx.getImageData(0, 0, targetW, targetH)
-              const data = imgData.data
-              for (let y = 0; y < targetH; y += blockSize) {
-                for (let x = 0; x < targetW; x += blockSize) {
-                  const sampleX = Math.min(x + (blockSize >> 1), targetW - 1)
-                  const sampleY = Math.min(y + (blockSize >> 1), targetH - 1)
-                  const sampleIdx = (sampleY * targetW + sampleX) * 4
-                  const r = data[sampleIdx]
-                  const g = data[sampleIdx + 1]
-                  const b = data[sampleIdx + 2]
-                  const a = data[sampleIdx + 3]
-                  for (let dy = 0; dy < blockSize; dy++) {
-                    const py = y + dy
-                    if (py >= targetH) break
-                    const rowOffset = py * targetW
-                    for (let dx = 0; dx < blockSize; dx++) {
-                      const px = x + dx
-                      if (px >= targetW) break
-                      const idx = (rowOffset + px) * 4
-                      data[idx] = r
-                      data[idx + 1] = g
-                      data[idx + 2] = b
-                      data[idx + 3] = a
-                    }
-                  }
-                }
-              }
-              ctx.putImageData(imgData, 0, 0)
-            } catch { /* fallback to standard drawImage on security/buffer error */ }
-          }
-          coverWrap.hidden = false
+          paintCover()
           fitText(textEl())
         }
         img.onerror = () => {
           if (!active || currentImage !== img) return
-          pendingImageTheme = null
+          releaseImage()
           coverWrap.hidden = true
           fitText(textEl())
         }
@@ -190,7 +159,7 @@
         const highlight = state.highlight
         body.classList.toggle('weread-unconfigured', state.status === 'unconfigured')
         const newCover = highlight?.cover || ''
-        if (newCover !== currentCoverSrc) {
+        if (newCover !== currentCoverSrc || (newCover && !currentImage)) {
           currentCoverSrc = newCover
           drawCover()
         }
@@ -224,10 +193,6 @@
       let tickCount = 0
       ctx.onTick(() => {
         if (!active) return
-        const theme = root.odkTheme?.get?.() || document.documentElement.dataset.theme || ''
-        if (theme !== currentTheme && currentCoverSrc && pendingImageTheme !== theme) {
-          drawCover()
-        }
         scheduleFit()
         tickCount = (tickCount + 1) % 60
         if (tickCount === 1) refresh()

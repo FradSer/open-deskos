@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('odkPlatform', {
 })
 
 contextBridge.exposeInMainWorld('odkUserApps', {
+  readData: (appId, revision, frameToken, readingId) => ipcRenderer.invoke('odk-user-apps-read-data', { appId, revision, frameToken, readingId }),
   deviceRequest: (appId, revision, frameToken, request) => ipcRenderer.invoke('odk-user-apps-device', { appId, revision, frameToken, request }),
   reportGeometry: pages => ipcRenderer.send('odk-user-apps-geometry', pages),
   list: () => ipcRenderer.invoke('odk-user-apps-list'),

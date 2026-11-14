@@ -50,6 +50,13 @@ Feature: Every Personal Agent user turn receives a typed intent judgment
     But changing the Widget's source, content, appearance or behavior selects widget_create
     And initial placement requested together with a new Widget remains part of widget_create
 
+  Scenario: A paired Widget and App request has one creation intent
+    Given the owner asks for a Widget and its companion App in one request
+    When the classifier evaluates that request in either surface order
+    Then app_create owns the pair
+    And widget_create covers standalone Widget work
+    And existing lifecycle and confidence checks still apply
+
   Scenario: All user inputs pass through the intent classifier before a handler runs
     Given a Personal Agent in the coding or personal profile
     When the user asks to continue a Pi session, query tasks, create a Widget or App, query suggestions, confirm an action, or chat
@@ -115,6 +122,45 @@ Feature: Every Personal Agent user turn receives a typed intent judgment
     Then the coordinator delegates drafting and checks to a configured target
     And existing lifecycle and explicit-installation authorization remain required
     And generic source-editing and shell tools remain unavailable
+
+  Scenario: Widget and App generation uses the bundled copy review
+    Given the owner starts or continues a Widget or App draft through Hosted Pi
+    And the worker host has no separately installed unslop skill
+    When the coordinator forwards the task
+    Then the worker reads the Widget and App authoring skill
+    And for new or changed interface copy the worker reads the bundled unslop review text
+    And the copy review precedes assembly and independent verification
+    And the worker reports missing required copy checks as incomplete
+    And ordinary coding tasks receive their original prompt
+
+  Scenario: Widget and App generation checks desk readability
+    Given Hosted Pi assembled the requested package HTML
+    When the worker checks the draft before handoff
+    Then it runs the rendered typography check for each requested surface
+    And the report identifies the checked revision, appearance, layout, and source state
+    And the worker fixes failures and reruns the check
+    And the worker reports missing render evidence as incomplete
+
+  Scenario: Generate a Futu Widget with prices and daily ratios
+    Given the owner requests Futu prices and ratios in a Widget
+    When Personal Agent delegates the request to Hosted Pi
+    Then the brief directs the worker to the private Futu display reading
+    And the Widget leads with the whole portfolio ratio and shows up to three positions
+    And row order conveys rank without a visible count label
+    And the Widget and App use green for gains and red for losses
+    And USD prices display without the currency code
+    And the live view keeps only short labels, essential readings, and supported actions
+    And the handoff carries installation and test details
+    And generation leaves the exact package revision grant to the operator
+    And the registry and Overview keep the qualitative portfolio reading
+
+  Scenario: Hosted Pi reads the current installed skill on demand
+    Given operator settings select an installed skill and the checkout declares a skill with the same name
+    When Hosted Pi reads the skill by name
+    Then it receives the operator-selected entry and its location
+    And an edit to the installed file appears in the next read
+    And a disabled or checkout-only skill is unavailable
+    And other skills and extensions are not loaded into the session
 
   Scenario: Operator-added capabilities retain a routed extension workflow
     Given a reviewed operator-added capability outside the core intent methods
@@ -202,3 +248,34 @@ Feature: Every Personal Agent user turn receives a typed intent judgment
     When the owner asks to check the Work label every 15 minutes from 09:00 to 18:00 on weekdays
     Then the routine records the weekday window, time zone, and exact label binding
     And the routine stores the condition and the request for one next step
+
+  Scenario: Complex plugin creation retains the existing voice and text workflow
+    Given a voice transcript or typed request needs a Widget, an App, and private refreshed data
+    When creation routing selects widget_create or app_create
+    Then the resident delegates a source draft check before operator build
+    And the resident can discover existing read-only desk data
+    And a candidate report cannot authorize Service activation or credential collection
+    And no Service mutation tool becomes available in that workflow
+
+  Scenario: One request describes a Widget and its App
+    Given the owner asks for a desktop summary and a way to inspect its details
+    When creation routing selects widget_create or app_create
+    Then the resident delegates both surfaces in one Hosted Pi task
+    And the brief identifies the shared reading, App entry, and primary App action
+    And the brief uses reversible defaults for design choices
+    And the resident reports the installed App page when direct Widget launch is unavailable
+    And existing installation and private access checks still apply
+
+  Scenario: A standalone edit does not create a companion surface
+    Given the owner asks to change one existing Widget
+    When the resident delegates that request
+    Then the brief keeps the work on the requested surface
+
+  Scenario: Hosted Pi receives the generation quality brief with the owner task
+    Given a Widget or App creation turn selected a configured coding task
+    When the model starts or updates that draft
+    Then the host appends the same quality brief to the delegated request
+    And the brief points to the desktop type scale for both surfaces
+    And the original request and task identity remain exact
+    And regular coding tasks and session continuations preserve their original prompt
+    And an oversized combined prompt fails before the delegated task runs

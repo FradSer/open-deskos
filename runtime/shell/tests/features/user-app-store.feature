@@ -47,3 +47,10 @@ Feature: Verified local user applications
     Given concurrent installation requests and a verifier that modifies its input
     When the requests complete
     Then committed snapshots preserve the original bytes and no catalog update is lost
+
+  Scenario: Admit only the captured UI revision selected by a composition
+    Given the operator selected an exact immutable UI revision
+    When installation or rollback captures different package bytes
+    Then the store returns revision-changed before verification
+    And the installed revision and catalog bytes remain unchanged
+    And legacy lifecycle calls without an expected revision retain their behavior

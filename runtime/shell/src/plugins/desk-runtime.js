@@ -1,7 +1,7 @@
 'use strict'
 
 const { DATA_PORTS } = require('./data-sources')
-const { createFutuServiceReadings, getFutuHealth } = require('./readings/futu')
+const { createFutuServiceReadings, getFutuHealth, projectFutuPresentation, projectFutuDisplay } = require('./readings/futu')
 const { healthPort } = require('./health')
 
 const DESK_PORTS = Object.freeze({
@@ -69,7 +69,8 @@ function createDeskRuntimePlugins({ readingPorts, serviceReadingPorts = [] } = {
         ctx.onCleanup(() => ipc.removeHandler('odk-futu-holdings'))
         return { ports: {
           [DESK_PORTS.futu]: { source, refresh, services: () => Object.fromEntries(Object.entries(definitions).map(([id, def]) => [id, def.label])) },
-          [DESK_PORTS.futuReadings]: { readings: () => createFutuServiceReadings(source, definitions), refresh },
+          [DESK_PORTS.futuReadings]: { readings: () => createFutuServiceReadings(source, definitions), refresh,
+            displayReading: () => projectFutuDisplay(source.snapshot('futu-poller')) },
           [DESK_PORTS.futuHealth]: { snapshot: () => getFutuHealth(source, definitions) },
         } }
       }),
@@ -100,7 +101,14 @@ function createDeskRuntimePlugins({ readingPorts, serviceReadingPorts = [] } = {
             return entries
           }),
         })
+        data.readFutuDisplay = () => ctx.get(DESK_PORTS.futuReadings)?.displayReading?.()
         registry = data.registry
+        if (typeof config.createGenerated === 'function') {
+          const generated = config.createGenerated({ registry: data.registry })
+          data.generated = generated
+          ctx.onCleanup(() => generated.close())
+          if (!config.smokeMode) generated.start()
+        }
         return { ports: { [DESK_PORTS.data]: data }, async start() {
           if (!config.smokeMode) await data.syncPackages({ preserveUnchanged: true })
         } }
@@ -152,6 +160,8 @@ function createDeskRuntimePlugins({ readingPorts, serviceReadingPorts = [] } = {
         return { async start() {
           if (ctx.signal.aborted) return
           await config.start({ ...config.options, store: ctx.get(DESK_PORTS.catalog), odkData: data,
+            dataGrants: () => data?.generated?.dataGrants() ?? [],
+            readFutuDisplay: () => data?.readFutuDisplay?.(),
             deviceGateway: ctx.get(DATA_PORTS.deviceGateway), onCleanup: ctx.onCleanup,
             isStopping: () => ctx.signal.aborted || config.isStopping() })
           if (ctx.signal.aborted) return

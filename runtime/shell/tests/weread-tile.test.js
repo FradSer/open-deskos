@@ -129,8 +129,8 @@ test('release cancels fitting and retains failed observer cleanup for retry', as
 test('each remount receives its own resize observer', async () => {
   const observers = []
   class Observer {
-    constructor(callback) { this.callback = callback; this.disconnected = false; observers.push(this) }
-    observe(element) { this.element = element }
+    constructor(callback) { this.callback = callback; this.disconnected = false; this.elements = []; observers.push(this) }
+    observe(element) { this.elements.push(element) }
     disconnect() { this.disconnected = true }
   }
   const { root, el, context, definition } = await mountWith({ status: 'empty' }, 900, { globals: { ResizeObserver: Observer } })
@@ -139,7 +139,7 @@ test('each remount receives its own resize observer', async () => {
   assert.equal(root.odkPlugins.activate(definition, el, context), true)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(observers.length, 2)
-  assert.equal(observers[1].element, el)
+  assert.ok(observers[1].elements.includes(el))
   assert.equal(observers[1].disconnected, false)
   await root.odkPlugins.deactivate(definition, el)
   assert.equal(observers[1].disconnected, true)
@@ -186,7 +186,7 @@ test('superseded or released cover callbacks cannot change the current cover', a
   await root.odkPlugins.deactivate(definition, el)
 })
 
-test('unchanged ticks retain pending cover decoding and failed theme-change loads remain retryable', async () => {
+test('theme switches keep the cover decode and failed covers retry on refresh', async () => {
   const images = []
   let tick
   const document = { documentElement: { dataset: { theme: 'instrument' } } }
@@ -201,14 +201,15 @@ test('unchanged ticks retain pending cover decoding and failed theme-change load
   assert.equal(images[0].src, 'cover')
   document.documentElement.dataset.theme = 'pixel'
   for (let count = 0; count < 5; count++) tick()
+  assert.equal(images.length, 1)
+  images[0].onerror()
+  for (let count = 0; count < 60; count++) tick()
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(images.length, 2)
-  assert.equal(images[0].src, '')
-  images[1].onerror()
+  images[1].onload()
+  document.documentElement.dataset.theme = 'instrument'
   tick()
-  assert.equal(images.length, 3)
-  images[2].onload()
-  tick()
-  assert.equal(images.length, 3)
+  assert.equal(images.length, 2)
   await root.odkPlugins.deactivate(definition, el)
 })
 

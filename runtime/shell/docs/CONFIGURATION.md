@@ -25,7 +25,9 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | --- | --- | --- | --- | --- | --- |
 | `ALIYUNCS_TOKEN` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/transcribe.mjs | — | DashScope bearer credential. Only the aliyun provider reads it. OpenAI uses ODK_PERSONAL_AGENT_STT_KEY_FILE. |
 | `DISPLAY` | Environment | Graphical session | runtime/shell/src/gpu-config.js | — | The graphical session imports this value into the user systemd environment. |
-| `FUTU_HOST` | External tool | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | 10.10.0.195 | Futu gateway address. |
+| `DOCKER_HOST` | External tool | Operator Docker context | integrations/service-runtime/odk_service_runtime/builder.py | Current Docker context | Select the local Unix Docker daemon for template builds. Remote transports are refused. |
+| `FUTU_HOST` | L3 device | Private operator binding | integrations/futu-poller/poller.py | Unset (required) | The gateway requires an explicit address before SDK startup. |
+| `ODK_FUTU_DISPLAY_GRANTS_FILE` | L3 device | Shell operator | runtime/shell/src/user-app-system.js | Unset | Select a [private grant file](USER_APPLICATIONS.md#futu-display-reading) for exact package revision access to Futu prices and ratios. |
 | `FUTU_INTERVAL` | External tool | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | 60 | Poll interval in seconds. |
 | `FUTU_PORT` | External tool | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | 11111 | Futu gateway port. |
 | `FUTU_RSA_FILE` | External tool (sensitive) | External consumer integrations/futu-poller/poller.py | integrations/futu-poller/poller.py | — | Path to the gateway RSA private key copy. |
@@ -33,9 +35,11 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_CHANNEL_TOKEN_FILE` | L3 device (sensitive) | Plugin and Personal Agent clients | integrations/futu-poller/poller.py, integrations/personal-agent/src/runtime-channel.mjs | — | Read-only client token file for TCP or named-pipe channels. Personal Agent uses it for app control and Open DeskOS Data. Unix socket ownership supplies authentication without a token. |
 | `ODK_SERVICE_REVISION` | Internal | Service manager | integrations/service-runtime/odk_service_runtime/manager.py | Selected revision digest | Supply the selected package revision to its service process. Operators must not set this value. |
 | `ODK_SERVICE_RUNTIME_PYTHON` | L3 device | Operator environment | runtime/shell/scripts/odk-plugin-cli.js | python3 | Select the Python executable for explicit service commands. |
+| `ODK_SERVICE_RUNTIME_STATE` | L3 device | Operator runtime | runtime/shell/src/generated-plugin-command.js, runtime/shell/src/main.js | Host state directory | Select private service lifecycle state and current admission evidence. |
 | `ODK_SERVICE_STATE_DIR` | Internal | Service manager | integrations/service-runtime/odk_service_runtime/manager.py | Private service state directory | Supply the private persistent directory to its service process. Operators must not set this value. |
 | `ODK_TOKEN_CHECK` | Internal (sensitive) | Windows ACL child process | integrations/futu-poller/poller.py | Selected token path | Pass the validated token path to the bounded Windows ACL check. Operators must not set it. |
 | `ODK_GMAIL_SERVICE_SOCKET` | L3 device (sensitive) | Gmail service binding | integrations/gmail/src/daemon.mjs, integrations/gmail/src/healthcheck.mjs | Unset | Select the absolute daemon socket for Gmail service requests and its bounded health check. |
+| `ODK_GENERATED_PLUGIN_CONFIG` | L3 device (sensitive) | Private plugin selection | runtime/shell/src/generated-plugin-command.js, runtime/shell/src/main.js | Unset | Select private composition grants and source declarations. Missing selection disables generated plugin admission. |
 | `ODK_MCP_GMAIL_CREDENTIALS_FILE` | L3 device (sensitive) | Gmail operator binding | integrations/gmail/src/server.mjs, integrations/gmail/src/daemon.mjs | Unset | Private OAuth credentials for the direct stdio server or daemon. Socket-mode Agent bridges do not receive this path. |
 | `ODK_MCP_GMAIL_SOCKET` | L3 device (sensitive) | Gmail bridge binding | integrations/gmail/src/socket-bridge.mjs, integrations/gmail/src/manifest.mjs | Unset | Select the private service socket for the Agent bridge. The bridge receives no credential path or token. |
 | `ODK_PRIVATE_RECOMMENDATIONS_FILE` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/recommendations/private-recommendation-sources.mjs | Unset | Select private background sources and [Gmail calendar conflicts](../../../integrations/personal-agent/docs/CONTRACT.md#gmail-calendar-conflicts). An absent selection gives no background connector access. |
@@ -162,6 +166,15 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `WEREAD_API_KEY` | L3 device (sensitive) | runtime.env | runtime/shell/src/weread-source.js | — | WeRead synchronization credential. |
 | `XDG_RUNTIME_DIR` | Environment | Login session | runtime/shell/src/platform/index.js, runtime/shell/src/main.js, runtime/shell/src/remote-bridge-client.js, integrations/remote-bridge/lib/remote-bridge.js, integrations/personal-agent/src/runtime-channel.mjs, integrations/personal-agent/src/host-paths.mjs | — | Unix IPC/runtime root. The platform names local endpoints; Windows uses token-authenticated named pipes. |
 | `XDG_STATE_HOME` | Environment | Login session | runtime/shell/src/platform/index.js, integrations/personal-agent/src/host-paths.mjs | ~/.local/state | Persistent state directory. |
+| `ODK_PERSONAL_AGENT_MEM0_CONFIG` | L3 device (sensitive) | Resident service environment | integrations/personal-agent/src/mem0.mjs | Unset | Enable Mem0 with an absolute path to its private configuration file. |
+| `ODK_PERSONAL_AGENT_MEM0_PYTHON` | L3 device | Resident service environment | integrations/personal-agent/src/mem0.mjs | Release Mem0 environment | Use an absolute Python path for a separately prepared Mem0 environment. |
+| `MEM0_DIR` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | Private worker directory | Store Mem0 data in the worker directory. |
+| `MEM0_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | false | Disable Mem0 telemetry. |
+| `HF_HUB_DISABLE_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | 1 | Disable Hugging Face Hub telemetry. |
+| `FASTEMBED_CACHE_PATH` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | Worker embedding cache | Store embedding models in the private worker directory. |
+| `ODK_AGENT_LIVE_IMAGE` | Test | Live Agent verifier environment | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | node:24-trixie-slim | Select the live verifier image. Core mode requires an explicit image with the locked Mem0 environment. |
+| `ODK_AGENT_LIVE_MEM0_PYTHON` | Test | Live Agent verifier environment | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | Unset | Select the Mem0 Python executable in the core verifier image. |
+| `ODK_HISTORY_CURL_KEY` | Test (sensitive) | History evaluation environment | integrations/personal-agent/scripts/history-eval-curl.mjs | Unset | Authenticate the history evaluation to its approved model endpoint. |
 
 ## Weather location and privacy
 

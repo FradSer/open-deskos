@@ -1,0 +1,72 @@
+{
+  "sources": {
+    "basecoat-css": {
+      "version": "1.1.0",
+      "license": "MIT",
+      "repository": {
+        "url": "git+https://github.com/hunvreus/basecoat.git",
+        "type": "git"
+      },
+      "tarball": "https://registry.npmjs.org/basecoat-css/-/basecoat-css-1.1.0.tgz",
+      "integrity": "sha512-qQ25lbkdXiBQd8uBd4juOX1y2ut+Ww4Aaa7EwO9Is/jd143Ze/eRULQdJmiwAwzKKqkxtvg9YTJg79xXz2nLeg==",
+      "paths": [
+        "dist/basecoat.cdn.min.css",
+        "LICENSE.md"
+      ],
+      "standaloneCssSha256": "e6354ef1e99adc94257e579507f18cb00307a08cc2b976deb320368eb7c28e70",
+      "selection": "Preserve original declarations and cascade layers. Omit the utilities layer and retain components rules matching .btn, selected .btn-* variants, .input, .table and .table-container."
+    },
+    "uplot": {
+      "version": "1.6.32",
+      "license": "MIT",
+      "repository": {
+        "url": "git+https://github.com/leeoniya/uPlot.git",
+        "type": "git"
+      },
+      "tarball": "https://registry.npmjs.org/uplot/-/uplot-1.6.32.tgz",
+      "integrity": "sha512-KIMVnG68zvu5XXUbC4LQEPnhwOxBuLyW1AHtpm6IKTXImkbLgkMy+jabjLgSLMasNuGGzQm/ep3tOkyTxpiQIw==",
+      "paths": [
+        "dist/uPlot.iife.min.js",
+        "dist/uPlot.min.css",
+        "LICENSE"
+      ]
+    },
+    "tailwindcss": {
+      "version": "4.3.1",
+      "license": "MIT",
+      "repository": {
+        "url": "git+https://github.com/tailwindlabs/tailwindcss.git",
+        "type": "git",
+        "directory": "packages/tailwindcss"
+      },
+      "tarball": "https://registry.npmjs.org/tailwindcss/-/tailwindcss-4.3.1.tgz",
+      "integrity": "sha512-hk+TB1m+K8CYNrP6rjQaq/Y+4Zylwpa87mLYBKCunwnnQ9p+fHb7kmSfGqyEJoxF/O6CDyABWVFEafNSYKll+Q==",
+      "paths": [
+        "LICENSE"
+      ],
+      "notice": "The standalone Basecoat CSS includes Tailwind CSS 4.3.1. BASECOAT-LICENSE contains both upstream license texts."
+    }
+  },
+  "files": {
+    "basecoat.min.css": {
+      "sha256": "a10d42c5b9ded95bfce69240ae83326c78c2267248ff1a290863b0d7dcce24d7",
+      "bytes": 76227
+    },
+    "uPlot.iife.min.js": {
+      "sha256": "19c8d4c6ad88929a79f4ae49d6f7161566dfd0ba3d15cc495e974f787eb78f1f",
+      "bytes": 51081
+    },
+    "uPlot.min.css": {
+      "sha256": "df630c6a8d6f8eeaff264b50f73ce5b114f646ffd9a0bb74f049b0a00135fa04",
+      "bytes": 1857
+    },
+    "BASECOAT-LICENSE": {
+      "sha256": "321d327326717cd5048791080eac286d3ee7826dec53c97e7403eb0d22125fba",
+      "bytes": 2140
+    },
+    "UPLOT-LICENSE": {
+      "sha256": "8f989229699b4fe2f1a0432d0e9edc338a8a911e250e2d1b01ecd770a5f5b1bd",
+      "bytes": 1078
+    }
+  }
+}

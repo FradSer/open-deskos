@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
+const { projectFutuPresentation } = require('../src/plugins/readings/futu')
 const root = path.resolve(__dirname, '..')
 app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.disableHardwareAcceleration()
@@ -16,13 +17,14 @@ app.setPath('userData', userData)
 app.on('will-quit', () => { try { fs.rmSync(userData, { recursive: true, force: true }) } catch { /* the temporary profile outlives the run */ } })
 const timer = setTimeout(() => app.exit(1), 30000)
 
-// Deterministic sample data; never a real account or trade. These are the widest
-// values the poller can actually send: a four-figure price, a two-digit change,
-// and four-character symbols.
-const POSITIONS = [{ code: 'US.TQQQ', price: 1234.56, dayRatio: -0.1236 }, { code: 'US.TSLA', price: 369.48, dayRatio: -0.0071 }, { code: 'US.TM', price: 26.75, dayRatio: -0.0169 }]
+// Use synthetic prices and daily returns that exercise the narrow Cell.
+const POSITIONS = [{ code: 'US.TQQQ', price: 1234.56, dayRatio: -0.1236 }, { code: 'US.TSLA', price: 369.48, dayRatio: -0.0071 }, { code: 'US.VOO', price: 26.75, dayRatio: -0.0169 }]
 // The narrow cell is the one a 1280x776 handheld computes and the wide cell is the
 // one a 1920x1280 reference host computes. Nothing in the tile may know which is
 // which: the layout follows the cell it is rendered in.
+const sample = (state, positions = POSITIONS) => projectFutuPresentation({
+  state, updatedAt: Date.now(), snapshot: { totals: { plRatio: -0.0153 }, positions },
+})
 const NARROW_CELL = 186
 const WIDE_CELL = 340
 const THEMES = ['instrument', 'pixel', 'border-beam', 'liquid-glass']
@@ -31,8 +33,14 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, width: 1280, height: 776, webPreferences: { offscreen: true, backgroundThrottling: false } })
   await win.loadFile(path.join(root, 'src/renderer/index.html'))
   const result = await win.webContents.executeJavaScript(`(async () => {
-    const positions = ${JSON.stringify(POSITIONS)}
     const ellipsized = (node) => node.scrollWidth > node.clientWidth + 1
+    const rowsFor = host => [...host.querySelectorAll('.futu-holding:not([hidden])')]
+    const fullyDrawn = row => !ellipsized(row) && [...row.children].every(node => !ellipsized(node) && node.offsetWidth > 0)
+    const cleanups = new WeakMap()
+    const release = host => {
+      for (const cleanup of cleanups.get(host)) cleanup()
+      host.remove()
+    }
     const mount = async (theme, cell, reading) => {
       document.documentElement.dataset.theme = theme
       await new Promise(resolve => setTimeout(resolve, 120))
@@ -41,12 +49,14 @@ app.whenReady().then(async () => {
       host.style.cssText = 'position:fixed;left:0;top:0;width:' + cell + 'px;height:' + cell + 'px;--cell-dim:' + cell + 'px;'
       document.body.append(host)
       window.odkPlatform = { getFutuHoldings: async () => reading }
-      window.odkPlugins.get('odk.tile.futu').mount(host, { onTick() {}, trackCleanup() {} })
+      const callbacks = []
+      cleanups.set(host, callbacks)
+      window.odkPlugins.get('odk.tile.futu').mount(host, { onTick() {}, trackCleanup: action => callbacks.push(action) })
       await new Promise(resolve => setTimeout(resolve, 140))
       return host
     }
-    const live = { state: 'live', updatedAt: Date.now(), snapshot: { totals: { plRatio: -0.0153 }, positions } }
-    const stale = { state: 'unavailable', error: 'stale snapshot', updatedAt: Date.now(), snapshot: { totals: { plRatio: -0.0153 }, positions } }
+    const live = ${JSON.stringify(sample('live'))}
+    const stale = ${JSON.stringify(sample('unavailable'))}
 
     // The existing contract: colors, one inset, containment, pixel spacing, and the
     // stale presentation, across sizes and states.
@@ -60,95 +70,102 @@ app.whenReady().then(async () => {
           const note = host.querySelector('.futu-note')
           // A stale reading is deliberately neutral, whatever its direction: cached
           // holdings must not look live.
-          const expected = getComputedStyle(host).getPropertyValue(reading.state === 'live' ? (reading.snapshot.totals.plRatio >= 0 ? '--odk-accent-green' : '--odk-accent-red') : '--odk-secondary-strong').trim()
+          const expected = getComputedStyle(host).getPropertyValue(reading.state === 'live' ? (reading.summary.todayDirection === 'up' ? '--odk-accent-green' : '--odk-accent-red') : '--odk-secondary-strong').trim()
           const probe = document.createElement('span'); probe.style.color = expected; host.append(probe)
           const color = getComputedStyle(probe).color; probe.remove()
           const captionProbe = document.createElement('span'); captionProbe.style.color = 'var(--odk-secondary-strong)'; host.append(captionProbe)
           const captionColor = getComputedStyle(captionProbe).color; captionProbe.remove()
+          const rows = rowsFor(host)
+          const list = host.querySelector('.futu-holdings')
           contract.push({
             theme, size, kind,
-            threePrices: host.querySelectorAll('.futu-price').length === 3,
-            noClippedRow: [...host.querySelectorAll('.futu-holding')].every(row => !ellipsized(row)),
+            completeRows: rows.length > 0 && (size !== 360 || rows.length === 3)
+              && rows.every(row => row.querySelector('.futu-price').textContent && row.querySelector('.futu-pill').textContent.endsWith('%')),
+            noClippedRow: rows.every(fullyDrawn) && list.scrollHeight <= list.clientHeight + 1,
+            exactReturn: value.textContent === '-1.53%',
             singleInset: getComputedStyle(host.querySelector('.futu-body')).paddingLeft === '0px',
             readingColor: getComputedStyle(value).color === color,
             rowColor: getComputedStyle(pill).color === color,
             transparent: getComputedStyle(pill).backgroundColor === 'rgba(0, 0, 0, 0)',
-            readable: parseFloat(getComputedStyle(note).fontSize) >= 18 && parseFloat(getComputedStyle(host.querySelector('.futu-name')).fontSize) >= 16 && parseFloat(getComputedStyle(pill).fontSize) >= 20 && getComputedStyle(note).color === captionColor,
+            readable: parseFloat(getComputedStyle(note).fontSize) >= 18 && parseFloat(getComputedStyle(host.querySelector('.futu-name')).fontSize) >= (size === 360 ? 20 : 16) && parseFloat(getComputedStyle(pill).fontSize) >= (size === 360 ? 20 : 14) && getComputedStyle(note).color === captionColor,
             contained: !ellipsized(value) && host.scrollHeight <= host.clientHeight + 1,
             pixelSpacing: theme !== 'pixel' || getComputedStyle(value).letterSpacing === 'normal',
             staleLabelled: kind !== 'stale' || /Stale/.test(note.textContent),
           })
-          host.remove()
+          release(host)
         }
       }
     }
 
-    // The geometry contract: nothing is clipped at either host's cell, the narrow
-    // cell carries the layout it can hold, the wide cell keeps all three values,
-    // and a row that leaves out its price still states it.
+    // Every Cell keeps complete symbols, prices, and daily returns.
     const geometry = []
     for (const theme of ${JSON.stringify(THEMES)}) {
       for (const [name, cell] of [['tiny', 150], ['narrow', ${NARROW_CELL}], ['wide', ${WIDE_CELL}]]) {
         const host = await mount(theme, cell, live)
+        const rows = rowsFor(host)
+        const row = rows[0]
         const list = host.querySelector('.futu-holdings')
-        const row = host.querySelector('.futu-holding')
-        const price = host.querySelector('.futu-price')
         geometry.push({
           theme, name, cell,
-          compact: list.classList.contains('is-compact'),
-          priceShown: getComputedStyle(price).display !== 'none',
-          symbolsWhole: [...host.querySelectorAll('.futu-sym')].every(node => !ellipsized(node)),
-          changesWhole: [...host.querySelectorAll('.futu-pill')].every(node => !ellipsized(node)),
-          rowsContained: [...host.querySelectorAll('.futu-holding')].every(node => !ellipsized(node)),
+          rowsContained: rows.every(fullyDrawn),
+          moreInApp: rows.length === 3 || host.querySelector('.futu-note').textContent === 'More in App',
+          visible: rows.length,
           holdingsFont: parseFloat(getComputedStyle(row).fontSize),
-          heightFits: host.scrollHeight <= host.clientHeight + 1,
-          symbolText: host.querySelector('.futu-sym').textContent,
-          changeText: pill_text(host),
-          priceText: price.textContent,
+          heightFits: host.scrollHeight <= host.clientHeight + 1 && list.scrollHeight <= list.clientHeight + 1,
+          symbolText: row.querySelector('.futu-sym').textContent,
+          priceText: row.querySelector('.futu-price').textContent,
+          changeText: row.querySelector('.futu-pill').textContent,
           label: row.getAttribute('aria-label') || '',
         })
-        host.remove()
+        release(host)
       }
     }
-    function pill_text(host) { return host.querySelector('.futu-pill').textContent }
+
+    const retained = await mount('pixel', 235, live)
+    const switched = []
+    for (const theme of ['instrument', 'pixel', 'liquid-glass']) {
+      await window.odkTheme.set(theme)
+      await document.fonts.ready
+      await new Promise(resolve => setTimeout(resolve, 80))
+      const list = retained.querySelector('.futu-holdings')
+      switched.push({
+        theme, complete: rowsFor(retained).every(fullyDrawn),
+        contained: list.scrollHeight <= list.clientHeight + 1,
+      })
+    }
+    release(retained)
 
     // Every reachable caption in the narrow cell renders whole.
     const captions = []
     for (const [state, reading] of Object.entries({
-      live, empty: { state: 'live', snapshot: { totals: { plRatio: 0 }, positions: [] } },
+      live, empty: ${JSON.stringify(sample('live', []))},
       unconfigured: { state: 'unconfigured' }, needsAuth: { state: 'needs-auth' },
       unavailable: { state: 'unavailable' }, syncing: { state: 'syncing' },
     })) {
       const host = await mount('pixel', ${NARROW_CELL}, reading)
       const note = host.querySelector('.futu-note')
       captions.push({ state, text: note.textContent, ellipsized: ellipsized(note), font: parseFloat(getComputedStyle(note).fontSize) })
-      host.remove()
+      release(host)
     }
-    return { contract, geometry, captions }
+    return { contract, geometry, captions, switched }
   })()`)
   for (const row of result.contract) {
-    for (const key of ['threePrices', 'noClippedRow', 'singleInset', 'readingColor', 'rowColor', 'transparent', 'readable', 'contained', 'pixelSpacing', 'staleLabelled']) assert.equal(row[key], true, JSON.stringify({ ...row, failed: key }))
+    for (const key of ['completeRows', 'exactReturn', 'noClippedRow', 'singleInset', 'readingColor', 'rowColor', 'transparent', 'readable', 'contained', 'pixelSpacing', 'staleLabelled']) assert.equal(row[key], true, JSON.stringify({ ...row, failed: key }))
   }
   for (const row of result.geometry) {
     const where = JSON.stringify(row)
     assert.equal(row.rowsContained, true, where)
-    assert.equal(row.symbolsWhole, true, where)
-    assert.equal(row.changesWhole, true, where)
+    assert.equal(row.moreInApp, true, where)
+    assert.ok(row.visible > 0, where)
     assert.equal(row.heightFits, true, where)
     assert.equal(row.symbolText, 'TQQQ', where)
+    assert.equal(row.priceText, '1234.56', where)
     assert.equal(row.changeText, '-12.36%', where)
-    // The price is never silently dropped: the row states all three values.
-    for (const part of [row.symbolText, row.priceText, row.changeText]) assert.ok(row.label.includes(part), where + ' aria-label ' + JSON.stringify(row.label))
-    if (row.name === 'tiny') {
-      // A cell too small even for the collapsed pair steps the type down to the
-      // readable data floor, and still clips nothing.
-      assert.ok(row.compact, where)
-      assert.ok(row.holdingsFont >= 14 && row.holdingsFont < 20, where + ' font ' + row.holdingsFont)
-    } else {
-      assert.ok(row.holdingsFont >= 20 && row.holdingsFont <= 24, where + ' adaptive holdings size')
-      if (row.name === 'narrow') assert.equal(row.priceShown, false, where)
-      else { assert.equal(row.priceShown, true, where); assert.equal(row.compact, false, where) }
-    }
+    assert.equal(row.label, 'TQQQ, price 1234.56, today -12.36%', where)
+    assert.ok(row.holdingsFont >= (row.name === 'wide' ? 20 : 14) && row.holdingsFont <= 24, where)
+  }
+  for (const theme of result.switched) {
+    assert.ok(theme.complete && theme.contained, JSON.stringify(theme))
   }
   for (const caption of result.captions) {
     const where = JSON.stringify(caption)

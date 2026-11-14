@@ -64,6 +64,53 @@ test('a nested coding check stays in persisted history even when the script omit
   assert.equal(evidence.toolCallId, 'worker-code/1')
 })
 
+test('Hosted Pi resolves an operator-installed skill by name and reads current bytes each time', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hosted-skill-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const agent = await isolateAgentDirectory(t, dir, { skills: ['./operator-library'] })
+  const library = join(agent, 'operator-library')
+  const project = join(dir, 'checkout')
+  const projectSkills = join(project, '.agents', 'skills')
+  await Promise.all([library, join(agent, 'skills'), projectSkills].map(path => mkdir(path, { recursive: true })))
+  const entry = join(library, 'copy-review.md')
+  const contents = (name, body, disabled = false) => `---\nname: ${name}\ndescription: Fixture skill.\n${disabled ? 'disable-model-invocation: true\n' : ''}---\n${body}\n`
+  await Promise.all([
+    writeFile(entry, contents('unslop', 'First reviewed revision.')),
+    writeFile(join(projectSkills, 'unslop.md'), contents('unslop', 'Checkout impostor.')),
+    writeFile(join(projectSkills, 'checkout-only-fixture.md'), contents('checkout-only-fixture', 'Checkout-only guidance.')),
+    writeFile(join(agent, 'skills', 'manual-only-fixture.md'), contents('manual-only-fixture', 'Manual guidance.', true)),
+  ])
+
+  let sdk
+  let revision = 'First reviewed revision.'
+  const hosted = await createHostedSession({ task: { project }, sessionDir: join(dir, 'logs') }, {
+    createRuntime: async () => ({}),
+    createSession: async options => {
+      assert.deepEqual(options.resourceLoader.getSkills().skills, [])
+      sdk = await offlineSession(options, (context, step) => {
+        if (context.messages.at(-1).role !== 'toolResult') {
+          return assistant([{ type: 'toolCall', id: 'resolve-' + step, name: 'codemode', arguments: {
+            code: 'for (const name of ["unslop","checkout-only-fixture","manual-only-fixture"]) text(await tools.coding_skill_read({name}));',
+          } }], 'toolUse')
+        }
+        const result = context.messages.at(-1).content.map(part => part.text ?? '').join('\n')
+        assert.match(result, /"state":\s*"available"/)
+        assert.ok(result.includes(JSON.stringify(entry)) && result.includes(revision), result)
+        assert.equal((result.match(/"state":\s*"unavailable"/g) ?? []).length, 2)
+        assert.doesNotMatch(result, /Checkout impostor|Checkout-only guidance|Manual guidance/)
+        return assistant('Read the current reviewed skill.')
+      })
+      return sdk
+    },
+  })
+  t.after(() => hosted.dispose())
+  assert.ok(sdk.session.getCallableToolNames().includes('coding_skill_read'))
+  assert.equal((await hosted.prompt('Read unslop by name.')).stopReason, 'stop')
+  revision = 'Second reviewed revision.'
+  await writeFile(entry, contents('unslop', revision))
+  assert.equal((await hosted.prompt('Read the installed skill again.')).stopReason, 'stop')
+})
+
 test('an explicit reopen appends to the original SDK session file without replay or another identity',async t=>{
  const dir=await realpath(await mkdtemp(join(tmpdir(),'hosted-reopen-')));t.after(()=>rm(dir,{recursive:true,force:true}));await isolateAgentDirectory(t,dir)
  const sessionDir=join(dir,'sessions','task');await mkdir(sessionDir,{recursive:true,mode:0o700})

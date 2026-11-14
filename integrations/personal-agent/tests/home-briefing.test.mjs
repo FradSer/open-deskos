@@ -217,7 +217,7 @@ test('resident Agent tasks and every remote report page join the shared source i
     return { items: [{ sources: [...agent, ...reports, pi].map(fact => fact.selector) }] }
   } })
   assert.equal(seen.length, homeFactVariables(readings).length)
-  assert.equal(resolveHomeTemplate(selected, readings).items.flatMap(item => item.segments).length, 2, 'Declared services cannot create repeated Overview facts')
+  assert.equal(resolveHomeTemplate(selected, readings).items.flatMap(item => item.segments).length, 3, 'Declared services supply one Overview fact each')
   const reportServices = new Set(seen.filter(fact => fact.icon === 'sessions' && fact.text.includes('report:')).map(fact => fact.serviceId))
   assert.equal(reportServices.size, 1, 'Remote reports retain one anonymous service identity')
   const agent = await access.read(entries.find(entry => entry.id.startsWith('odk.agent.')).id)

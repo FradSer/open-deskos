@@ -18,6 +18,7 @@
  * ODK_CAPTURE_WIDTH / ODK_CAPTURE_HEIGHT capture a narrower window (the shell's
  * own 480x854 and 320x480 cases) instead of the 1920x1280 panel.
  */
+const { projectFutuPresentation } = require('../src/plugins/readings/futu')
 const { app, BrowserWindow, ipcMain } = require('electron')
 ipcMain.handle('odk-personal-agent-consumer-ready', () => ({ accepted: false }))
 ipcMain.handle('odk-remote-link-state', () => ({ state: 'disconnected', sequence: 0 }))
@@ -504,7 +505,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('odk-hydra-status', () => ({ configured: false, connected: false, env: null, nodes: [] }))
   ipcMain.handle('odk-camera-frame', () => ({ status: 'unavailable', frame: null, capturedAt: null }))
   ipcMain.handle('odk-weread-highlight', () => ({ status: 'unconfigured', highlight: null }))
-  ipcMain.handle('odk-futu-holdings', () => ({ state: 'live', service: 'futu-poller', updatedAt: Date.now(), snapshot: { totals: { marketVal: 313835.5, plVal: 5946.95, plRatio: 0.0193 }, positions: [{ code: 'US.TEM', marketVal: 7311, dayRatio: 0.031 }, { code: 'US.SDGR', marketVal: 5373, dayRatio: -0.012 }, { code: 'US.TSLA', marketVal: 7067, dayRatio: 0.0074 }] } }))
+  ipcMain.handle('odk-futu-holdings', () => projectFutuPresentation({ state: 'live', service: 'futu-poller', updatedAt: Date.now(), snapshot: { totals: { marketVal: 313835.5, plVal: 5946.95, plRatio: 0.0193 }, positions: [{ code: 'US.TEM', marketVal: 7311, dayRatio: 0.031 }, { code: 'US.SDGR', marketVal: 5373, dayRatio: -0.012 }, { code: 'US.TSLA', marketVal: 7067, dayRatio: 0.0074 }] } }))
   ipcMain.handle('odk-weather-status', () => ({ status: 'live', place: 'Shenzhen', current: { temperature: 25, unit: '°C', condition: 'Partly cloudy', sky: 'cloud', code: 2 }, daily: { high: 27, low: 21 }, updatedAt: Date.now(), hint: null, error: null }))
   ipcMain.handle('odk-renderer-development-plugins', () => [])
   ipcMain.handle('odk-user-apps-list', () => ({ ok: true, apps: [] }))

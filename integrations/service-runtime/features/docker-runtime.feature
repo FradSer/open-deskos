@@ -1,4 +1,33 @@
 Feature: Run operator-selected services in Docker
+  Scenario: Admit generated code only through a separate execution profile
+    Given exact generated Docker bytes with trusted build and execution admission
+    When the runtime prepares, starts, or probes the revision
+    Then package commands never execute on the host
+    And the worker has no network, arbitrary host mounts, secret environment, or automatic restart
+    And its optional generation IPC directory is a read-only capability mount
+    And missing admission, native Python, and private environment bindings are refused
+    And rollback rechecks the current admission before stopping the active revision
+
+  Scenario: Publication authorization reads current approval without provider activity
+    Given one selected running generated revision and its exact activation generation
+    When a reader requests publication authorization
+    Then the manager rechecks private admission and the unchanged running selection
+    And revoked grants and replaced generations are refused without runtime or provider calls
+
+  Scenario: Bound aggregate generated reservations in one manager
+    Given four generated instances retain owned runtime handles
+    When another generated instance requests activation
+    Then the manager refuses it before backend creation
+    And a replacement of an existing instance does not consume another slot
+    And uncertain cleanup retains its slot while legacy services do not consume slots
+
+  Scenario: An inspected revision cannot stop a concurrently replaced selection
+    Given a coordinator inspected one selected Service revision
+    When another operation replaces that selection before disable or activation
+    Then the expected selection guard refuses the stale operation under the manager lock
+    And no current runtime resource is stopped or replaced
+    And an explicit empty-selection guard cannot match an installed revision
+
   Scenario: Require an immutable image for the selected platform
     Given a service manifest selects an image digest or local content ID
     When the operator prepares the service revision

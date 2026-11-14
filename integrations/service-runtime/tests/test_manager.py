@@ -8,6 +8,8 @@ import time
 import pytest
 
 from odk_service_runtime.manager import ServiceRuntime
+from odk_service_runtime.admission import AdmissionError
+from odk_service_runtime.manifest import read_package
 
 
 def package(tmp_path, version="1.0.0"):
@@ -69,6 +71,254 @@ def test_install_enable_disable_rollback_remove_preserve_configuration(tmp_path,
     assert runtime.list() == []
     assert (runtime.root / "revisions" / "odk.test.worker" / first["selected"]).is_dir()
     assert len(backend.prepared) == 2
+
+
+def test_exact_install_and_enable_refuse_changed_revisions_before_backend_work(tmp_path, setup):
+    runtime, backend, controller = setup
+    source = package(tmp_path)
+    revision = read_package(source)[2]
+    with pytest.raises(ValueError, match="revision"):
+        runtime.install(source, {}, trusted=True, expected_revision='f' * 64)
+    assert not backend.prepared and not controller.calls
+    runtime.install(source, {}, trusted=True, expected_revision=revision)
+    with pytest.raises(ValueError, match="revision"):
+        runtime.enable('odk.test.worker', expected_revision='f' * 64)
+    assert not controller.calls
+
+
+def test_composition_preparation_preserves_running_selection_until_exact_activation(tmp_path):
+    docker = GeneratedDockerController()
+    runtime = ServiceRuntime(tmp_path / 'state', docker_backend=docker, generated_admission=lambda *_: None, probe=lambda *_: None)
+    first_source = generated_package(tmp_path)
+    first_revision = read_package(first_source)[2]
+    prepared = runtime.install(first_source, {}, trusted=True, expected_revision=first_revision, prepare_only=True)
+    assert prepared['prepared'] == first_revision and prepared['selected'] is None
+    assert not docker.calls
+    first = runtime.activate_prepared(prepared['id'], first_revision)
+    assert first['enabled'] and first['selected'] == first_revision
+    before = list(docker.calls)
+    next_source = generated_package(tmp_path, '2.0.0')
+    next_revision = read_package(next_source)[2]
+    prepared = runtime.install(next_source, {}, trusted=True, expected_revision=next_revision, prepare_only=True)
+    assert prepared['selected'] == first_revision and prepared['enabled']
+    assert docker.calls == before
+    updated = runtime.activate_prepared(first['id'], next_revision)
+    assert updated['selected'] == next_revision and updated['previous'] == first_revision
+    with pytest.raises(ValueError): runtime.activate_prepared(first['id'], 'f' * 64)
+
+
+def generated_package(tmp_path, version="1.0.0"):
+    source = package(tmp_path, version)
+    manifest = json.loads((source / "service.json").read_text())
+    manifest["executionProfile"] = "generated-v1"
+    manifest["runtime"] = {"kind": "docker", "image": "sha256:" + "1" * 64, "platform": "linux/arm64"}
+    (source / "service.json").write_text(json.dumps(manifest))
+    return source
+
+
+def test_generated_admission_is_separate_from_trust_and_rechecked_before_stop(tmp_path):
+    docker = Backend()
+    controller = Controller()
+    runtime = ServiceRuntime(tmp_path / "state", docker_backend=docker, controller=controller)
+    config = {"uid": 65532, "gid": 65532}
+    source = generated_package(tmp_path)
+    with pytest.raises(AdmissionError, match="admission"):
+        runtime.install(source, config, trusted=True)
+    assert docker.prepared == []
+    approved = set()
+    def admission(revision, manifest, bindings):
+        assert manifest["runtime"]["kind"] == "docker"
+        assert bindings["envFile"] is None and bindings["mounts"] == []
+        if approved and revision not in approved:
+            raise ValueError("admission revoked")
+    runtime.generated_admission = admission
+    first = runtime.install(source, config, trusted=True)
+    approved.add(first["selected"])
+    with pytest.raises(ValueError, match="admission"):
+        runtime.install(generated_package(tmp_path, "2.0.0"), config, trusted=True)
+    assert runtime.inspect(first["id"])["selected"] == first["selected"]
+    assert controller.calls == []
+
+
+def test_generated_python_and_unknown_profiles_fail_before_preparation(tmp_path, setup):
+    runtime, backend, _ = setup
+    source = package(tmp_path)
+    manifest = json.loads((source / "service.json").read_text())
+    for profile in ["generated-v1", "unknown-profile"]:
+        manifest["executionProfile"] = profile
+        (source / "service.json").write_text(json.dumps(manifest))
+        with pytest.raises(ValueError):
+            runtime.install(source, {}, trusted=True)
+    assert backend.prepared == []
+
+
+def test_generated_rollback_checks_revocation_before_stopping_current_instance(tmp_path):
+    class Docker(Controller):
+        def prepare(self, *_):
+            pass
+        def reserve(self, service_id, revision, manifest, config, state_directory):
+            return {"id": service_id, "revision": revision, "backend": "docker"}
+    docker = Docker()
+    revoked = set()
+    def admission(revision, *_):
+        if revision in revoked:
+            raise ValueError("admission revoked")
+    runtime = ServiceRuntime(tmp_path / "state", docker_backend=docker, generated_admission=admission, probe=lambda *_: None)
+    first = runtime.install(generated_package(tmp_path), {}, trusted=True)
+    runtime.enable(first["id"])
+    second = runtime.install(generated_package(tmp_path, "2.0.0"), {}, trusted=True)
+    revoked.add(first["selected"])
+    calls = list(docker.calls)
+    with pytest.raises(ValueError, match="revoked"):
+        runtime.rollback(first["id"])
+    assert docker.calls == calls
+    assert runtime.inspect(first["id"])["selected"] == second["selected"]
+
+
+class GeneratedDockerController(Controller):
+    def prepare(self, *_):
+        pass
+
+    def reserve(self, service_id, revision, manifest, config, state_directory):
+        return {"id": service_id, "revision": revision, "backend": "docker",
+                "executionProfile": "generated-v1", "containerId": "odk-service-" + revision[:32],
+                "rootFingerprint": hashlib.sha256(str(state_directory.resolve()).encode()).hexdigest(),
+                "generatedImage": manifest["runtime"]["image"], "generatedUser": f"{config['uid']}:{config['gid']}"}
+
+
+def test_generated_authorization_rechecks_revocation_generation_and_selected_state(tmp_path):
+    docker = GeneratedDockerController()
+    admitted = []
+    revoked = False
+    def admission(revision, *_):
+        admitted.append(revision)
+        if revoked:
+            raise ValueError("admission revoked")
+    runtime = ServiceRuntime(tmp_path / "state", docker_backend=docker, generated_admission=admission, probe=lambda *_: None)
+    record = runtime.install(generated_package(tmp_path), {}, trusted=True)
+    runtime.enable(record["id"])
+    generation = runtime.inspect(record["id"])["handle"]["containerId"]
+    calls = list(docker.calls)
+    before = runtime.state_file.read_bytes()
+    reply = runtime.authorize_generated(record["id"], record["selected"], generation)
+    assert reply == {"id": record["id"], "revision": record["selected"], "approved": True, "generation": generation}
+    assert docker.calls == calls and runtime.state_file.read_bytes() == before
+    with pytest.raises(ValueError, match="generation"):
+        runtime.authorize_generated(record["id"], record["selected"], "odk-service-" + "0" * 32)
+    revoked = True
+    with pytest.raises(ValueError, match="revoked"):
+        runtime.authorize_generated(record["id"], record["selected"])
+    assert docker.calls == calls
+    revoked = False
+    runtime.disable(record["id"])
+    with pytest.raises(ValueError, match="running"):
+        runtime.authorize_generated(record["id"], record["selected"])
+
+
+def test_disable_guard_never_stops_a_different_selection_or_pending_handle(tmp_path, setup):
+    runtime, _, controller = setup
+    first = runtime.install(package(tmp_path), {}, trusted=True)
+    runtime.enable(first["id"])
+    second = runtime.install(package(tmp_path, "2.0.0"), {}, trusted=True)
+    calls = list(controller.calls)
+    with pytest.raises(ValueError, match="changed"):
+        runtime.disable(first["id"], expected_revision=first["selected"])
+    assert controller.calls == calls
+    state = runtime._load()
+    state["services"][first["id"]]["selected"] = first["selected"]
+    state["services"][first["id"]]["pending"] = second["selected"]
+    state["services"][first["id"]]["state"] = "starting"
+    runtime._save(state)
+    with pytest.raises(ValueError, match="changed"):
+        runtime.disable(first["id"], expected_revision=first["selected"])
+    assert controller.calls == calls
+    runtime.disable(first["id"])
+
+
+def test_prepared_activation_guard_rejects_stale_and_empty_selections(tmp_path):
+    docker = GeneratedDockerController()
+    runtime = ServiceRuntime(tmp_path / 'state', docker_backend=docker, generated_admission=lambda *_: None, probe=lambda *_: None)
+    first = runtime.install(generated_package(tmp_path), {}, trusted=True, prepare_only=True)
+    revision = first['prepared']
+    activated = runtime.activate_prepared(first['id'], revision, expected_current_revision='none')
+    second = runtime.install(generated_package(tmp_path, '2.0.0'), {}, trusted=True, prepare_only=True)
+    calls = list(docker.calls)
+    for expected in ['none', 'f' * 64, 'invalid']:
+        with pytest.raises(ValueError, match='changed|expected'):
+            runtime.activate_prepared(first['id'], second['prepared'], expected_current_revision=expected)
+    assert docker.calls == calls
+    selected = runtime.activate_prepared(first['id'], second['prepared'], expected_current_revision=activated['selected'])
+    assert selected['selected'] == second['prepared']
+    runtime.disable(first['id'], expected_revision=selected['selected'])
+
+
+def test_generated_authorization_refuses_selection_changed_during_approval(tmp_path):
+    docker = GeneratedDockerController()
+    runtime = ServiceRuntime(tmp_path / "state", docker_backend=docker, generated_admission=lambda *_: None, probe=lambda *_: None)
+    record = runtime.install(generated_package(tmp_path), {}, trusted=True)
+    runtime.enable(record["id"])
+    def changed(*_):
+        state = runtime._load()
+        state["services"][record["id"]]["state"] = "stopping"
+        runtime._save(state)
+    runtime.generated_admission = changed
+    with pytest.raises(ValueError, match="running|changed"):
+        runtime.authorize_generated(record["id"], record["selected"])
+
+
+@pytest.mark.parametrize('field,value', [('rootFingerprint', '0' * 64), ('generatedImage', 'sha256:' + '0' * 64), ('generatedUser', '0:0')])
+def test_generated_authorization_refuses_foreign_or_mismatched_ownership(tmp_path, field, value):
+    docker = GeneratedDockerController()
+    runtime = ServiceRuntime(tmp_path / 'state', docker_backend=docker, generated_admission=lambda *_: None, probe=lambda *_: None)
+    record = runtime.install(generated_package(tmp_path), {}, trusted=True)
+    runtime.enable(record['id'])
+    state = runtime._load()
+    state['services'][record['id']]['handle'][field] = value
+    runtime._save(state)
+    calls = list(docker.calls)
+    with pytest.raises(ValueError, match='ownership'):
+        runtime.authorize_generated(record['id'], record['selected'])
+    assert docker.calls == calls
+
+
+def test_generated_aggregate_limit_reserves_uncertain_handles_and_allows_replacement(tmp_path):
+    docker = GeneratedDockerController()
+    legacy_controller = Controller()
+    runtime = ServiceRuntime(tmp_path / "state", docker_backend=docker, python_backend=Backend(), controller=legacy_controller,
+                             generated_admission=lambda *_: None, probe=lambda *_: None)
+    legacy_source = tmp_path / "legacy"
+    legacy_source.mkdir()
+    legacy = runtime.install(package(legacy_source), {}, trusted=True)
+    runtime.enable(legacy["id"])
+    records = []
+    for index in range(5):
+        directory = tmp_path / f"source-{index}"
+        directory.mkdir()
+        source = generated_package(directory)
+        manifest = json.loads((source / "service.json").read_text())
+        manifest["id"] = f"odk.generated.{index}"
+        (source / "service.json").write_text(json.dumps(manifest))
+        records.append(runtime.install(source, {}, trusted=True))
+        if index < 4:
+            runtime.enable(records[-1]["id"])
+    state = runtime._load()
+    state["services"][records[3]["id"]].update(state="cleanup_pending", enabled=False)
+    runtime._save(state)
+    calls = list(docker.calls)
+    with pytest.raises(RuntimeError, match="limit"):
+        runtime.enable(records[4]["id"])
+    assert docker.calls == calls
+    legacy_calls = list(legacy_controller.calls)
+    with pytest.raises(RuntimeError, match="limit"):
+        runtime.install(generated_package(legacy_source, "2.0.0"), {}, trusted=True)
+    assert legacy_controller.calls == legacy_calls
+    assert runtime.inspect(legacy["id"])["selected"] == legacy["selected"]
+    replacement = generated_package(tmp_path / "source-0", "2.0.0")
+    manifest = json.loads((replacement / "service.json").read_text())
+    manifest["id"] = records[0]["id"]
+    (replacement / "service.json").write_text(json.dumps(manifest))
+    updated = runtime.install(replacement, {}, trusted=True)
+    assert updated["enabled"] and updated["selected"] != records[0]["selected"]
 
 
 def test_failed_readiness_restores_old_revision_and_uncertain_stop_blocks_changes(tmp_path, setup):

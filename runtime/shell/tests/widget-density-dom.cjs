@@ -16,7 +16,10 @@ async function verifyCollector(win) {
       const empty = widget()
       const spacer = document.createElement('div')
       spacer.style.cssText = 'width:80px;height:80px'
-      empty.append(spacer)
+      const launch = document.createElement('button')
+      launch.className = 'widget-launch'
+      launch.innerHTML = '<svg width="14" height="14"></svg>'
+      empty.append(spacer, launch)
       const first = (${collectWidgetContent.toString()})().find(el => el.id === 'density-test')
       empty.remove()
       const clipped = widget()

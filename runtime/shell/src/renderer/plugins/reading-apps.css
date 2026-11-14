@@ -19,6 +19,12 @@
 .reading-values:is(.weather-range, .plant-readings, .environment-readings) > div { display: block; border: 0; padding: 0; }
 .reading-values:is(.weather-range, .plant-readings, .environment-readings) dd { margin-block-start: 8px; }
 .weather-range dd { font-size: 28px; }
+.weather-forecast h3 { margin: 0 0 var(--odk-space-2); font-size: 14px; }
+.weather-forecast-days { margin: 0; padding: 0; list-style: none; }
+.weather-forecast-day { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) auto; gap: var(--odk-space-2); align-items: baseline; padding-block: var(--odk-space-2); border-block-start: 1px solid var(--odk-stroke); font-size: 14px; }
+.weather-forecast-condition { color: var(--odk-secondary-strong); overflow-wrap: anywhere; }
+.weather-forecast-range { font-variant-numeric: tabular-nums; }
+@container (max-width: 350px) { .weather-forecast-day { grid-template-columns: 4.5rem minmax(0, 1fr); } .weather-forecast-range { grid-column: 2; } }
 .plant-readings dd { font-size: clamp(28px, 7cqi, 64px); line-height: 1.25; }
 .environment-readings { padding-block-start: var(--odk-space-4); border-top: 1px solid var(--odk-stroke); margin-block-start: auto; }
 @container (max-width: 300px) { .plant-readings, .environment-readings { grid-template-columns: minmax(0, 1fr); } }

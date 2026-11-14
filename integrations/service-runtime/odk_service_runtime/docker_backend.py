@@ -17,6 +17,44 @@ _LABEL_PREFIX = 'io.opendeskos.service-runtime.'
 _IMAGE = re.compile(r'(?:sha256:[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64})\Z')
 _ID = re.compile(r'[a-z][a-z0-9.-]{0,63}\Z')
 _REVISION = re.compile(r'[a-f0-9]{64}\Z')
+_GENERATED_ENV = {
+    'PATH': {'/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', '/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'},
+    'LANG': {'C', 'C.UTF-8'}, 'TZ': {'UTC'}, 'HOME': {'/tmp'},
+    'PYTHONUNBUFFERED': {'1'}, 'PYTHONDONTWRITEBYTECODE': {'1'},
+}
+
+
+def _generated(manifest: dict[str, Any]) -> bool:
+    profile = manifest.get('executionProfile')
+    if profile is not None and profile != 'generated-v1':
+        raise DockerBackendError('Unsupported execution profile')
+    return profile == 'generated-v1'
+
+
+def _generated_config(manifest: dict[str, Any], config: dict[str, Any]) -> None:
+    if _generated(manifest) and (config.get('envFile') is not None or config.get('mounts') or config.keys() - {'envFile', 'mounts', 'uid', 'gid'}):
+        raise DockerBackendError('Generated services forbid environment files and host mount bindings')
+
+
+def _check_generated_container(item: dict[str, Any], handle: dict[str, Any]) -> None:
+    """Check effective daemon configuration before execution, probes, and recovery."""
+    if handle.get('executionProfile') != 'generated-v1':
+        return
+    host = item.get('HostConfig', {})
+    config = item.get('Config', {})
+    expected = {'NetworkMode': 'none', 'ReadonlyRootfs': True, 'Privileged': False,
+                'Memory': 512 * 1024 * 1024, 'MemorySwap': 512 * 1024 * 1024, 'NanoCpus': 1000000000,
+                'PidsLimit': 128, 'PidMode': '', 'IpcMode': 'private'}
+    if any(host.get(key) != value for key, value in expected.items()):
+        raise DockerBackendError('Generated container isolation differs from the admitted profile', handle)
+    if host.get('CapAdd') or host.get('CapDrop') != ['ALL'] or host.get('RestartPolicy', {}).get('Name') != 'no':
+        raise DockerBackendError('Generated container authority differs from the admitted profile', handle)
+    if host.get('SecurityOpt') != ['no-new-privileges'] or config.get('Image') != handle.get('generatedImage') or config.get('User') != handle.get('generatedUser'):
+        raise DockerBackendError('Generated container identity differs from the admitted profile', handle)
+    bindings = [(mount.get('Source'), mount.get('Destination'), mount.get('RW')) for mount in item.get('Mounts', []) if mount.get('Type') == 'bind']
+    expected_bindings = [(handle['generatedIpc'], '/run/odk-service', False)] if handle.get('generatedIpc') else []
+    if bindings != expected_bindings or any(mount.get('Type') not in {'bind', 'tmpfs'} for mount in item.get('Mounts', [])):
+        raise DockerBackendError('Generated container mounts differ from the admitted profile', handle)
 
 
 class DockerBackendError(RuntimeError):
@@ -148,10 +186,12 @@ def _private_runtime_mount(source: Path) -> bool:
 class DockerBackend:
     """Run only owned containers, without exposing Docker output as service logs."""
 
-    def __init__(self, docker_executable: str = 'docker', runner: Callable[..., Any] = subprocess.run, root_directory: Path | None = None) -> None:
+    def __init__(self, docker_executable: str = 'docker', runner: Callable[..., Any] = subprocess.run, root_directory: Path | None = None,
+                 generated_ipc: Callable[[dict[str, Any]], Path | None] | None = None) -> None:
         self.root_directory = root_directory.resolve() if root_directory is not None else None
         self.docker_executable = docker_executable
         self.runner = runner
+        self.generated_ipc = generated_ipc
 
     def _run(self, args: list[str], timeout: int = 30, handle: dict[str, Any] | None = None) -> Any:
         try:
@@ -184,6 +224,19 @@ class DockerBackend:
                 raise ValueError()
             if '@sha256:' in runtime['image'] and runtime['image'] not in item.get('RepoDigests', []):
                 raise ValueError()
+            if _generated(manifest):
+                image_config = item.get('Config')
+                if not isinstance(image_config, dict) or image_config.get('Volumes') or image_config.get('OnBuild'):
+                    raise ValueError()
+                environment = image_config.get('Env') or []
+                if not isinstance(environment, list):
+                    raise ValueError()
+                for entry in environment:
+                    if not isinstance(entry, str):
+                        raise ValueError()
+                    key, separator, value = entry.partition('=')
+                    if not separator or value not in _GENERATED_ENV.get(key, set()):
+                        raise ValueError()
         except (ValueError, KeyError, TypeError, IndexError):
             raise DockerBackendError('Docker image identity or platform does not match the manifest') from None
 
@@ -191,7 +244,7 @@ class DockerBackend:
         """Check an immutable image and pull only a missing registry digest."""
         if not revision_dir.is_dir():
             raise DockerBackendError('Docker service revision directory is unavailable')
-        self._image(manifest, pull=True)
+        self._image(manifest, pull=not _generated(manifest))
 
     def _labels(self, handle: dict[str, Any]) -> dict[str, str]:
         service, revision, fingerprint = handle.get('id'), handle.get('revision'), handle.get('rootFingerprint')
@@ -233,12 +286,15 @@ class DockerBackend:
     def reserve(self, service_id: str, revision: str, manifest: dict[str, Any], config: dict[str, Any], state_directory: Path) -> dict[str, Any]:
         """Allocate recovery identity without creating an external resource."""
         _runtime(manifest)
+        _generated_config(manifest, config)
         _config_arguments(config)
         if not state_directory.is_absolute():
             raise DockerBackendError('Docker state directory must be absolute')
         handle = {'id': service_id, 'revision': revision, 'backend': 'docker', 'containerId': 'odk-service-' + uuid.uuid4().hex,
                   'rootFingerprint': hashlib.sha256(str(self.root_directory or state_directory.resolve()).encode()).hexdigest(),
                   'stopTimeoutSeconds': _timeout(manifest.get('stopTimeoutSeconds')), 'creationPending': True}
+        if _generated(manifest):
+            handle.update(executionProfile='generated-v1', generatedImage=manifest['runtime']['image'], generatedUser=f"{config['uid']}:{config['gid']}")
         self._labels(handle)
         return handle
 
@@ -246,6 +302,7 @@ class DockerBackend:
               *, handle: dict[str, Any] | None = None) -> dict[str, Any]:
         """Create a restricted container using the caller's durable reservation."""
         runtime = _runtime(manifest)
+        _generated_config(manifest, config)
         config_args = _config_arguments(config)
         expected = self.reserve(service_id, revision, manifest, config, state_directory)
         if handle is None:
@@ -259,13 +316,31 @@ class DockerBackend:
             args = ['create', '--name', handle['containerId'], '--platform', runtime['platform'], '--read-only', '--cap-drop', 'ALL',
                     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '512m', '--cpus', '1',
                     '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m', '--init', '--log-driver', 'none', '--restart', 'unless-stopped', *config_args]
+            if _generated(manifest):
+                args[args.index('--restart') + 1] = 'no'
+                args.extend(['--network', 'none', '--ipc', 'private', '--no-healthcheck', '--memory-swap', '512m', '--ulimit', 'core=0:0', '--ulimit', 'nofile=256:256'])
+                if self.generated_ipc is not None:
+                    directory = self.generated_ipc(dict(handle))
+                    if directory is not None:
+                        directory = Path(directory)
+                        if not directory.is_absolute() or directory.resolve() != directory or directory.name != handle['containerId']:
+                            raise DockerBackendError('Generated IPC directory must be an exact generation directory', handle)
+                        metadata = directory.lstat()
+                        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700 or config['uid'] != metadata.st_uid:
+                            raise DockerBackendError('Generated IPC directory identity or permissions are invalid', handle)
+                        if self.root_directory is not None and (directory == self.root_directory or self.root_directory in directory.parents or directory in self.root_directory.parents):
+                            raise DockerBackendError('Generated IPC must not expose manager storage', handle)
+                        handle = {**handle, 'generatedIpc': str(directory)}
+                        # Reuse system-directory and daemon-socket refusal; this grant is host-owned, never package configuration.
+                        args.extend(_config_arguments({'uid': config['uid'], 'gid': config['gid'], 'mounts': [{'source': str(directory), 'target': '/run/odk-service', 'readOnly': True}]})[2:])
             for key, value in labels.items():
                 args.extend(['--label', f'{key}={value}'])
-            args.extend([runtime['image'], *runtime.get('args', [])])
+            args.extend((['--'] if _generated(manifest) else []) + [runtime['image'], *runtime.get('args', [])])
             result = self._checked(args, handle=handle)
             if not re.fullmatch(r'[a-f0-9]{64}', result.stdout.strip()):
                 raise DockerBackendError('Docker created a container with an uncertain identity', handle)
             item = self._owned(handle)
+        _check_generated_container(item, handle)
         handle = {**handle, 'creationPending': False}
         self._checked(['start', item['Id']], handle=handle)
         if self._owned(handle).get('State', {}).get('Running') is not True:
@@ -298,6 +373,7 @@ class DockerBackend:
             item = self._owned(handle, allow_absent=True)
             if item is None:
                 return {'state': 'absent'}
+            _check_generated_container(item, handle)
             state = item.get('State', {})
             if state.get('Running') is True:
                 return {'state': 'running'}
@@ -322,6 +398,7 @@ class DockerBackend:
                 raise DockerBackendError('Docker health deadline exceeded', handle)
             return budget
         item = self._owned(handle, timeout=remaining())
-        self._checked(['exec', item['Id'], *argv], timeout=remaining(), handle=handle)
+        _check_generated_container(item, handle)
+        self._checked(['exec', *(['--'] if _generated(manifest) else []), item['Id'], *argv], timeout=remaining(), handle=handle)
         remaining()
         return True

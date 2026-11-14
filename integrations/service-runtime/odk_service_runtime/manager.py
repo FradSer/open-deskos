@@ -20,6 +20,8 @@ from .manifest import ID, REVISION, bounded_file, canonical_json, read_package, 
 from .python_backend import PythonBackend
 from .docker_backend import DockerBackend
 
+GENERATED_INSTANCE_LIMIT = 4
+
 
 def private_directory(path: Path) -> None:
     """Create an owned private directory without repairing existing permissions."""
@@ -35,7 +37,9 @@ def private_bytes(path: Path, limit: int) -> bytes:
     """Read bounded operator files without following aliases or blocking on FIFOs."""
     if not path.is_absolute() or path.resolve() != path:
         raise ValueError("Private service file is unavailable or unsafe")
-    private_directory(path.parent)
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise ValueError("Private service file is unavailable or unsafe")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
@@ -102,17 +106,30 @@ def service_environment(config: dict[str, Any], state: Path, revision: str) -> d
 class ServiceRuntime:
     """Store and activate trusted service revisions through explicit backend ownership."""
 
-    def __init__(self, root: Path, *, python_backend: Any = None, docker_backend: Any = None, controller: Any = None, probe: Callable[..., None] | None = None) -> None:
+    def __init__(self, root: Path, *, python_backend: Any = None, docker_backend: Any = None, controller: Any = None, probe: Callable[..., None] | None = None,
+                 generated_admission: Callable[[str, dict[str, Any], dict[str, Any]], None] | None = None) -> None:
         self.root = Path(root)
         private_directory(self.root)
         self.python = python_backend or PythonBackend()
-        self.docker = docker_backend or DockerBackend(root_directory=self.root)
+        self.docker = docker_backend or DockerBackend(root_directory=self.root, generated_ipc=self._generated_ipc)
         if controller is None:
             from .systemd_controller import SystemdController
             controller = SystemdController(self.root)
         self.controller = controller
         self.probe = probe or self._probe
+        self.generated_admission = generated_admission
         self.state_file = self.root / "state.json"
+
+    def _generated_ipc(self, handle: dict[str, Any]) -> Path:
+        """Allocate one read-only publisher directory outside manager metadata."""
+        identity = handle.get("containerId", "")
+        if not isinstance(identity, str) or not re.fullmatch(r"odk-service-[a-f0-9]{32}", identity):
+            raise ValueError("Invalid generated IPC ownership")
+        parent = self.root.parent / "odk-service-ipc"
+        private_directory(parent)
+        directory = parent / identity
+        private_directory(directory)
+        return directory
 
     @contextmanager
     def _locked(self) -> Iterator[dict[str, Any]]:
@@ -207,6 +224,35 @@ class ServiceRuntime:
     def _backend(self, manifest: dict[str, Any]) -> Any:
         return self.docker if manifest["runtime"]["kind"] == "docker" else self.controller
 
+    def _admit_generated(self, revision: str, manifest: dict[str, Any], config: dict[str, Any]) -> None:
+        """Require host-owned current build and execution evidence, independently of native trust."""
+        if manifest.get("executionProfile") != "generated-v1":
+            return
+        if manifest["runtime"]["kind"] != "docker" or config.get("envFile") is not None or config.get("mounts"):
+            raise ValueError("Generated execution forbids native runtime, environment files, and host mount bindings")
+        if self.generated_admission is None:
+            try:
+                from .admission import GeneratedAdmission
+            except ImportError:
+                raise ValueError("Generated trusted build and exact execution admission is unavailable") from None
+            self.generated_admission = GeneratedAdmission(self.root / "admission")
+        self.generated_admission(revision, copy.deepcopy(manifest), copy.deepcopy(config))
+
+    def _generated_capacity(self, state: dict[str, Any], service_id: str, manifest: dict[str, Any]) -> None:
+        """Bound active and uncertain generated reservations within this manager root."""
+        if manifest.get("executionProfile") != "generated-v1":
+            return
+        reserved = 0
+        for identity, peer in state["services"].items():
+            handle = peer.get("handle")
+            if identity == service_id or not handle or handle.get("backend") != "docker":
+                continue
+            _, retained = self._manifest(identity, handle["revision"])
+            if retained.get("executionProfile") == "generated-v1":
+                reserved += 1
+        if reserved >= GENERATED_INSTANCE_LIMIT:
+            raise RuntimeError("Generated instance limit reached; reconcile or release an owned instance first")
+
     def _stop(self, state: dict[str, Any], record: dict[str, Any], *, remove: bool = True) -> None:
         handle = record.get("handle")
         if not handle:
@@ -226,9 +272,23 @@ class ServiceRuntime:
         record.pop("pending", None)
         record["state"] = "disabled"; record["enabled"] = False; self._save(state)
 
+    @staticmethod
+    def _expect_selection(record: dict[str, Any], expected: str | None, *, allow_none: bool = False) -> None:
+        """Reject stale coordinator operations before touching an owned resource."""
+        if expected is None:
+            return
+        if not isinstance(expected, str) or not (REVISION.fullmatch(expected) or (allow_none and expected == "none")):
+            raise ValueError("Invalid expected service revision")
+        selected = None if expected == "none" else expected
+        handle = record.get("handle")
+        if record["selected"] != selected or (handle and handle.get("revision") != selected):
+            raise ValueError("Selected service revision changed")
+
     def _start(self, state: dict[str, Any], record: dict[str, Any], revision: str) -> None:
         path, manifest = self._manifest(record["id"], revision)
         config = validate_config(record["bindings"][revision])
+        self._admit_generated(revision, manifest, config)
+        self._generated_capacity(state, record["id"], manifest)
         persistent = self.root / "data" / record["id"]
         private_directory(persistent)
         backend = self._backend(manifest)
@@ -274,17 +334,25 @@ class ServiceRuntime:
                 if time.monotonic() >= deadline: raise RuntimeError("Service readiness deadline exceeded") from None
                 time.sleep(min(0.2, max(0, deadline-time.monotonic())))
 
-    def install(self, source: Path, config: dict[str, Any], *, trusted: bool = False) -> dict[str, Any]:
+    def install(self, source: Path, config: dict[str, Any], *, trusted: bool = False,
+                expected_revision: str | None = None, prepare_only: bool = False) -> dict[str, Any]:
         """Prepare a candidate before changing a selected or running revision."""
         if not trusted: raise ValueError("External service installation requires explicit native trust")
         bindings = validate_config(config)
         with self._locked() as state:
             revision, manifest, path = self._snapshot(Path(source))
+            if expected_revision is not None and expected_revision != revision:
+                raise ValueError("Service candidate revision changed")
+            if prepare_only and manifest.get("executionProfile") != "generated-v1":
+                raise ValueError("Composition preparation requires generated execution")
             old = state["services"].get(manifest["id"])
             if old and old.get("state") in {"cleanup_pending", "starting", "stopping"}: raise RuntimeError("Reconcile the unfinished service operation first")
             if old and revision in old["bindings"] and old["bindings"][revision] != bindings: raise ValueError("Existing revision bindings cannot be replaced")
+            self._admit_generated(revision, manifest, bindings)
             if old and old["selected"] == revision:
-                return copy.deepcopy(old)
+                return {**copy.deepcopy(old), **({"prepared": revision} if prepare_only else {})}
+            if old and old["enabled"]:
+                self._generated_capacity(state, manifest["id"], manifest)
             (self.python if manifest["runtime"]["kind"] == "python" else self.docker).prepare(path, manifest)
             self._manifest(manifest["id"], revision)
             record = old or {"id": manifest["id"], "selected": None, "previous": None, "enabled": False, "state": "disabled", "bindings": {}}
@@ -292,6 +360,8 @@ class ServiceRuntime:
             record["bindings"][revision] = bindings
             previous, enabled = record["selected"], record["enabled"]
             self._save(state)
+            if prepare_only:
+                return {**copy.deepcopy(record), "prepared": revision}
             if previous == revision: return copy.deepcopy(record)
             if enabled:
                 self._stop(state, record)
@@ -306,10 +376,12 @@ class ServiceRuntime:
             else: self._save(state)
             return copy.deepcopy(record)
 
-    def enable(self, service_id: str) -> dict[str, Any]:
+    def enable(self, service_id: str, *, expected_revision: str | None = None) -> dict[str, Any]:
         """Start only the selected, verified revision."""
         with self._locked() as state:
             record = self._record(state, service_id)
+            if expected_revision is not None and expected_revision != record["selected"]:
+                raise ValueError("Selected service revision changed")
             if record["state"] in {"cleanup_pending", "starting", "stopping"}: raise RuntimeError("Reconcile the unfinished service operation first")
             if not record["selected"]: raise ValueError("Service is not installed")
             if not record["enabled"]:
@@ -317,10 +389,42 @@ class ServiceRuntime:
                 self._commit_running(state, record)
             return copy.deepcopy(record)
 
-    def disable(self, service_id: str) -> dict[str, Any]:
+    def activate_prepared(self, service_id: str, revision: str, *, expected_current_revision: str | None = None) -> dict[str, Any]:
+        """Select and start one retained generated revision under the existing lock."""
+        with self._locked() as state:
+            record = self._record(state, service_id)
+            self._expect_selection(record, expected_current_revision, allow_none=True)
+            if not isinstance(revision, str) or not REVISION.fullmatch(revision) or revision not in record["bindings"]:
+                raise ValueError("Unknown prepared service revision")
+            if record["state"] in {"cleanup_pending", "starting", "stopping"}:
+                raise RuntimeError("Reconcile the unfinished service operation first")
+            _path, manifest = self._manifest(service_id, revision)
+            if manifest.get("executionProfile") != "generated-v1":
+                raise ValueError("Composition activation requires generated execution")
+            self._admit_generated(revision, manifest, validate_config(record["bindings"][revision]))
+            self._generated_capacity(state, service_id, manifest)
+            if record["enabled"] and record["selected"] == revision:
+                return copy.deepcopy(record)
+            previous, enabled = record["selected"], record["enabled"]
+            if record.get("handle"):
+                self._stop(state, record)
+            try:
+                self._start(state, record, revision)
+            except RuntimeError:
+                if enabled and previous and record["state"] != "cleanup_pending":
+                    self._start(state, record, previous)
+                    self._commit_running(state, record)
+                raise
+            if previous != revision:
+                record["previous"], record["selected"] = previous, revision
+            self._commit_running(state, record)
+            return copy.deepcopy(record)
+
+    def disable(self, service_id: str, *, expected_revision: str | None = None) -> dict[str, Any]:
         """Release owned runtime resources before reporting disabled."""
         with self._locked() as state:
             record = self._record(state, service_id)
+            self._expect_selection(record, expected_revision)
             self._stop(state, record)
             record["enabled"], record["state"] = False, "disabled"
             record.pop("pending", None); self._save(state)
@@ -332,8 +436,10 @@ class ServiceRuntime:
             record = self._record(state, service_id)
             target, original, enabled = record["previous"], record["selected"], record["enabled"]
             if not target or record["state"] in {"cleanup_pending", "starting", "stopping"}: raise RuntimeError("No available rollback revision or unfinished cleanup")
-            self._manifest(service_id, target)
+            _, target_manifest = self._manifest(service_id, target)
+            self._admit_generated(target, target_manifest, validate_config(record["bindings"][target]))
             if enabled:
+                self._generated_capacity(state, service_id, target_manifest)
                 self._stop(state, record)
                 try: self._start(state, record, target)
                 except RuntimeError:
@@ -356,9 +462,46 @@ class ServiceRuntime:
             self._save(state)
             return {"id": service_id, "removed": True}
 
-    def inspect(self, service_id: str) -> dict[str, Any]:
+    def inspect(self, service_id: str, *, allow_missing: bool = False) -> dict[str, Any]:
         """Read private lifecycle metadata without contacting a provider."""
-        return copy.deepcopy(self._record(self._load(), service_id))
+        if not isinstance(service_id, str) or len(service_id) > 64 or not ID.fullmatch(service_id):
+            raise ValueError("Invalid external service identity")
+        state = self._load()
+        if allow_missing and service_id not in state["services"]:
+            return {"id": service_id, "selected": None, "previous": None, "enabled": False, "state": "unconfigured"}
+        return copy.deepcopy(self._record(state, service_id))
+
+    def authorize_generated(self, service_id: str, revision: str, generation: str | None = None) -> dict[str, Any]:
+        """Recheck current publication authority without executing or probing a Service."""
+        def current() -> dict[str, Any]:
+            record = self._record(self._load(), service_id)
+            handle = record.get("handle") or {}
+            if (record.get("selected") != revision or not record["enabled"] or record["state"] != "running"
+                    or record.get("pending") is not None or handle.get("id") != service_id
+                    or handle.get("revision") != revision or handle.get("backend") != "docker"
+                    or handle.get("executionProfile") != "generated-v1"):
+                raise ValueError("Generated revision is not the committed running selection")
+            identity = handle.get("containerId")
+            if not isinstance(identity, str) or not re.fullmatch(r"odk-service-[a-f0-9]{32}", identity) or (generation is not None and generation != identity):
+                raise ValueError("Generated activation generation does not match")
+            return record
+        record = current()
+        _, manifest = self._manifest(service_id, revision)
+        if manifest.get("executionProfile") != "generated-v1":
+            raise ValueError("Publication authorization requires a generated revision")
+        binding = record["bindings"][revision]
+        if binding.get("envFile") is not None or binding.get("mounts"):
+            raise ValueError("Generated binding contains unsupported authority")
+        config = validate_config(binding)
+        ownership = {"rootFingerprint": hashlib.sha256(str(self.root).encode()).hexdigest(),
+                     "generatedImage": manifest["runtime"]["image"], "generatedUser": f"{config['uid']}:{config['gid']}"}
+        if any(record["handle"].get(key) != value for key, value in ownership.items()):
+            raise ValueError("Generated publication ownership does not match")
+        self._admit_generated(revision, manifest, config)
+        latest = current()
+        if latest["handle"] != record["handle"] or latest["bindings"][revision] != binding:
+            raise ValueError("Generated publication selection changed during admission")
+        return {"id": service_id, "revision": revision, "approved": True, "generation": record["handle"]["containerId"]}
 
     def list(self) -> list[dict[str, Any]]:
         """List selections without starting environments or services."""

@@ -176,3 +176,9 @@ Feature: Read AI quotas with clear provenance and recovery
     Then the Widget heading names Codex or Antigravity for that window
     And it never presents CLIProxyAPI as a subscription name
     And missing configuration asks to connect an account without inventing a provider
+
+  Scenario: A successful empty quota response reports no connected accounts
+    Given the provider successfully returns an empty account list
+    When AI usage displays the response
+    Then the page reports zero subscriptions and no connected accounts
+    And the result panel does not claim that data was never retrieved

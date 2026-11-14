@@ -27,6 +27,39 @@ Feature: Create complete plugins without changing Shell authority
     Then the new candidate requires exact operator approval
     And a grant for the previous revision cannot authorize activation
 
+  @stage5
+  Scenario: Owners change plugin settings without changing installed code
+    Given an installed composition declares a model choice and selected symbols
+    And two editors read the same settings revision
+    When the first saves an approved model and a new symbol list
+    Then the host commits a new settings revision
+    And the second editor cannot overwrite it with the old revision
+    And the save does not start an analysis or change any private grant
+
+  @stage5
+  Scenario: Model and holdings changes fence older runs
+    Given an admitted Service is analyzing a captured model and symbol list
+    When the owner changes the model or removes a selected symbol
+    And the old run returns a result
+    Then the host rejects that result from the current Widget and App projections
+    And a later explicit run uses the new settings revision
+
+  @stage5
+  Scenario: Presentation changes retain the analysis instance
+    Given a Widget and an App read the same admitted analysis
+    When the owner moves the Widget and verifies a compatible App update
+    Then the catalog retains the current analysis and saved settings
+    And the old App revision cannot keep its read grant after replacement
+    And neither presentation change starts an analysis
+
+  @stage4
+  Scenario: A holdings-backed run receives only its granted current symbol set
+    Given a composition has a grant for a Futu holdings reading
+    When the owner starts a run with a current authorized holding selection
+    Then the host captures only the selected symbols and source revision
+    And the worker receives no balances, quantities, cost, or account identity
+    And an expired or revoked reading prevents a new holdings-backed run
+
   @stage2
   Scenario: Every package execution phase remains isolated
     Given a candidate contains dependency hooks, a worker, and an executable health probe

@@ -7,6 +7,22 @@ Feature: Widget continuations in the desk pane
     And an upward swipe from the bottom handle restores the source page and Widget focus
     And a paging drag does not open an App
 
+  Scenario: A Widget shows that it opens an App
+    Given a display-only Widget has a declared App
+    Then the Widget shows a themed launch cue at its trailing edge
+    And the full card remains one named keyboard and touch target
+    And pressing the card gives feedback without moving the reading
+
+  Scenario: A delayed Widget launch preserves input and source context
+    Given the user activates a Widget and its App has not opened
+    Then the launch target shows an opening state
+    And repeated activation of the same Widget starts only one request
+    When the App refuses to open
+    Then the Shell provides Retry
+    And dismissing the message returns focus to the Widget
+    When the owner changes page while an accepted launch is pending
+    Then returning from the App restores the original page and Widget focus
+
   Scenario: Pi Sessions opens only through its Home Widget
     Given the desktop contains Home, Desk, and Reading
     Then no Pi Sessions App page is mounted in the desktop pager
@@ -33,7 +49,8 @@ Feature: Widget continuations in the desk pane
     Given Futu reports more than three positions
     When the user opens the Futu Widget
     Then the App retains visible separators between holding rows
-    And the App shows every position with symbol, price, and daily change
+    And the App shows every position with its symbol, price, and signed daily return
+    And search and sorting preserve price and return columns
     And the list scrolls vertically inside the desk pane
     And refresh preserves scroll position
     And stale, empty, unauthorized, malformed, and unavailable data have explicit states
@@ -146,7 +163,7 @@ Feature: Widget continuations in the desk pane
     And each App uses the available card height without clipping its content
     And Pi filters fit a single desktop row above a full-height session list
     And two-hundred-percent zoom removes empty Pi header rows and retains the session scroll area
-    And the return handle stays below the App card at compact heights
+    And the 44 pixel return target stays below the App card at desktop and compact sizes
     And the session detail does not paint beneath its overview
     And background Widgets do not show through the foreground App text
     And Weather emphasizes the actual location and temperature

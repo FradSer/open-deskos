@@ -1,0 +1,17 @@
+{
+  "targets": [
+    {
+      "id": "cm5",
+      "name": "CM5",
+      "executable": "/home/kiosk/.local/bin/odk-pi-task-control",
+      "roots": ["/home/kiosk/Developer/open-deskos"]
+    },
+    {
+      "id": "mac",
+      "name": "Mac",
+      "host": "user@mac-host",
+      "executable": "/Users/REPLACE_ME/.local/bin/odk-pi-task-control",
+      "roots": ["/Users/REPLACE_ME/Developer/open-deskos"]
+    }
+  ]
+}

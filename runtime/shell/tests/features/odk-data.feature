@@ -44,7 +44,8 @@ Feature: Open DeskOS Data is read through the plugin system
     Given the Futu poller published a holdings snapshot
     When the Personal Agent lists and reads Open DeskOS Data
     Then the poller's reading is listed under the service id its package declared
-    And reading it returns the published snapshot
+    And reading it retains the concrete daily percentage and source measurement
+    And no holdings, financial figures, or series cross the reading boundary
     And no other id answers for that same reading
 
   Scenario: A Service Plugin that is not live presents no holdings
@@ -63,13 +64,6 @@ Feature: Open DeskOS Data is read through the plugin system
     When the Personal Agent lists Open DeskOS Data
     Then the listing names that reading with its id and kind
     And the source has not been read
-
-  Scenario: A reading publishes the percent the tile draws, and drops a ratio whose scale nothing declares
-    Given a source reports one ratio the tile formats as a percent and another no display draws
-    When the Personal Agent reads that Open DeskOS Data
-    Then the ratio the tile draws is published as that same percent
-    And the ratio no display draws is not published under a percent name
-    And the loss and the value it is a loss against are both published
 
   Scenario: A reading whose own fields name a token is still a reading
     Given an installed package declared a field named token
@@ -226,3 +220,26 @@ Feature: Open DeskOS Data is read through the plugin system
     And the next declaration refresh withdraws unavailable readings
     When the provider stops during a request
     Then shutdown drains that request and refuses its late declarations
+
+  Scenario: External Service publications use activation-scoped authority
+    Given an operator-approved Service revision declares bounded reading schemas
+    When its producer publishes with the current activation capability
+    Then the existing registry returns validated data with untrusted provenance
+    And only declared scalar fields can become Overview facts
+    When the Service updates, rolls back, disconnects, or is removed
+    Then the previous activation cannot publish or restore live readings
+    And unavailable or expired readings contain no previous private value
+    And malformed publications do not replace accepted values
+
+  Scenario: Mixed-currency holdings withhold an unconverted aggregate percentage
+    Given the Futu reading includes unconverted USD and HKD positions
+    When the Agent reads it or Overview selects its facts
+    Then the aggregate percentage is unavailable
+    And the display retains each position currency and daily percentage
+
+  Scenario: Generated portfolio publications cannot disclose financial figures
+    Given an approved generated Service declares a portfolio reading
+    When the Service publishes a qualitative summary followed by a legacy numeric value
+    Then the registry retains the qualitative summary
+    And the publish channel refuses the numeric value even if the older schema declares it
+    And the registry reports unavailable when the operator revokes approval

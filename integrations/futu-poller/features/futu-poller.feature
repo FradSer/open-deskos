@@ -1,4 +1,18 @@
 Feature: Futu poller Open DeskOS Links
+  Scenario: Keep the portfolio daily ratio independent of the published row limit
+    Given the account has more positions than one snapshot can publish
+    When the poller builds a snapshot
+    Then the published positions remain in descending absolute market value order
+    And the daily ratio includes positions outside the published rows
+
+  Scenario: A real gateway requires an explicit private destination
+    Given trade credentials without an explicit nonempty FUTU_HOST
+    When the real gateway starts
+    Then startup refuses the missing address before importing the SDK
+    And no provider connection or credential output occurs
+    And a replacement gateway can still run without an address
+    And source packages contain no configured private destination
+
   Scenario: Missing targets do not publish private holdings to logs
     Given no valid desk target is configured
     When the default publisher starts

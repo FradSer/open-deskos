@@ -1,6 +1,6 @@
 'use strict'
 
-const { createFutuServiceReadings, getFutuHealth } = require('./readings/futu')
+const { createFutuServiceReadings, getFutuHealth, projectFutuPresentation } = require('./readings/futu')
 const manifest = require('./manifest.json')
 
 module.exports = { manifest, create(ctx) {

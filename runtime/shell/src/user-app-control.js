@@ -13,6 +13,8 @@ function createUserAppControl(store, onChange = () => {}) {
       if (COMMANDS.has(request.command) && (typeof request.appId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(request.appId))) {
         return { ok: false, error: 'invalid-app-id' }
       }
+      if (['add', 'install', 'update', 'rollback', 'remove'].includes(request.command) && request.expectedRevision !== undefined
+        && (typeof request.expectedRevision !== 'string' || !/^[a-f0-9]{32}$/.test(request.expectedRevision))) return { ok: false, error: 'revision-changed' }
       try {
         if (request.command === 'desktop') return { ok: true, pages: await store.desktop() }
         if (request.command === 'list') {
@@ -21,7 +23,10 @@ function createUserAppControl(store, onChange = () => {}) {
           return { ok: true, apps }
         }
         const method = request.command === 'add' ? 'addFromPath' : request.command === 'update' ? 'updateInstalled' : request.command
-        const result = await store[method](request.command === 'add' ? request.sourcePath : request.appId, request.placement)
+        const args = [request.command === 'add' ? request.sourcePath : request.appId, request.placement]
+        if (request.expectedRevision !== undefined && ['rollback', 'remove'].includes(request.command)) args[1] = request.expectedRevision
+        else if (request.expectedRevision !== undefined && ['add', 'install', 'update'].includes(request.command)) args.push(request.expectedRevision)
+        const result = await store[method](...args)
         if (result.ok) onChange()
         return result
       } catch {

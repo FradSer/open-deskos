@@ -179,3 +179,22 @@ Feature: Legible Widget and App interiors
     When the shared canvas calculates its rows
     Then Home keeps Overview and six cards within three logical rows
     And its Widget grid does not inherit the other page's third row
+
+  Scenario: Pixel gives every Widget and App the same frame material
+    Given the Shell shows built-in and installed Widgets and Apps
+    When the active theme is Pixel
+    Then their shared frames use the Pixel texture
+    And the theme filters artwork without filtering readings, controls, or native icons
+    When the active theme is Instrument
+    Then the texture and artwork filter disappear without remounting the surfaces
+
+  Scenario: Desk Widgets retain a readable supporting hierarchy
+    Given the source fixtures provide populated desk readings
+    When the Widgets render at reference and compact sizes in all four themes
+    Then the key supporting readings use the desktop body role
+    And the reference supporting text measures at least 20 pixels
+    And the compact supporting text measures at least 16 pixels
+    And the Reading excerpt is larger than its book title
+    And healthy Hydra and quota readings omit redundant success labels
+    And unavailable and warning states retain their visible messages
+    And Widget captures include each complete frame

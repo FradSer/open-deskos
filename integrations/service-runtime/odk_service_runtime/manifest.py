@@ -53,7 +53,7 @@ def _keys(value: Any, allowed: set[str]) -> bool:
 
 def validate_manifest(value: Any) -> dict[str, Any]:
     """Validate the host-owned execution contract without loading package code."""
-    if not _keys(value, {"schemaVersion", "id", "name", "version", "files", "runtime", "health", "stopTimeoutSeconds"}) or value.get("schemaVersion") != 1:
+    if not _keys(value, {"schemaVersion", "id", "name", "version", "files", "runtime", "health", "stopTimeoutSeconds", "executionProfile"}) or value.get("schemaVersion") != 1:
         raise ValueError("Invalid external service manifest")
     if not isinstance(value.get("id"), str) or len(value["id"]) > 64 or not ID.fullmatch(value["id"]):
         raise ValueError("Invalid external service identity")
@@ -73,6 +73,8 @@ def validate_manifest(value: Any) -> dict[str, Any]:
     runtime = value.get("runtime")
     if not isinstance(runtime, dict) or runtime.get("kind") not in {"python", "docker"}:
         raise ValueError("Unsupported external service runtime")
+    if "executionProfile" in value and (value["executionProfile"] != "generated-v1" or runtime["kind"] != "docker"):
+        raise ValueError("Generated execution requires the generated-v1 Docker profile")
     if runtime["kind"] == "python":
         if not _keys(runtime, {"kind", "python", "entry", "args"}) or not re.fullmatch(r"3\.\d+\.\d+", runtime.get("python", "")) or runtime.get("entry") not in paths or not {"pyproject.toml", "uv.lock", ".python-version"}.issubset(paths):
             raise ValueError("Python services require an exact interpreter and locked project")

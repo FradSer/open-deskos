@@ -142,8 +142,9 @@ Provider deployment is independent of Service execution and HTML presentation.
 The current OpenD stays in its NAS Docker deployment.
 
 The [resident contract](CONTRACT.md#generated-plugin-creation-target) defines workflow integration and evidence requirements.
-No Service lifecycle tool, sandbox enforcement, or private grant follows from this architecture text.
-The initial path uses reviewed Service templates after the implementation gates pass.
+The runtime implements a restricted Docker profile and fixed Python standard-library template with separate operator approval.
+Creation intents provide candidate instructions and read-only discovery; they provide no resident Service mutation tool.
+Complete model, provider, and physical-device acceptance remains pending.
 
 ## Two Skill audiences
 

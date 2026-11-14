@@ -242,10 +242,24 @@ html[data-theme='pixel'] #home-summary .dash {
 #app-view[data-return-gesture="true"] .runtime-app:not(.pi-app-wrapper) > .app-surface-header { min-height: 0; padding: 0; }
 #app-view .pi-app-wrapper .pi-app-header > .app-surface-heading { position: static; width: 100%; height: auto; margin: 0; overflow: visible; clip-path: none; white-space: normal; }
 #app-view .runtime-app[data-view="pomodoro"] { justify-content: center; }
-.pomodoro-app-body { width: min(100%, 34ch); margin: auto; text-align: center; display: grid; justify-items: center; gap: var(--odk-space-3); }
+.pomodoro-app-body { width: min(100%, 42ch); margin: auto; text-align: center; display: grid; justify-items: center; gap: var(--odk-space-3); }
 .pomodoro-dial { display: grid; place-items: center; width: 180px; aspect-ratio: 1; border: 2px solid var(--odk-stroke); border-radius: var(--odk-radius-pill); font: 700 40px "Montserrat", "Noto Sans SC", "Zpix", sans-serif; color: var(--odk-primary); font-variant-numeric: tabular-nums; margin-inline: auto; }
+.runtime-app .pomodoro-dial { max-inline-size: 100%; padding-block: 0; font-size: clamp(28px, 9cqi, 44px); white-space: nowrap; }
 .pomodoro-dial.is-running { border-color: var(--odk-primary); }
-.pomodoro-controls { display: flex; gap: var(--odk-space-3); justify-content: center; margin-top: var(--odk-space-2); }
+.pomodoro-controls { display: flex; flex-wrap: wrap; gap: var(--odk-space-3); justify-content: center; margin-top: var(--odk-space-2); }
+.pomodoro-duration { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--odk-space-2); }
+.pomodoro-progress { display: grid; justify-items: center; gap: var(--odk-space-2); width: 100%; margin-top: var(--odk-space-2); }
+.pomodoro-progress progress { appearance: none; inline-size: min(100%, 12ch); block-size: 8px; border: 0; border-radius: var(--odk-radius-pill); overflow: hidden; background: var(--odk-stroke); }
+.pomodoro-progress progress::-webkit-progress-bar { background: var(--odk-stroke); }
+.pomodoro-progress progress::-webkit-progress-value { background: var(--odk-primary); }
+.pomodoro-duration label { color: var(--odk-secondary-strong); }
+.pomodoro-duration select {
+  min-block-size: 44px; max-inline-size: 100%; padding-inline: var(--odk-space-3);
+  border: 1px solid var(--odk-stroke); border-radius: var(--odk-radius-pill);
+  background: var(--odk-button); color: var(--odk-primary); font: inherit; cursor: pointer;
+}
+.pomodoro-duration select:disabled { color: var(--odk-secondary-strong); cursor: default; }
+.pomodoro-duration select:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; }
 #app-view .runtime-app[data-view="year"] { justify-content: center; gap: var(--odk-space-4); }
 .year-reading { display: grid; justify-items: center; gap: var(--odk-space-4); margin-block: auto; }
 #app-view .year-reading .runtime-value { font-size: clamp(64px, 22cqi, 180px); line-height: 1; margin: 0; }
@@ -291,6 +305,26 @@ html[data-theme='pixel'] #home-summary .dash {
   color: var(--odk-primary); -webkit-tap-highlight-color: transparent;
 }
 .widget-launch:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: -4px; }
+.widget-launch-cue {
+  position: absolute; inset-block-end: 2px; inset-inline-end: 2px;
+  display: grid; place-items: center; inline-size: 20px; block-size: 20px;
+  color: var(--odk-secondary-strong); pointer-events: none;
+}
+.widget-launch-cue svg { inline-size: 100%; block-size: 100%; scale: -1 1; }
+.widget-launch-cue:dir(rtl) svg { scale: none; }
+.widget-launch:is(:focus-visible, :active, [aria-busy="true"]) .widget-launch-cue { color: var(--odk-primary); }
+#pages-track:not(.dragging) .widget-launch:active { background-color: color-mix(in srgb, var(--odk-primary) 7%, transparent); }
+@media (hover: hover) {
+  #pages-track:not(.dragging) .widget-launch:hover .widget-launch-cue { color: var(--odk-primary); }
+}
+.widget-launch[aria-busy="true"] { cursor: progress; }
+.widget-launch[aria-busy="true"] .widget-launch-cue svg { visibility: hidden; }
+.widget-launch[aria-busy="true"] .widget-launch-cue::after {
+  content: ''; position: absolute; inline-size: 2px; block-size: 2px;
+  background: currentColor; box-shadow: -4px 0 currentColor, 4px 0 currentColor;
+  forced-color-adjust: none;
+}
+
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   #status-bar, #app-view .app-header { background: var(--odk-bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
@@ -304,6 +338,7 @@ html[data-theme='pixel'] #home-summary .dash {
 /* The desk presents the page controller below the Widgets. Inside an App the
    same control becomes the return handle for the upward swipe. */
 #home-desk #page-center { position: relative; inset: auto; grid-area: controller; z-index: 21; }
+#home-desk #desk-content:has(> #app-view:not([hidden])) > #page-center { position: absolute; inset: auto 0 0; block-size: 48px; }
 #home-desk #dots { touch-action: none; user-select: none; }
 #home-desk #dots[data-mode="handle"] { padding: 0; background: transparent; }
 #home-desk #dots[data-mode="handle"] .dot { width: 144px; height: 44px; padding: 0; background: transparent; touch-action: none; }

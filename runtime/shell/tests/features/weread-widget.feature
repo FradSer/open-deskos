@@ -192,10 +192,13 @@ Feature: WeRead highlight widget
     And Liquid Glass caps the cover width at 120 pixels
     And the cover keeps its original aspect ratio in the Widget and App
 
-  Scenario: Pixel cover preserves finer book details
-    Given the book cover is rendered in the Pixel theme
-    Then the pixel treatment uses 2 pixel blocks
-    And the cover uses a mild contrast and saturation treatment
+  Scenario: The Pixel theme owns the book cover filter
+    Given the Widget and App have decoded a book cover
+    When the active theme changes to Pixel
+    Then both covers use the theme's 2 pixel blocks
+    And the Widget keeps the decoded cover without loading it again
+    When a new cover fails to load
+    Then the Widget retries it on the next source refresh
 
   Scenario: Linux complete weread comparison has a bounded workload budget
     Given the complete comparison loads thirty size and theme combinations

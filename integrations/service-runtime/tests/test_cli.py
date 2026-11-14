@@ -96,6 +96,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.runtime.calls[-1], ("run", "poller", "a" * 64))
         self.assertEqual(self.output, [])
 
+    def test_guarded_commands_forward_the_captured_selection(self) -> None:
+        captured = []
+        def activate(identity: str, revision: str, *, expected_current_revision: str) -> dict:
+            captured.append((identity, revision, expected_current_revision))
+            return self.runtime.record
+        def disable(identity: str, *, expected_revision: str) -> dict:
+            captured.append((identity, expected_revision))
+            return self.runtime.record
+        self.runtime.activate_prepared = activate
+        self.runtime.disable = disable
+        self.assertEqual(self.call(["activate-prepared", "poller", "--revision", "b" * 64,
+                                    "--expected-current-revision", "a" * 64]), 0)
+        self.assertEqual(captured[-1], ("poller", "b" * 64, "a" * 64))
+        self.assertEqual(self.call(["disable", "poller", "--expected-revision", "a" * 64]), 0)
+        self.assertEqual(captured[-1], ("poller", "a" * 64))
+
     def test_argument_and_runtime_failures_never_print_private_values(self) -> None:
         for args in [["install", "relative", "--config", str(self.config), "--trust"], ["private-token-command"], ["inspect", "missing"]]:
             with self.subTest(args=args):
@@ -120,6 +136,21 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("private-token", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_allow_missing_distinguishes_absence_from_corrupt_state(self) -> None:
+        launcher = Path(__file__).resolve().parents[1] / "service_runtime.py"
+        state = self.root / "confirmed-state"
+        args = [sys.executable, str(launcher), "--state-dir", str(state), "inspect", "odk.missing", "--allow-missing"]
+        result = subprocess.run(args, check=False, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"id": "odk.missing", "revision": None, "previous": None,
+                                                  "enabled": False, "state": "unconfigured"})
+        self.assertFalse((state / "state.json").exists())
+        (state / "state.json").write_text('{"schemaVersion":1,"services":[]}', encoding="utf-8")
+        (state / "state.json").chmod(0o600)
+        result = subprocess.run(args, check=False, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

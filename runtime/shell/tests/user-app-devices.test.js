@@ -93,9 +93,10 @@ test('served SDK bounds pending work, binds replies, and closes without replay',
   const { buildUserAppDocument } = require('../src/user-app-content')
   const listeners = new Map(), posted = []
   const parent = { postMessage: data => posted.push(data) }
-  const document = { documentElement: { dataset: {}, style: { setProperty() {} } }, readyState: 'complete' }
+  const document = { documentElement: { dataset: {}, style: { setProperty() {} } }, readyState: 'complete',
+    body: { prepend() {} }, createElementNS: () => ({ setAttribute() {} }), defaultView: {} }
   const scope = { document, parent, addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn) } }
-  const script = buildUserAppDocument('<body>Devices</body>', { token: 'token' }).match(/<script>([\s\S]*?)<\/script>/)[1]
+  const script = [...buildUserAppDocument('<body>Devices</body>', { token: 'token' }).matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]).join(';\n')
   vm.runInNewContext(script, { window: scope, document, parent, setTimeout, clearTimeout, AbortController })
   const read = scope.odkPackageDevices.read()
   const message = posted.find(data => data.type === 'odk-user-app-device')

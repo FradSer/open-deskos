@@ -6,6 +6,8 @@ const { readBoundedFile, ensureDirectory, writeExclusive } = require('./user-app
 const { parseDeclaration, parseHome } = require('./odk-data-registry')
 const { parseApiSources } = require('./user-app-api')
 const { parseDevices } = require('./user-app-devices')
+const { parseDataReads } = require('./user-app-data')
+const { FUTU_DISPLAY_READING } = require('./plugins/readings/futu')
 
 const MAX_APPS = 32
 const MAX_HTML_BYTES = 256 * 1024
@@ -17,7 +19,7 @@ const validRevision = value => typeof value === 'string' && /^[a-f0-9]{32}$/.tes
 const PLACEMENT_SHAPE = /^\d+(?:\s*\/\s*\d+)?$/
 const STORED_PLACEMENT_ERRORS = new Set(['occupied-placement', 'unavailable-page', 'invalid-placement'])
 const failure = error => ({ ok: false, error })
-const metadata = ({ id, name, version, kind, revision, placement, placementError, service, data, home, api, devices }) => ({ id, name, version, kind, revision, ...(placement ? { placement: { ...placement } } : {}), ...(placementError ? { placementError } : {}), ...(service ? { service: { ...service, secrets: [...service.secrets], egress: service.egress.map(rule => ({ ...rule })) } } : {}), ...(data ? { data: { fields: { ...data.fields } } } : {}), ...(home ? { home: parseHome(home) } : {}), ...(api ? { api: parseApiSources(api) } : {}), ...(devices ? { devices: parseDevices(devices, kind) } : {}) })
+const metadata = ({ id, name, version, kind, revision, placement, placementError, service, data, dataReads, home, api, devices }) => ({ id, name, version, kind, revision, ...(placement ? { placement: { ...placement } } : {}), ...(placementError ? { placementError } : {}), ...(service ? { service: { ...service, secrets: [...service.secrets], egress: service.egress.map(rule => ({ ...rule })) } } : {}), ...(data ? { data: { fields: { ...data.fields } } } : {}), ...(dataReads ? { dataReads: parseDataReads(dataReads) } : {}), ...(home ? { home: parseHome(home) } : {}), ...(api ? { api: parseApiSources(api) } : {}), ...(devices ? { devices: parseDevices(devices, kind) } : {}) })
 const digestOf = (manifest, html) => crypto.createHash('sha256').update(manifest).update(html).digest('hex')
 
 function parseService(service) {
@@ -63,14 +65,19 @@ function parseManifest(bytes, id) {
   const data = parseData(manifest.data)
   let api
   try { api = parseApiSources(manifest.api) } catch { throw Error('invalid-manifest') }
+  let dataReads
+  try { dataReads = parseDataReads(manifest.dataReads) } catch { throw Error('invalid-manifest') }
+  if (dataReads?.includes(FUTU_DISPLAY_READING) && data) throw Error('private-display-publication-conflict')
+  if (dataReads && api) throw Error('private-data-public-api-conflict')
   let devices
   try { devices = parseDevices(manifest.devices, manifest.kind) } catch { throw Error('invalid-manifest') }
+  if (dataReads && devices?.send?.length) throw Error('private-data-device-send-conflict')
   let home
   try { home = parseHome(manifest.home) } catch { throw Error('invalid-manifest') }
   if (Object.values(api ?? {}).some(source => source.local) && (manifest.kind !== 'widget' || data || devices)) throw Error('invalid-manifest')
   if (Object.values(api ?? {}).some(source => source.service && (data || devices || service || (source.actions && manifest.kind !== 'app')))) throw Error('invalid-manifest')
   if (home && home.fields.some(field => !Object.hasOwn(data?.fields ?? {}, field))) throw Error('invalid-manifest')
-  return { ...manifest, ...(service === undefined ? {} : { service }), ...(data === undefined ? {} : { data }), ...(home === undefined ? {} : { home }), ...(api === undefined ? {} : { api }), ...(devices === undefined ? {} : { devices }) }
+  return { ...manifest, ...(service === undefined ? {} : { service }), ...(data === undefined ? {} : { data }), ...(dataReads === undefined ? {} : { dataReads }), ...(home === undefined ? {} : { home }), ...(api === undefined ? {} : { api }), ...(devices === undefined ? {} : { devices }) }
 }
 
 function loadDesktopLayout() {
@@ -129,7 +136,7 @@ function createUserAppStore({ workspace, stateDir, verify, waitForVerification, 
           || !entry.history.every(validRevision)) throw Error('invalid-catalog')
         const bundle = await snapshot(entry.id, entry.revision)
         if (bundle.digest !== entry.digest || ['name', 'version', 'kind'].some(key => entry[key] !== bundle.manifest[key])
-          || ['service', 'data', 'api', 'devices'].some(key => !isDeepStrictEqual(entry[key], bundle.manifest[key]))) throw Error('invalid-catalog')
+          || ['service', 'data', 'dataReads', 'api', 'devices'].some(key => !isDeepStrictEqual(entry[key], bundle.manifest[key]))) throw Error('invalid-catalog')
         if (entry.placement !== undefined) {
           if (entry.kind !== 'widget' || !entry.placement
             || typeof entry.placement.pageId !== 'string' || entry.placement.pageId.length === 0
@@ -344,15 +351,16 @@ function createUserAppStore({ workspace, stateDir, verify, waitForVerification, 
     return { ok: true, app: metadata(entry), ...(!cleaned ? { warning: 'revision-cleanup-failed' } : {}) }
   }
 
-  function installDraft(id, placement, requireInstalled = false) {
+  function installDraft(id, placement, requireInstalled = false, expectedRevision) {
     return mutate(async entries => {
       if (requireInstalled && !entries.some(entry => entry.id === id)) return failure('not-found')
       const bundle = await draft(id)
-      return installBundle(entries, bundle, placement)
+      return installBundle(entries, bundle, placement, expectedRevision)
     })
   }
 
-  async function installBundle(entries, bundle, placement) {
+  async function installBundle(entries, bundle, placement, expectedRevision) {
+    if (expectedRevision !== undefined && (!validRevision(expectedRevision) || expectedRevision !== bundle.revision)) return failure('revision-changed')
     const id = bundle.manifest.id
     const previous = entries.find(entry => entry.id === id)
     if (!previous && entries.length >= MAX_APPS) return failure('catalog-limit')
@@ -369,15 +377,16 @@ function createUserAppStore({ workspace, stateDir, verify, waitForVerification, 
     return publish(entries, id, bundle, rollback, target)
   }
 
-  const install = (id, placement) => installDraft(id, placement)
+  const install = (id, placement, expectedRevision) => installDraft(id, placement, false, expectedRevision)
 
-  function rollback(id) {
+  function rollback(id, expectedRevision) {
     return mutate(async entries => {
       const current = entries.find(entry => entry.id === id)
       if (!current) return failure('not-found')
       if (!current.history[0]) return failure('no-rollback')
       let bundle
       try { bundle = await snapshot(id, current.history[0]) } catch { return failure('invalid-snapshot') }
+      if (expectedRevision !== undefined && (!validRevision(expectedRevision) || expectedRevision !== bundle.revision)) return failure('revision-changed')
       if (!await verifyBundle(bundle)) return failure('verification-failed')
       const placement = bundle.manifest.kind === 'widget'
         ? (current.kind === bundle.manifest.kind
@@ -422,11 +431,13 @@ function createUserAppStore({ workspace, stateDir, verify, waitForVerification, 
     }),
     install,
     update: install,
-    updateInstalled: (id, placement) => installDraft(id, placement, true),
-    addFromPath: (sourcePath, placement) => mutate(async entries => installBundle(entries, await readPackage(sourcePath), placement)),
+    updateInstalled: (id, placement, expectedRevision) => installDraft(id, placement, true, expectedRevision),
+    addFromPath: (sourcePath, placement, expectedRevision) => mutate(async entries => installBundle(entries, await readPackage(sourcePath), placement, expectedRevision)),
     rollback,
-    remove: id => mutate(async entries => {
-      if (!entries.some(entry => entry.id === id)) return failure('not-found')
+    remove: (id, expectedRevision) => mutate(async entries => {
+      const current = entries.find(entry => entry.id === id)
+      if (expectedRevision !== undefined && (!validRevision(expectedRevision) || current?.revision !== expectedRevision)) return failure('revision-changed')
+      if (!current) return failure('not-found')
       await commit(entries.filter(entry => entry.id !== id))
       const cleaned = await prune(id, [])
       return { ok: true, ...(!cleaned ? { warning: 'revision-cleanup-failed' } : {}) }

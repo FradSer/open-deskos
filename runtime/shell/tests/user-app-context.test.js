@@ -60,6 +60,18 @@ test('the pixel appearance matches themes/pixel.css', () => {
   assert.match(buildContextStyle(), /\[data-theme='pixel'\]\{[^}]*image-rendering:pixelated/)
 })
 
+test('the Shell and served packages use the same release-owned graphics treatment', () => {
+  const shell = fs.readFileSync(path.join(runtimeRoot, 'src/renderer/index.html'), 'utf8')
+  const css = fs.readFileSync(path.join(runtimeRoot, 'src/renderer/themes/pixel-graphics.css'), 'utf8')
+  assert.match(shell, /href="themes\/pixel-graphics\.css"/)
+  assert.match(shell, /src="themes\/pixel-graphics\.js"/)
+  assert.ok(buildContextStyle().includes(css))
+  const { buildUserAppDocument, USER_APP_CSP } = require('../src/user-app-content')
+  const html = buildUserAppDocument('<html><head></head><body><img alt="Artwork"></body></html>')
+  assert.match(html, /odkAppearanceGraphics/)
+  assert.match(USER_APP_CSP, /connect-src 'none'/)
+})
+
 test('instrument and border beam share the default tokens', () => {
   const instrument = contextTokens('instrument')
   const borderBeam = contextTokens('border-beam')

@@ -166,6 +166,14 @@ test('invalid readings never become empty numeric meters while zero stays real',
   const page = mount(live(0)); await page.settle()
   assert.match(page.nodes.get('#quota-metrics').innerHTML, /aria-valuenow="0"/)
 })
+test('a successful empty quota response explains the current empty account list', async () => {
+  const page = mount(live(58)); await page.settle()
+  page.update({ state: 'available', snapshot: { accounts: [] } })
+  assert.equal(page.nodes.get('#quota-count').textContent, '0 subscriptions')
+  assert.match(page.nodes.get('#quota-metrics').innerHTML, /No connected accounts/)
+  assert.doesNotMatch(page.nodes.get('#quota-metrics').innerHTML, /not been retrieved|role="meter"/)
+})
+
 test('refresh rejection is handled, retains accounts and restores action', async () => {
   let reject
   const page = mount(live(58), () => new Promise((_, r) => { reject = r }))
@@ -322,21 +330,25 @@ test('the AI usage Widget falls back to the tightest window an account states', 
 test('the AI usage Widget states a healthy window and every unavailable reading honestly', () => {
   const tile = mountTile(windows([['Weekly limit', 58], ['5 hour limit', 80]]))
   assert.equal(tile.text('.quota-state'), 'Available')
+  assert.equal(tile.nodes.get('.quota-state').hidden, true)
   assert.equal(tile.text('.quota-tile-value'), '58%')
   assert.deepEqual(tile.meter(), { hidden: false, now: '58', spoken: '58% remaining', label: 'Weekly limit', width: '58%', low: false, rule: false })
 
   tile.update({ state: 'unconfigured' })
   assert.equal(tile.text('.quota-state'), 'Unconfigured')
+  assert.equal(tile.nodes.get('.quota-state').hidden, false)
   assert.equal(tile.text('.quota-tile-value'), '--%')
   assert.deepEqual(tile.meter(), { hidden: true, now: null, spoken: null, label: null, width: '0%', low: false, rule: true })
 
   tile.update({ state: 'unauthorized' })
   assert.equal(tile.text('.quota-state'), 'Unauthorized')
+  assert.equal(tile.nodes.get('.quota-state').hidden, false)
   assert.equal(tile.text('.quota-tile-context'), 'Renew access')
   assert.deepEqual(tile.meter(), { hidden: true, now: null, spoken: null, label: null, width: '0%', low: false, rule: true })
 
   tile.update({ state: 'unavailable' })
   assert.equal(tile.text('.quota-state'), 'Unavailable')
+  assert.equal(tile.nodes.get('.quota-state').hidden, false)
   assert.equal(tile.text('.quota-tile-value'), '--%')
   assert.deepEqual(tile.meter(), { hidden: true, now: null, spoken: null, label: null, width: '0%', low: false, rule: true })
 })

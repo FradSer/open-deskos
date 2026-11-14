@@ -205,8 +205,9 @@
       const unavailable = status.state === 'unauthorized'
         ? 'Quota service rejected the management key. Check the CM5 device credential.'
         : status.reason || 'Actual quotas have not been retrieved.'
+      const message = status.state === 'available' && Array.isArray(accounts) ? 'No connected accounts.' : unavailable
       previousMarkup = ''
-      metrics.innerHTML = `<div class="provider-quota-empty">${escapeHtml(unavailable)}</div>`
+      metrics.innerHTML = `<div class="provider-quota-empty">${escapeHtml(message)}</div>`
     }
     ctx.trackCleanup(ctx.subscription.subscribe(render))
     const refreshButton = el.querySelector('#quota-refresh')
@@ -314,6 +315,7 @@
       const showWindow = (state, window, percent, service, shortQuota, shortLabel) => {
         text(headingNode, service)
         text(stateNode, state)
+        stateNode.hidden = state === 'Available'
         text(valueNode, `${percent}%`)
         text(contextNode, window)
         if (meterNode) {
@@ -339,6 +341,7 @@
         text(positionNode, '')
         text(headingNode, service)
         text(stateNode, state)
+        stateNode.hidden = false
         text(valueNode, value)
         text(contextNode, context)
         if (meterNode) {

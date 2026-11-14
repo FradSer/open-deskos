@@ -177,3 +177,10 @@ Feature: Shared Bridge device access
     When the Bridge stops before that endpoint returns
     Then both owned listeners close once
     And the C6 worker does not start
+
+  Scenario: A failed status refresh clears a previous gateway check
+    Given Devices displays a successful gateway check
+    When the next status request fails
+    Then Devices reports the gateway unavailable
+    And the previous success is cleared
+    And a later successful refresh restores the gateway check control

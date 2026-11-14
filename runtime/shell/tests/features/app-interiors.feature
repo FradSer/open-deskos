@@ -48,17 +48,45 @@ Feature: Built-in App interiors
     Given a user opens the built-in Pomodoro view
     When the App is mounted
     Then it exposes a countdown dial with Start and Pause controls
+    And the full countdown fits on one line inside the dial
+    And the App dial stays circular in Pixel to match the Widget
     And activating Start begins the countdown timer
     And activating Pause pauses the countdown timer
+
+  Scenario: Choose the duration of an idle Pomodoro session
+    Given a new Pomodoro session defaults to 25 minutes
+    When the user selects 15 or 45 minutes before starting
+    Then the App and Widget show the selected countdown
+    And running, paused, and completed sessions keep their duration
+    And reopening the App keeps the same session and selected duration
+    And Reset returns to the selected duration and enables the selector
 
   Scenario: Default and independent Pomodoro sessions retain their public behavior
     Given a default or independent Pomodoro App has a running session
     When the shared Tick advances or the App closes and reopens
     Then its countdown retains the original completion time
     And repeating Start cannot extend that time
-    And Start begins a new session after completion without an intervening Tick
+    And the Start App action begins a new focus session after completion without an intervening Tick
     And unsupported actions return false without changing the session
     And closing the view releases its controls and subscription
+
+  Scenario: Follow a four-round Pomodoro cycle
+    Given the user starts a Pomodoro focus countdown
+    When a focus countdown completes
+    Then the App counts the round once and waits for the user
+    And the next break is 5 minutes after rounds one to three and 15 minutes after round four
+    And selecting Pause just after expiry does not start the break
+    When the user starts or pauses a break
+    Then the Widget shows the same phase and countdown
+    When the break ends or the user skips it
+    Then the user can continue with the next focus countdown
+    And a new cycle starts after four completed focus rounds
+
+  Scenario: Review completed focus time in the current Shell run
+    Given a focus countdown completes while the Pomodoro App is closed
+    When the user reopens the App
+    Then the App shows the completed focus time and block count
+    And Reset preserves those totals and discards unfinished time
 
   Scenario: The Pomodoro Widget reads the current App session
     Given the Pomodoro App has started a session
@@ -214,3 +242,37 @@ Feature: Built-in App interiors
     And compact WeRead uses the screen below the State Bar for reading
     And background Agent controls cannot receive hidden keyboard focus
     And return restores the resident Agent and source Widget
+
+  Scenario: Open a filtered view and return to the catalog
+    Given Built-in views shows results for a search
+    When the user activates a result with the keyboard
+    Then the Shell opens that App through the normal App lifecycle
+    When the user returns from that App
+    Then Built-in views restores the search and matching results
+
+  Scenario: Keep time-based App actions and readings accurate
+    Given the Pomodoro timer has no paused countdown
+    When a caller asks to resume it
+    Then no countdown starts
+    Given Year progress remains on the same calendar date
+    When the clock advances within that date
+    Then the meter advances without rewriting the date labels
+
+  Scenario: Weather refresh respects the source cache between owner requests
+    Given the Weather App has completed its initial provider refresh
+    When the next periodic check runs
+    Then the App reads through the source cache
+    When the owner selects Refresh
+    Then the App requests a provider refresh
+
+  Scenario: Hydra reports moisture age separately from pump activity
+    Given a current pump reading and a retained moisture reading
+    When the Hydra App renders the plant
+    Then it identifies the moisture reading as stale
+    And it shows Watering only while the controller is connected and the pump reading is current
+
+  Scenario: WeRead keeps a highlight with an unusable cover
+    Given a highlight has a malformed or undecodable cover
+    When the WeRead App renders the highlight
+    Then the excerpt and book details remain visible
+    And the failed cover uses no space

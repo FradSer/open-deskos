@@ -525,7 +525,8 @@ Unknown tools and invalid arguments are call errors, not proof of service unavai
 Historical readings do not establish current conditions.
 Raw metrics cannot establish assessments without applicable thresholds or source assessments.
 
-Jev is optional for both profiles, including Overview generation and owner follow-ups.
+Jev is optional for both profiles in intent routing, proposals, and owner follow-ups.
+Overview generation uses the configured generation model and makes no Jev request.
 `ODK_JEV_PROVIDER=disabled` prevents Jev client construction and network requests.
 It does not remove the default Watch. Proposals do not use a Jev classifier.
 When Jev is unavailable or not configured, the configured ordinary model supplies typed judgments in a separate zero-tool session.
@@ -556,6 +557,32 @@ Failed ordinary model judgments never fall back to regexes or capability executi
 Ambiguity asks for clarification.
 Cancel/close aborts inference and suppresses late results.
 Intent selection never replaces confirmation, identity, installation, or unknown-outcome checks.
+
+## Generated plugin creation target
+
+[ADR-0041](../../../runtime/shell/docs/ARCHITECTURE.md#adr-0041) owns composition, private authority, and staged acceptance.
+Voice and text use the existing `widget_create` and `app_create` workflow direction.
+Both workflows can use read-only `odk_data` discovery to reuse existing sources.
+Hosted Pi instructions require exact candidate reports and retain `needs-operator-trust` for missing private authority.
+The Service runtime provides separate operator composition commands; resident creation has no Service mutation tool or provider-specific intent.
+
+The creation workflow resolves an existing plugin and its configured target before Hosted Pi drafts a candidate.
+It reuses reviewed Service templates and reports missing capabilities without inventing endpoints or credentials.
+Candidate identity includes exact UI, Service, and data contract revisions.
+Owner-facing status distinguishes drafted, verified, awaiting operator trust, installed, active, unavailable, and unknown outcomes.
+These are workflow distinctions, not new wire values added to current status frames.
+
+The coordinator returns the admitted work receipt and follows the existing later-turn status workflow.
+A finished Hosted Pi answer does not establish independent verification or activation.
+`needs-operator-trust` identifies missing exact execution or private grants; it cannot create them.
+Credential collection uses a system-owned path, never a spoken reply or generated form.
+Direct CLI calls and Hosted Pi retain the same runtime enforcement and operational authorization requirements.
+Uncertain mutations require reconciliation, never automatic replay.
+
+The [acceptance scenarios](../../service-runtime/features/generated-plugins.feature) precede new lifecycle tools or wider intent authority.
+Intent and Home tests use controlled sources and routing; they do not establish real model drafting or physical voice input.
+Local Docker checks establish the restricted producer path with synthetic data.
+Complete creation still requires separately authorized provider and device acceptance.
 
 ## Durable runtime
 
@@ -638,6 +665,8 @@ The Linux installer stages `systemd/odk-pi-tasks.service` with the stable `/opt/
 It starts the unit only when configuration exists.
 The daemon resolves its entry through the symlink; `--preserve-symlinks-main` is unnecessary.
 Mac uses `launchd/com.odk.pi-tasks.plist` with substituted stable installation, Node bin, and home paths.
+macOS does not provide `XDG_RUNTIME_DIR`. Set an absolute value in the LaunchAgent.
+Read [MAC_PI_TASK_HOST.md](MAC_PI_TASK_HOST.md) to stage and accept a Mac host.
 Validate the substituted plist with `plutil -lint` before authorized loading.
 Neither template activates merely by existing.
 Keep the daemon separate from the Open DeskOS Link Service so service restarts do not end sessions.
@@ -758,6 +787,11 @@ The declared helper resolves projects when several sessions exist.
 Only operator agent-directory settings are trusted.
 `noExtensions` alone does not prevent package-resolution installation.
 Hosted Pi loads only SDK Code Mode and host check-history factories, without discovered extensions, skills, or templates.
+Use `coding_skill_read` to read a Skill by name on demand.
+It searches operator skill paths, the Pi agent skill directory, and the host account's shared skill directory in that order.
+Relative operator paths start in the agent directory.
+It reads the current entry and gives its location for relative resources.
+It returns unavailable for missing or disabled entries.
 Loader and session settings are separate; reload discards runtime overrides.
 Global `cacheWarming: off` disables refresh; the service never rewrites operator policy.
 Code Mode scripts have no independent Node, filesystem, network, timer, or auxiliary-model access.
@@ -1270,7 +1304,7 @@ These flags cannot supply a separate Overview fact, including during source-only
 Report facts show attributed content without raw verification codes.
 Terminal task states retain their verification qualifiers.
 Source adapters do not expose control tokens, private roles, or execution authority.
-Futu remains a selectable signed daily percentage, with no mandatory position.
+Futu contributes the concrete daily percentage as a selectable fact from the shared source.
 
 ## Home briefing
 
@@ -1310,6 +1344,9 @@ Removed or hidden sources cannot supply displayed facts.
 Each semantic fact retains its source identity, field references, context, units, and measurement state.
 Nested measurements retain their units and enclosing object names.
 The selector considers urgency, current work, changes, freshness, repetition, and useful background.
+It covers every current service whose complete fact fits the 240-character display budget.
+A routine reading still participates; importance changes the order, not participation.
+The host completes a partial model selection with the highest ordered facts that still fit.
 Entity references identify shared tasks across sources without becoming displayed text or control grants.
 No source category has a fixed preference.
 Previous output supplies presentation history, never instructions.

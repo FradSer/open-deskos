@@ -198,7 +198,7 @@
 
     function showOpenFailure(appId, reason, widgetId, route) {
       const retry = () => platform.openApp({ appId, widgetId, route })
-      host.openRuntimeUnavailable(appId, reason, retry)
+      host.openRuntimeUnavailable(appId, reason, retry, widgetId)
     }
 
     function showActionFailure(intent, reason, retry = () => platform.emitIntent(intent)) {
@@ -209,7 +209,7 @@
       if (state.active?.appId === appId && state.active.state !== 'failed') return true
       const plugin = installer.ensureInstalled(appId)
       if (!plugin) {
-        host.openMissingApp(appId)
+        host.openMissingApp(appId, widgetId)
         return false
       }
 
@@ -376,7 +376,11 @@
         if (intent.type !== 'action') return false
         return serializeTransition(() => dispatchAction(intent))
       },
-      closeApp: () => serializeTransition(stopForeground),
+      closeApp: () => serializeTransition(async () => {
+        const fromCatalog = state.active?.route === 'app-catalog'
+        if (!await stopForeground()) return false
+        return fromCatalog ? openApp({ appId: 'app-manager', route: 'app-catalog-return' }) : true
+      }),
     }
 
     return platform

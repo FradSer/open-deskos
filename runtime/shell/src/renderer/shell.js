@@ -276,10 +276,16 @@ async function main() {
     }
   }
 
-  function openInfoView(title, message, detail, showSteps = false, action = null) {
+  function widgetLauncher(widgetId) {
+    if (!widgetId) return null
+    const tile = [...document.querySelectorAll('.widget')].find(node => node.dataset.widget === widgetId)
+    return tile?.querySelector('.widget-launch')
+  }
+
+  function openInfoView(title, message, detail, showSteps = false, action = null, focusTarget = null) {
     const preservesActiveApp = Boolean(appPlatform?.active())
+    if (appView.hidden) lastFocusedElement = focusTarget || document.activeElement
     setBackgroundInert(true)
-    if (appView.hidden) lastFocusedElement = document.activeElement
     homeHandle?.cancel()
     appView.dataset.returnGesture = String(preservesActiveApp && activeFrame?.source.widgetId?.startsWith('odk.tile.'))
     document.getElementById('app-back').hidden = appView.dataset.returnGesture === 'true'
@@ -366,6 +372,10 @@ async function main() {
     setBackgroundInert(false)
     if (lastFocusedElement instanceof HTMLElement) {
       const target = lastFocusedElement
+      if (target.matches('.widget-launch')) {
+        const sourceIndex = [...track.children].indexOf(target.closest('.page'))
+        if (sourceIndex >= 0 && sourceIndex !== pagerRef?.currentIndex()) pagerRef?.setIndex(sourceIndex, false, true)
+      }
       target.focus({ preventScroll: true })
       if (document.activeElement !== target) {
         // Retry after the pane's inert state reaches the next task.
@@ -384,10 +394,7 @@ async function main() {
 
   function openAppFrame({ plugin, source }) {
     activeFrame = { plugin, source }
-    if (appView.hidden) {
-      const sourceTile = [...document.querySelectorAll('.widget')].find(tile => tile.dataset.widget === source.widgetId)
-      lastFocusedElement = sourceTile?.querySelector('.widget-launch') || document.activeElement
-    }
+    if (appView.hidden) lastFocusedElement = widgetLauncher(source.widgetId) || document.activeElement
     appView.removeAttribute('data-info-view')
     renderAppFrame({ plugin, source })
     setBackgroundInert(true)
@@ -395,11 +402,12 @@ async function main() {
     focusDialogBack()
   }
 
-  function openMissingApp(appId) {
-    openInfoView('Built-in view unavailable', `Cannot open ${appId}.`, 'Verify its availability in Built-in views.')
+  function openMissingApp(appId, widgetId) {
+    openInfoView('Built-in view unavailable', `Cannot open ${appId}.`, 'Verify its availability in Built-in views.',
+      false, null, widgetLauncher(widgetId))
   }
 
-  function openRuntimeUnavailable(appId, reason, retry = null) {
+  function openRuntimeUnavailable(appId, reason, retry = null, widgetId = null) {
     openInfoView(
       'App unavailable',
       `Cannot start ${appId}.`,
@@ -411,6 +419,7 @@ async function main() {
         status: 'Retry the start request.',
         statusAfter: (result) => result ? 'App started.' : 'Retry failed.',
       } : null,
+      widgetLauncher(widgetId),
     )
   }
 

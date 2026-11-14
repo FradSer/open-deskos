@@ -1008,6 +1008,24 @@ test('local fallback keeps several services when idle sessions score highest', a
   assert.match(text, /Shenzhen is 24\.00°C and clear/)
 })
 
+test('local fallback admits every short source fact within the display budget', () => {
+  const readings = Array.from({ length: 8 }, (_, index) => source(`s${index}`, 'mail', { subject: `F${index}` }))
+  const raw = fallbackHomeSelection(readings, Date.now(), OPEN_PREFERENCES)
+  assert.deepEqual(raw.items.flatMap(item => item.readingIds), readings.map(reading => reading.id))
+  const bound = resolveHomeTemplate(raw, readings)
+  assert.ok(bound.items.reduce((sum, item) => sum + item.text.length, 0) <= 240)
+})
+
+test('Overview asks the selector to cover every supplied fact', async () => {
+  const { homeInstructions } = await import('../src/home-briefing.mjs')
+  assert.match(homeInstructions, /every supplied variable|every variable/i)
+  assert.match(homeInstructions, /Use the complete display budget/)
+
+  const readings = [source('a', 'mail', { subject: 'A' }), source('b', 'mail', { subject: 'B' }), source('c', 'mail', { subject: 'C' })]
+  const raw = await generateHomeSelection(readings, { choose: async () => ({ items: [] }) })
+  assert.deepEqual(raw.items.flatMap(item => item.readingIds), ['a', 'b', 'c'])
+})
+
 test('a quota fact states its allowance once without repeating window labels or the service name', () => {
   const readings = [{
     id: 'odk.page.quota', label: 'API quota', kind: 'page', state: 'live',

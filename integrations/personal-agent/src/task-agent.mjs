@@ -1,10 +1,48 @@
-import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
+import { realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, defineTool, getAgentDir, loadSkills, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
 import { privateDirectory, resumeSessionHeader } from './task-store.mjs'
 import { boundedText } from './task-service.mjs'
 import { createCodingCheckTool } from './candidate-checks.mjs'
 import { withOpenDeskOSClient } from './model-client-identity.mjs'
+import { readLocalFile } from './personal-config.mjs'
 
 const CHECK_ENTRY = 'odk-coding-check'
+
+function createHostedSkillReader(agentDir, settingsManager) {
+  const skillName = Type.String({ maxLength: 64, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' })
+  const reply = value => ({
+    content: [{ type: /** @type {const} */ ('text'), text: JSON.stringify(value) }],
+    details: {}, structuredContent: value,
+  })
+  return defineTool({
+    name: 'coding_skill_read', label: 'Read an installed host Skill',
+    description: 'Resolve a Skill by name from the operator’s settings and installed host skills. Return its current entry and location for relative resources.',
+    exposure: 'codemode',
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    parameters: Type.Object({ name: skillName }, { additionalProperties: false }),
+    outputSchema: Type.Union([
+      Type.Object({ state: Type.Literal('available'), name: skillName, path: Type.String(), content: Type.String() }),
+      Type.Object({ state: Type.Literal('unavailable'), name: skillName }),
+    ]),
+    execute: async (_id, { name }, signal) => {
+      signal?.throwIfAborted()
+      try {
+        // Resolve from operator settings, never from the task checkout's skill inventory.
+        const skillPaths = [...settingsManager.getSkillPaths(), join(agentDir, 'skills'), join(homedir(), '.agents', 'skills')]
+        const { skills } = loadSkills({ cwd: agentDir, agentDir, skillPaths, includeDefaults: false })
+        const skill = skills.find(entry => entry.name === name)
+        if (skill && !skill.disableModelInvocation) {
+          const path = realpathSync(skill.filePath)
+          return reply({ state: 'available', name, path, content: readLocalFile(path, 65536) })
+        }
+      } catch { /* Keep a missing or unreadable entry out of the session. */ }
+      return reply({ state: 'unavailable', name })
+    },
+  })
+}
 
 /** @returns {import('@earendil-works/pi-coding-agent').ExtensionFactory} */
 function checkHistoryExtension() {
@@ -165,10 +203,11 @@ export async function createHostedSession(input, { createSession = createAgentSe
   if (!input.resume) await privateDirectory(sessionDir)
   // Same untrusted-project policy as the resident coordinator: only the
   // operator's agent dir configures this session.
-  const settingsManager = SettingsManager.create(task.project, getAgentDir(), { projectTrusted: false })
+  const agentDir = getAgentDir()
+  const settingsManager = SettingsManager.create(task.project, agentDir, { projectTrusted: false })
   const resourceLoader = new DefaultResourceLoader({
     cwd: task.project,
-    agentDir: getAgentDir(),
+    agentDir,
     settingsManager,
     noExtensions: true,
     noSkills: true,
@@ -195,7 +234,7 @@ export async function createHostedSession(input, { createSession = createAgentSe
     defaultTools: [...(settingsManager.getDefaultTools() ?? ['read', 'bash', 'edit', 'write']), 'codemode'],
   })
   const { session } = await createSession({ cwd: task.project, resourceLoader, sessionManager, modelRuntime, settingsManager,
-    customTools: [createCodingCheckTool(task.project)], ...(selected ? { model: selected } : {}) })
+    customTools: [createCodingCheckTool(task.project), createHostedSkillReader(agentDir, settingsManager)], ...(selected ? { model: selected } : {}) })
   try { input.signal?.throwIfAborted(); await session.bindExtensions({}); input.signal?.throwIfAborted() }
   catch (error) { session.dispose(); throw error }
   let publishedPosition = sessionManager.getEntries().length

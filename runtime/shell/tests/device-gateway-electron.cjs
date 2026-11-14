@@ -105,7 +105,7 @@ ipcMain.handle('odk-remote-publish-page-state', () => true)
 
 app.whenReady().then(async () => {
   assert.equal(createHash('sha256').update(fs.readFileSync(sdkPath)).digest('hex'), '30d784231503778aaf3712091d5f8c08df40a007e6027cfadd4d472dd2168ac3')
-  assert.equal(createHash('sha256').update(fs.readFileSync(path.resolve(__dirname, '../src/renderer/index.html'))).digest('hex'), '78c2642093a91dbd7f5abf448d9fc493c58a4e9dfd317e9ebd7374175cd2360c')
+  assert.equal(createHash('sha256').update(fs.readFileSync(path.resolve(__dirname, '../src/renderer/index.html'))).digest('hex'), '5f94dcb5a9cff76ce80c9b0064604afeb5c4229255c1f8e35a844638b6cd3cf2')
 
   const win = new BrowserWindow({ width: 1280, height: 800, show: false, webPreferences: {
     preload: path.resolve(__dirname, '../src/preload.js'), contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false,

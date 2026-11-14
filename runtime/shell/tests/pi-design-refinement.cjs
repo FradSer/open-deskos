@@ -22,17 +22,17 @@ async function run(win, check, setSessions, setEvents = () => {}) {
 
     try {
     const header = find('.pi-app-header')
+    const titleRow = find('.pi-title-row')
     const headerTabs = header ? [...header.querySelectorAll('.pi-filter-btn')] : []
-    // The title row carries one heading and exactly the Session Filter: the
-    // filter acts on the list beneath it, so it belongs on the row's trailing
-    // edge, and nothing else joins it there.
-    record('the title row carries one heading and only the Session Filter', Boolean(header) &&
-      header.querySelectorAll('h1').length === 1 &&
+    const search = find('#pi-search')
+    record('the title row carries one heading and only the Session Filter', Boolean(titleRow) &&
+      titleRow.querySelectorAll('h1').length === 1 &&
       headerTabs.length === 5 &&
-      header.querySelectorAll('button, input, select').length === headerTabs.length &&
-      header.querySelectorAll('input, #pi-refresh-btn, .pi-metric-pill, .pi-view-toggle, #pi-source-label').length === 0)
-    record('the title row carries no search, refresh, or metric control', Boolean(header) &&
-      header.querySelectorAll('input, #pi-refresh-btn, .pi-metric-pill, .pi-view-toggle, #pi-source-label').length === 0)
+      titleRow.querySelectorAll('button, input, select').length === headerTabs.length)
+    record('the overview has a named search outside the title row', Boolean(search) &&
+      header.contains(search) && !titleRow.contains(search) &&
+      search.type === 'search' && search.getAttribute('aria-label') === 'Search sessions' &&
+      !search.hidden && header.querySelectorAll('input').length === 1)
     record('the filter tabs hold the title row trailing edge', Boolean(header) &&
       find('#pi-overview-filters') !== null &&
       find('#pi-overview-filters').parentElement === find('.pi-title-row') &&

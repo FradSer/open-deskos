@@ -71,6 +71,7 @@ function element() {
     addEventListener(type, handler) { listeners.set(type, handler) },
     removeEventListener(type, handler) { if (listeners.get(type) === handler) listeners.delete(type) },
     click() { listeners.get('click')?.() },
+    change(value) { this.value = value; listeners.get('change')?.() },
   }
 }
 
@@ -100,6 +101,11 @@ function mountApp(existing, implementation = 'default') {
     state: container.querySelector('#pomodoro-state'),
     toggle: container.querySelector('#pomodoro-toggle'),
     reset: container.querySelector('#pomodoro-reset'),
+    duration: container.querySelector('#pomodoro-duration'),
+    next: container.querySelector('#pomodoro-next'),
+    rounds: container.querySelector('#pomodoro-rounds'),
+    stats: container.querySelector('#pomodoro-stats'),
+    skip: container.querySelector('#pomodoro-skip'),
     reopen: () => mountApp(time),
   }
 }
@@ -140,6 +146,46 @@ scenario('the Pomodoro App starts, pauses, resumes, and resets one session', () 
   assert.equal(app.reset.hidden, true)
 })
 
+scenario('the App selects an idle duration without changing an active session', () => {
+  const app = mount()
+  assert.equal(app.duration.value, '25')
+  assert.equal(app.duration.disabled, false)
+
+  app.duration.change('45')
+  assert.equal(app.dial.textContent, '45:00')
+  assert.equal(app.focus.snapshot().duration, 2700)
+  app.toggle.click()
+  assert.equal(app.duration.disabled, true)
+  app.duration.change('15')
+  assert.equal(app.duration.value, '45')
+  assert.equal(app.focus.snapshot().duration, 2700)
+
+  app.advance(60000)
+  app.toggle.click()
+  app.duration.change('15')
+  assert.equal(app.dial.textContent, '44:00')
+  assert.equal(app.duration.value, '45')
+  assert.equal(app.duration.disabled, true)
+
+  for (const cleanup of app.cleanups) cleanup()
+  const reopened = app.reopen()
+  assert.equal(reopened.dial.textContent, '44:00')
+  assert.equal(reopened.duration.value, '45')
+  reopened.toggle.click()
+  reopened.advance(44 * 60000)
+  reopened.tick()
+  assert.equal(reopened.state.textContent, 'Completed')
+  assert.equal(reopened.duration.disabled, true)
+  reopened.reset.click()
+  assert.equal(reopened.dial.textContent, '45:00')
+  assert.equal(reopened.duration.disabled, false)
+  reopened.duration.change('90')
+  assert.equal(reopened.duration.value, '45')
+  reopened.duration.change('15')
+  assert.equal(reopened.dial.textContent, '15:00')
+  assert.equal(reopened.focus.snapshot().duration, 900)
+})
+
 scenario('the shared Tick counts a running session down and completes it at zero', () => {
   const app = mount()
   app.toggle.click()
@@ -154,7 +200,7 @@ scenario('the shared Tick counts a running session down and completes it at zero
   app.tick()
   assert.equal(app.dial.textContent, '00:00')
   assert.equal(app.state.textContent, 'Completed')
-  assert.equal(app.toggle.textContent, 'Start')
+  assert.equal(app.toggle.textContent, 'Start short break')
   assert.equal(app.reset.hidden, false)
 })
 
@@ -202,7 +248,8 @@ scenario('a session that ended while the App was closed reads as completed', () 
   const reopened = first.reopen()
   assert.equal(reopened.dial.textContent, '00:00')
   assert.equal(reopened.state.textContent, 'Completed')
-  assert.equal(reopened.toggle.textContent, 'Start')
+  assert.equal(reopened.toggle.textContent, 'Start short break')
+  assert.equal(reopened.stats.textContent, 'This run: 1 focus block · 25 min')
   assert.equal(reopened.reset.hidden, false)
 })
 
@@ -220,7 +267,9 @@ scenario('App actions drive the same session the controls do', () => {
   const app = mount()
   assert.equal(typeof app.app.handleAction, 'function')
 
-  app.app.handleAction({ action: 'resume' })
+  assert.equal(app.app.handleAction({ action: 'resume' }), false)
+  assert.equal(app.state.textContent, 'Focus')
+  assert.equal(app.app.handleAction({ action: 'start' }), true)
   assert.equal(app.state.textContent, 'Focusing')
   assert.equal(app.toggle.textContent, 'Pause')
 
@@ -228,7 +277,7 @@ scenario('App actions drive the same session the controls do', () => {
   assert.equal(app.state.textContent, 'Paused')
   assert.equal(app.toggle.textContent, 'Resume')
 
-  app.app.handleAction({ action: 'start' })
+  assert.equal(app.app.handleAction({ action: 'resume' }), true)
   assert.equal(app.state.textContent, 'Focusing')
 
   app.app.handleAction({ action: 'stop' })
@@ -248,14 +297,57 @@ scenario('repeating Start retains the original deadline', () => {
   assert.equal(app.dial.textContent, '00:00')
 })
 
-scenario('Start after an unobserved completion begins a new session', () => {
+scenario('the Start App action begins a new focus session after an unobserved completion', () => {
   const app = mount()
   app.toggle.click()
   app.advance(26 * 60 * 1000)
-  app.toggle.click()
+  assert.equal(app.app.handleAction({ action: 'start' }), true)
   assert.equal(app.state.textContent, 'Focusing')
   assert.equal(app.dial.textContent, '25:00')
   assert.equal(app.toggle.textContent, 'Pause')
+})
+
+scenario('clicking a stale Pause at expiry does not start the next phase', () => {
+  const app = mount()
+  app.toggle.click()
+  app.advance(25 * 60000)
+  assert.equal(app.toggle.textContent, 'Pause')
+  app.toggle.click()
+  assert.equal(app.toggle.textContent, 'Start short break')
+  assert.equal(app.dial.textContent, '00:00')
+})
+
+scenario('four completed focus blocks lead to a long break and a new cycle', () => {
+  const app = mount()
+  app.duration.change('15')
+  app.toggle.click()
+  for (let round = 1; round <= 4; round += 1) {
+    app.advance(15 * 60000)
+    app.tick()
+    app.tick()
+    assert.equal(app.rounds.textContent, `${round} of 4 focus rounds`)
+    assert.equal(app.focus.snapshot().completedFocus, round)
+    if (round < 4) {
+      assert.equal(app.next.textContent, 'Next: Short break · 5 min')
+      assert.equal(app.toggle.textContent, 'Start short break')
+      assert.equal(app.skip.hidden, false)
+      app.skip.click()
+    }
+  }
+
+  assert.equal(app.next.textContent, 'Next: Long break · 15 min')
+  assert.equal(app.stats.textContent, 'This run: 4 focus blocks · 60 min')
+  app.toggle.click()
+  assert.equal(app.state.textContent, 'Long break · On break')
+  assert.equal(app.dial.textContent, '15:00')
+  app.advance(15 * 60000)
+  app.tick()
+  assert.equal(app.toggle.textContent, 'Start focus')
+  app.toggle.click()
+  assert.equal(app.rounds.textContent, '0 of 4 focus rounds')
+  app.advance(60000)
+  app.reset.click()
+  assert.equal(app.stats.textContent, 'This run: 4 focus blocks · 60 min')
 })
 
 scenario('unsupported actions leave the session unchanged', () => {
@@ -292,26 +384,42 @@ scenario('the Widget reads the App session and releases its read-only subscripti
   assert.equal(read('.ring-mmss'), '25:00')
   assert.deepEqual(states('.pomodoro-state'), { text: '', hidden: true })
   assert.deepEqual(Object.keys(app.focus).sort(), ['snapshot', 'subscribe'])
+  app.duration.change('15')
+  assert.equal(read('.ring-mmss'), '15:00')
   app.toggle.click()
   // A running session states the App's own word; only the removed Ready label is gone.
   assert.deepEqual(states('.pomodoro-state'), { text: 'Focusing', hidden: false })
   app.advance(61000)
   tick()
-  assert.equal(read('.ring-mmss'), '23:59')
+  assert.equal(read('.ring-mmss'), '13:59')
   app.toggle.click()
   assert.deepEqual(states('.pomodoro-state'), { text: 'Paused', hidden: false })
   app.advance(60000)
   tick()
-  assert.equal(read('.ring-mmss'), '23:59')
+  assert.equal(read('.ring-mmss'), '13:59')
   app.toggle.click()
   for (const cleanup of app.cleanups) cleanup()
   app.advance(1000)
   tick()
-  assert.equal(read('.ring-mmss'), '23:58')
-  for (const cleanup of cleanups) cleanup()
-  app.app.handleAction({ action: 'stop' })
+  assert.equal(read('.ring-mmss'), '13:58')
+  app.advance(14 * 60000)
   tick()
-  assert.equal(read('.ring-mmss'), '23:58')
+  const reopened = app.reopen()
+  assert.equal(reopened.stats.textContent, 'This run: 1 focus block · 15 min')
+  reopened.toggle.click()
+  assert.equal(read('.pomodoro-context'), 'Short break')
+  assert.equal(read('.ring-mmss'), '05:00')
+  reopened.advance(60 * 1000)
+  reopened.toggle.click()
+  assert.deepEqual(states('.pomodoro-state'), { text: 'Paused', hidden: false })
+  assert.equal(read('.ring-mmss'), '04:00')
+  reopened.skip.click()
+  assert.equal(read('.pomodoro-context'), 'Focus')
+  assert.equal(read('.ring-mmss'), '15:00')
+  for (const cleanup of cleanups) cleanup()
+  reopened.advance(60 * 1000)
+  tick()
+  assert.equal(read('.ring-mmss'), '15:00')
 })
 
 scenario('the Widget follows a replaced focus reader and rejects late readings', () => {

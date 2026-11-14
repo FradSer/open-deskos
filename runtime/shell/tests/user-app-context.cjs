@@ -30,7 +30,9 @@ const widget = { id: 'probe', name: 'Probe', kind: 'widget', revision: REVISION,
 const interactive = { id: 'counter', name: 'Counter', kind: 'app', revision: REVISION }
 const probeHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Probe</title>
 <style>html{background:#000}body{margin:0;color:var(--odk-primary);font-family:var(--odk-font);font-size:var(--odk-text-label)}</style>
-</head><body style="background:#000"><p id="reading" style="border-radius:var(--odk-radius-card);background:var(--odk-surface)">probe 25°C</p></body></html>`
+</head><body style="background:#000"><p id="reading" style="border-radius:var(--odk-radius-card);background:var(--odk-surface)">probe 25°C</p><img id="art" width="24" height="24" alt="Artwork" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M0 0L24 14L0 24Z'/%3E%3C/svg%3E">
+<svg id="native-icon" width="16" height="16" aria-hidden="true"><path d="M2 2h10v10H2z"/></svg>
+</body></html>`
 const counterHtml = probeHtml.replace('</body>', `<button id="counter">0</button>
 <script>counter.onclick=()=>counter.textContent=Number(counter.textContent)+1</script></body>`)
 
@@ -120,7 +122,32 @@ app.whenReady().then(async () => {
     })()`)
   }
 
+  const frameFilters = () => frame.executeJavaScript(`(() => {
+    const style = id => getComputedStyle(document.getElementById(id)).filter
+    return { art: style('art'), icon: style('native-icon'), text: style('reading'),
+      background: getComputedStyle(document.body).backgroundImage,
+      filterReady: !!document.getElementById('odk-pixel-media-compact') }
+  })()`)
+  async function checkGraphics(theme) {
+    const filters = await frameFilters()
+    assert.equal(filters.filterReady, true)
+    assert.equal(filters.background, 'none', 'the package canvas retains the host card material')
+    const cardImage = await js("getComputedStyle(document.querySelector('.installed-widget')).backgroundImage")
+    if (theme === 'pixel') assert.ok(cardImage.includes('conic-gradient'), 'Pixel texture belongs to the host frame')
+    const shellFilter = await js("getComputedStyle(document.querySelector('.agent-avatar .bs-avatar, .agent-avatar-fallback')).filter")
+    if (theme === 'pixel') {
+      assert.match(filters.art, /#odk-pixel-media-compact/)
+      assert.match(shellFilter, /#odk-pixel-media/)
+    } else {
+      assert.equal(filters.art, 'none')
+      assert.equal(shellFilter, 'none')
+    }
+    assert.equal(filters.text, 'none')
+    assert.equal(filters.icon, 'none')
+  }
+
   const shellTheme = await js('document.documentElement.dataset.theme')
+  await checkGraphics(shellTheme)
   const frameStyle = await frameTokens(frame)
   assert.equal(frameStyle.theme, shellTheme, 'the package must receive the Shell theme')
   assert.deepEqual(frameStyle.canvas,
@@ -156,6 +183,7 @@ app.whenReady().then(async () => {
     if (theme === 'border-beam' || theme === 'liquid-glass') {
       await wait(`document.querySelector('link[href="themes/${theme}.css"]')?.sheet`, `${theme} stylesheet`)
     }
+    await checkGraphics(theme)
     const shell = await shellTokens()
     const cards = await js(`[...document.querySelectorAll('.installed-widget, .installed-app-card')].map(card => {
       const css = getComputedStyle(card)

@@ -15,10 +15,11 @@ function registryContext(endpoint) {
   return { root, context }
 }
 
-function createHarness({ targetFails = false, targetRejected = false, clockFailsAfterStart = false, actionAccepted = true, dispatchIntent, releaseGate, releaseCallback } = {}) {
+function createHarness({ includeCatalog = false, targetFails = false, targetRejected = false, clockFailsAfterStart = false, actionAccepted = true, dispatchIntent, releaseGate, releaseCallback } = {}) {
   const endpoint = createAppManagerEndpoint({ apps: [
     { appId: 'clock', name: '时钟', kind: 'ui', version: 'builtin', source: 'builtin', capabilities: [] },
     { appId: 'target', name: '目标', kind: 'ui', version: 'builtin', source: 'builtin', capabilities: [] },
+    ...(includeCatalog ? [{ appId: 'app-manager', name: 'Built-in views', kind: 'ui', version: 'builtin', source: 'builtin', capabilities: [] }] : []),
   ] })
   const calls = []
   const rootElement = { replaceChildren() { calls.push(['replace-children']) } }
@@ -30,6 +31,7 @@ function createHarness({ targetFails = false, targetRejected = false, clockFails
       mount() { if (targetFails) throw new Error('mount failed') },
       handleAction: () => actionAccepted },
   ]
+  if (includeCatalog) plugins.push({ id: 'app-catalog', appId: 'app-manager', kind: 'app', mount() {} })
   const host = {
     context: () => ({ onTick: () => () => {} }),
     runtimeRoot: () => rootElement,
@@ -102,6 +104,17 @@ test('reports endpoint action failure without closing the current App', async ()
   assert.equal(await platform.emitIntent({ type: 'action', appId: 'clock', action: 'start' }), false)
   assert.equal(platform.active().appId, 'clock')
   assert.equal(calls.some(([type]) => type === 'app-error'), true)
+})
+
+test('return from a catalog result restores the catalog through the App lifecycle', async () => {
+  const { platform, endpoint } = createHarness({ includeCatalog: true })
+  assert.equal(await platform.openApp({ appId: 'app-manager' }), true)
+  assert.equal(await platform.openApp({ appId: 'target', route: 'app-catalog' }), true)
+  assert.equal(await platform.closeApp(), true)
+  assert.equal(platform.active()?.appId, 'app-manager')
+  assert.equal(endpoint.foreground()?.appId, 'app-manager')
+  assert.equal(await platform.closeApp(), true)
+  assert.equal(platform.active(), null)
 })
 
 test('waits for endpoint stop before closing the App frame', async () => {

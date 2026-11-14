@@ -1,4 +1,5 @@
 'use strict'
+const { projectFutuPresentation } = require('../src/plugins/readings/futu')
 const { app, BrowserWindow, ipcMain, session, nativeImage } = require('electron')
 const phase = process.argv.find(argument => argument.startsWith('--navigation-phase='))?.split('=')[1]
 const phases = ['continuations', 'responsive']
@@ -40,12 +41,20 @@ app.whenReady().then(async () => {
   ipcMain.removeHandler('odk-weread-highlight')
   ipcMain.handle('odk-weread-highlight', () => { wereadRequests++; return wereadReading || {status:'live', highlight:preview.highlight} })
   const endpoint = createAppManagerEndpoint()
-  ipcMain.handle('odk-app-manager-intent', (_event, intent) => endpoint.dispatch(intent))
+  let heldLaunch
+  ipcMain.handle('odk-app-manager-intent', async (_event, intent) => {
+    if (intent.type === 'open-app' && intent.appId === 'weather' && heldLaunch) {
+      const launch = heldLaunch
+      launch.calls++
+      if (!await launch.gate.promise) return { ok: false, error: 'fixture-unavailable' }
+    }
+    return endpoint.dispatch(intent)
+  })
   ipcMain.removeHandler('odk-app-manager-list')
   ipcMain.handle('odk-app-manager-list', () => endpoint.list())
-  let reading = { state: 'live', snapshot: { totals: { plRatio: 0.021 }, positions: Array.from({ length: 40 }, (_, i) => ({ code: `US.STOCK${i}`, price: 10 + i, dayRatio: i / 1000 })) } }
+  let reading = { state: 'live', snapshot: { totals: { plRatio: 0.021 }, positions: Array.from({ length: 40 }, (_, i) => ({ code: `US.STOCK${i}`, price: 10 + i, dayRatio: (i - 20) / 1000 })) } }
   ipcMain.removeHandler('odk-futu-holdings')
-  ipcMain.handle('odk-futu-holdings', () => reading)
+  ipcMain.handle('odk-futu-holdings', () => projectFutuPresentation(reading))
   win = new BrowserWindow({ show: false, width: 1920, height: 1280, useContentSize: true,
     webPreferences: { preload: path.join(__dirname, '../src/preload.js'), sandbox: true, contextIsolation: true, backgroundThrottling: false, offscreen: true } })
   win.setContentSize(1920, 1280)
@@ -330,6 +339,53 @@ app.whenReady().then(async () => {
     return
   }
   if (phase === 'continuations') {
+  await js("odkTheme.set('pixel')")
+  await js("document.fonts.ready")
+  const widgetLaunch = '[data-widget="odk.tile.weather"] .widget-launch'
+  const point = await js(`(() => {
+    const button = document.querySelector(${JSON.stringify(widgetLaunch)});
+    const cue = button.querySelector('.widget-launch-cue svg');
+    if (!cue || getComputedStyle(cue).visibility !== 'visible' || cue.getAttribute('fill') !== 'currentColor') {
+      throw Error('Pixel Widget launch cue is missing');
+    }
+    if (button.getAttribute('aria-label') !== 'Open Weather') throw Error('Widget launch must keep its accessible name');
+    const rect = button.getBoundingClientRect();
+    return { x:Math.round(rect.x + rect.width / 2), y:Math.round(rect.y + rect.height / 2) };
+  })()`)
+  const clickWidget = async (type) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+    type, button: 'left', clickCount: 1, ...point,
+  })
+  await capture('widget-launch-ready')
+  heldLaunch = { gate: Promise.withResolvers(), calls: 0 }
+  await clickWidget('mousePressed')
+  assert.notEqual(await js(`getComputedStyle(document.querySelector(${JSON.stringify(widgetLaunch)})).backgroundColor`), 'rgba(0, 0, 0, 0)')
+  await clickWidget('mouseReleased')
+  await js(`until(() => document.querySelector(${JSON.stringify(widgetLaunch)}).getAttribute('aria-busy') === 'true')`)
+  await capture('widget-launch-opening')
+  await clickWidget('mousePressed')
+  await clickWidget('mouseReleased')
+  heldLaunch.gate.resolve(false)
+  await js("until(() => !document.querySelector('#app-view').hidden && document.querySelector('#app-action').textContent === 'Retry')")
+  await js('odkAppPlatform.closeApp()') // Drain any duplicated platform transition.
+  assert.equal(heldLaunch.calls, 1)
+  await capture('widget-launch-retry')
+  await js("document.querySelector('#app-back').click()")
+  await js(`until(() => document.activeElement === document.querySelector(${JSON.stringify(widgetLaunch)}))`)
+  heldLaunch = { gate: Promise.withResolvers(), calls: 0 }
+  await clickWidget('mousePressed')
+  await clickWidget('mouseReleased')
+  await js(`until(() => document.querySelector(${JSON.stringify(widgetLaunch)}).getAttribute('aria-busy') === 'true')`)
+  await js("document.querySelectorAll('#dots .dot')[1].click()")
+  await js("until(() => document.querySelectorAll('#dots .dot')[1].getAttribute('aria-current') === 'page')")
+  heldLaunch.gate.resolve(true)
+  await js("until(() => odkAppPlatform.active()?.appId === 'weather' && !document.getElementById('app-view').hidden)")
+  await capture('widget-launch-opened')
+  await js('odkAppPlatform.closeApp()')
+  await js(`until(() => document.activeElement === document.querySelector(${JSON.stringify(widgetLaunch)})
+    && document.querySelectorAll('#dots .dot')[0].getAttribute('aria-current') === 'page')`)
+  await capture('widget-launch-returned')
+  heldLaunch = null
+  console.log('PASS Widget launch cue, press, delayed request, retry, and source restoration')
   const hit = await js(`(() => {
     const launch = document.querySelector('[data-widget="odk.tile.futu"] .widget-launch');
     const rect = launch.getBoundingClientRect();
@@ -447,11 +503,27 @@ app.whenReady().then(async () => {
       await until(() => document.querySelectorAll('.futu-app .futu-holding').length === 40);
       const list = document.querySelector('.futu-app .futu-holdings');
       if (list.scrollHeight <= list.clientHeight) throw Error('Complete holdings list must scroll');
+      for (const [selector, minimum] of [['.reading-head h2', 24], ['.futu-toolbar label', 20], ['#futu-search', 20], ['#futu-order', 20], ['.futu-note', 20]]) {
+        const size = parseFloat(getComputedStyle(document.querySelector('.futu-app ' + selector)).fontSize);
+        if (size < minimum) throw Error(selector + ' is too small at the reference desk size: ' + size);
+      }
       const rowStyle = getComputedStyle(list.children[1]);
       if (parseFloat(rowStyle.borderTopWidth) < 1 || rowStyle.borderTopStyle === 'none') throw Error('App holdings must retain visible row separators');
-      const priceHead = document.querySelector('.futu-columns > :nth-child(2)').getBoundingClientRect();
-      const firstPrice = list.querySelector('.futu-price').getBoundingClientRect();
-      if (Math.abs(priceHead.right - firstPrice.right) > 1) throw Error('Holdings prices must align with their column heading');
+      for (const [column, selector, expected] of [[2, '.futu-price', '10.00'], [3, '.futu-pill', '-2.00%']]) {
+        const heading = document.querySelector('.futu-columns > :nth-child(' + column + ')').getBoundingClientRect();
+        const value = list.querySelector(selector);
+        if (value.textContent !== expected) throw Error('Holding does not show the source price and return');
+        if (Math.abs(heading.right - value.getBoundingClientRect().right) > 1) throw Error('Holding value does not align with its heading');
+      }
+      const search = document.getElementById('futu-search');
+      const order = document.getElementById('futu-order');
+      search.value = 'STOCK39'; search.dispatchEvent(new Event('input'));
+      if (list.children.length !== 1 || !list.textContent.includes('STOCK39')) throw Error('Search must filter by symbol');
+      if (document.querySelector('.futu-results').textContent !== 'Matching holdings') throw Error('Search must not expose counts');
+      search.value = ''; search.dispatchEvent(new Event('input'));
+      order.value = 'up-first'; order.dispatchEvent(new Event('change'));
+      if (!list.firstElementChild.querySelector('.futu-pill').classList.contains('is-gain')) throw Error('Sort must group directions');
+      order.value = 'symbol'; order.dispatchEvent(new Event('change'));
       list.scrollTop = 280;
       window.holdingsScroll = list.scrollTop;
       document.querySelector('.futu-app .reading-refresh').click();
@@ -529,10 +601,15 @@ app.whenReady().then(async () => {
       const frame = document.getElementById('app-view').getBoundingClientRect();
       const pane = document.getElementById('desk-content').getBoundingClientRect();
       if (frame.width >= pane.width || frame.width > innerWidth) throw Error('Compact App escaped its pane');
+      for (const selector of ['.futu-toolbar label', '#futu-search', '#futu-order', '.futu-note']) {
+        const node = document.querySelector('.futu-app ' + selector);
+        if (parseFloat(getComputedStyle(node).fontSize) < 16) throw Error(selector + ' is below the compact body size');
+      }
       const list = document.querySelector('.futu-app .futu-holdings');
       list.focus(); list.scrollTop = list.scrollHeight;
-      const price = list.lastElementChild.querySelector('.futu-price');
-      if (getComputedStyle(price).display === 'none') throw Error('App must retain compact prices');
+      const last = list.lastElementChild;
+      if (last.querySelector('.futu-price').textContent !== '49.00' || last.querySelector('.futu-pill').textContent !== '+1.90%') throw Error('App must retain compact prices and returns');
+      if ([...last.children].some(value => value.clientWidth <= 0 || value.scrollWidth > value.clientWidth + 1)) throw Error('Compact values are clipped');
       if (list.scrollWidth > list.clientWidth + 1) throw Error('Compact list overflows horizontally');
     })()`)
     await capture(`instrument-futu-${width}`)
@@ -546,7 +623,7 @@ app.whenReady().then(async () => {
       await until(() => document.getElementById('app-view').hidden);
       await until(() => document.activeElement === document.querySelector('[data-widget="odk.tile.futu"] .widget-launch'));
     })()`)
-    console.log(`PASS ${width}x${height}: native Enter/handle return, compact prices and scroll containment`)
+    console.log(`PASS ${width}x${height}: native Enter/handle return, compact prices, returns, and scroll containment`)
   }
   for (const state of ['unconfigured', 'needs-auth', 'unavailable', 'syncing', 'live']) {
     reading = { state, snapshot: state === 'live' ? { totals: {}, positions: [] } : null }
@@ -569,11 +646,11 @@ app.whenReady().then(async () => {
     document.querySelector('.futu-app .reading-refresh').click();
     await until(() => !document.querySelector('.futu-app .reading-refresh').disabled);
     if (list.scrollTop !== scroll) throw Error('Stale refresh reset scroll');
-    if ([...list.querySelectorAll('.futu-price')].some(price => getComputedStyle(price).display === 'none')) throw Error('Long App symbols hide prices');
+    if ([...list.querySelectorAll('.futu-price, .futu-pill')].some(value => !value.clientWidth || value.scrollWidth > value.clientWidth + 1)) throw Error('Long App symbols hide prices or returns');
     if (!document.querySelector('.futu-app .futu-note').textContent.includes('Stale')) throw Error('Retained holdings must be labelled stale');
     await odkAppPlatform.closeApp();
   })()`)
-  console.log('PASS stale refresh preserves scroll and long symbols retain every price')
+  console.log('PASS stale refresh preserves scroll and long symbols retain prices and returns')
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }, { name: 'prefers-reduced-motion', value: 'reduce' }] })
   assert.equal(await js('getComputedStyle(document.getElementById("status-bar")).backdropFilter'), 'none')
   assert.equal(await js('getComputedStyle(document.getElementById("status-bar"), "::before").backdropFilter'), 'none')

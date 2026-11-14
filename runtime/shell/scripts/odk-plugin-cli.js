@@ -34,6 +34,14 @@ Usage:
   odk plugin native list --keyring <file>
   odk plugin native remove <id>
   odk plugin service [--state-dir <directory>] <command> [arguments]
+  odk plugin compose list
+  odk plugin compose inspect <id>
+  odk plugin compose lock
+  odk plugin compose recover-lock <private-receipt> --trust
+  odk plugin compose install <candidate-directory> --plan <private-file> --trust
+  odk plugin compose rollback <id> --plan <private-file> --trust
+  odk plugin compose remove <id> --plan <private-file> --trust
+  odk plugin recover-generated-ipc <service-id> --trust
 
 list includes Main plugins and installed Widget/App packages.
 Runtime snapshots are reported separately when their channels are available.
@@ -47,17 +55,19 @@ link selects trusted local Main code, renderer entries, or appearance declaratio
 Trusted development code has process authority and is not sandboxed.
 native manages signed local revision selections without executing plugin entries.
 service manages independent Python or Docker service revisions with explicit native trust.
+compose coordinates exact UI and admitted Service revisions through private operator approvals.
+recover-generated-ipc explicitly reconciles an owned stale publisher endpoint; live listeners are preserved.
 activate applies a selected signed revision to an existing Main or Renderer plugin without saving preferences.
 restore-default applies a captured built-in Main or Renderer implementation without changing the saved selection.
 URL installation is not available.
 `)
 }
 
-async function requestApps(env, command, appId, sourcePath) {
+async function requestApps(env, command, appId, sourcePath, expectedRevision, placement) {
   const host = resolveShellHost({ env })
   const response = await requestLocalControl({ endpoint: host.endpoint('user-app-control'), tokenFile: host.localChannelTokenFile,
     platform: host.platform, label: 'application control', timeoutMs: command === 'list' ? 2000 : 35000, maxResponseBytes: 1024 * 1024,
-    request: { command, ...(appId ? { appId } : {}), ...(sourcePath ? { sourcePath } : {}) } })
+    request: { command, ...(appId ? { appId } : {}), ...(sourcePath ? { sourcePath } : {}), ...(expectedRevision ? { expectedRevision } : {}), ...(placement ? { placement } : {}) } })
   if (command === 'list' && !Array.isArray(response.apps)) throw Error('invalid application catalog response')
   return response
 }
@@ -174,6 +184,9 @@ function manageImplementation(args, { env }) {
 }
 
 const COMMAND_HANDLERS = {
+  compose(args, { env }) { return require('../src/generated-plugin-command').manageGeneratedPlugin(args, { env,
+    requestApps: (...request) => requestApps(env, ...request) }) },
+  'recover-generated-ipc'(args, { env }) { return require('../src/generated-plugin-command').manageGeneratedPlugin(args, { env }) },
   service: manageService,
   activate: manageImplementation,
   'restore-default': manageImplementation,
@@ -327,7 +340,7 @@ function main(args = process.argv.slice(2), env = process.env) {
   }
 
   try {
-    if (command === 'service') return handler(args, { env })
+    if (['service', 'compose', 'recover-generated-ipc'].includes(command)) return handler(args, { env })
     const configPath = resolveConfigPath(env)
     const config = command === 'restore-default' ? undefined : readConfig(configPath)
     return handler(args, { config, configPath, env })

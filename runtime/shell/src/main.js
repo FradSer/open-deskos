@@ -25,6 +25,8 @@ const { createWeatherSource } = require('./weather-source')
 const { registerUserAppScheme, startUserAppSystem, resolveUserAppSurface } = require('./user-app-system')
 const { createUserAppVerifier } = require('./user-app-verifier')
 const { createShellOdkData } = require('./odk-data')
+const { createGeneratedServicePlatform } = require('./generated-service-platform')
+const { createServiceRuntimeClient } = require('./service-runtime-client')
 const { listenOdkData } = require('./odk-data-control')
 const { createPluginHost } = require('./plugin-host')
 const { resolveStartupDisabled, readConfig, resolveConfigPath } = require('./plugin-config')
@@ -274,7 +276,13 @@ async function main() {
         },
         onRefuse: (id, reason) => console.error(`futu service ${id} is not listening: ${reason}`),
       } },
-      'desk.data': { create: createShellOdkData, smokeMode, onUpdate: id => servicePush([id]) },
+      'desk.data': { create: createShellOdkData, smokeMode, onUpdate: id => servicePush([id]),
+        createGenerated: ({ registry }) => createGeneratedServicePlatform({ registry,
+          configFile: process.env.ODK_GENERATED_PLUGIN_CONFIG,
+          authorize: record => createServiceRuntimeClient({ stateDir: process.env.ODK_SERVICE_RUNTIME_STATE
+            || require('node:path').join(process.env.XDG_STATE_HOME || require('node:path').join(require('node:os').homedir(), '.local/state'), 'odk-service-runtime') }).authorize(record),
+          onUpdate: id => servicePush([id]), report: code => console.error(code),
+        }) },
       'desk.refresh': { smokeMode, setInterval, clearInterval, report: message => console.error(message) },
       'desk.user-apps': { start: startUserAppSystem, smokeMode, isStopping, options: {
         app, ipcMain, protocol: electron.protocol, BrowserWindow, smokeMode, appearancePlugins, desktopGeometry,

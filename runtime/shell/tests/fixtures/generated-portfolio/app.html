@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portfolio</title>
+<!-- odk:basecoat -->
+<!-- odk:components -->
+<!-- portfolio:reading -->
+<style>
+:root {
+  color-scheme: dark;
+  --color-background: var(--odk-bg, #000);
+  --color-foreground: var(--odk-primary, #fff);
+  --color-border: var(--odk-stroke, #383838);
+  --color-ring: var(--odk-stroke-focus, #b5b5b5);
+  --radius-md: min(var(--odk-radius-tile, 0px), 12px);
+}
+body { margin: 0; min-block-size: 100vh; background-color: var(--color-background); font: var(--odk-text-body, 20px)/1.4 var(--odk-font, sans-serif); }
+h1, h2, p { margin: 0; }
+#portfolio { container-type: inline-size; padding: clamp(16px, 4vw, 40px); max-inline-size: 1240px; margin-inline: auto; gap: clamp(16px, 3vw, 32px); }
+.portfolio-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+h1 { line-height: 1.1; }
+h2 { font-size: var(--odk-app-text-body); }
+#check-reading {
+  min-block-size: 44px;
+  background: var(--odk-button, #383838);
+  color: var(--color-foreground);
+  font: inherit;
+  border-radius: var(--radius-md);
+}
+#check-reading:focus-visible { outline: 2px solid var(--odk-primary, #fff); outline-offset: -2px; }
+#check-reading[aria-disabled="true"] { opacity: 0.6; }
+#overview { border-block-start: 1px solid var(--color-border); padding-block-start: var(--odk-space-3, 16px); }
+[data-odk-metric][data-odk-primary] { font-size: clamp(28px, 9cqi, 64px); margin-block: var(--odk-space-2, 8px); }
+[data-direction="up"] [data-odk-primary] { color: var(--odk-accent-green, #34c759); }
+[data-direction="down"] [data-odk-primary] { color: var(--odk-accent-red, #eb5757); }
+time::before { content: 'As of '; }
+</style>
+</head>
+<body>
+<main id="portfolio" data-odk-app data-odk-reading aria-labelledby="portfolio-title"
+    data-odk-message-unavailable="Holdings unavailable"
+    data-odk-message-unauthorized="Holdings access required"
+    data-odk-message-stale="Holdings out of date">
+  <header class="portfolio-header">
+    <h1 id="portfolio-title">Portfolio</h1>
+    <button type="button" class="btn" id="check-reading">Check holdings</button>
+  </header>
+  <p data-odk-status role="status">Loading…</p>
+  <section id="overview" data-odk-detail hidden aria-labelledby="movement-title">
+    <h2 id="movement-title">Today's direction</h2>
+    <p data-odk-metric="direction" data-odk-primary></p>
+    <p data-odk-metric="detail"></p>
+  </section>
+  <time data-odk-measured hidden></time>
+</main>
+<script>
+const root = document.getElementById('portfolio')
+const view = odkComponents.reading(root)
+const button = document.getElementById('check-reading')
+const check = portfolio.observe(reading => {
+  view.set(reading)
+  root.dataset.direction = reading.direction ?? ''
+}, { setBusy: busy => button.setAttribute('aria-disabled', String(busy)) })
+button.addEventListener('click', () => { void check() })
+</script>
+</body>
+</html>

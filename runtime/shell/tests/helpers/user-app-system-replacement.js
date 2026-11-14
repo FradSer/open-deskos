@@ -42,7 +42,8 @@ async function runtimeFiles() {
   await visit('src/user-app-system.js')
   await visit('src/user-app-verifier-runner.js')
   for (const name of ['src/renderer/config/desktop_layout.js', 'src/renderer/fonts/zpix.woff2',
-    'src/renderer/fonts/Montserrat-Bold.ttf', 'src/renderer/fonts/NotoSansSC-Regular.ttf']) files.add(name)
+    'src/renderer/fonts/Montserrat-Bold.ttf', 'src/renderer/fonts/NotoSansSC-Regular.ttf',
+    'src/renderer/themes/pixel-graphics.css']) files.add(name)
   return [...files].sort()
 }
 

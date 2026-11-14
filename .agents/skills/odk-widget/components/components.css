@@ -1,0 +1,190 @@
+:root { --odk-app-text-body: clamp(20px, 2.5vw, 24px); }
+
+[data-odk-app] { font-size: var(--odk-app-text-body); }
+[data-odk-app] :is(h1, [role="heading"][aria-level="1"]) { font-size: var(--odk-text-heading, 36px); }
+[data-odk-app] :is(button, input, select, textarea, [data-odk-status], [data-odk-metric]:not([data-odk-primary])) {
+  font-size: var(--odk-app-text-body);
+}
+
+[data-odk-reading], [data-odk-table] {
+  color: var(--odk-primary, CanvasText);
+  font-family: var(--odk-font, system-ui, sans-serif);
+  min-inline-size: 0;
+}
+
+[data-odk-reading] {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--odk-space-2, 8px);
+  min-block-size: 0;
+  padding: var(--odk-widget-inset, 12px);
+}
+
+[data-odk-reading] > [data-odk-detail] { min-inline-size: 0; }
+
+[data-odk-widget] {
+  box-sizing: border-box;
+  block-size: 100%;
+  container-type: size;
+  padding: var(--odk-widget-inset, clamp(16px, 8vmin, 28px));
+  overflow: clip;
+}
+
+[data-odk-reading][data-odk-widget] { grid-template-rows: auto minmax(0, 1fr) auto; }
+[data-odk-widget] [data-odk-reading] { padding: 0; }
+
+[data-odk-widget] > h1 { line-height: 1.2; }
+[data-odk-widget] :is(h1, [data-odk-status], [data-odk-metric]:not([data-odk-primary])) {
+  font-size: clamp(18px, 9.25cqi, 26px);
+}
+
+[data-odk-widget] > [data-odk-detail],
+[data-odk-widget]:not([data-odk-state="live"]) > [data-odk-status] { grid-area: 2 / 1; }
+[data-odk-widget] > :is([data-odk-meta], [data-odk-measured]) {
+  grid-area: 3 / 1;
+  color: var(--odk-secondary-strong, CanvasText);
+  font-size: clamp(14px, 6.5cqi, 18px);
+}
+[data-odk-widget]:not([data-odk-state="live"]) > [data-odk-status] { align-self: center; }
+
+[data-odk-widget] [data-odk-detail] {
+  display: grid;
+  align-content: center;
+  gap: var(--odk-space-2, 8px);
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+[data-odk-metric] {
+  color: var(--odk-primary, CanvasText);
+  font-size: var(--odk-text-body, 20px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+[data-odk-metric][data-odk-primary] {
+  font-size: clamp(28px, 13cqi, 52px);
+  font-weight: 650;
+  line-height: 1.08;
+  min-inline-size: 0;
+}
+
+[data-odk-widget] [data-odk-primary] { font-size: clamp(32px, 24cqi, 72px); }
+
+[data-odk-widget-rows] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  gap: var(--odk-space-1, 4px) var(--odk-space-2, 8px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: clamp(16px, 7cqi, 22px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.16;
+}
+
+[data-odk-widget-row] {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+}
+
+[data-odk-widget-row] > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-odk-widget-row] > :not(:first-child) { text-align: end; }
+[data-odk-reading] [data-odk-tone="positive"] { color: var(--odk-accent-green, #34c759); }
+[data-odk-reading] [data-odk-tone="negative"] { color: var(--odk-accent-red, #eb5757); }
+
+@container (max-width: 210px) {
+  [data-odk-widget-rows] { grid-template-columns: minmax(0, 1fr) max-content; }
+  [data-odk-widget-row] > :first-child { grid-column: 1 / -1; }
+  [data-odk-widget-row] > :nth-child(2) { text-align: start; }
+  [data-odk-widget-row]:nth-child(n+3) { display: none; }
+}
+
+[data-odk-status] {
+  color: var(--odk-secondary-strong, CanvasText);
+  font-size: var(--odk-text-body, 20px);
+}
+
+[data-odk-measured], [data-odk-table-status] {
+  color: var(--odk-secondary-strong, CanvasText);
+  font-size: var(--odk-text-label, 16px);
+}
+
+[data-odk-reading] [hidden] { display: none !important; }
+
+[data-odk-table] {
+  container-type: inline-size;
+  font-size: var(--odk-app-text-body);
+  --color-background: var(--odk-bg, Canvas);
+  --color-foreground: var(--odk-primary, CanvasText);
+  --color-muted-foreground: var(--odk-secondary-strong, CanvasText);
+  --color-muted: var(--odk-surface, Canvas);
+  --color-accent: var(--odk-surface, Canvas);
+  --color-accent-foreground: var(--odk-primary, CanvasText);
+  --color-border: var(--odk-stroke, GrayText);
+  --color-input: var(--odk-stroke, GrayText);
+  --color-ring: var(--odk-primary, CanvasText);
+  --radius: var(--odk-radius-tile, var(--odk-radius-card, 6px));
+  --radius-md: var(--radius);
+}
+
+.odk-table-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--odk-space-2, 8px) var(--odk-space-3, 16px);
+  margin-block-end: var(--odk-space-2, 8px);
+}
+
+.odk-table-controls label { display: grid; gap: var(--odk-space-1, 4px); }
+.odk-table-controls [data-odk-table-status] { margin: 0; font-size: var(--odk-app-text-body); }
+[data-odk-table] [data-odk-filter] { max-inline-size: 100%; font-size: var(--odk-app-text-body); }
+.odk-table-region { max-inline-size: 100%; overflow-x: auto; }
+
+[data-odk-table] .table {
+  border-collapse: collapse;
+  inline-size: 100%;
+  text-align: start;
+}
+
+[data-odk-table] .table :is(th, td) {
+  border-block-end: 1px solid var(--odk-stroke, GrayText);
+  font-size: var(--odk-app-text-body);
+  padding: var(--odk-space-2, 8px);
+}
+
+[data-odk-table] .table [data-odk-type="number"] {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+[data-odk-table] .table [data-odk-priority="1"] { min-inline-size: 7ch; }
+[data-odk-table] .table [data-odk-priority="3"] { color: var(--odk-secondary-strong, CanvasText); }
+[data-odk-sort] { font-family: inherit; font-size: inherit; white-space: normal; }
+[data-odk-table] :is(button, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--odk-primary, Highlight);
+  outline-offset: -2px;
+}
+
+@container (max-width: 32rem) {
+  [data-odk-table] .table :is(th, td)[data-odk-priority="3"] {
+    padding-inline: var(--odk-space-1, 4px);
+    overflow-wrap: anywhere;
+  }
+}
+
+@container (max-width: 24rem) {
+  [data-odk-table] .table :is(th, td)[data-odk-priority="2"] {
+    padding-inline: var(--odk-space-1, 4px);
+    overflow-wrap: anywhere;
+  }
+}

@@ -14,7 +14,7 @@ const DOC = path.join(RUNTIME, 'docs/CONFIGURATION.md')
 
 const CODE = /\.(mjs|cjs|js|py)$/
 const SHELL = /\.(sh)$/
-const SKIP = /(^|\/)(node_modules|tests|features|dist|\.git)(\/|$)/
+const SKIP = /(^|\/)(node_modules|\.venv|tests|features|dist|\.git)(\/|$)/
 const NAME = '((?:ODK|PI|FUTU)_[A-Z0-9_]+)'
 const READERS = [
   /(?:process\.env|env)\.([A-Z][A-Z0-9_]{2,})/g,

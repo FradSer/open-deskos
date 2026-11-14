@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portfolio</title>
+<!-- odk:components -->
+<!-- portfolio:reading -->
+<style>
+html, body { block-size: 100%; }
+body { margin: 0; background-color: var(--odk-bg, #000); font: var(--odk-text-body, 20px)/1.3 var(--odk-font, sans-serif); }
+h1, p { margin: 0; }
+#portfolio-title { color: var(--odk-secondary-strong, CanvasText); font-weight: 600; }
+[data-odk-metric][data-odk-primary] { font-size: min(clamp(32px, 24cqi, 72px), calc(160cqi / var(--metric-characters, 6))); }
+[data-odk-metric][data-odk-primary][data-missing] { font-size: clamp(20px, 8cqi, 26px); }
+[data-odk-widget-row] > :nth-child(2) { color: var(--odk-secondary-strong, CanvasText); }
+@container (max-width: 210px) {
+  [data-odk-widget] > [data-odk-meta] { display: none; }
+}
+</style>
+</head>
+<body>
+<main id="portfolio" data-odk-reading data-odk-widget aria-labelledby="portfolio-title"
+    data-odk-message-unavailable="Holdings unavailable"
+    data-odk-message-unauthorized="Holdings access required"
+    data-odk-message-stale="Holdings out of date" data-odk-message-empty="No holdings">
+  <h1 id="portfolio-title">Holdings</h1>
+  <p data-odk-status role="status">Loading…</p>
+  <div data-odk-detail hidden>
+    <p data-odk-metric="dailyReturn" data-odk-primary></p>
+    <ul data-odk-widget-rows role="list" aria-label="Largest positions"></ul>
+  </div>
+  <p data-odk-meta hidden></p>
+</main>
+<script>
+const root = document.getElementById('portfolio')
+const view = odkComponents.reading(root)
+const primary = root.querySelector('[data-odk-primary]')
+const rows = root.querySelector('[data-odk-widget-rows]')
+const footer = root.querySelector('[data-odk-meta]')
+const percent = new Intl.NumberFormat('en-US', { style: 'percent', signDisplay: 'exceptZero', minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const standardPrice = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const fractionPrice = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+const tone = value => value > 0 ? 'positive' : value < 0 ? 'negative' : ''
+
+function normalizeDisplay(result) {
+  if (!result?.ok) return { state: result?.error === 'data-not-granted' ? 'unauthorized' : 'unavailable' }
+  const { state, value } = result.reading ?? {}
+  if (state !== 'live') return { state: state ?? 'unavailable' }
+  if (!Array.isArray(value?.positions)) return { state: 'malformed' }
+  if (!value.positions.length) return { state: 'empty' }
+  return {
+    state, positions: value.positions.slice(0, 3), todayRatio: value.todayRatio,
+    values: { dailyReturn: Number.isFinite(value.todayRatio) ? percent.format(value.todayRatio) : 'Day change unavailable' },
+  }
+}
+
+function cell(text, label) {
+  const span = document.createElement('span')
+  span.textContent = text
+  if (label) span.setAttribute('aria-label', label)
+  return span
+}
+
+portfolio.observe(reading => {
+  view.set(reading)
+  const positions = reading.positions ?? []
+  rows.replaceChildren(...positions.map(position => {
+    const row = document.createElement('li')
+    row.dataset.odkWidgetRow = ''
+    const price = Number.isFinite(position.price) ? (position.price < 1 ? fractionPrice : standardPrice).format(position.price) : null
+    const currency = position.currency === 'USD' ? null : position.currency
+    const priceText = price && currency ? price + ' ' + currency : price
+    const ratio = Number.isFinite(position.dayRatio) ? percent.format(position.dayRatio) : null
+    const change = cell(ratio ?? '—', ratio ? 'Day change ' + ratio : 'Day change unavailable')
+    change.dataset.odkTone = tone(position.dayRatio)
+    row.append(cell(position.symbol), cell(priceText ?? '—', priceText ? 'Price ' + priceText : 'Price unavailable'), change)
+    return row
+  }))
+  const ratio = reading.values?.dailyReturn ?? ''
+  primary.dataset.odkTone = tone(reading.todayRatio)
+  primary.toggleAttribute('data-missing', !Number.isFinite(reading.todayRatio))
+  primary.style.setProperty('--metric-characters', Math.max(ratio.length, 6))
+  primary.setAttribute('aria-label', Number.isFinite(reading.todayRatio) ? 'Portfolio day change ' + ratio : ratio)
+  footer.textContent = reading.state === 'live' ? 'Day change' : ''
+  footer.hidden = !footer.textContent
+}, { normalize: normalizeDisplay })
+</script>
+</body>
+</html>

@@ -310,3 +310,20 @@ Scenario: A macOS process snapshot resolves Pi work directories in one bounded l
     And the actual consumer detects packaged mount fallback
     And positive cases retain the complete default and replacement comparison
     And the existing rejection deadlines and normal failure exit remain unchanged
+
+  Scenario: A slow scan updates the visible App while a later scan is pending
+    Given the Pi Sessions App starts two scans
+    When the first scan completes while the second is still pending
+    Then the App shows that completed scan
+    When the second scan completes
+    Then the App shows the newer results
+
+  Scenario: Search the session board within a status filter
+    Given the Pi Sessions App lists working, idle, and exited sessions
+    When I enter a goal, workspace, or session ID in Search sessions
+    Then the board shows matches within the selected status filter
+    And the status counts still describe all sessions
+    When I open a match and return to the board
+    Then the search remains active
+    When I refresh the source or clear the search
+    Then the board applies the current search to the latest sessions

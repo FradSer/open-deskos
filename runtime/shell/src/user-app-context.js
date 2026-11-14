@@ -24,6 +24,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 
 const { createAppearanceHost, DEFAULT_THEME, FONTS } = require('./renderer/core/appearance-plugins')
+const pixelGraphicsCss = fs.readFileSync(path.join(__dirname, 'renderer/themes/pixel-graphics.css'), 'utf8')
 const packagedAppearances = createAppearanceHost()
 const THEMES = packagedAppearances.declarations().map(appearance => appearance.theme)
 const appearances = plugins => plugins ? createAppearanceHost({ plugins }) : packagedAppearances
@@ -73,7 +74,7 @@ function buildContextStyle({ radius, appearancePlugins } = {}) {
   const canvas = '@layer odk-package-canvas{:root,:root>body{background:transparent!important}}'
   const type = ':root{color-scheme:dark;font-family:var(--odk-font);color:var(--odk-primary)}'
     + ':where(button,input,select,textarea){font:inherit;color:inherit;accent-color:var(--odk-accent-blue)}'
-  return `${faces}${fallback}${blocks}${tile}${canvas}${type}`
+  return `${faces}${fallback}${blocks}${tile}${canvas}${type}${pixelGraphicsCss}`
 }
 
 function contextTokens(theme, { appearancePlugins } = {}) {

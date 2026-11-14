@@ -65,21 +65,13 @@ Feature: Personal Agent home briefing
     Then classification uses the judgment address
     And dialogue retains its configured address and authentication
 
-  Scenario: A judgment endpoint stops delaying Overview
-    Given the judgment endpoint does not respond
-    When the judgment deadline passes
-    Then Overview can use local source facts
-    And the pending judgment cannot publish a later selection
-
-  Scenario: Judgment is unavailable
-    Given Overview has current facts from visible sources
-    When the judgment endpoint rejects the request
-    Then Overview selects facts locally without another model request
-    And it preserves current source values in the displayed text
-    And it reports that model selection failed
-    And the local order does not depend on a specific sensor or account field
-    And an invalid judgment configuration cannot prevent dialogue
-    And an Overview request failure cannot disable other judgment consumers
+  Scenario: Overview uses no Jev judgment
+    Given optional Jev is enabled and all visible sources provide current facts
+    When the resident Agent generates Overview
+    Then no Jev classification request serves Overview selection
+    And the configured generation model receives every current fact
+    And a Jev failure cannot mark Overview generation as failed
+    And other Jev consumers remain independent
 
   Scenario: Overview survives a failing selection model
     Given current sources provide facts
@@ -93,18 +85,12 @@ Feature: Personal Agent home briefing
     Then it states how many sessions share that state once
     And it does not repeat the same state for every session
 
-  Scenario: Judgment selects facts across a large inventory
-    Given visible sources provide more than one judgment batch of facts
-    When the judgment endpoint scores their current importance
-    Then the highest scored displayable fact appears in Overview
+  Scenario: Selection covers every service across a large inventory
+    Given visible sources provide more than one generation batch of facts
+    When the generation model selects their current facts
+    Then one complete fact from every service fits the display budget
+    And a fact too long for the remaining budget cannot hide a later short fact
     And each selected fact still binds to its local source
-
-  Scenario: A judged glance stays short and ordered by importance
-    Given judged facts score well above the routine ones
-    When Overview builds the glance
-    Then it shows only facts close to the highest score
-    And it shows at most three services
-    And a tie in scores prefers a measurement over an identity label
 
   Scenario: An empty model selection cannot blank the desk
     Given visible sources provide current facts

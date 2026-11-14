@@ -146,6 +146,15 @@ app.whenReady().then(async () => {
             width:Math.round(rect.width*100)/100,height:Math.round(rect.height*100)/100}};
       })()`)
       assert.equal(measured.theme, theme)
+      if (id === 'pomodoro' && theme === 'pixel') {
+        const dial = await js(`(() => {
+          const dial = document.querySelector('#pomodoro-dial')
+          const { width, height } = dial.getBoundingClientRect()
+          return { width, height, radius: getComputedStyle(dial).borderRadius }
+        })()`)
+        assert.ok(dial.width > 0 && dial.width === dial.height && dial.radius === '50%',
+          `${phase} Pixel Pomodoro dial is not circular: ${JSON.stringify(dial)}`)
+      }
       assert.equal(measured.focused, true, `${theme} ${id} ${selector} lost keyboard focus: ${JSON.stringify(measured)}`)
       assert.equal(measured.inside, true, `${theme} ${id} ${selector} escaped the viewport`)
       assert.equal(measured.marker, true, `Keyboard focus marker absent: ${theme} ${id} ${selector}`)
@@ -246,8 +255,21 @@ app.whenReady().then(async () => {
         await focus('#app-search', phase, id)
         await win.webContents.insertText(' YEAR ')
         await wait("document.querySelectorAll('#app-runtime .app-list li').length===1&&document.querySelector('#app-runtime .app-list strong').textContent==='Year progress'")
+        await key('Tab')
+        assert.equal(await js("document.activeElement.getAttribute('aria-label')"), 'Open Year progress')
+        await key('Enter')
+        await wait("odkAppPlatform.active()?.appId==='year'")
+        await key('Escape')
+        await wait("odkAppPlatform.active()?.appId==='app-manager'&&document.querySelectorAll('#app-runtime .app-list li').length===1")
+        assert.equal(await js("document.querySelector('#app-search').value"), ' YEAR ')
+        await js("document.querySelector('#app-search').focus()")
         await key('Backspace', [], ' YEAR '.length)
         await wait("document.querySelector('#app-search').value===''&&document.querySelectorAll('#app-runtime .app-list li').length>1")
+        const launches = await js("document.querySelectorAll('#app-runtime .app-list button').length")
+        for (let index = 0; index < launches; index++) {
+          await key('Tab')
+          assert.equal(await js("document.activeElement.matches('.app-list button')"), true)
+        }
         await key('Tab')
         assert.equal(await js("!document.querySelector('#app-view').contains(document.activeElement)"), true)
         // A native document boundary can receive one Tab before the first control.

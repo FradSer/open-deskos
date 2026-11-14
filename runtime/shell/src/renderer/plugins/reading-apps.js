@@ -98,14 +98,14 @@
           document.fonts.addEventListener('loadingdone', fitAfterFonts)
           ctx.trackCleanup(() => document.fonts.removeEventListener('loadingdone', fitAfterFonts))
         }
-        const refresh = async () => {
+        const refresh = async (force = false) => {
           if (released || pending) return
           pending = true
           if (refreshButton) refreshButton.disabled = true
           surface.setAttribute('aria-busy', 'true')
           status.textContent = 'Refreshing'
           try {
-            const snapshot = await load()
+            const snapshot = await load(force)
             if (released) return
             const oldText = content.textContent
             render(content, status, snapshot)
@@ -160,8 +160,8 @@
             event.stopPropagation()
             refresh()
           })
-        } else refreshButton.addEventListener('click', refresh)
-        refresh()
+        } else refreshButton.addEventListener('click', () => refresh(true))
+        refresh(true)
         let ticks = 0
         ctx.onTick(() => { if (++ticks % 30 === 0) refresh() })
       },
@@ -193,20 +193,50 @@
     return list
   }
 
-  register('weather', 'Weather', () => root.odkPlatform.getWeatherStatus({ force: true }), (content, status, snapshot) => {
+  const forecastDate = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+  function weatherForecast(snapshot) {
+    if (!['live', 'stale'].includes(snapshot?.status) || !Array.isArray(snapshot.forecast)) return null
+    const list = node('ul', '', 'weather-forecast-days')
+    for (const day of snapshot.forecast.slice(0, 3)) {
+      if (typeof day?.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day.date)
+        || typeof day.condition !== 'string' || !Number.isFinite(day.low) || !Number.isFinite(day.high)) continue
+      const date = new Date(`${day.date}T00:00:00Z`)
+      if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day.date) continue
+      const time = node('time', forecastDate.format(date))
+      time.dateTime = day.date
+      const row = node('li', '', 'weather-forecast-day')
+      row.append(time, node('span', day.condition, 'weather-forecast-condition'),
+        node('span', `Low ${day.low}° · High ${day.high}°`, 'weather-forecast-range'))
+      list.append(row)
+    }
+    if (!list.children.length) return null
+    const forecast = node('section', '', 'weather-forecast')
+    forecast.append(node('h3', snapshot.status === 'stale' ? 'Previous forecast' : 'Daily forecast'), list)
+    return forecast
+  }
+
+  register('weather', 'Weather', force => root.odkPlatform.getWeatherStatus({ force }), (content, status, snapshot) => {
     const current = snapshot?.current
     status.textContent = readingStatus(snapshot, Number.isFinite(current?.temperature), 'the weather source')
     const hero = node('section', '', 'weather-hero')
     hero.append(node('h3', snapshot?.place || 'Location not configured', 'weather-place'),
       node('p', value(current?.temperature, current?.unit || ''), 'weather-reading'),
       node('p', current?.condition || 'No weather reading', 'weather-condition'))
-    content.replaceChildren(hero, values([['Low', value(snapshot?.daily?.low, '°')], ['High', value(snapshot?.daily?.high, '°')]], 'reading-values weather-range'))
+    const range = values([['Low', value(snapshot?.daily?.low, '°')], ['High', value(snapshot?.daily?.high, '°')]], 'reading-values weather-range')
+    content.replaceChildren(hero, weatherForecast(snapshot) || range)
   })
 
   register('hydra', 'Hydra plants', () => root.odkPlatform.getHydraStatus(), (content, status, snapshot) => {
     status.textContent = !snapshot?.configured ? 'Not configured' : !snapshot.connected ? 'Waiting for sensors' : snapshot.mainOnline === false ? 'Offline. Waiting for the controller.' : snapshot.env?.stale ? 'Stale environment readings' : ''
     const env = snapshot?.env
-    const plants = (Array.isArray(snapshot?.nodes) ? snapshot.nodes : []).map(plant => [`Plant ${plant.id}`, plant.online === false ? 'Offline' : `${plant.stale ? 'Stale: ' : ''}${value(plant.soilPercent, '%')}${plant.pump && !plant.stale && plant.online !== false ? ' · Watering' : ''}`])
+    const controllerOnline = snapshot?.configured === true && snapshot.connected === true && snapshot.mainOnline !== false
+    const plants = (Array.isArray(snapshot?.nodes) ? snapshot.nodes : []).map(plant => {
+      if (plant.online === false) return [`Plant ${plant.id}`, 'Offline']
+      const nodeStale = !controllerOnline || plant.stale
+      const moisture = value(plant.soilPercent, '%')
+      const soilStale = moisture !== '--' && (nodeStale || plant.soilStale)
+      return [`Plant ${plant.id}`, `${soilStale ? 'Stale: ' : ''}${moisture}${plant.pump && !nodeStale ? ' · Watering' : ''}`]
+    })
     const environment = values([['Temperature', value(env?.tempC, '°C')], ['Humidity', value(env?.humidity, '%')],
       ['Pressure', value(env?.pressureHpa, ' hPa')], ['Light', value(env?.lux, ' lx')]], 'reading-values environment-readings')
     content.replaceChildren(values(plants, 'reading-values plant-readings'), environment)
@@ -240,12 +270,13 @@
     book.setAttribute('aria-label', 'Book details')
     book.append(metadata)
     const wrap = node('div', '', 'weread-cover-wrap')
-    wrap.hidden = !highlight.cover?.startsWith('data:image/')
+    wrap.hidden = typeof highlight.cover !== 'string' || !highlight.cover.startsWith('data:image/')
     book.append(wrap)
     if (!wrap.hidden) {
       const cover = document.createElement('img')
       cover.className = 'reading-book-cover weread-cover'
       cover.alt = ''
+      cover.addEventListener('error', () => { wrap.hidden = true }, { once: true })
       cover.src = highlight.cover
       wrap.append(cover)
     }

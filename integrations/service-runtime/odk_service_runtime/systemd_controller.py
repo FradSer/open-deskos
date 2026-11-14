@@ -175,12 +175,25 @@ class SystemdController:
             raise SystemdControllerError("User service unit belongs to another installation", handle)
         arguments = [str(Path(sys.executable).resolve()), str(self.launcher), "--state-dir", str(self.root), "run", service_id, "--revision", revision]
         identity = {key: handle[key] for key in ["id", "revision", "rootFingerprint"]}
+        # A reusable Linux-native sandbox. It uses systemd 252 directives only:
+        # no image, no daemon, and no package beyond the host systemd.
+        # Kernel protection switches require capabilities absent from the user manager.
+        # Managed user services live under the operator home on CM5. Hide other
+        # homes and keep this one readable; only the owned roots stay writable.
+        writable = sorted({str(Path(self.root).resolve()), str(Path(state_directory).resolve())})
+        sandbox = [
+            "ProtectSystem=strict", "ProtectHome=read-only", "PrivateTmp=true",
+            "RestrictSUIDSGID=true", "LockPersonality=true", "MemoryDenyWriteExecute=true",
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+            "ReadWritePaths=" + " ".join(_quote(value) for value in writable),
+        ]
         text = "\n".join([
             _HEADER + json.dumps(identity, sort_keys=True), "[Unit]", "Description=Open DeskOS managed Python service",
             "StartLimitIntervalSec=60", "StartLimitBurst=3", "", "[Service]", "Type=simple",
             "ExecStart=" + " ".join(_quote(value) for value in arguments),
             "UMask=0077", "NoNewPrivileges=true", "KillMode=control-group", f"TimeoutStopSec={timeout + 5}",
-            "Restart=on-failure", "RestartSec=5", "StandardOutput=null", "StandardError=null", "", "[Install]", "WantedBy=default.target", "",
+            "Restart=on-failure", "RestartSec=5", "StandardOutput=null", "StandardError=null",
+            *sandbox, "", "[Install]", "WantedBy=default.target", "",
         ])
         temporary = None
         try:

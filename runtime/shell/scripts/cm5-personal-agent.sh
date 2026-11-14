@@ -10,6 +10,9 @@ SERVICE_RUNTIME_RELEASE_FILES=(
   odk_service_runtime/__init__.py
   odk_service_runtime/__main__.py
   odk_service_runtime/cli.py
+  odk_service_runtime/admission.py
+  odk_service_runtime/builder.py
+  odk_service_runtime/composition.py
   odk_service_runtime/docker_backend.py
   odk_service_runtime/manifest.py
   odk_service_runtime/manager.py

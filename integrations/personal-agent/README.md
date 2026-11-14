@@ -69,6 +69,7 @@ Startup availability is not lasting credential validation.
 Restart after configuration changes only through an authorized operational workflow.
 Foreground development uses `pnpm start` with exported settings.
 The user-service template is `systemd/odk-personal-agent.service`; installed release paths and rollback belong to the deployment runbook.
+Read [MAC_PI_TASK_HOST.md](docs/MAC_PI_TASK_HOST.md) to stage a macOS Hosted Pi host.
 
 ## User applications
 
@@ -279,7 +280,8 @@ Unresolved bound replies still block further replies to the same session.
 
 Overview generation selects integer entries from a host-supplied source catalog.
 The model chooses source order and grouping, without copying values or reference syntax.
-The host compiles that captured selection into the existing source-bound template.
+Every current service can supply one complete fact within the 240-character display budget.
+The host completes a partial selection in importance order, then compiles it into the source-bound template.
 Current readings supply labels, values, units, and declared icons.
 Required-source coverage, output limits, and source-change checks still apply.
 Source-only loading or error facts do not count as a successful model summary.

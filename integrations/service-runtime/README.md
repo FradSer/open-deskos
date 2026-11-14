@@ -4,16 +4,134 @@ This operator-owned runtime manages independent Service Plugin revisions.
 [Futu](../futu-poller/README.md#external-service-package) is the first packaged service.
 The Shell and Personal Bot continue to consume the existing Open DeskOS Data interfaces.
 
-## Generated plugin target
+## Generated plugin implementation
 
-[ADR-0041](../../runtime/shell/docs/ARCHITECTURE.md#adr-0041) defines the target composition and its staged execution gates.
-The [planned BDD scenarios](features/generated-plugins.feature) have no executable step bindings yet.
-They do not change this runtime's implemented `python` and `docker` contracts.
+[ADR-0041](../../runtime/shell/docs/ARCHITECTURE.md#adr-0041) owns the composition design and staged acceptance gates.
+The implementation supports a restricted `generated-v1` Docker profile, exact composition capture, scoped data, and recoverable operator lifecycle commands.
+These interfaces are disabled without private operator configuration and current approval.
+They do not expose a resident Service mutation tool.
+The [acceptance scenarios](features/generated-plugins.feature) include pending provider and device gates.
+Python and Node public-interface tests cover the implemented subset; Gherkin has no executable step bindings.
+
 Native operator Python remains trusted execution, not a user-code sandbox.
-The current Docker backend still lacks enforced destination restrictions, a credential vault, and verified source-to-image provenance.
-Those gaps block arbitrary generated Service activation.
-An existing OpenD is a private provider dependency, not a resource owned by plugin installation or removal.
-This architecture work leaves the current NAS Docker OpenD and existing poller deployment unchanged.
+Generated Services never fall back to that backend.
+An existing OpenD remains externally owned.
+This implementation changes neither the current NAS Docker OpenD nor the deployed poller.
+
+### Restricted execution and build
+
+A generated manifest declares `executionProfile: "generated-v1"` and Docker execution.
+The manager rechecks private build evidence and execution approval before preparation, activation, and rollback.
+The profile requires a cached immutable image and rejects environment files, arbitrary mounts, image volumes, and image hooks.
+It uses no network, a private IPC namespace, dropped capabilities, and a non-root user.
+The root filesystem is read-only; only a bounded 64 MiB temporary filesystem is writable.
+Each instance has 512 MiB memory, one CPU, 128 processes, and no automatic restart.
+The manager permits at most four owned generated instances per state root, including uncertain resources.
+This count is not a machine-wide quota across separate manager roots.
+Start and health checks inspect actual container settings before accepting the instance.
+
+The fixed `python-stdlib-v1` builder accepts captured `.py` inputs and `source.json` only.
+It refuses package Dockerfiles, dependencies, hooks, links, and undeclared inputs.
+The operator selects a cached Python base, target architecture, and protected builder key.
+The builder copies a fixed runtime into a scratch image without executing source on the host.
+It verifies runtime imports and source identity inside the restricted profile without running the worker.
+Its private HMAC statement binds source inventory, image digest, platform, builder identity, and expiry.
+This local evidence proves identity under a trusted builder; it does not prove source safety or signed distribution.
+The builder creates no execution approval.
+
+```sh
+odk plugin service draft /absolute/composition --source /absolute/source --require-ui widget --require-ui app
+odk plugin service build /absolute/source --output /absolute/captured-service --config /absolute/private/builder.json
+odk plugin service candidate /absolute/composition
+```
+
+Use the draft command before the operator build.
+Supply one source directory per Service.
+Add `--require-ui` for each surface kind that the user requests.
+The draft command checks the source inventory and UI reading declarations without starting a runtime.
+Record `draftRevision` and `needs-build` separately from the built candidate revision and its approval.
+Follow the [generation quality guide](../../runtime/shell/docs/USER_APPLICATIONS.md#generation-quality) for rendered behavior checks.
+
+The source descriptor contains `schemaVersion: 1`, `template: "python-stdlib-v1"`, identity, version, `entry: "worker.py"`, and a hashed `files` inventory.
+The private builder configuration contains `schemaVersion`, `builderId`, `baseImage`, `platform`, `keyFile`, `evidenceDirectory`, and `validForSeconds`.
+The evidence directory is the manager's `admission/builds` directory.
+Admission reads protected keys from `admission/builders/<builderId>.key` and execution grants from `admission/approvals/<revision>.json`.
+Each execution grant binds the Service identity, exact revision, profile, normalized binding digest, `data.publish` capability, expiry, and revocation state.
+Private directories require mode `0700`; private files require mode `0600`.
+Generated bindings contain only `uid`, `gid`, `envFile: null`, and `mounts: []`.
+The UID must match the manager owner and must not be root.
+See [admission](odk_service_runtime/admission.py) for exact evidence fields and canonical digest rules.
+
+### Composition and data
+
+`plugin.json` references independent `ui`, `services`, `contracts`, and externally owned `dependencies`.
+Each UI reference names an existing HTML package path and exact optional revision.
+Each Service reference names a generated package path, contract identity, and exact optional revision.
+Contracts contain namespaced readings with bounded object schemas and optional scalar `home` declarations.
+Dependencies declare protocol compatibility and `ownership: "external"`; they contain no endpoint or lifecycle command.
+Capture returns exact UI, Service, contract, and composition revisions without running verification or contacting providers.
+Its `verification: "not_run"` result is not an installation receipt.
+See [composition capture](odk_service_runtime/composition.py) for exact fields and bounds.
+
+Workers receive a read-only mount at `/run/odk-service` with a dedicated Unix socket and per-generation token.
+They never receive the shared Runtime Channel token, Docker socket, manager state, or provider credentials.
+The socket permits bounded publication and explicit named registry reads only.
+It permits no raw TCP, HTTP, OpenD transaction, arbitrary tool, or forced upstream refresh.
+The existing trusted Futu poller remains the provider adapter; generated workers can derive data from approved registry readings.
+HTML, `odk_data`, and Overview consume the same registry, including host-owned freshness and producer provenance.
+Overview accepts approved scalar fields; bounded collections remain available to granted Apps.
+The public API broker retains its private-address refusal and DNS pinning.
+This path adds no private network exception to that broker.
+
+The Shell reads selection from the private file named by `ODK_GENERATED_PLUGIN_CONFIG`.
+It starts channel reconciliation in the background without awaiting Docker or provider readiness.
+Approval expiry, revocation, generation replacement, or disconnection withdraws live values.
+Unknown channel ownership requires explicit reconciliation; Shell restart never deletes a saved endpoint automatically.
+Unix socket operation requires a common Linux host or explicitly shared Linux socket filesystem.
+Docker Desktop containers cannot use a socket hosted by the macOS Shell through a normal file mount.
+The local integration test hosts the trusted registry in a separate restricted Linux container to test the wire protocol.
+It does not establish macOS desktop, Windows, remote host, or CM5 deployment acceptance.
+
+```sh
+odk plugin compose list
+odk plugin compose inspect example-plugin
+odk plugin compose lock
+odk plugin compose recover-lock /absolute/private/stopped-owner.json --trust
+odk plugin compose install /absolute/composition --plan /absolute/private/plan.json --trust
+odk plugin compose rollback example-plugin --plan /absolute/private/plan.json --trust
+odk plugin compose remove example-plugin --plan /absolute/private/plan.json --trust
+odk plugin recover-generated-ipc example.service --trust
+```
+
+Install also updates an existing composition.
+The private plan contains `schemaVersion: 1`, `approvalFile`, `bindings`, `queries`, and `configurationFile`.
+Bindings map Service identities to private generated binding files.
+Queries map those identities to explicit reading-ID arrays.
+The configuration file must equal `ODK_GENERATED_PLUGIN_CONFIG`.
+The composition approval contains `schemaVersion: 1`, exact `candidateRevision`, Unix-second `expiresAt`, and `revoked: false`.
+Composition approval is additional to each Service's execution approval and build evidence.
+UI grants bind exact UI revisions and cannot combine private reads with public API sources or device sends.
+The coordinator prepares exact references, journals effects, verifies resources, commits selection, and admits data.
+UI-only updates preserve compatible running Services; removal preserves external providers.
+The coordinator library preserves explicitly shared references; captured compositions currently request separately owned instances.
+Activation and stop compare captured selections to reject concurrent operator replacement.
+Uncertain effects block further mutations and require explicit owner/resource reconciliation.
+Removal uses retained ownership and exact revision checks even when approval expires or old binding files are absent.
+It grants no new execution or disclosure authority.
+Installer lock recovery requires a private receipt with `schemaVersion: 1`, exact `ownerToken`, and `ownerStopped: true`.
+The operator must establish that the former executor stopped before providing this receipt.
+Recovery archives the matching lock; it neither kills a process nor replays a mutation.
+The separate composition journal remains blocked until its resource outcome is confirmed.
+The coordinator library exposes reconciliation; the CLI does not automatically replay or clear an unknown composition journal.
+An interrupted recovery guard also remains blocked for separate operator recovery.
+
+### Remaining gates
+
+This profile eliminates direct egress instead of implementing a general destination proxy.
+Generated workers receive no secrets, so a general credential vault and secret collection remain unimplemented.
+Additional dependencies, credential-bearing connectors, private TCP destinations, persistent migrations, and native sandboxes require separate implementation and authorization.
+Real model drafting, microphone input, physical input under failure, and real Futu/CM5 acceptance remain pending.
+Local Docker tests use synthetic data and do not establish provider correctness or kernel isolation against all exploits.
 
 ## Host requirements
 
@@ -200,9 +318,9 @@ The manager caller requires authorized Docker daemon access for Docker lifecycle
 Container UID settings do not grant that access.
 Access to a privileged Docker daemon carries broad host authority.
 Provision daemon access through the authorized host workflow.
-Neither backend enforces a destination network allowlist or provides a credential vault.
-Container packaging does not prove that its image was built from the accompanying source inventory.
-The current trust gate is explicit local installation, not signed package distribution.
+Legacy profiles enforce no destination allowlist and provide no credential vault or source-to-image proof.
+The generated profile instead refuses network and credential access and requires the separate build evidence described above.
+Local operator approval is not signed package distribution.
 
 Futu readiness proves local management-channel availability.
 It does not prove OpenD connectivity, account authentication, current holdings, or physical CM5 acceptance.
@@ -216,6 +334,9 @@ Run the host lifecycle suite with `uv run --with pytest pytest` in this director
 Set `ODK_SERVICE_DOCKER_TEST_IMAGE` to a cached immutable ARM64 image for the offline container check.
 The Futu acceptance tests accept staged package paths through their documented test environment variables.
 Systemd command tests use a controlled manager substitute; they do not certify a physical CM5 installation.
+Set `ODK_GENERATED_BUILD_TEST_IMAGE` for the fixed-template real Docker build check.
+Set `ODK_GENERATED_DATA_TEST_PYTHON_IMAGE` and `ODK_GENERATED_DATA_TEST_NODE_IMAGE` for the real container-to-registry check.
+All image values must identify cached immutable images for the local Linux architecture.
 
 ```sh
 ODK_FUTU_ACCEPTANCE_PYTHON_PACKAGE=/absolute/futu-package \

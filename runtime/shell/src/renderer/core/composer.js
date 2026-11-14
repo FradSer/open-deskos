@@ -112,10 +112,22 @@
       launch.className = 'widget-launch'
       launch.setAttribute('aria-label', `Open ${plugin.app}`)
       launch.title = `Open ${plugin.app}`
+      launch.innerHTML = '<span class="widget-launch-cue" aria-hidden="true"><svg data-tabler="chevron-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6l6 6"/></svg></span>'
       tile.dataset.openApp = appId
-      launch.addEventListener('click', () => {
-        Promise.resolve(uiCtx.platform.openApp({ appId, widgetId: plugin.id, route: 'home' }))
-          .catch(error => console.error('Widget App failed:', error))
+      launch.addEventListener('click', async () => {
+        if (launch.getAttribute('aria-busy') === 'true') return
+        launch.setAttribute('aria-busy', 'true')
+        launch.setAttribute('aria-disabled', 'true')
+        launch.title = `Opening ${plugin.app}…`
+        try {
+          await uiCtx.platform.openApp({ appId, widgetId: plugin.id, route: 'home' })
+        } catch (error) {
+          console.error('Widget App failed:', error)
+        } finally {
+          launch.removeAttribute('aria-busy')
+          launch.removeAttribute('aria-disabled')
+          launch.title = `Open ${plugin.app}`
+        }
       })
       tile.append(launch)
     }

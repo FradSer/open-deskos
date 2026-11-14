@@ -636,3 +636,43 @@ for (const implementation of [
     assert.equal(calls, 0)
   })
 }
+
+baseTest('default Weather captures at most three dated forecasts and keeps the v2 cache compatible', async t => {
+  const { createWeatherSource } = require('../src/weather-source')
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-forecast-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const cacheFile = path.join(directory, 'weather.json')
+  const options = { latitude: 1, longitude: 2, cacheFile }
+  fs.writeFileSync(cacheFile, JSON.stringify({ version: 2, location: { latitude: 1, longitude: 2 },
+    reading: { current: { temperature: 25, unit: '°C' }, daily: { low: 21, high: 27 } } }))
+  assert.deepEqual(createWeatherSource(options).snapshot().daily, { low: 21, high: 27 })
+  assert.equal(createWeatherSource(options).snapshot().forecast, undefined)
+  let body = {
+    current: { temperature_2m: 24.8, weather_code: 2 }, current_units: { temperature_2m: '°C' },
+    daily: { time: ['2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10'], weather_code: [2, 61, 0, 0],
+      temperature_2m_max: [27.4, 23, 25, 28], temperature_2m_min: [21.2, 18, 19, 20] },
+  }
+  let offline = false
+  const source = createWeatherSource({ ...options, fetchImpl: async url => {
+    assert.equal(new URL(url).searchParams.get('forecast_days'), '3')
+    assert.equal(new URL(url).searchParams.get('daily'), 'temperature_2m_max,temperature_2m_min,weather_code')
+    if (offline) throw Error('fixture offline')
+    return { ok: true, json: async () => body }
+  } })
+  const live = await source.refresh({ force: true })
+  assert.equal(live.status, 'live')
+  assert.deepEqual(live.daily, { low: 21, high: 27 })
+  assert.deepEqual(live.forecast.map(({ date, condition, low, high }) => [date, condition, low, high]), [
+    ['2026-11-07', 'Partly cloudy', 21, 27], ['2026-11-08', 'Slight rain', 18, 23], ['2026-11-09', 'Clear sky', 19, 25],
+  ])
+  offline = true
+  const stale = await source.refresh({ force: true })
+  assert.equal(stale.status, 'stale')
+  assert.deepEqual(stale.forecast, live.forecast)
+  assert.deepEqual(createWeatherSource(options).snapshot().forecast, live.forecast)
+  offline = false
+  body = { ...body, daily: { ...body.daily, time: ['2026-11-07', '2026-02-30', '2026-11-09'], temperature_2m_min: [21.2, 18, 99] } }
+  const partial = await source.refresh({ force: true })
+  assert.equal(partial.status, 'live')
+  assert.deepEqual(partial.forecast.map(({ date }) => date), ['2026-11-07'])
+})

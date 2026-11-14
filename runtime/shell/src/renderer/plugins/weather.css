@@ -26,7 +26,7 @@
 .w-weather-place {
   min-width: 0;
   max-width: 100%;
-  font-size: clamp(16px, 4.5cqi, 20px);
+  font-size: var(--odk-text-body);
   line-height: 1.5;
   color: var(--odk-secondary-strong);
   overflow-wrap: anywhere;
@@ -138,7 +138,7 @@
 }
 
 .w-weather-condition {
-  font-size: clamp(14px, 6cqi, 20px);
+  font-size: var(--odk-text-body);
   line-height: 1.5;
   color: var(--odk-primary);
   overflow-wrap: anywhere;
@@ -203,7 +203,10 @@
   }
 
   .w-weather-place {
-    font-size: 16px;
+    font-size: var(--odk-text-body);
+    /* A narrow cell gives the place two lines and no more: the complete name stays in
+       the element, in the tile's accessible name and in its title, while a name too
+       long for the cell cannot push the reading out of it. */
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;

@@ -53,10 +53,10 @@ export async function loadOwnerMarkdownPreferences({ env = process.env, platform
   const fallback = { version: DEFAULT_OVERVIEW_PREFERENCES.version, mustShow: [...DEFAULT_OVERVIEW_PREFERENCES.mustShow], privateSources: [...DEFAULT_OVERVIEW_PREFERENCES.privateSources] }
   try {
     const body = await read(ownerMarkdownPath(env, platform), 'utf8')
-    if (typeof body !== 'string' || Buffer.byteLength(body) > MAX_FILE_BYTES) return fallback
+    if (typeof body !== 'string' || Buffer.byteLength(body) > MAX_FILE_BYTES) return normalizeOverviewPreferences(fallback)
     const compiled = compileOwnerMarkdown(body)
     return normalizeOverviewPreferences({ version: 1, mustShow: compiled.mustShow, privateSources: compiled.privateSources })
-  } catch { return fallback }
+  } catch { return normalizeOverviewPreferences(fallback) }
 }
 
 export function ownerMarkdownPath(env = process.env, platform = process.platform) {

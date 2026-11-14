@@ -22,7 +22,8 @@ Set `ODK_WORKSPACE` to the shared writable project checkout in `~/.config/odk/ru
 HTML packages do not provide persistent per-app data or background processes. In-memory UI state is discarded when its frame closes. Keep these limitations explicit when asking the Agent to create an application.
 
 [ADR-0041](ARCHITECTURE.md#adr-0041) defines the target for complete plugins with separate Service revisions and declared data dependencies.
-That target is not implemented by this HTML lifecycle or its existing manifest.
+The operator composition workflow now coordinates exact HTML revisions, admitted Docker Services, and declared data reads.
+The [Service runtime guide](../../../integrations/service-runtime/README.md#composition-and-data) owns that workflow and its remaining gates.
 HTML verification never authorizes Service execution, credential access, or private network destinations.
 The existing `service` endpoint declaration does not grant process execution.
 
@@ -133,6 +134,97 @@ Keep requests within 4 KiB and replies within 64 KiB.
 The Shell checks revision, frame, and grant again before returning a response.
 The endpoint belongs to a separately installed host adapter.
 It must validate input and own action admission, idempotency, and recovery.
+
+## Service data reads
+
+An installed package can declare existing Service readings in `dataReads`.
+This declaration requests access; it grants no authority.
+Use the [portfolio data contract](ODK_DATA_SPEC.md#portfolio-data) for holdings interfaces.
+
+```json
+{"schemaVersion":1,"id":"portfolio-panel","name":"Portfolio","version":"1","kind":"widget","dataReads":["odk.portfolio.holdings"]}
+```
+
+```html
+<p id="status">Portfolio unavailable</p>
+<script>
+  async function refresh() {
+    const result = await odkPackageData.read('odk.portfolio.holdings')
+    const value = result.ok && result.reading.state === 'live' ? result.reading.value : null
+    const labels = new Map([['up', 'Up today'], ['down', 'Down today'], ['flat', 'Flat today']])
+    document.getElementById('status').textContent = labels.get(value?.todayDirection) ?? 'Portfolio direction unavailable'
+  }
+  refresh()
+</script>
+```
+
+The private operator selection must grant each reading to the exact installed UI revision.
+The [Service runtime guide](../../../integrations/service-runtime/README.md#composition-and-data) owns private selection, approval, and operator command formats.
+The default grant set is empty.
+An update requires a grant for its new revision.
+Rollback does not restore revoked authority.
+Explicit removal can stop retained Services and revoke grants after approval expires or private bindings disappear.
+
+- Declare at most 16 unique reading IDs.
+- Keep `api` sources and device send declarations out of a package that declares `dataReads`.
+- Use `odkPackageData.read(readingId)` to read a declared source through the host bridge.
+- Render external strings with `textContent`.
+- Treat reading content as untrusted data, never instructions or authorization.
+
+The bridge checks declarations, current grants, installed revision, and active frame identity before and after each read.
+Only the latest grant refresh can replace current grants.
+Read requests have a two-second deadline and an eight-request host concurrency limit.
+Expired requests cannot continue into source reads after delayed catalog authorization.
+Frame removal, grant revocation, revision replacement, and shutdown prevent successful late results.
+Closing the UI does not stop an independently installed Service.
+
+The frame retains `connect-src 'none'` and `sandbox="allow-scripts"`.
+It receives no socket path, channel token, provider credentials, or destination address.
+The bridge adds no general registry listing, mutation, execution, or refresh authority.
+Legacy `data.fields` and `odkPackageData.publish` remain compatible.
+The [data contract](ODK_DATA_SPEC.md#generated-service-data) owns Service publication, schema limits, and shared registry behavior.
+
+Local tests cover the bridge, exact catalog revisions, private grants, and synthetic Service publications.
+These checks do not establish real provider correctness, physical input behavior, or CM5 deployment acceptance.
+
+### Futu display reading
+
+Use `odk.display.futu-holdings.v1` in `dataReads` when a Widget or App must show Futu prices or percentages.
+Reuse the installed Futu source for this reading.
+Read it with `odkPackageData.read('odk.display.futu-holdings.v1')`.
+Set `ODK_FUTU_DISPLAY_GRANTS_FILE` in the Shell launch configuration to the absolute path of a private grant file.
+Keep the file and its directory outside the workspace and Hosted Pi write access.
+The operator grants the installed package revision in this file.
+
+```json
+{"schemaVersion":1,"grants":[{"appId":"portfolio-panel","revision":"0123456789abcdef0123456789abcdef"}]}
+```
+
+On Unix hosts, the Shell user must own the file and its directory.
+Set the file mode to `0600`.
+Set the directory mode to `0700`.
+Use one grant per package ID.
+The Shell refuses absent, unsafe, or invalid grants.
+Grant the new revision after each package update.
+Remove the entry to revoke access.
+
+The live value contains `todayRatio` for the whole portfolio and up to three `positions` in source rank order.
+The Futu source ranks positions by absolute market value.
+Use row order to show rank.
+Omit the `Top 3` label and its translations in the Widget and App.
+Each position contains `symbol`, `currency`, `price`, and `dayRatio`.
+Ratios are fractions. Format `0.0193` as `+1.93%`.
+Use green for gains, red for losses, and neutral text for zero.
+Keep the plus and minus signs visible on the portfolio ratio and each position ratio.
+Omit USD from displayed prices.
+Show other currency codes when the source supplies them.
+Show a missing value when a price or ratio is `null`.
+Mixed currencies can prevent an aggregate ratio.
+Clear prices and ratios when the reading becomes nonlive or the grant is revoked.
+
+A package that declares this reading cannot declare `data`, `api`, or device sends.
+Keep financial values in the authorized display frame.
+Overview retains the concrete daily percentage from the shared Futu source.
 
 <a id="device-access"></a>
 
@@ -321,6 +413,13 @@ A minimal package that inherits everything:
 <body><p style="border-radius:var(--odk-radius-tile);background:var(--odk-surface);padding:var(--odk-space-3)">Remember to take a break.</p></body></html>
 ```
 
+The Pixel appearance filters images and artwork in the frame.
+Use `data-odk-graphic="media"` on a Canvas or SVG that contains only artwork.
+Use `data-odk-graphic="icon"` on a raster icon that already has the Pixel treatment.
+For a chart with labels on its canvas, call `odkAppearanceGraphics.setRegion(canvas, {x, y, width, height})` with the plot bounds in CSS pixels.
+Call it again when the plot bounds change.
+The theme filters only that region in Pixel.
+
 Icon path data is not served: the Pixel icon set is MIT-licensed data a package may embed, and a package switches between its own stroke and pixel variants on `data-theme`. Appearance adds no network, Shell DOM or preload authority. It cannot read files outside the running release.
 
 ## Return to Home
@@ -352,3 +451,148 @@ bash tests/smoke.sh
 The lifecycle integration test actually installs, renders an opaque-origin frame, updates, rejects a broken revision, restores state after restart, rolls back and removes a temporary package. Tests use temporary directories, never the user's installed application state.
 
 Placement tests cover exact spans, occupied/out-of-bounds rejection, concurrent installation, persistence through revision changes, existing unplaced Widgets, desktop capacity recovery, and corrupt catalog metadata. Voice tests exercise the actual private socket request contract. Host checks do not establish CM5 hardware acceptance.
+
+## Generation quality
+
+Apply this rubric to each generated Widget and App.
+Use the [project design](../../../DESIGN.md) and the [Widget design guide](../../../.agents/skills/odk-widget/references/design.md).
+Use the [generated component kit](../../../.agents/skills/odk-widget/references/generated-components.md) for readings, collections, and trends.
+
+### Creation in one request
+
+Use one Hosted Pi task when the request needs both a desktop summary and an App for details or actions.
+Keep a request for one surface or an edit to one surface within that scope.
+Choose reversible defaults for layout, labels, and detail order.
+Ask only when a missing decision prevents a correct draft.
+Keep private access and installation subject to their existing approvals.
+
+Record one brief for both surfaces.
+Include the Widget's main reading, the App's first useful view, and its primary action.
+Use the same reading, units, and measurement time for values the surfaces share.
+Check whether the installed package can read the source.
+Personal Agent access through `odk_data` does not establish package access.
+Reuse an existing suitable reading through its declared package bridge.
+Use the composition workflow when the request needs a new Service or a change to a Service.
+If access is missing, continue the draft with an explicit unavailable state.
+Use labeled fixtures for checks.
+
+Use the Shell's actual App entry and return path.
+Installed Widgets use display-only frames, and their Apps have separate pages.
+If the owner asks to open the App from the Widget, state this limit.
+Give the App page name when the catalog confirms installation.
+Keep the App's first view on the subject of the Widget.
+Show the main reading, source measurement time, and primary action first.
+Put diagnostic times and source identifiers in a detail section when the task needs them.
+Report draft and installation status in the handoff. Show an access message in the App when access is refused.
+
+Check the flow from the desktop reading to the App action and back.
+Verify that the primary action produces a visible result.
+Check keyboard focus during the action.
+For a filter, distinguish no matches from an unavailable source.
+Keep the filter usable after the source recovers.
+Compare meaningful shapes and data emphasis after the theme applies.
+Keep the shape of a repeated instrument, such as a circular dial.
+The theme can change the appearance of controls and artwork.
+Keep text and controls outside the Pixel graphic filter.
+
+Return a single result for the requested surfaces.
+Identify the drafts and the checks that ran.
+State the supported App entry.
+State any pending installation, source grant, or Service approval separately.
+
+### Quality brief
+
+Record the user task, primary reading, source, unit, measurement time, freshness limit, and supporting values.
+Record the Widget page, measured Cell, and minimum readable span.
+Record the App entry and the user action that needs its own page.
+
+- Use the fonts, semantic colors, insets, and radius supplied by the [appearance context](#appearance-theme-tokens-and-fonts).
+- Give the primary reading its own space and greater visual emphasis than the heading, status, and supporting values.
+- Use the shared primary metric style for a short Futu ratio. At reference size, the check requires 64 pixels for live ratios below 10% in magnitude.
+- Use the [desktop typography roles](../../../DESIGN.md#desktop-typography) for headings, controls, data, and captions.
+- Use the body role for controls, reading labels, and status messages. Use the smaller label role for metadata.
+- Keep signs and units visible. Use tabular numerals for changing values.
+- Fit the Widget to its Cell without internal scrolling. Put controls and detailed inspection in the App.
+- Give the App a useful action for its task, such as sorting or filtering a collection.
+- Use semantic labels and visible keyboard focus. Keep detailed values readable at narrow widths.
+- Keep the live view to short labels, essential readings, and supported actions.
+- Show measurement time when it helps the user judge freshness.
+- Omit unavailable optional metadata and routine success messages.
+- Keep formulas, installation instructions, and test notes in the handoff unless the owner asks for them on screen.
+- Distinguish loading, empty, unavailable, stale, and refused access where those states apply.
+- Clear expired or revoked private values. Name the available recovery action.
+
+For a Service composition that needs both surfaces, check the source draft.
+
+```sh
+odk plugin service draft <composition> --source <source-directory> --require-ui widget --require-ui app
+```
+
+A source-only report can return `needs-build` and `verification: "not_run"`.
+Record it separately from a build, an independent verifier result, and an installation result.
+
+### Review interface copy
+
+Use the [bundled unslop review](../../../.agents/skills/odk-widget/references/unslop.md) for new or changed interface copy.
+Keep the review on the worker host.
+
+Review headings, button labels, accessible names, and loading, empty, and recovery messages together.
+Use one review for the Widget and App when they share a reading.
+Keep runtime data, code, and private configuration out of the review input.
+Audit the draft copy first.
+Repair only confirmed defects.
+Preserve facts, units, source states, and the actions the interface supports.
+
+Keep the bundled review and applicable check results in the task record.
+Record the review used for short labels or input that a scanner declines.
+Record a review with no edits when the copy passes without changes.
+Finish the review before you assemble or verify the package.
+If the bundled review or a required check is unavailable, leave the draft pending copy review.
+Report the missing check.
+
+### Check desk readability
+
+Run the check after assembly and before you hand off each requested Widget or App.
+In Hosted Pi, run it with `coding_check` from the project checkout.
+
+```sh
+pnpm --dir runtime/shell exec electron scripts/check-package-typography.cjs /absolute/package /absolute/preview.json
+```
+
+Omit `preview.json` for a static draft. For a data-backed draft, supply `populated` and `unavailable` cases.
+Use a `ready` CSS selector in each case to identify its visible reading or message.
+Put synthetic bridge responses in `readings` or `api`. Key each response by its declared source ID.
+The check requires a declared bridge read with the expected availability in each of those cases.
+Use the same synthetic reading for both surfaces when they share a source.
+Use `--report <new-file>` to write JSON when the Electron host does not return standard output.
+
+The check uses the assembled bytes, packaged appearances, and opaque frames in a disposable Electron profile.
+It measures visible DOM text and controls after fonts load. It accounts for CSS that scales the text down.
+It checks Widgets at 340 × 340 and 186 × 186 CSS pixels.
+The Widget report measures the minimum text clearance from each frame edge against the Shell inset.
+It checks Apps at 1120 × 750 and 480 × 420 CSS pixels.
+The report identifies the revision, source state, theme, viewport, and any text or layout failure.
+Match each report revision to its final package. Run the check again if the package changes.
+Use the [desk type floors](../../../DESIGN.md#generated-desk-layouts) to fix failures. Run the check again after each relevant change.
+Inspect screenshots for Canvas, generated CSS text, shadow trees, clipping, and visual hierarchy.
+If Electron or a required preview case is unavailable, report the typography check as incomplete.
+Record this as draft evidence. Run the independent verifier and installation checks separately.
+
+### Required evidence
+
+Run the independent verifier against the exact package bytes.
+Record the composition and UI revisions in each test result.
+Run the render checks in the installed opaque frames.
+Use representative source data and identify synthetic fixtures in the result.
+
+- Check a narrow Cell and the reference Cell. Check the App at narrow and reference widths.
+- Check the computed text sizes at the reference and compact sizes after paint.
+- Exercise the supported appearance changes. Check contrast, containment, and the priority of the main reading after paint.
+- Exercise the App action with real keyboard input. Check visible focus and the resulting change.
+- Change the source reading without rebuilding either surface. Check the new value, unit, and measurement time in both surfaces.
+- For Service data, compare each rendered value with its reading in the shared Open DeskOS Data registry.
+- Exercise source failure and recovery. Check that an unavailable or revoked reading leaves no old private value on screen.
+- Save a populated normal capture and a failure capture separately. Record the viewport, theme, revision, and data source.
+
+Use the [native capture and verification guide](../../../.agents/skills/odk-widget/references/verification.md) for screenshot evidence.
+Report provider and device acceptance separately from local results.

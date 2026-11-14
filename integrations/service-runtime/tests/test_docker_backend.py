@@ -28,6 +28,9 @@ class FakeDocker:
         self.lose_create = False
         self.lose_remove = False
         self.inspect_error = False
+        self.created_config = {}
+        self.created_host = {}
+        self.created_mounts = []
 
     def __call__(self, command, **kwargs):
         self.calls.append(command)
@@ -35,7 +38,7 @@ class FakeDocker:
         if args[:2] == ['image', 'inspect']:
             if self.missing_image:
                 return subprocess.CompletedProcess(command, 1, '', 'No such image')
-            value = [{'Id': IMAGE, 'Os': 'linux', 'Architecture': self.architecture, 'RepoDigests': ['example.test/fixture@' + IMAGE]}]
+            value = [{'Id': IMAGE, 'Os': 'linux', 'Architecture': self.architecture, 'RepoDigests': ['example.test/fixture@' + IMAGE], 'Config': {}}]
         elif args[0] == 'pull':
             self.missing_image = False
             return subprocess.CompletedProcess(command, 0, '', '')
@@ -43,6 +46,16 @@ class FakeDocker:
             self.labels = dict(args[index + 1].split('=', 1) for index, arg in enumerate(args) if arg == '--label')
             self.exists = True
             self.name = args[args.index('--name') + 1]
+            self.created_config = {'User': args[args.index('--user') + 1], 'Image': IMAGE}
+            if '--network' in args:
+                self.created_host = {'NetworkMode': 'none', 'ReadonlyRootfs': True, 'Privileged': False,
+                                     'Memory': 512 * 1024 * 1024, 'MemorySwap': 512 * 1024 * 1024,
+                                     'NanoCpus': 1000000000, 'PidsLimit': 128, 'PidMode': '', 'IpcMode': 'private',
+                                     'CapDrop': ['ALL'], 'SecurityOpt': ['no-new-privileges'], 'RestartPolicy': {'Name': 'no'}}
+                for index, arg in enumerate(args):
+                    if arg == '--mount':
+                        fields = dict(item.split('=', 1) for item in args[index + 1].split(',') if '=' in item)
+                        self.created_mounts.append({'Type': 'bind', 'Source': fields['src'], 'Destination': fields['dst'], 'RW': 'readonly' not in args[index + 1].split(',')})
             if self.lose_create:
                 raise subprocess.TimeoutExpired(command, 30)
             return subprocess.CompletedProcess(command, 0, CONTAINER + '\n', '')
@@ -51,7 +64,7 @@ class FakeDocker:
                 return subprocess.CompletedProcess(command, 1, '', 'Cannot connect to the Docker daemon')
             if not self.exists:
                 return subprocess.CompletedProcess(command, 1, '', 'Error: No such container: ' + args[2])
-            value = [{'Id': CONTAINER, 'Name': '/' + self.name, 'Config': {'Labels': self.labels}, 'State': {'Running': True, 'Status': 'running'}}]
+            value = [{'Id': CONTAINER, 'Name': '/' + self.name, 'Config': {'Labels': self.labels, **self.created_config}, 'HostConfig': self.created_host, 'Mounts': self.created_mounts, 'State': {'Running': True, 'Status': 'running'}}]
         elif args[0] == 'start' and self.fail_start:
             return subprocess.CompletedProcess(command, 1, '', 'secret provider output')
         elif args[0] == 'rm' and self.fail_remove:
@@ -77,6 +90,72 @@ class DockerBackendTests(unittest.TestCase):
 
     def start(self):
         return self.backend.start('sample', 'a' * 64, MANIFEST, self.config, self.directory)
+
+    def test_generated_profile_has_no_network_mounts_environment_or_restart(self):
+        manifest = {**MANIFEST, 'executionProfile': 'generated-v1'}
+        config = {'envFile': None, 'mounts': [], 'uid': 65532, 'gid': 65532}
+        handle = self.backend.start('sample', 'a' * 64, manifest, config, self.directory)
+        command = next(call for call in self.cli.calls if call[1] == 'create')
+        self.assertEqual(command[command.index('--network') + 1], 'none')
+        self.assertEqual(command[command.index('--restart') + 1], 'no')
+        self.assertIn('--no-healthcheck', command)
+        self.assertNotIn('--mount', command)
+        self.assertNotIn('--env-file', command)
+        self.backend.health(handle,
+                            {**manifest, 'health': {'argv': ['--privileged', 'fixture']}}, config)
+        self.assertIn(['docker', 'exec', '--', CONTAINER, '--privileged', 'fixture'], self.cli.calls)
+        for changes in [{'uid': 0}, {'mounts': [{'source': str(self.directory), 'target': '/host', 'readOnly': True}]}, {'envFile': str(self.directory / 'private.env')}]:
+            with self.assertRaises(DockerBackendError):
+                self.backend.start('sample', 'a' * 64, manifest, {**config, **changes}, self.directory)
+
+    def test_generated_images_refuse_environment_volumes_and_build_hooks(self):
+        manifest = {**MANIFEST, 'executionProfile': 'generated-v1'}
+        original = self.cli.__call__
+        for config in [{'Env': ['SECRET=fixture']}, {'Volumes': {'/data': {}}}, {'OnBuild': ['RUN fixture']}]:
+            def runner(command, **kwargs):
+                result = original(command, **kwargs)
+                if command[1:3] == ['image', 'inspect']:
+                    items = json.loads(result.stdout)
+                    items[0]['Config'] = config
+                    result.stdout = json.dumps(items)
+                return result
+            backend = DockerBackend(runner=runner)
+            with self.assertRaises(DockerBackendError):
+                backend.prepare(self.directory, manifest)
+
+    def test_generated_prepare_never_pulls_and_drift_blocks_execution_but_not_cleanup(self):
+        manifest = {**MANIFEST, 'executionProfile': 'generated-v1'}
+        config = {'envFile': None, 'mounts': [], 'uid': 65532, 'gid': 65532}
+        self.cli.missing_image = True
+        with self.assertRaises(DockerBackendError):
+            self.backend.prepare(self.directory, manifest)
+        self.assertFalse(any(call[1] == 'pull' for call in self.cli.calls))
+        self.cli.missing_image = False
+        handle = self.backend.start('sample', 'a' * 64, manifest, config, self.directory)
+        self.cli.created_host['NetworkMode'] = 'bridge'
+        with self.assertRaises(DockerBackendError):
+            self.backend.health(handle, {**manifest, 'health': {'argv': ['true'] }}, config)
+        self.assertEqual(self.backend.status(handle)['state'], 'unknown')
+        self.backend.remove(handle)
+        self.assertFalse(self.cli.exists)
+
+    def test_generated_ipc_uses_only_a_private_exact_generation_directory(self):
+        manifest = {**MANIFEST, 'executionProfile': 'generated-v1'}
+        config = {'envFile': None, 'mounts': [], 'uid': os.getuid(), 'gid': os.getgid()}
+        def ipc(handle):
+            directory = self.directory / handle['containerId']
+            directory.mkdir(mode=0o700)
+            return directory.resolve()
+        self.backend.generated_ipc = ipc
+        handle = self.backend.start('sample', 'a' * 64, manifest, config, self.directory)
+        self.assertEqual(Path(handle['generatedIpc']).name, handle['containerId'])
+        command = next(call for call in self.cli.calls if call[1] == 'create')
+        self.assertIn('dst=/run/odk-service', command[command.index('--mount') + 1])
+        self.assertIn(',readonly', command[command.index('--mount') + 1])
+        self.backend.remove(handle)
+        self.backend.generated_ipc = lambda _handle: self.directory
+        with self.assertRaises(DockerBackendError):
+            self.backend.start('sample', 'b' * 64, manifest, config, self.directory)
 
     def test_reservation_has_no_docker_effect_and_survives_creation_result_loss(self):
         handle = self.backend.reserve('sample', 'a' * 64, MANIFEST, self.config, self.directory)
@@ -286,6 +365,47 @@ class DockerOfflineAcceptance(unittest.TestCase):
                 self.assertTrue(backend.health(handle, manifest, config))
                 backend.stop(handle)
                 self.assertEqual(backend.status(handle)['state'], 'exited')
+                backend.remove(handle)
+                self.assertEqual(backend.status(handle)['state'], 'absent')
+                handle = None
+            except DockerBackendError as error:
+                handle = handle or error.handle
+                raise
+            finally:
+                if handle:
+                    backend.remove(handle)
+
+
+@unittest.skipUnless(os.environ.get('ODK_GENERATED_DOCKER_TEST_IMAGE'), 'Set an immutable cached scratch fixture for generated isolation')
+class GeneratedDockerOfflineAcceptance(unittest.TestCase):
+    def test_generated_cached_worker_probe_and_private_ipc_mount(self):
+        with tempfile.TemporaryDirectory(prefix='odk-generated-isolation-') as temporary:
+            root = Path(temporary).resolve()
+            manager = root / 'manager'
+            manager.mkdir(mode=0o700)
+            def ipc(handle):
+                directory = root / handle['containerId']
+                directory.mkdir(mode=0o700)
+                (directory / 'capability.fixture').write_text('isolated-fixture')
+                return directory
+            backend = DockerBackend(root_directory=manager, generated_ipc=ipc)
+            probe = ('test "$(/bin/busybox id -u)" != 0 && '
+                     'test "$(/bin/busybox ls /sys/class/net)" = lo && '
+                     'test "$(/bin/busybox cat /run/odk-service/capability.fixture)" = isolated-fixture && '
+                     '! (echo forbidden >/host-write) && '
+                     '! (echo forbidden >/run/odk-service/forbidden) && '
+                     'echo bounded >/tmp/probe')
+            manifest = {'executionProfile': 'generated-v1',
+                        'runtime': {'kind': 'docker', 'image': os.environ['ODK_GENERATED_DOCKER_TEST_IMAGE'],
+                                    'platform': 'linux/arm64', 'args': ['/bin/busybox', 'sleep', '90']},
+                        'health': {'argv': ['/bin/busybox', 'sh', '-c', probe], 'timeoutSeconds': 5},
+                        'stopTimeoutSeconds': 3}
+            config = {'envFile': None, 'mounts': [], 'uid': os.getuid(), 'gid': os.getgid()}
+            handle = None
+            try:
+                backend.prepare(manager, manifest)
+                handle = backend.start('generated-offline', 'f' * 64, manifest, config, manager)
+                self.assertTrue(backend.health(handle, manifest, config))
                 backend.remove(handle)
                 self.assertEqual(backend.status(handle)['state'], 'absent')
                 handle = None

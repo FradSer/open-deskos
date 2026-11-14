@@ -38,6 +38,6 @@ test('resize repositions Widgets after applying the new geometry without an obse
   grids = [{ children: [{ dataset: { minCell: '217' } }], closest() { return { dataset: { pageId: 'desk' }, offsetWidth: 528, clientWidth: 518 } } }]
   resize()
   frame()
-  assert.deepEqual(observed[1], { columns: '3', cell: '357px', width: 1920 })
-  assert.equal(properties.get('--desk-pane-w'), '1177px', 'pane includes 32 pixel side margins and measured scroll rail')
+  assert.deepEqual(observed[1], { columns: '3', cell: '348px', width: 1920 })
+  assert.equal(properties.get('--desk-pane-w'), '1150px', 'pane includes 32 pixel side margins and measured scroll rail')
 })

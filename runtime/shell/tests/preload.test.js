@@ -172,3 +172,10 @@ test('Hydra management exposes only the dedicated host request channel', async (
     ...actions.map(action => ['odk-hydra-device', action]),
   ])
 })
+
+test('package Service reads carry their fixed frame identity without exposing grants', async () => {
+  const { exposed, invokes } = loadPreload()
+  await exposed.odkUserApps.readData('portfolio-ui', 'a'.repeat(32), 'frame-token', 'portfolio.holdings')
+  assert.deepEqual(JSON.parse(JSON.stringify(invokes)), [['odk-user-apps-read-data', { appId: 'portfolio-ui', revision: 'a'.repeat(32), frameToken: 'frame-token', readingId: 'portfolio.holdings' }]])
+  assert.equal(exposed.odkUserApps.setGrants, undefined)
+})

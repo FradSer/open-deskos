@@ -21,7 +21,7 @@
       const state = make('span', 'pomodoro-state w-state', 'App timer')
       const lane = make('div', 'pomodoro-lane')
       const ring = make('div', 'pomodoro-ring-wrap')
-      const artwork = vector('svg', { viewBox: '0 0 120 120', 'aria-hidden': 'true' })
+      const artwork = vector('svg', { viewBox: '0 0 120 120', 'data-odk-graphic': 'media', 'aria-hidden': 'true' })
       for (const className of ['ring-track', 'ring-arc']) {
         artwork.append(vector('circle', { class: className, cx: '60', cy: '60', r: '50' }))
       }
@@ -44,6 +44,9 @@
       function paint(value) {
         if (!active) return
         setState(value.mode === 'idle' ? '' : value.state)
+        const phase = value.phase === 'short-break' ? 'Short break' : value.phase === 'long-break' ? 'Long break' : 'Focus'
+        const caption = ring.querySelector('.pomodoro-context')
+        if (caption.textContent !== phase) caption.textContent = phase
         if (time.textContent !== value.time) time.textContent = value.time
         arc.style.strokeDashoffset = String(314 * Math.max(0, Math.min(1, value.remaining / value.duration)))
       }

@@ -287,6 +287,40 @@ async function main() {
     assert.equal(await js("return $('#pi-overview').hidden"), true)
   })
 
+  await scenario('search narrows the board without changing status counts or navigation', async () => {
+    await reset([
+      ...initial,
+      session('example-idle', 'Example idle goal', 'settled', { workspaceName: 'Design Lab' }),
+      session('example-exited', 'Example exited goal', 'exited'),
+    ])
+    await showOverview()
+    const search = value => js(`const input = $('#pi-search'); input.focus(); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true }))`)
+    const goals = () => js("return [...surface.querySelectorAll('.pi-overview-goal')].map(node => node.textContent.trim())")
+    await search('  优化会话  ')
+    assert.deepEqual(await goals(), ['Example: 优化会话阅读与返回。'])
+    assert.equal(await js("return $('#pi-search') === document.activeElement && $('.pi-filter-count').textContent === '3'"), true)
+    await click('.pi-overview-cell')
+    assert.equal(await js("return $('#pi-search').hidden"), true)
+    await showOverview()
+    assert.equal(await js("return $('#pi-search').value.trim()"), '优化会话')
+    await search('DESIGN lab')
+    assert.deepEqual(await goals(), ['Example idle goal'])
+    await search('example-exited')
+    assert.deepEqual(await goals(), [])
+    assert.equal(await js("return $('.pi-empty-state').textContent"), 'No sessions match your search.')
+    await click('.pi-filter-btn[data-filter="exited"]')
+    assert.deepEqual(await goals(), ['Example exited goal'])
+    publish([session('example-exited', 'Refreshed exited goal', 'exited')])
+    await refresh()
+    assert.deepEqual(await goals(), ['Refreshed exited goal'])
+    await search('missing')
+    assert.deepEqual(await goals(), [])
+    await js("$('#pi-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))")
+    assert.equal(await js("return $('#pi-search').value === '' && !$('#pi-overview').hidden"), true)
+    assert.deepEqual(await goals(), ['Refreshed exited goal'])
+    await reset()
+  })
+
   await scenario('the Remote Strip filter button advances the Session Filter', async () => {
     await reset()
     await showOverview()

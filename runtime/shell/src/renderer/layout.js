@@ -77,9 +77,11 @@
     // Desktop panels show the complete canvas. Single-cell Widgets use their
     // compact composition when the display height is below their full-size minimum.
     const rows = Math.max(2, Math.ceil(widgetCount / cols))
-    const canvasHeight = Number.isFinite(deskHeight) ? deskHeight - 48 : viewportHeight
+    const canvasHeight = Number.isFinite(deskHeight) ? deskHeight - 48 - 44 : viewportHeight
     const sharedRows = Number.isInteger(canvasRows) && canvasRows > 0 ? canvasRows : rows + 1
-    const fitCell = Math.floor((canvasHeight - (sharedRows + 1) * widgetGap) / sharedRows)
+    // The page control uses 44px above the 48px bottom inset. The Overview
+    // is outside the paging track, whose padding supplies its two outer gaps.
+    const fitCell = Math.floor((canvasHeight - sharedRows * widgetGap) / sharedRows)
     const fitCanvas = width >= 1280 && cols === 3 && sharedRows === 3 && fitCell >= 186
     const heightCell = Math.max(fitCanvas ? 186 : minCell, fitCell)
     const cellDim = Math.min(widthCell, heightCell)

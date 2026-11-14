@@ -9,6 +9,33 @@ import pytest
 import poller
 
 
+@pytest.mark.parametrize('host', [None, '', ' \t\n'])
+def test_real_gateway_requires_explicit_host_before_sdk_import(monkeypatch, host, capsys):
+    import builtins
+    original = builtins.__import__
+    imports = []
+    def guarded(name, *args, **kwargs):
+        if name == 'futu':
+            imports.append(name)
+            raise AssertionError('SDK import preceded destination validation')
+        return original(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, '__import__', guarded)
+    environment = {'FUTU_TRADE_PWD': 'private-fixture-password', 'ODK_FUTU_CONTROL': ''}
+    if host is not None:
+        environment['FUTU_HOST'] = host
+    class Publisher:
+        def send(self, _record):
+            pass
+    runtime = poller.create_poller(environment, publisher_factory=lambda _: Publisher())
+    try:
+        with pytest.raises(ValueError, match='FUTU_HOST'):
+            runtime.start()
+    finally:
+        runtime.close()
+    assert imports == []
+    assert capsys.readouterr().out == ''
+
+
 def test_missing_targets_refuse_private_stdout_and_gateway(tmp_path, capsys):
     opened = []
     runtime = poller.create_poller({"ODK_FUTU_CONTROL": "", "ODK_FUTU_TARGETS_FILE": str(tmp_path / "absent.json"), "FUTU_TRADE_PWD": "private-password"},
@@ -74,6 +101,11 @@ def test_source_package_contains_only_hashed_runtime_whitelist(tmp_path):
     docker = build_package(tmp_path / "docker", backend="docker", image="sha256:" + "a" * 64, source=source)
     assert docker["runtime"]["platform"] == "linux/arm64"
     assert docker["health"]["argv"] == ["python", "/app/healthcheck.py"]
+    actual = tmp_path / 'actual-package'
+    real_manifest = build_package(actual)
+    for item in real_manifest['files']:
+        content = (actual / item['path']).read_bytes()
+        assert b'10.10.0.195' not in content and b'100.82.50.70' not in content
 
 
 @pytest.mark.skipif(os.name == "nt", reason="External service manager requires POSIX")

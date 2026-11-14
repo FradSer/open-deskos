@@ -56,7 +56,7 @@ function fixture({ pendingListener = false, closeFailures = 0, routeFailures = 0
 test('installed package runtime releases IPC, protocol and listener through its owner', async () => {
   const f = fixture()
   await f.start()
-  const channels = ['odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-api', 'odk-user-apps-publish'].sort()
+  const channels = ['odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-api', 'odk-user-apps-publish', 'odk-user-apps-read-data'].sort()
   assert.deepEqual([...f.handlers.keys()].sort(), channels)
   assert.equal(f.routes.size, 1)
   assert.equal(f.cleanups.length, 1)
@@ -210,4 +210,58 @@ test('runtime release waits for selected catalog verification without closing it
   assert.equal(finishedEarly, false)
   assert.equal(waits, 1)
   assert.equal(f.verifiersCreated(), 0)
+})
+
+test('Service data IPC authenticates active frames and reloads private grants without disrupting concurrent reads', async () => {
+  const f = fixture()
+  const revision = 'a'.repeat(32), readingId = 'portfolio.holdings', appId = 'portfolio-ui'
+  const child = { url: `odk-user-app://app/${appId}/${revision}?token=frame-token` }
+  const mainFrame = { url: 'file:///fixture/shell.html', framesInSubtree: [child] }
+  const contents = { mainFrame, send() {} }, event = { sender: contents, senderFrame: mainFrame }
+  let grants = [{ appId, revision, readings: [readingId] }], reads = 0, release
+  const store = { list: async () => [], getContent: async () => ({ ok: true, app: { id: appId, revision, dataReads: [readingId] } }) }
+  await f.start({ store, shellDocument: '/fixture/shell.html', BrowserWindow: { getAllWindows: () => [{ webContents: contents }] }, dataGrants: async () => grants,
+    odkData: { registry: { read: async id => { reads++; if (release) await release.gate; return { ok: true, reading: { id, state: 'live', value: { count: reads } } } } } } })
+  const dispatch = f.handlers.get('odk-user-apps-read-data')
+  assert.equal(typeof dispatch, 'function')
+  const request = { appId, revision, readingId, frameToken: 'frame-token' }
+  assert.equal((await dispatch({ ...event, senderFrame: child }, request)).ok, false)
+  assert.equal((await dispatch(event, { ...request, frameToken: 'forged' })).ok, false)
+  const concurrent = await Promise.all([dispatch(event, request), dispatch(event, request)])
+  assert.ok(concurrent.every(result => result.ok)); assert.equal(reads, 2)
+  let resolveOld
+  grants = new Promise(done => { resolveOld = done })
+  const oldAuthorization = dispatch(event, request)
+  await new Promise(setImmediate)
+  grants = []
+  assert.equal((await dispatch(event, request)).ok, false)
+  resolveOld([{ appId, revision, readings: [readingId] }])
+  assert.equal((await oldAuthorization).ok, false)
+  assert.equal(reads, 2, 'late old authorization cannot restore a revoked grant')
+  grants = [{ appId, revision, readings: [readingId] }]
+  let resolve
+  release = { gate: new Promise(done => { resolve = done }) }
+  const pending = dispatch(event, request)
+  await new Promise(setImmediate)
+  grants = []; resolve()
+  assert.equal((await pending).ok, false)
+  grants = [{ appId, revision, readings: [readingId] }]
+  release = { gate: new Promise(done => { resolve = done }) }
+  const lateFrame = dispatch(event, request)
+  await new Promise(setImmediate)
+  child.detached = true
+  resolve()
+  assert.equal((await lateFrame).ok, false)
+  assert.equal((await dispatch(event, request)).ok, false)
+  child.detached = false
+  release = { gate: new Promise(done => { resolve = done }) }
+  const lateStop = dispatch(event, request)
+  await new Promise(setImmediate)
+  let cleaned = false
+  const closing = f.cleanups[0]().then(() => { cleaned = true })
+  await new Promise(setImmediate)
+  assert.equal(cleaned, false)
+  resolve()
+  assert.equal((await lateStop).ok, false)
+  await closing
 })

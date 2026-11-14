@@ -6,6 +6,7 @@ const { PassThrough } = require('node:stream')
 const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const vm = require('node:vm')
 const { createDeviceGatewaySource, createLineDecoder, validateAction } = require('../src/device-gateway-source')
 
 test('the Devices fixture pins the current renderer skeleton and SDK', () => {
@@ -203,4 +204,57 @@ test('failed handshake retains its worker until close before another exclusive o
   w.child.emit('close', 0)
   await source.refresh()
   assert.equal(spawned, 2)
+})
+
+
+test('Devices clears the previous gateway check when status IPC rejects', async t => {
+  const element = () => {
+    const selectors = new Map()
+    const listeners = new Map()
+    return {
+      value: '', textContent: '', children: [],
+      querySelector(selector) {
+        if (!selectors.has(selector)) selectors.set(selector, element())
+        return selectors.get(selector)
+      },
+      addEventListener(type, listener) { listeners.set(type, listener) },
+      removeEventListener(type) { listeners.delete(type) },
+      click() { return listeners.get('click')?.() },
+      replaceChildren() { this.children.length = 0 },
+      append(...children) { this.children.push(...children) },
+    }
+  }
+  const root = element()
+  let plugin, rejectStatus = false
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/plugins/devices.js'), 'utf8'), {
+    window: {
+      odkPlugins: { register: registered => { plugin = registered } },
+      odkPlatform: {
+        async getDeviceGateway() {
+          if (rejectStatus) throw Error('Fixture gateway status unavailable')
+          return { status: 'live', gateway: { status: 'live' }, peers: [] }
+        },
+        async deviceGatewayAction() { return { ok: true } },
+      },
+    },
+    document: { ...element(), visibilityState: 'visible', createElement: element },
+    setInterval: () => 1, clearInterval() {},
+  })
+  plugin.mount(root, { onTick() {}, trackCleanup: cleanup => t.after(cleanup) })
+  await new Promise(setImmediate)
+  const ping = root.querySelector('[data-ping]')
+  const result = root.querySelector('[data-result]')
+  assert.equal(ping.disabled, false)
+  await ping.click()
+  assert.equal(result.textContent, 'Gateway reply received.')
+  rejectStatus = true
+  root.querySelector('[data-refresh]').click()
+  await new Promise(setImmediate)
+  assert.match(root.querySelector('.reading-status').textContent, /Gateway unavailable/)
+  assert.equal(result.textContent, '')
+  assert.equal(ping.disabled, true)
+  rejectStatus = false
+  root.querySelector('[data-refresh]').click()
+  await new Promise(setImmediate)
+  assert.equal(ping.disabled, false)
 })

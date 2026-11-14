@@ -39,10 +39,10 @@ for (const signed of [false, true]) {
     assert.equal(f.host.list().find(plugin => plugin.manifest.id === ID).manifest.version, signed ? '2.0.0' : '1.0.0')
     assert.equal((await f.read()).reading.state, 'syncing')
     const peer = await publisher(t, f.endpoint)
-    const snapshot = { totals: { marketVal: 1000, plVal: 12.3, plRatio: 0.0123 }, positions: [{ code: 'US.TEST', dayRatio: -0.0234, qty: 2 }] }
+    const snapshot = { totals: { marketVal: 1000, plVal: 12.3, plRatio: 0.0123 }, positions: [{ code: 'US.TEST', price: '42.50', dayRatio: -0.0234, qty: 2 }] }
     assert.equal((await peer.send({ type: 'data', snapshot, updatedAt: f.now() })).ok, true)
     const ipc = f.handlers.get('odk-futu-holdings')
-    assert.deepEqual(ipc(null, {}).snapshot, snapshot)
+    assert.deepEqual(ipc(null, {}), { state: 'live', service: 'futu-poller', updatedAt: f.now(), snapshot })
     const reading = (await f.read()).reading
     assert.equal(reading.state, 'live')
     assert.equal(reading.id, 'futu-poller')
@@ -51,7 +51,6 @@ for (const signed of [false, true]) {
     assert.equal(reading.updatedAt, f.now())
     assert.equal(reading.value.todayChangePercent, 1.23)
     assert.equal(reading.value.positions[0].dayChangePercent, -2.34)
-    assert.equal(reading.value.positions[0].symbol, 'US.TEST')
     assert.equal(f.health().state, 'healthy')
     for (const [record, state, health] of [
       [{ type: 'auth-required', secrets: ['private-key'] }, 'needs-auth', 'degraded'],

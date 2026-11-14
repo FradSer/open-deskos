@@ -89,11 +89,21 @@ test('Hydra clears live plant visuals after offline and missing snapshots', asyn
   assert.equal(node('#hydra-plant-1 .hydra-plant-state').textContent, '')
 })
 
+function catalogNode() {
+  return {
+    value: '', textContent: '', hidden: false, children: [],
+    append(...children) { this.children.push(...children) },
+    replaceChildren(...children) { this.children = children },
+    addEventListener(event, handler) { this[event] = handler },
+    setAttribute(name, value) { this[name] = value },
+  }
+}
+
 test('Built-in views explains empty search and catalog states', async () => {
   const plugins = []
   const nodes = new Map()
   function node(selector) {
-    if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', addEventListener(event, handler) { this[event] = handler } })
+    if (!nodes.has(selector)) nodes.set(selector, catalogNode())
     return nodes.get(selector)
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/plugins/apps.js'), 'utf8'), {
@@ -101,7 +111,7 @@ test('Built-in views explains empty search and catalog states', async () => {
   })
   const plugin = plugins.find(value => value.appId === 'app-manager')
   let items = [{ name: 'Clock', appId: 'year', kind: 'ui', version: 'builtin', source: 'builtin', state: 'installed' }]
-  const mount = () => plugin.lifecycle.mount({ querySelector: node }, { platform: {
+  const mount = () => plugin.lifecycle.mount({ querySelector: node, ownerDocument: { createElement: catalogNode } }, { platform: {
     async listApps() { return items }, subscribeAppState() {},
   } })
   mount()
@@ -112,7 +122,7 @@ test('Built-in views explains empty search and catalog states', async () => {
   node('.app-search').value = ''
   node('.app-search').input()
   assert.equal(node('.app-manager-status').textContent, '')
-  assert.match(node('.app-list').innerHTML, /Clock/)
+  assert.equal(node('.app-list').children[0].children[0].textContent, 'Clock')
   items = []
   mount()
   await new Promise(resolve => setImmediate(resolve))
@@ -124,11 +134,7 @@ for (const phase of ['pending', 'failure']) test(`Catalog search preserves ${pha
   const plugins = []
   const nodes = new Map()
   function node(selector) {
-    if (!nodes.has(selector)) nodes.set(selector, {
-      value: '', textContent: '', innerHTML: '', hidden: false,
-      replaceChildren() { this.innerHTML = '' },
-      addEventListener(event, handler) { this[event] = handler },
-    })
+    if (!nodes.has(selector)) nodes.set(selector, catalogNode())
     return nodes.get(selector)
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/plugins/apps.js'), 'utf8'), {
@@ -136,7 +142,7 @@ for (const phase of ['pending', 'failure']) test(`Catalog search preserves ${pha
   })
   let reject
   let request = new Promise((resolve, fail) => { reject = fail })
-  plugins.find(value => value.appId === 'app-manager').lifecycle.mount({ querySelector: node }, { platform: {
+  plugins.find(value => value.appId === 'app-manager').lifecycle.mount({ querySelector: node, ownerDocument: { createElement: catalogNode } }, { platform: {
     listApps() { return request }, subscribeAppState() {},
   } })
   const search = node('.app-search')
@@ -154,7 +160,7 @@ for (const phase of ['pending', 'failure']) test(`Catalog search preserves ${pha
   await node('.app-manager-retry').click()
   assert.equal(status.textContent, '')
   assert.equal(node('.app-manager-retry').hidden, true)
-  assert.match(node('.app-list').innerHTML, /Year progress/)
+  assert.equal(node('.app-list').children[0].children[0].textContent, 'Year progress')
 })
 
 
@@ -193,4 +199,19 @@ test('Year details count leap-year calendar days and reset with the year', () =>
   assert.equal(view.nodes.get('.year-days-completed').textContent, '0')
   assert.equal(view.nodes.get('.year-days-left').textContent, '365')
   assert.equal(view.nodes.get('.year-meter').value, 0)
+})
+
+test('Year App updates the meter without rewriting the calendar labels each tick', () => {
+  const view = mountLocalApp('year')
+  view.tick(new Date(2026, 5, 1, 12))
+  const before = view.nodes.get('.year-meter').value
+  let writes = 0
+  for (const selector of ['.year-days-completed', '.year-days-left']) {
+    Object.defineProperty(view.nodes.get(selector), 'textContent', { set() { writes++ } })
+  }
+  view.tick(new Date(2026, 5, 1, 13))
+  assert.ok(view.nodes.get('.year-meter').value > before)
+  assert.equal(writes, 0)
+  view.tick(new Date(2026, 5, 2, 0))
+  assert.equal(writes, 2)
 })

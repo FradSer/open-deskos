@@ -16,6 +16,7 @@ const CACHE_VERSION = 2
 const REFRESH_MS = 10 * 60 * 1000
 const TIMEOUT_MS = 8000
 const TEMPERATURE_LIMIT = 100
+const FORECAST_DAYS = 3
 // The provider speaks Celsius unless asked otherwise; the instrument publishes this unit
 // in every state so a missing reading still reads as a temperature instrument.
 const DEFAULT_UNIT = '°C'
@@ -101,6 +102,21 @@ function oneOf(series) {
   return temperature(series[0])
 }
 
+function normalizeForecast(rows) {
+  if (!Array.isArray(rows)) return {}
+  const forecast = []
+  for (const row of rows.slice(0, FORECAST_DAYS)) {
+    const { date, code } = row || {}
+    const low = temperature(row?.low), high = temperature(row?.high)
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(code)
+      || low === null || high === null || low > high || date <= (forecast.at(-1)?.date || '')) continue
+    const stamp = new Date(`${date}T00:00:00Z`)
+    if (!Number.isFinite(stamp.getTime()) || stamp.toISOString().slice(0, 10) !== date) continue
+    forecast.push({ date, low, high, code, ...describeWeatherCode(code) })
+  }
+  return forecast.length && forecast[0].date === rows[0]?.date ? { forecast } : {}
+}
+
 function createWeatherSource(options = {}) {
   const {
     fetchImpl = fetch,
@@ -169,7 +185,7 @@ function createWeatherSource(options = {}) {
       if (cached.location?.latitude !== lat || cached.location?.longitude !== lon) return
       if (temperature(reading.current.temperature) === null) return
       state = { status: 'stale', place: boundPlace(reading.place) || label(), unit: reading.current.unit || DEFAULT_UNIT, current: reading.current, daily: reading.daily || null,
-        updatedAt: Number(reading.updatedAt) || null, hint: null, error: null, locationSource: 'configured' }
+        ...normalizeForecast(reading.forecast), updatedAt: Number(reading.updatedAt) || null, hint: null, error: null, locationSource: 'configured' }
     } catch {
       // A missing or corrupt cache is replaced by the next successful reading.
     }
@@ -194,15 +210,19 @@ function createWeatherSource(options = {}) {
     const low = oneOf(daily?.temperature_2m_min)
     if (value === null || !Number.isInteger(code) || high === null || low === null) return null
     const unit = typeof payload?.current_units?.temperature_2m === 'string' ? payload.current_units.temperature_2m.slice(0, 4) : '°C'
+    const forecast = [daily?.time, daily?.temperature_2m_min, daily?.temperature_2m_max, daily?.weather_code].every(Array.isArray)
+      ? daily.time.slice(0, FORECAST_DAYS).map((date, i) => ({ date, low: daily.temperature_2m_min[i], high: daily.temperature_2m_max[i], code: daily.weather_code[i] }))
+      : []
     return {
       current: { temperature: value, unit, code, ...describeWeatherCode(code) },
       daily: { high, low },
+      ...normalizeForecast(forecast),
     }
   }
 
   async function request(position) {
     const url = `${providerUrl}?latitude=${position.latitude}&longitude=${position.longitude}&current=temperature_2m,weather_code`
-      + '&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1'
+      + `&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=${FORECAST_DAYS}`
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
@@ -222,8 +242,8 @@ function createWeatherSource(options = {}) {
       const reading = await request(position)
       if (lifetime.signal.aborted || position !== location) return state
       if (!reading) throw new Error('provider payload was not a usable reading')
-      state = { status: 'live', place: label(position), unit: reading.current.unit || DEFAULT_UNIT, current: reading.current, daily: reading.daily, updatedAt: stamp, hint: null, error: null, locationSource: position.source }
-      save({ place: label(position), current: reading.current, daily: reading.daily, updatedAt: stamp }, position)
+      state = { status: 'live', place: label(position), unit: reading.current.unit || DEFAULT_UNIT, ...reading, updatedAt: stamp, hint: null, error: null, locationSource: position.source }
+      save({ place: label(position), ...reading, updatedAt: stamp }, position)
       onUpdate()
     } catch (error) {
       if (lifetime.signal.aborted || position !== location) return state

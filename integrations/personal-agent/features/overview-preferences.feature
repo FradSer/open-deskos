@@ -46,8 +46,10 @@ Feature: Owner-configured Overview preferences
 
   Scenario: Natural wording keeps owner preferences
     Given the owner requires a holding and forbids Pi session details
+    And several other visible sources declare live facts
     When Overview builds the glance with natural wording
-    Then the holding value stays visible
+    Then one current fact from every visible service fits the display budget
+    And the holding value stays visible
     And no Pi session goal, project or activity appears
     And an aggregate session count remains available
 

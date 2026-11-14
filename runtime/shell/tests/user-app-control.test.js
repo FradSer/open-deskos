@@ -42,3 +42,28 @@ test('invalid lifecycle intents cannot invoke store or become fake success', asy
     assert.deepEqual(await control.dispatch({ command: 'add', sourcePath }), { ok: false, error: 'invalid-package-path' })
   }
 })
+
+test('lifecycle controls forward exact expected revisions and reject malformed admission', async () => {
+  const revision = 'a'.repeat(32), calls = [], methods = ['install', 'updateInstalled', 'addFromPath', 'rollback']
+  const store = Object.fromEntries(methods.map(method => [method, async (...args) => { calls.push([method, ...args]); return { ok: false, error: 'revision-changed' } }]))
+  const control = createUserAppControl(store)
+  for (const command of ['install', 'update', 'add', 'rollback']) {
+    const request = { command, appId: 'exact-ui', sourcePath: join(tmpdir(), 'exact-ui'), expectedRevision: revision }
+    assert.deepEqual(await control.dispatch(request), { ok: false, error: 'revision-changed' })
+    const call = calls.at(-1)
+    assert.equal(call[0], command === 'add' ? 'addFromPath' : command === 'update' ? 'updateInstalled' : command)
+    assert.equal(command === 'rollback' ? call[2] : call[3], revision)
+    const before = calls.length
+    assert.deepEqual(await control.dispatch({ ...request, expectedRevision: 'invalid' }), { ok: false, error: 'revision-changed' })
+    assert.equal(calls.length, before)
+  }
+})
+
+test('remove forwards optional expected revision without admitting malformed selections', async () => {
+  const revision = 'b'.repeat(32), calls = []
+  const control = createUserAppControl({ remove: async (...args) => { calls.push(args); return { ok: true } } })
+  assert.equal((await control.dispatch({ command: 'remove', appId: 'exact-ui', expectedRevision: revision })).ok, true)
+  assert.deepEqual(calls, [['exact-ui', revision]])
+  assert.deepEqual(await control.dispatch({ command: 'remove', appId: 'exact-ui', expectedRevision: 'invalid' }), { ok: false, error: 'revision-changed' })
+  assert.equal(calls.length, 1)
+})

@@ -110,7 +110,7 @@ def test_default_gateway_partial_initialization_closes_all_resources(monkeypatch
     class Publisher:
         def send(self, _record): pass
         def close(self): events.append("publisher.close")
-    runtime = poller.create_poller({"FUTU_TRADE_PWD": "fixture"}, publisher_factory=lambda context: Publisher())
+    runtime = poller.create_poller({"FUTU_TRADE_PWD": "fixture", "FUTU_HOST": "fixture-host"}, publisher_factory=lambda context: Publisher())
     with pytest.raises(RuntimeError, match="open failure"): runtime.start()
     runtime.close()
     assert events[-2:] == [("close", "HK"), "publisher.close"]

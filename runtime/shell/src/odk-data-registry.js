@@ -105,7 +105,15 @@ function createOdkDataRegistry({ onPublish = (_id) => {} } = {}) {
         && typeof entry.revision === 'string' && entry.revision.length > 0 && previous.revision === entry.revision
         && previous.label === label && JSON.stringify(previous.declaration) === JSON.stringify(declaration)
         && JSON.stringify(previous.home) === JSON.stringify(home)
-      entries.set(id, { id, label, kind, read: entry.read, declaration, home, revision: entry.revision })
+      let provenance
+      if (entry.provenance !== undefined) {
+        const source = entry.provenance
+        if (!source || kind !== 'service' || typeof source.serviceId !== 'string' || source.serviceId.length > 64 || !/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/.test(source.serviceId)
+          || !/^[a-f0-9]{64}$/.test(source.revision || '') || !/^[a-zA-Z0-9_-]{16,128}$/.test(source.generation || '')) throw Error('invalid-reading-provenance')
+        provenance = { serviceId: source.serviceId, revision: source.revision, generation: source.generation }
+      }
+      entries.set(id, { id, label, kind, read: entry.read, declaration, home, revision: entry.revision,
+        ...(entry.untrusted === true ? { untrusted: true } : {}), ...(provenance ? { provenance } : {}) })
       // A declaration is a contract of this revision: re-registering a package
       // drops what the previous one published rather than answering for it.
       if (!sameRevision) published.delete(id)
@@ -154,6 +162,9 @@ function createOdkDataRegistry({ onPublish = (_id) => {} } = {}) {
           state: typeof result?.state === 'string' && result.state ? result.state : 'unavailable',
           value,
           ...(Number.isFinite(result?.updatedAt) ? { updatedAt: result.updatedAt } : {}),
+          ...(Number.isFinite(result?.measuredAt) ? { measuredAt: result.measuredAt } : {}),
+          ...(entry.untrusted ? { untrusted: true } : {}),
+          ...(entry.provenance ? { provenance: { ...entry.provenance } } : {}),
         },
       }
     },

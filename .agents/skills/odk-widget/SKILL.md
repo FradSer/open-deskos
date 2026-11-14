@@ -84,6 +84,8 @@ For composition changes, reconcile current user constraints before changing shar
 Apply [shared-change coverage](references/verification.md#shared-change-coverage) when changing layout budgets, typography, tokens, or shared data.
 For assistant interfaces, apply the [generated-content contract](references/design.md#generated-content).
 Use existing product contracts and nearby implementations.
+For new or changed interface copy, read [copy review](references/unslop.md).
+For generated packages, read [shared components](references/generated-components.md).
 Record a creation contract before editing: source, availability, identity, App entry, lifecycle, layout, typography, theme, recovery, and evidence.
 Resolve title and icon choices per Widget; neither is mandatory.
 Keep useful headings at the shared inset and center readings below them.
