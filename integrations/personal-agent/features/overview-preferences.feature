@@ -79,3 +79,11 @@ Feature: Owner-configured Overview preferences
     Then the host completes the final selection from the full original fact catalog
     And both measurements remain visible when they fit the display budget
     And a zero daily return displays as 0.00 percent
+
+  Scenario: Current measurements refresh during slow generation
+    Given Overview starts generation before the holdings source becomes available
+    When the source publishes a current zero daily return
+    And the existing model generation is still pending
+    Then Overview refreshes the bound measurement without waiting for generation
+    And it starts no second model request
+    And it records no successful generation timestamp before the model completes

@@ -150,6 +150,7 @@ export class HomeBriefing {
     this.closed = false
     this.started = false
     this.pending = null
+    this.refreshSources = null
     this.controller = null
     this.timer = null
     this.interval = null
@@ -240,18 +241,22 @@ export class HomeBriefing {
 
   refresh() {
     if (this.closed) return Promise.resolve()
-    if (this.pending) return this.pending
+    if (this.pending) {
+      this.refreshSources?.()
+      return this.pending
+    }
     const revision = this.revision
     const controller = new AbortController()
     this.controller = controller
-    const current = () => !this.closed && !controller.signal.aborted
+    const current = () => !this.closed && !controller.signal.aborted && this.controller === controller
     this.pending = (async () => {
       let stage = 'readings'
       let attempted = false
+      let generating = false, sourcePending = null
       let snapshot
       try {
-        snapshot = async () => {
-          stage = 'readings'
+        snapshot = async (updateStage = true) => {
+          if (updateStage) stage = 'readings'
           const catalog = await this.list(controller.signal)
           if (!Array.isArray(catalog)) throw Error('Invalid source catalog')
           if (!current()) throw Error('Home closed')
@@ -289,6 +294,19 @@ export class HomeBriefing {
           const omittedSources = catalog.filter(entry => entry?.home?.mode !== 'hidden').length - readings.length
           this.coverage = { totalSources: entries.length + omittedSources, readSources: entries.length, failedSources, incompleteSources }
           return { readings, omittedSources }
+        }
+        // Keep current measurements independent of a slow model. Reuse the
+        // owned read operation, coalesce pushes, and retain the model request.
+        this.refreshSources = () => {
+          if (!this.requireBindings || !generating || sourcePending) return
+          const capturedRevision = this.revision
+          sourcePending = snapshot(false).then(fresh => {
+            if (!current() || !generating) return
+            this.publishDeferred(fresh.readings, fresh.omittedSources)
+            if (capturedRevision !== this.revision) this.schedule()
+          }).catch(() => {
+            if (current() && generating) this.emit(this.frame.items.length ? 'stale' : 'unavailable')
+          }).finally(() => { sourcePending = null })
         }
         let { readings, omittedSources } = await snapshot()
         this.recordHydra(readings)
@@ -339,8 +357,10 @@ export class HomeBriefing {
         } else this.emit('loading')
         stage = 'generate'
         attempted = true
+        generating = true
         const capturedAt = this.now()
         let raw = await this.generate({ readings, omittedSources, now: capturedAt, previous: this.frame.items.filter(item => item.sources.every(source => readings.some(reading => reading.id === source.id))), ...(this.requireBindings ? { variables: homeTemplateVariables(readings, capturedAt) } : {}), preferences: this.preferences, signal: controller.signal })
+        generating = false
         if (!current()) return
         let selectedTemplate = raw
         const selectedReadings = readings
@@ -440,6 +460,8 @@ export class HomeBriefing {
           this.emit(this.frame.items.length ? 'stale' : 'error')
         }
       } finally {
+        generating = false
+        this.refreshSources = null
         if (attempted) this.nextGenerationAt = Math.max(this.nextGenerationAt, this.now() + MIN_GENERATION_INTERVAL_MS)
       }
     })().finally(() => {

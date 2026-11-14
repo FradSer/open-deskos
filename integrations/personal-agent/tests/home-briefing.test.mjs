@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { HomeBriefing, validateHomeBriefing } from '../src/home-briefing.mjs'
 import { PersonalAgentService } from '../src/service.mjs'
 import { statusFrames } from '../src/socket.mjs'
-import { compileHomeSelection, homeFactVariables, homeTemplateVariables, generateHomeSelection, resolveHomeTemplate } from '../src/home-template.mjs'
+import { compileHomeSelection, homeFactVariables, homeTemplateVariables, generateHomeSelection, resolveHomeTemplate, fallbackHomeSelection } from '../src/home-template.mjs'
 
 const reading = (value = 2) => ({ id: 'odk.tile.pi-sessions', label: 'Pi Sessions', kind: 'tile', state: 'live', updatedAt: 1000, value: { count: value } })
 const output = { items: [{ text: 'Two sessions are visible.', readingIds: ['odk.tile.pi-sessions'] }] }
@@ -706,6 +706,32 @@ test('first startup publishes exact bound facts while generation is pending with
   release({items:[{text:'{{synthetic.sessions|total|integer}} {{synthetic.sessions|@label|text}}',segments:[{text:'{{synthetic.sessions|total|integer}} {{synthetic.sessions|@label|text}}',icon:'sessions'}],readingIds:[source().id]}]})
   await pending
   assert.equal(home.frame.state,'live');assert.match(home.frame.items[0].text,/3 Synthetic sessions/);assert.equal(home.frame.generatedAt,1234)
+})
+
+test('holdings recovery refreshes current percentages while the original model request is pending', async t => {
+  let available = false, calls = 0, reads = 0, release, entered
+  const source = () => ({ id: 'holdings', label: 'Holdings', kind: 'service', state: available ? 'live' : 'unavailable',
+    value: available ? { todayChangePercent: 0 } : null,
+    home: { mode: 'optional', priority: 0, icon: 'portfolio', fields: ['todayChangePercent'] } })
+  const ready = new Promise(resolve => { entered = resolve })
+  const response = new Promise(resolve => { release = resolve })
+  const home = new HomeBriefing({ requireBindings: true, now: () => 1234, list: async () => [source()], read: async () => { reads++; return source() },
+    generate: async ({ readings }) => { calls++; entered(); await response; return fallbackHomeSelection(readings, 1234) }, publish() {} })
+  t.after(() => home.close())
+  const pending = home.refresh(); await ready
+  try {
+    assert.match(home.frame.items[0].text, /unavailable/)
+    available = true; home.invalidate()
+    assert.equal(home.refresh(), pending)
+    assert.equal(home.refresh(), pending)
+    for (let i = 0; i < 3; i++) await new Promise(setImmediate)
+    assert.match(home.frame.items[0].text, /0\.00%/)
+    assert.equal(home.frame.items[0].sources[0].state, 'live')
+    assert.equal(home.frame.generatedAt, 0)
+    assert.equal(calls, 1)
+    assert.equal(reads, 2, 'overlapping source refreshes share one read')
+  } finally { release(); await pending }
+  assert.match(home.frame.items[0].text, /0\.00%/)
 })
 
 
