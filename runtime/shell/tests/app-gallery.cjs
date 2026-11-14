@@ -234,10 +234,7 @@ app
             return parseFloat(getComputedStyle(quote).fontSize) > parseFloat(getComputedStyle(title).fontSize);
           })()`)
           if (!hierarchy) failures.push(theme + ' ' + width + ': Reading excerpt priority')
-          const successLabels = await js(`[...document.querySelectorAll('.quota-state')]
-            .filter(node => ['Live', 'Available'].includes(node.textContent.trim()) && node.checkVisibility())
-            .map(node => node.textContent)`)
-          if (successLabels.length) failures.push(theme + ' ' + width + ': redundant success labels')
+
         }
         for (const widget of widgets) {
           if (captureWidgets) {

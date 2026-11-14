@@ -315,7 +315,6 @@
       const showWindow = (state, window, percent, service, shortQuota, shortLabel) => {
         text(headingNode, service)
         text(stateNode, state)
-        stateNode.hidden = state === 'Available'
         text(valueNode, `${percent}%`)
         text(contextNode, window)
         if (meterNode) {
@@ -341,7 +340,6 @@
         text(positionNode, '')
         text(headingNode, service)
         text(stateNode, state)
-        stateNode.hidden = false
         text(valueNode, value)
         text(contextNode, context)
         if (meterNode) {
