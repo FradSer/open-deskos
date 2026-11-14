@@ -182,10 +182,12 @@ test('proposal validation remains bounded at the same IPC boundary', async () =>
   assert.deepEqual(proposal(null, { type: 'proposal_respond', id: 'a'.repeat(36), decision: 'ignore' }), { accepted: true })
   assert.deepEqual(f.calls.filter(value => typeof value === 'object'), [{ type: 'proposal_list' }, { type: 'proposal_respond', id: 'a'.repeat(36), decision: 'ignore' }])
   for (const decision of ['done', 'snooze', 'useful', 'irrelevant', 'incorrect']) assert.deepEqual(proposal(null, { type: 'proposal_respond', id: 'a'.repeat(36), decision }), { accepted: true })
-  const estimate = { type: 'proposal_respond', id: 'a'.repeat(36), decision: 'ride_estimate' }
-  assert.deepEqual(proposal(null, estimate), { accepted: true })
-  assert.deepEqual(f.calls.at(-1), estimate)
-  assert.deepEqual(proposal(null, { ...estimate, confirmation: 'confirm' }), { accepted: false })
+  for (const decision of ['ride_estimate', 'ride_start']) {
+    const request = { type: 'proposal_respond', id: 'a'.repeat(36), decision }
+    assert.deepEqual(proposal(null, request), { accepted: true })
+    assert.deepEqual(f.calls.at(-1), request)
+    assert.deepEqual(proposal(null, { ...request, confirmation: 'confirm' }), { accepted: false })
+  }
   await f.host.stop()
 })
 

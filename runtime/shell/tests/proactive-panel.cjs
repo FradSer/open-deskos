@@ -51,6 +51,23 @@ app.whenReady().then(async () => {
   for (const channel of ['odk-opencode-go-status', 'odk-pi-sessions', 'odk-hydra-status', 'odk-weread-highlight', 'odk-futu-holdings', 'odk-weather-status', 'odk-user-apps-list', 'odk-camera-frame', 'odk-app-manager-list', 'odk-personal-agent-status', 'odk-remote-publish-page-state']) ipcMain.handle(channel, () => ({ ok: false, sessions: [], workspaces: [], apps: [] }))
   ipcMain.handle('odk-personal-agent-text', (_event, text) => { ownerTurns.push(text); return { accepted: true } })
   ipcMain.handle('odk-personal-agent-proposal', (_event, command) => { commands.push(command); if (rejectResponse && command.type === 'proposal_respond') throw Error('Controlled offline delivery failure'); return { accepted: true } })
+  let rideHost
+  if (process.argv.includes('--ride-start-only')) {
+    for (const name of ['odk-personal-agent-status', 'odk-personal-agent-text', 'odk-personal-agent-proposal', 'odk-personal-agent-gmail-open', 'odk-personal-agent-consumer-ready']) ipcMain.removeHandler(name)
+    const { createPluginHost } = require('../src/plugin-host')
+    const { createSystemChannelPlugins } = require('../src/plugins/system-channels')
+    const client = {
+      start() {}, stop() {}, subscribe: () => () => {}, snapshot: () => ({ state: 'idle' }),
+      sendText: async text => { ownerTurns.push(text); return true },
+      proposalCommand: command => { commands.push(command); return true },
+    }
+    rideHost = createPluginHost({ capabilities: {
+      ipc: ipcMain, broadcast() {},
+      'system.personal-agent': { create: () => client, options: {} },
+    } })
+    rideHost.register(createSystemChannelPlugins().find(plugin => plugin.manifest.id === 'odk.system.personal-agent'))
+    await rideHost.start()
+  }
   const win = new BrowserWindow({ show: false, width: 480, height: 854, useContentSize: true, webPreferences: { preload: path.resolve(__dirname, '../src/preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false, offscreen: true } })
   if (reconnect) {
     for (const name of ['odk-personal-agent-status', 'odk-personal-agent-text', 'odk-personal-agent-proposal', 'odk-personal-agent-gmail-open']) ipcMain.removeHandler(name)
@@ -134,6 +151,7 @@ app.whenReady().then(async () => {
     assert.match(await run(`document.querySelector('.personal-agent-proposal-reply').textContent`),/请选择本次车型/)
     assert.equal(await run(`document.querySelector('.personal-agent-proposal-reply time')`),null)
     console.log('RIDE_START_UI_PASS: one ride button after generated OpenUI, four themes x three sizes, private inline continuation, no popup or order confirmation')
+    await rideHost.stop()
     clearTimeout(timer);win.destroy();app.exit(0);return
   }
   async function longAdviceVisibility() {

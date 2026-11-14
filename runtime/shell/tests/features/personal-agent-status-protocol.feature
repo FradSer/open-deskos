@@ -1,4 +1,11 @@
 Feature: Voice feedback status transport
+  Scenario: Read-only OpenUI alternatives survive reply transport
+    Given the resident generated a bounded OptionSet with Option children
+    When the completed reply crosses the shared frame and conversation history
+    Then the display retains the same read-only alternatives
+    And alternatives remain static text without order or selection authority
+    And executable action components remain unavailable in reply presentations
+
   Scenario: A completed OpenUI reply survives conversation replay
     Given the resident completed a public owner turn with a validated OpenUI reply
     When the Windows display reconnects or the Shell reloads
@@ -76,6 +83,14 @@ Feature: Voice feedback status transport
     Then a later service error and its recovery retain that warning and disabled confirmation controls
     When recording feedback returns to Home
     Then the resident panel owns recording feedback without a modal or inert Home
+
+  Scenario: The ride button crosses the trusted Shell command boundary
+    Given the resident offers a ride continuation on a recommendation
+    When the owner presses the ride button through the Shell IPC channel
+    Then the Shell forwards ride_start to the Personal Agent client
+    And the resident opens the inline ride workflow
+    And a confirmation attached to ride_start is refused
+    And starting the workflow does not authorize an order
 
   Scenario: A ride suggestion opens actual details before a separate owner request
     Given a pending suggestion contains bounded host-issued ride preview data
