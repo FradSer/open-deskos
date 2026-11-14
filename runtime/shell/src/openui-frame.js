@@ -5,7 +5,7 @@
 // mirrored here; both ends must agree on what a renderable OpenUI tree is.
 const UI_MAX_BYTES = 16384
 const UI_MAX_DEPTH = 8
-const replyTypes = new Set(['Suggestion', 'Heading', 'Text', 'Badge', 'Reading', 'Readings', 'Metric', 'Stack', 'Row', 'Divider'])
+const replyTypes = new Set(['Suggestion', 'Heading', 'Text', 'Badge', 'Reading', 'Readings', 'Metric', 'Stack', 'Row', 'OptionSet', 'Option', 'Divider'])
 const plainObject = value => {
   const prototype = Object.getPrototypeOf(value)
   return prototype === Object.prototype || prototype === null

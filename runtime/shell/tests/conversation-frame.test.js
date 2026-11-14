@@ -27,6 +27,22 @@ test('history keeps a completed reply presentation and drops invalid optional de
  input.turns[0].replyPresentation=presentation
  input.turns[0].state='thinking'
  assert.equal(parseConversation(input).turns[0].replyPresentation,undefined)
+ input.turns[0].state='idle'
+ input.turns[0].message='请选择地点：T3主航站楼；T3出发3号门。'
+ const choices={text:'',ui:{type:'Suggestion',props:{},children:[{type:'OptionSet',props:{},children:[
+  {type:'Option',props:{label:'T3主航站楼',value:'terminal'},children:[]},
+  {type:'Option',props:{label:'T3出发3号门',value:'gate3'},children:[]},
+ ]}]}}
+ input.turns[0].replyPresentation=choices
+ assert.deepEqual(parseConversation(input).turns[0].replyPresentation,choices)
+ const {projectPersonalAgentFrame}=require('../src/personal-agent-frame')
+ const projected=projectPersonalAgentFrame({...input.turns[0],conversation:input})
+ assert.deepEqual(projected.replyPresentation,choices)
+ assert.deepEqual(projected.conversation.turns[0].replyPresentation,choices)
+ for(const type of ['ApprovedAction','Button']){
+  input.turns[0].replyPresentation={...choices,ui:{...choices.ui,children:[{type,props:{label:'Submit',action:'submit'},children:[]}]}}
+  assert.equal(parseConversation(input).turns[0].replyPresentation,undefined)
+ }
 })
 
 test('a saved triple-copy presentation falls back to the original message without changing identity',()=>{
