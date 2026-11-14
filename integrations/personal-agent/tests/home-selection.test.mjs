@@ -122,8 +122,18 @@ test('an over-budget fact cannot hide a later complete fact', async () => {
 test('a busy service cannot crowd other services out of selection', async () => {
   const mail = source('mail', 'mail', Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`field${index}`, `message ${index}`])))
   const weather = source('weather', 'weather', { temperatureC: 24 })
-  const result = await generateHomeSelection([mail, weather], { choose: async () => ({ items: [] }) })
-  assert.deepEqual(result.items.flatMap(item => item.readingIds), ['mail', 'weather'])
+  const holdings = source('holdings', 'portfolio', { todayChangePercent: 0 })
+  const readings = [mail, weather, holdings]
+  let calls = 0
+  const result = await generateHomeSelection(readings, { choose: async (_request, batch) => {
+    calls++
+    const selected = batch.findIndex(fact => fact.id === 'mail')
+    return { items: selected < 0 ? [] : [{ sources: [selected] }] }
+  } })
+  assert.ok(calls > 1, 'the catalog needs batch reduction')
+  assert.deepEqual(new Set(result.items.flatMap(item => item.readingIds)), new Set(['mail', 'weather', 'holdings']))
+  assert.match(boundText(result, readings), /0\.00%/)
+  assert.ok(boundText(result, readings).length <= 240)
 })
 
 test('a failed generation batch falls back to current local facts', async () => {

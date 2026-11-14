@@ -699,7 +699,12 @@ export async function generateHomeSelection(readings, { choose, previous = [], n
         return fallbackHomeSelection(readings, now, preferences)
       }
       for (const { batch, raw } of selected) {
-        if (batches.length === 1) return keepCurrentFacts(compileHomeSelection(completeHomeSelection(raw, batch, readings, now, requiredFacts), batch))
+        if (batches.length === 1) {
+          // Intermediate reduction can omit a whole service. Complete against
+          // the original catalog so its current measurements still get a turn.
+          const original = { items: raw.items.map(item => ({ sources: item.sources.map(selector => facts.indexOf(batch[selector])) })) }
+          return keepCurrentFacts(compileHomeSelection(completeHomeSelection(original, facts, readings, now, requiredFacts), facts))
+        }
         for (const item of raw.items) for (const selector of item.sources) finalists.push(batch[selector])
       }
     }

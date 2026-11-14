@@ -71,3 +71,11 @@ Feature: Owner-configured Overview preferences
     And negative signed percentages keep their minus sign
     And a percentage that rounds to zero carries no sign
     And the units and percentage scale stay unchanged
+
+  Scenario: Batch reduction preserves other current services
+    Given one service supplies enough facts to require multiple selection batches
+    And live weather and holdings sources supply complete current measurements
+    When intermediate model selections omit the weather and holdings facts
+    Then the host completes the final selection from the full original fact catalog
+    And both measurements remain visible when they fit the display budget
+    And a zero daily return displays as 0.00 percent
