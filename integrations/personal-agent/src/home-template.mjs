@@ -216,6 +216,15 @@ export function rebindHomeSelection(raw, readings, latest, now = Date.now(), cap
     const example = stripHomeJoiner(segment.text)
     if (!previous.has(example)) throw Error('Unknown home fact template')
     const oldFact = previousFacts.find(fact => fact.example === example)
+    // A source-level availability fact selects no record identity. When that
+    // source recovers, bind its current best fact instead of dropping it.
+    if (oldFact && oldFact.factId === `${oldFact.id}:@availability` && latest.find(source => source.id === oldFact.id)?.state === 'live') {
+      const recovered = facts.map((fact, index) => ({ fact, index }))
+        .filter(({ fact }) => fact.id === oldFact.id && fact.displayable !== false)
+        .sort((a, b) => b.fact.attention - a.fact.attention || Number(identityOnly(a.fact)) - Number(identityOnly(b.fact))
+          || b.fact.weight - a.fact.weight || compareFactIds(a.fact, b.fact))[0]
+      if (recovered) return [recovered.index]
+    }
     if (oldFact?.id === 'odk.tile.hydra') {
       const alternatePath = /:plants\.\d+\.soilPercent$/.test(oldFact.factId)
         ? oldFact.factId.replace(/\.soilPercent$/, '.name')

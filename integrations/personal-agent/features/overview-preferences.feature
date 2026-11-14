@@ -82,8 +82,10 @@ Feature: Owner-configured Overview preferences
 
   Scenario: Current measurements refresh during slow generation
     Given Overview starts generation before the holdings source becomes available
+    And another source remains available throughout generation
     When the source publishes a current zero daily return
     And the existing model generation is still pending
     Then Overview refreshes the bound measurement without waiting for generation
     And it starts no second model request
     And it records no successful generation timestamp before the model completes
+    And model completion keeps the recovered holdings percentage visible

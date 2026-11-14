@@ -713,25 +713,27 @@ test('holdings recovery refreshes current percentages while the original model r
   const source = () => ({ id: 'holdings', label: 'Holdings', kind: 'service', state: available ? 'live' : 'unavailable',
     value: available ? { todayChangePercent: 0 } : null,
     home: { mode: 'optional', priority: 0, icon: 'portfolio', fields: ['todayChangePercent'] } })
+  const weather = { id: 'weather', label: 'Weather', kind: 'service', state: 'live', value: { temperatureC: 24 },
+    home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] } }
   const ready = new Promise(resolve => { entered = resolve })
   const response = new Promise(resolve => { release = resolve })
-  const home = new HomeBriefing({ requireBindings: true, now: () => 1234, list: async () => [source()], read: async () => { reads++; return source() },
+  const home = new HomeBriefing({ requireBindings: true, now: () => 1234, list: async () => [source(), weather], read: async id => { reads++; return id === 'holdings' ? source() : weather },
     generate: async ({ readings }) => { calls++; entered(); await response; return fallbackHomeSelection(readings, 1234) }, publish() {} })
   t.after(() => home.close())
   const pending = home.refresh(); await ready
   try {
-    assert.match(home.frame.items[0].text, /unavailable/)
+    assert.match(home.frame.items.map(item => item.text).join(' '), /unavailable/)
     available = true; home.invalidate()
     assert.equal(home.refresh(), pending)
     assert.equal(home.refresh(), pending)
     for (let i = 0; i < 3; i++) await new Promise(setImmediate)
-    assert.match(home.frame.items[0].text, /0\.00%/)
-    assert.equal(home.frame.items[0].sources[0].state, 'live')
+    assert.match(home.frame.items.map(item => item.text).join(' '), /0\.00%/)
+    assert.equal(home.frame.items.flatMap(item => item.sources).find(source => source.id === 'holdings').state, 'live')
     assert.equal(home.frame.generatedAt, 0)
     assert.equal(calls, 1)
-    assert.equal(reads, 2, 'overlapping source refreshes share one read')
+    assert.equal(reads, 4, 'overlapping source refreshes share one read per source')
   } finally { release(); await pending }
-  assert.match(home.frame.items[0].text, /0\.00%/)
+  assert.match(home.frame.items.map(item => item.text).join(' '), /0\.00%/)
 })
 
 
