@@ -15,6 +15,9 @@ test('notifications present actual driver fields and label simulation without ex
   assert.match(uncertain, /司机已到达/)
   assert.match(uncertain, /无法验证/)
   assert.match(uncertain, /不要重复下单/)
+  for(const [statusCode,label] of [[5,'行程已完成'],[7,'订单已取消']]) {
+    assert.equal(rideNotification({sandbox:false,phase:'terminal',order:{statusCode,driver:{name:'past driver',carPlate:'past plate'},map:{eta:'5'}}}),`滴滴订单：${label}`)
+  }
 })
 
 test('repeated uncertain polls notify once per order and later status changes still notify', () => {

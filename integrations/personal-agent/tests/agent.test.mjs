@@ -14,6 +14,8 @@ import { HomeBriefing } from '../src/home-briefing.mjs'
 import { PersonalAgentService } from '../src/service.mjs'
 import { loadCapabilities } from '../src/capabilities.mjs'
 import { agentOptions, validateWorkspace, createPersonalAgent, createResourceLoader, sessionAdapter } from '../src/agent.mjs'
+import { fallbackReplyProjection } from '../src/reply-projection.mjs'
+import { rideQuoteReply } from '../src/didi/preview.mjs'
 import { resolveHomeTemplate } from '../src/home-template.mjs'
 import { uiTypes } from './openui-fixtures.test.mjs'
 
@@ -192,32 +194,143 @@ test('a proposal start retains the transport-owned unknown receipt without retry
   assert.deepEqual(f.activity(), { routes: 1, prompts: 0 })
 })
 
-test('ride turns withhold historical quotes and bind structured prices to this turn',async t=>{
- for(const corrected of [false,true,'attempted','failed-propose']) {
+test('ride replies ground quotes and publish bounded generated OpenUI',async t=>{
+ for(const corrected of [false,true,'attempted','failed-propose','transaction','status','invalid-transaction','expired-transaction','inline-transaction','inline-status','inline-malformed-status','inline-context-quote','inline-multi-quote','inline-unbound-quote','inline-claimed-order-quote','inline-multi-missing-boundary','inline-multi-incomplete','inline-multi-mixed','inline-place-candidates','inline-place-fake-price','inline-place-unknown','bound-multi','bound-equal','bound-delayed','bound-expiring','bound-root-corrected','bound-children-corrected','bound-missing','bound-mixed','bound-unknown']) await t.test(String(corrected),async t=>{
   const dir=await mkdtemp(join(tmpdir(),'odk-ride-grounding-'));t.after(()=>rm(dir,{recursive:true,force:true}));
-  let listener,prompts=0,evidence={calls:[],quote:undefined};const snapshots=[];
+  let listener,prompts=0,projections=0,clock,evidence={calls:[],quote:undefined};const snapshots=[],diagnostics=[];let projectionEntered,projectionPrompts=0;const entered=new Promise(resolve=>{projectionEntered=resolve});
   const quote={expiresAt:Date.now()+120000,route:{from_name:'Fixture origin',to_name:'Fixture destination'},items:[
    {productName:'Fixture A',priceText:'21元'},{productName:'Fixture B',priceText:'22元'},{productName:'Fixture C',priceText:'23元'},{productName:'Fixture D',priceText:'24元'}]};
-  const bot=await createPersonalAgent({stateDir:join(dir,'state'),env:{},personal:{profile:'personal',memoryFile:join(dir,'notes.json'),skillPaths:[]}}, {
+  const bound=String(corrected).startsWith('bound-')
+  const multiple=bound || String(corrected).startsWith('inline-multi')
+  const quoteCase=bound || String(corrected).startsWith('inline-') && (String(corrected).endsWith('-quote') || multiple)
+  const placeCase=String(corrected).startsWith('inline-place-')
+  if(corrected==='bound-expiring')quote.expiresAt=Date.now()+40000
+  const other={...quote,expiresAt:quote.expiresAt+3000,route:{from_name:'Fixture destination',to_name:'Fixture airport'},items:quote.items.slice(0,3).map((item,index)=>({...item,priceText:(41+index)+'元'}))}
+  if(corrected==='bound-equal'){other.expiresAt=quote.expiresAt;other.items=quote.items.slice(0,3)}
+  const context='本轮只查价，未选车、未下单。',boundary='接口不支持途经点。分段价不等于全程报价。'
+  const bot=await createPersonalAgent({stateDir:join(dir,'state'),onReplyProjectionDiagnostic:event=>diagnostics.push(event),env:{ODK_REPLY_PROJECTION_TIMEOUT_MS:'180000'},personal:{profile:'personal',memoryFile:join(dir,'notes.json'),skillPaths:[]}}, {
    createIntentRouter:()=>async()=>({intent:'ride'}),createRuntime:async()=>({getAvailable:async()=>[{provider:'fixture',id:'model'}]}),
    composeReviewed:async()=>({tools:[{name:'didi_search',description:'Fixture search',parameters:{type:'object',properties:{}},execute:async()=>({content:[],details:{}})}],skillPaths:[],
-    beginTurn:text=>{if(text)evidence={calls:[],quote:undefined}},rideTurn:()=>evidence,close:async()=>{}}),
-   createSession:async()=>({session:{isStreaming:false,bindExtensions:async()=>{},setActiveToolsByName(){},
+    beginTurn:text=>{if(text)evidence={calls:[],quote:undefined}},rideTurn:()=>evidence,
+    rideStatus:()=>corrected==='expired-transaction'?{quote,proposal:{kind:'create',product:quote.items[0]}}:undefined,close:async()=>{}}),
+   createSession:async options=>{if(options.ephemeral){projections++;assert.equal(options.thinkingLevel,'off');assert.deepEqual(options.customTools,[])}return {session:{isStreaming:false,bindExtensions:async()=>{},setActiveToolsByName(){},
     subscribe:callback=>{listener=callback;return()=>{listener=undefined}},abort:async()=>{},dispose(){},
-    async prompt(){prompts++;if(corrected==='attempted')evidence={calls:['search'],quote:undefined};else if(corrected&&prompts===2)evidence={calls:corrected==='failed-propose'?['propose','search','estimate']:['search','estimate'],completedCalls:['search','estimate'],quote};listener({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'当前报价999元'}],stopReason:'stop'}})},
-   }}),
+    async prompt(input){
+     if(options.ephemeral){
+      if(bound){
+       if(['bound-delayed','bound-expiring'].includes(corrected)){projectionEntered();await new Promise(resolve=>setTimeout(resolve,35000))}
+       const request=JSON.parse(input.slice(input.indexOf('{'))),groups=request.sourceGroups
+       if(['bound-root-corrected','bound-children-corrected'].includes(corrected)){
+        projectionPrompts++
+        if(projectionPrompts===1){
+         const ui=corrected==='bound-root-corrected'?{type:'Stack',props:{},children:[]}:{type:'Suggestion',props:{},children:[{type:'Readings',props:{},children:[{type:'Text',props:{value:'Fixture context'},children:[]}]}]}
+         listener({type:'message_end',message:{role:'assistant',content:[{type:'text',text:JSON.stringify({text:'',ui})}],stopReason:'stop'}});return
+        }
+        assert.match(request.formatCorrection,corrected==='bound-root-corrected'?/Suggestion.*root|root.*Suggestion/:/Readings.*Reading/)
+       }
+       assert.ok(request.openuiSource);assert.equal(groups.length,2)
+       let lang='root = Suggestion([a,b,'+request.sourceNotes.join(',')+'])\na = Stack(['+groups[0].details.join(',')+',pa])\npa = Readings(['+groups[0].readings.join(',')+'])\nb = Stack(['+groups[1].details.join(',')+',pb])\npb = Readings(['+groups[1].readings.join(',')+'])'
+       if(corrected==='bound-missing')lang=lang.replace(groups[0].readings[0]+',','')
+       if(corrected==='bound-mixed')lang=lang.replace(groups[0].readings.join(','),groups[1].readings.join(','))
+       if(corrected==='bound-unknown')lang=lang.replace(groups[0].readings[0],'source_unknown')
+       listener({type:'message_end',message:{role:'assistant',content:[{type:'text',text:JSON.stringify({openui:lang})}],stopReason:'stop'}});return
+      }
+      if(corrected==='expired-transaction')clock=t.mock.method(Date,'now',()=>quote.expiresAt+1);
+      const content=corrected==='status'?[{type:'Badge',props:{value:'已取消'},children:[]},{type:'Text',props:{value:'取消费用未返回。'},children:[]}]
+       : ['transaction','expired-transaction'].includes(corrected)?[{type:'Reading',props:{label:'确认口令',value:'确认叫车 Fixture A 123456'},children:[]}]
+        : [{type:'Text',props:{value:'请核对路线。'},children:[]}];
+      listener({type:'message_end',message:{role:'assistant',content:[{type:'text',text:JSON.stringify({text:'',ui:{type:'Suggestion',props:{},children:content}})}],stopReason:'stop'}});return;
+     }
+     prompts++;
+     if(corrected==='attempted')evidence={calls:['search'],quote:undefined};
+     else if(['transaction','status','invalid-transaction','expired-transaction','inline-transaction','inline-status','inline-malformed-status'].includes(corrected)&&prompts===2)evidence={calls:[String(corrected).includes('status')?'status':'propose'],completedCalls:[String(corrected).includes('status')?'status':'propose'],quote:undefined};
+     else if(corrected&&prompts===2)evidence={calls:corrected==='failed-propose'?['propose','search','estimate']:['search','estimate'],completedCalls:['search','estimate'],quote};
+     if(multiple&&prompts===2)evidence={calls:['search','estimate','estimate'],completedCalls:['search','estimate','estimate'],quote:other,quotes:[quote,other]}
+     let reply=String(corrected).includes('status')?'订单已取消。取消费用未返回。':['transaction','invalid-transaction','expired-transaction','inline-transaction'].includes(corrected)?'请选择已展示的路线。\n确认叫车 Fixture A 123456':'当前报价999元';
+     let text=String(corrected).startsWith('inline-')?JSON.stringify({reply,text:'',ui:{type:'Suggestion',props:{},children:String(corrected).includes('status')?
+      [{type:'Readings',props:{},children:[{type:'Reading',props:{label:'订单状态',value:'已取消'},children:[]},{type:'Reading',props:{label:'取消费用',value:'未返回'},children:[]}]}]:[{type:'Reading',props:{label:'确认口令',value:'确认叫车 Fixture A 123456'},children:[]}]}}):reply;
+     if(corrected==='inline-malformed-status')text=text.slice(0,-2)+']}';
+     if(quoteCase){
+      const replies=(multiple?[quote,other]:[quote]).map(q=>rideQuoteReply(q))
+      const note=corrected==='inline-unbound-quote'?'附加费用999元。':corrected==='inline-claimed-order-quote'?'已下单。':multiple?boundary:context
+      const selected=corrected==='inline-multi-incomplete'?replies.slice(-1):replies
+      reply=[note,...selected.map((r,index)=>multiple?(index===0?'第一段':'第二段')+(corrected==='inline-multi-quote'?'：':'')+'\n'+r.message:r.message)].join('\n\n')
+      const children=[...(corrected==='inline-multi-missing-boundary'?[]:[{type:'Text',props:{value:note},children:[]}]),
+       ...selected.map((r,index)=>({type:'Readings',props:{},children:[
+        {type:'Reading',props:{label:'路线',value:r.presentation.ui.children[1].props.value},children:[]},
+        {type:'Reading',props:{label:'有效期',value:r.validUntil},children:[]},
+        ...(corrected==='inline-multi-mixed'&&index===0?replies[1]:r).presentation.ui.children[0].children.map(node=>({...node,props:{...node.props,label:(multiple?(index===0?'第一段':'第二段')+(corrected==='inline-multi-quote'?' · ':''):'')+node.props.label}})),
+       ]})),replies[0].presentation.ui.children[3]]
+      text=JSON.stringify({reply,text:'',ui:{type:'Suggestion',props:{},children}})
+     }
+     if(bound)text='已分别查到两条独立路线，请核对当前价格。'
+     if(placeCase){
+      const placeFacts=[{name:'Fixture Mall A',details:['Fixture Road 1881']},{name:'Fixture Mall B',details:['Fixture Road 2888']}]
+      if(prompts===2)evidence={calls:['search'],completedCalls:['search'],quote:undefined,places:placeFacts.map(place=>place.name),placeFacts}
+      const note='请先选择具体地点，尚未估价。'
+      const options=placeFacts.map((place,index)=>({type:'Option',props:{label:place.name+' — '+place.details[0],value:'place-'+index},children:[]}))
+      if(corrected==='inline-place-unknown')options.push({type:'Option',props:{label:'Invented Place',value:'invented'},children:[]})
+      const extra=corrected==='inline-place-fake-price'?'预估价1元。':''
+      reply=[note,...options.map(option=>option.props.label),extra].filter(Boolean).join('\n')
+      text=JSON.stringify({reply,text:'',ui:{type:'Suggestion',props:{},children:[{type:'Text',props:{value:note},children:[]},{type:'OptionSet',props:{},children:options},...(extra?[{type:'Text',props:{value:extra},children:[]}]:[])]}})
+     }
+     listener({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],stopReason:'stop'}});
+    },
+   }}},
   });
   try {
    const answer=await bot.prompt('请只查计划路线的当前价格',text=>snapshots.push(text));
    assert.equal(prompts,corrected==='attempted'?1:2);assert.doesNotMatch(answer,/999/);assert.ok(snapshots.every(text=>!text.includes('999')));
-   if(corrected===true || corrected==='failed-propose'){
-    assert.match(answer,/Fixture A.*21元/);assert.match(answer,/前有效/);assert.doesNotMatch(answer,/Fixture D/)
+   if(placeCase){
     const projection=await bot.projectReply(answer)
+    assert.equal(projections,corrected==='inline-place-candidates'?0:1)
+    const copy=JSON.stringify(projection.ui)
+    assert.doesNotMatch(answer,/Invented Place|1元/);assert.doesNotMatch(copy,/Invented Place|1元/)
+    assert.match(copy,/Fixture Mall A/);assert.match(copy,/Fixture Mall B/)
+    if(corrected==='inline-place-candidates'){assert.match(answer,/Fixture Road 1881/);assert.match(copy,/Fixture Road 2888/);assert.match(copy,/OptionSet/)}
+   }
+   else if(quoteCase){
+    const generated=['inline-context-quote','inline-multi-quote'].includes(corrected)
+    if(corrected==='inline-context-quote')assert.ok(answer.includes(context))
+    if(multiple){assert.ok(answer.includes('Fixture origin → Fixture destination'));assert.ok(answer.includes('Fixture destination → Fixture airport'));assert.match(answer,/全程报价/)}
+    assert.doesNotMatch(answer,/已下单/)
+    let projection
+    if(['bound-delayed','bound-expiring'].includes(corrected)){
+      t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()})
+      try{const pending=bot.projectReply(answer);await entered;t.mock.timers.tick(35000);projection=await pending}
+      finally{t.mock.timers.reset()}
+    }else projection=await bot.projectReply(answer)
+    if(corrected==='bound-expiring'){assert.match(JSON.stringify(projection),/有效时间不足/);assert.doesNotMatch(JSON.stringify(projection),/21元|41元/);return}
+    assert.equal(projections,generated?0:1)
+    if(bound){assert.ok(diagnostics.some(event=>event.phase==='ride_projected' && event.outcome===(['bound-multi','bound-equal','bound-delayed','bound-root-corrected','bound-children-corrected'].includes(corrected)?'generated':'structured_fallback')),JSON.stringify(diagnostics));const nodes=node=>[node,...node.children.flatMap(nodes)];const readings=nodes(projection.ui).filter(node=>node.type==='Reading' && /^Fixture [ABC]$/.test(node.props.label));assert.equal(readings.length,6);assert.deepEqual(readings.map(node=>node.props.value).sort(),(corrected==='bound-equal'?['21元','22元','23元','21元','22元','23元']:['21元','22元','23元','41元','42元','43元']).sort())}
+    assert.ok(projection.ui);const copy=JSON.stringify(projection.ui)
+    assert.doesNotMatch(copy,/999|已下单/)
+    if(multiple){assert.match(copy,/Fixture origin/);assert.match(copy,/Fixture airport/);assert.match(copy,/全程报价/)}
+    if(corrected==='inline-context-quote')assert.ok(copy.includes(context))
+   }
+   else if(corrected===true || corrected==='failed-propose'){
+    assert.match(answer,/Fixture A.*21元/);assert.match(answer,/前有效/);assert.doesNotMatch(answer,/Fixture D/)
+    const timeout=t.mock.method(globalThis,'setTimeout')
+    let projection
+    try {projection=await bot.projectReply(answer);assert.ok(timeout.mock.calls.length);assert.ok(timeout.mock.calls.every(call=>call.arguments[1]<=105000))}
+    finally {timeout.mock.restore()}
     assert.deepEqual(projection.ui.children[0].children.map(node=>node.props),quote.items.slice(0,3).map(({productName,priceText})=>({label:productName,value:priceText})))
    }
+   else if(['transaction','status','invalid-transaction','expired-transaction','inline-transaction','inline-status','inline-malformed-status'].includes(corrected)) {
+    const timeout=t.mock.method(globalThis,'setTimeout');let projection;
+    try {projection=await bot.projectReply(answer);assert.equal(timeout.mock.calls.length>0,!String(corrected).startsWith('inline-'));assert.ok(timeout.mock.calls.every(call=>call.arguments[1]<=15000))}
+    finally {timeout.mock.restore()}
+    assert.equal(projections,String(corrected).startsWith('inline-')?0:1);assert.equal(projection.ui.type,'Suggestion');assert.equal(projection.text,'');
+    const copy=JSON.stringify(projection.ui);
+    if(String(corrected).includes('status')) {assert.match(copy,/已取消/);assert.match(copy,/取消费用/);assert.match(copy,/未返回/)}
+    else if(corrected==='expired-transaction'){assert.match(copy,/已过期/);assert.doesNotMatch(copy,/123456/)}
+    else assert.match(copy,/确认叫车 Fixture A 123456/);
+    if(corrected==='transaction')assert.equal(projection.ui.children[0].type,'Reading');
+    if(corrected==='invalid-transaction')assert.deepEqual(projection,fallbackReplyProjection(answer));
+   }
    else assert.match(answer,/未获取|没有获取/);
-  } finally {await bot.close()}
- }
+  } finally {clock?.mock.restore();await bot.close()}
+ })
 });
 
 test('a routed conversation stays concise when completion and learning are enabled', async t => {

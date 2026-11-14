@@ -108,6 +108,12 @@ test('DiDi tools declare structured sequential transaction results for codemode'
   assert.equal(failure.isError, true)
   assert.equal(failure.structuredContent.sandbox, true)
   assert.ok(failure.structuredContent.error)
+  let status={phase:'idle',order:null,quote:null,proposal:null,reconciliation:{identityVerified:false,currentOrder:{noActiveOrder:true,statusUnavailable:true,statusText:'您当前没有未完成的订单。'}}}
+  controller.status=async()=>status
+  const query=tools.find(tool=>tool.name==='didi_status')
+  assert.deepEqual((await query.execute('empty',{})).structuredContent,{sandbox:true,result:{phase:'idle',noActiveOrder:true}})
+  status={...status,phase:'unknown',quote:{id:'uncertain'}}
+  assert.deepEqual((await query.execute('uncertain',{})).structuredContent,{sandbox:true,result:status})
 })
 
 test('personal codemode keeps exact-turn memory gates and has no filesystem or shell escape', async t => {

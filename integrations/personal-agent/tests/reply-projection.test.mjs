@@ -170,6 +170,26 @@ test('a failed projection publishes the exact original reply unchanged', () => {
   assert.deepEqual(fallbackReplyProjection(undefined), { text: '', ui: undefined })
 })
 
+test('required source spans survive generated layouts without granting actions', () => {
+  const source='确认叫车 特惠快车 123456\n取消费用未返回。'
+  const requiredText=['确认叫车 特惠快车 123456','取消费用未返回']
+  const options={requireUi:true,requiredText,copyOnly:true}
+  const exact=fallbackReplyProjection(source)
+  assert.deepEqual(validateReplyProjection(exact,source,options),exact)
+  const grouped={text:'',ui:{type:'Suggestion',props:{},children:[{type:'Readings',props:{},children:[
+    {type:'Reading',props:{label:'确认口令',value:'确认叫车 特惠快车 123456'},children:[]},
+    {type:'Reading',props:{label:'取消费用',value:'未返回'},children:[]},
+  ]}]}}
+  assert.deepEqual(validateReplyProjection(grouped,source,options),grouped)
+  for(const text of ['确认叫车 特惠快车 123456','取消费用未返回。']) {
+    assert.throws(()=>validateReplyProjection(fallbackReplyProjection(text),source,options),/required source/i)
+  }
+  assert.throws(()=>validateReplyProjection(exact,source,{...options,requiredText:['不存在的口令']}),/required source/i)
+  const added=structuredClone(exact)
+  added.ui.children.push({type:'Text',props:{value:'下一步：留意取消费用状态'},children:[]})
+  assert.throws(()=>validateReplyProjection(added,source,options),/source reply/i)
+})
+
 test('explicit UI-only projections preserve Markdown code exactly', () => {
   const sources = [
     '检查 `previewCount`。',
@@ -224,14 +244,49 @@ test('a long current ride route and its qualifications can use text or readings'
   assert.deepEqual(validateReplyProjection(projection, source, { requireUi: true }), projection)
 })
 
-test('a model response missing only the final root brace retains every field and remains strictly validated', async () => {
+test('bound OpenUI uses immutable shared source leaves without copying their values', async () => {
+  const { parseBoundReplyProjection, renderReplyProjectionBindings } = await import('../src/reply-projection.mjs')
+  const source = {
+    source_route: { type: 'Text', props: { value: 'Fixture origin → Fixture destination' }, children: [] },
+    source_price: { type: 'Reading', props: { label: 'Fixture product', value: '21元' }, children: [] },
+    source_note: { type: 'Text', props: { value: '分段价不是全程报价。' }, children: [] },
+  }
+  const lang = 'root = Suggestion([group,source_note])\ngroup = Stack([source_route,prices])\nprices = Readings([source_price])'
+  const result = parseBoundReplyProjection(JSON.stringify({ openui: lang }), source)
+  assert.match(renderReplyProjectionBindings(source), /source_price = Reading/)
+  assert.deepEqual(result.ui.children[0].children[1].children[0], source.source_price)
+  assert.deepEqual(result.ui.children[1], source.source_note)
+  const aliasLang=lang.replace('group,source_note','group,note')+'\nnote = alias\nalias = source_note'
+  for(const raw of [aliasLang,aliasLang.replace('root = Suggestion','root = body\nbody = Suggestion'),JSON.stringify({openui:aliasLang}),JSON.stringify([{openui:aliasLang}]),JSON.stringify(aliasLang.split('\n'))])
+    assert.deepEqual(parseBoundReplyProjection(raw,source),result)
+  assert.throws(()=>parseBoundReplyProjection(JSON.stringify([{openui:lang},{openui:lang}]),source))
+  assert.throws(()=>parseBoundReplyProjection(JSON.stringify([lang,lang]),source))
+  assert.throws(()=>parseBoundReplyProjection(JSON.stringify(['Unbound quote facts']),source))
+  assert.throws(()=>parseBoundReplyProjection(JSON.stringify({openui:aliasLang.replace('[group,note]','[group,note,alias]')}),source))
+  assert.throws(()=>parseBoundReplyProjection(JSON.stringify({openui:aliasLang.replace('alias = source_note','alias = note')}),source))
+  assert.throws(()=>parseBoundReplyProjection(JSON.stringify({openui:aliasLang+'\nextra = source_price'}),source))
+  assert.deepEqual(validateReplyProjection(result, 'Fixture origin → Fixture destination\nFixture product 21元\n分段价不是全程报价。', { requireUi: true, copyOnly: true }), result)
+  for (const invalid of [
+    lang.replace('source_price])', 'source_missing])'),
+    lang + '\nsource_price = Reading("Fixture product","999元")',
+    lang.replace('source_price])', 'Reading("Fixture product","999元")])'),
+    lang.replace('source_price])', 'Button("submit")])'),
+    lang.replace('Stack([source_route,prices])', 'Stack([source_route,prices]])'),
+  ]) assert.throws(() => parseBoundReplyProjection(JSON.stringify({ openui: invalid }), source))
+  assert.throws(() => parseBoundReplyProjection(JSON.stringify({ openui: lang, action: 'submit' }), source))
+})
+
+test('a model response with a closing delimiter error retains every field and remains strictly validated', async () => {
   const { parseReplyProjection } = await import('../src/reply-projection.mjs')
   const projection = { text: '', ui: { type: 'Suggestion', props: {}, children: [{ type: 'Text', props: { value: '请选择本次车型。' }, children: [] }] } }
   const raw = JSON.stringify(projection)
   assert.deepEqual(parseReplyProjection(raw.slice(0, -1)), projection)
+  assert.deepEqual(parseReplyProjection(raw.slice(0, -2) + ']}'), projection)
   assert.throws(() => parseReplyProjection(raw.slice(0, -2)))
   assert.throws(() => parseReplyProjection(raw + ' trailing content'))
+  assert.throws(() => parseReplyProjection(raw.slice(0, -2) + ']} trailing content'))
   assert.throws(() => parseReplyProjection('{"text":"unterminated'))
   const unsafe = JSON.stringify({ text: '', ui: { type: 'Button', props: { action: 'submit' }, children: [] } }).slice(0, -1)
   assert.throws(() => validateReplyProjection(parseReplyProjection(unsafe), '请选择本次车型。', { requireUi: true }))
+  assert.throws(() => validateReplyProjection(parseReplyProjection(unsafe.slice(0, -1) + ']}'), '请选择本次车型。', { requireUi: true }))
 })

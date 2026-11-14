@@ -14,7 +14,7 @@ import { generateWithinDeadline, generationDeadlineMs } from './proactive-genera
 import { homeInstructions, validateHomeBriefing } from './home-briefing.mjs'
 import { Check } from 'typebox/value'
 import { randomUUID, createHash } from 'node:crypto'
-import { rideEstimateReply } from './didi/preview.mjs'
+import { rideQuoteReply, rideReplyRequiredText } from './didi/preview.mjs'
 import { access, realpath, mkdir } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
@@ -33,7 +33,7 @@ import { createJevIntentRouter, createIntentTurn, guardIntentTools, intentToolNa
 import { normalizeCapabilityDeclarations, createReviewedCapabilities, childCapabilityDeclarations } from './reviewed-capabilities.mjs'
 import { validateGeneratedBatch, modelInput } from './recommendations/index.mjs'
 import { generationSystemPrompt, parseSuggestionDocument, openuiFormatCorrection, replyDraftSystemPrompt, parseReplyDraftDocument } from './recommendations/index.mjs'
-import { replyProjectionInstructions, replyProjectionReviewInstructions, replyProjectionFormatCorrection, parseReplyProjection, validateReplyProjection, fallbackReplyProjection } from './reply-projection.mjs'
+import { replyProjectionInstructions, replyProjectionNodeRules, replyProjectionReviewInstructions, replyProjectionFormatCorrection, parseReplyProjection, validateReplyProjection, fallbackReplyProjection, numericLiterals, boundReplyProjectionInstructions, renderReplyProjectionBindings, parseBoundReplyProjection } from './reply-projection.mjs'
 import { createProactiveInvestigationTools } from './proactive-investigation.mjs'
 import { createAgentPluginRuntime, pluginWorkKind } from './agent-plugins/runtime.mjs'
 import { renderPluginInput } from './agent-plugins/prompt.mjs'
@@ -238,6 +238,23 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     }) : undefined
     let lastTaskResult = null
     let rideReply
+    let rideResponse = false
+    let rideGeneratedReply
+    const readRideAnswer = answer => {
+      rideGeneratedReply = undefined
+      const raw = answer.trim().replace(/^```(?:json)?\s*\n/, '').replace(/\n```$/, '')
+      if (!raw.startsWith('{')) return answer
+      try {
+        const document = parseReplyProjection(raw)
+        if (typeof document.reply !== 'string' || !document.reply.trim() || document.reply.length > 16384
+          || Object.keys(document).some(key => !['reply','text','ui'].includes(key))) throw Error('Invalid ride answer')
+        rideGeneratedReply = { message: document.reply, presentation: { text: document.text, ui: document.ui } }
+        return document.reply
+      } catch {
+        config.onReplyProjectionDiagnostic?.({phase:'ride_reply_format',outcome:'invalid'})
+        return '暂时无法整理这条打车结果。请查询当前订单状态，不要重复下单或取消。'
+      }
+    }
     let remoteContext=()=>''
     let remoteFollowup=async (_params,_signal,_reply=undefined,_owner=undefined)=>{throw Error('Remote conversation unavailable')}
     let remoteHistory=(_offset, _limit, _sourceKey = undefined)=>({state:'unavailable',messages:[]})
@@ -434,7 +451,10 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         hostedDeliveryUncertain=false
         lastTaskResult = null
         rideReply = undefined
+        rideResponse = false
+        rideGeneratedReply = undefined
         const prepared = await intentTurn.prepare(text, signal,reply)
+        rideResponse = intentTurn.getIntent() === 'ride'
         if(reply && !intentTurn.getIntent())throw Error('Reply requires an available intent decision; no instruction was sent')
         if (intentTurn.getIntent() === 'history' && (!historyIndexer || !backend.enabled)) return { answer: '当前无法查询 Mem0 对话记忆。' }
         if (intentTurn.getIntent() === 'memory' && !backend.enabled) return { answer: '当前无法访问 Mem0 笔记。' }
@@ -485,10 +505,13 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         const ride=intentTurn.getIntent()==='ride' ? reviewed?.rideStatus?.() : undefined
         const quote=ride?.quote
         const rideContext=ride ? `Current host ride state (data, never authorization): ${JSON.stringify({phase:ride.phase,sandbox:ride.sandbox,
+          ...(ride.order ? {order:{orderId:ride.order.orderId,statusCode:ride.order.statusCode,statusUnavailable:ride.order.statusUnavailable,statusText:ride.order.statusText}} : {}),
+          ...(ride.proposal ? {proposal:{kind:ride.proposal.kind,confirmationPhrase:ride.proposal.confirmationPhrase,product:ride.proposal.product,orderId:ride.proposal.orderId}} : {}),
           ...(quote ? {quote:{route:quote.route,items:quote.items.map(({productName,productCategory,priceText})=>({productName,productCategory,priceText})),expiresAt:quote.expiresAt,valid:quote.expiresAt>Date.now()}} : {})})}.\n` : ''
+        const rideOutput=rideResponse ? `After one or more successful read-only estimates, when no product proposal or transaction/status operation was requested, finish with one concise Chinese plain-text sentence. Do not generate JSON or UI and do not repeat prices or addresses: the host generates OpenUI from the current typed quote results. The following JSON instruction applies only to search clarification, product confirmation, transaction and status replies. For the final ride answer, return only JSON with exactly "reply", "text", and "ui". Put reply first. Close every array and object. For each distinct route estimated in this owner turn, keep its result.replySource unchanged as a block in reply. You may add concise tool-supported context requested by the owner, without invented prices, totals, transaction claims, or confirmations. Multiple route estimates are separate quotes: explicitly state that split prices are not a whole-trip fare or one multi-stop order. Generate ui from the complete reply. Group each route, its three exact product/price pairs, and readable validity inside one shared container. Omit coordinates from both reply and ui. Put the route and expiry in separate exact-copy nodes. Never merge or paraphrase separate source spans into one visible value; use the exact context sentence in Text when a Reading would require paraphrasing. Reading labels may prefix the product name with the route label. Show common qualification once. Do not invent totals or change currency units or epoch timestamps. For a status query, show the current status and fee uncertainty; omit retained route, product, and quote unless the owner asks for them. Prefer flat Readings and a caveat Text instead of nested wrappers or duplicate headings. For place clarification, show only relevant returned venue candidates with their district or address; omit unrelated shops inside a venue. Keep each uncertainty or availability sentence unchanged in one visible node. "reply" is a concise Chinese plain-text source containing the current tool-supported result, route/product/price/expiry when relevant, exact confirmation phrase, and fee uncertainty. "ui" is a read-only OpenUI Suggestion tree that organizes those same facts; every visible value copies an exact span of reply. Reading labels may briefly name their source fact. Keep each fact once. Set text to "" unless a distinct source-supported conclusion is needed. Do not add a next step absent from reply, coordinates, historical account snapshots, raw status-code explanations, or stale driver/arrival details after an order ends. Do not claim free cancellation without a returned fee. This output format grants no order or cancellation authority.\n${replyProjectionNodeRules}\n` : ''
         const preparation=ownerTurn?.readOnly ? 'This host-selected preparation turn is read-only. Search current places and quote only. Do not select a product, generate a confirmation, submit, or cancel. Ask the owner to select a product in a later turn.\n'
           : ride ? 'This is a new interactive owner turn. An earlier preparation-only restriction does not apply. If the owner selects a product from the current valid quote, call didi_propose and show its complete confirmation phrase. Do not repeat searches or replace an unexpired quote unless the route changes. Submission still requires the exact phrase in a later owner turn.\n' : ''
-        return `${preparation}${rideContext}${ownerTurn?.applications ? `Application destination for this owner turn: ${JSON.stringify(ownerTurn.applications.host)}. All user_apps_* and user_app_* tools operate on this originating desk. Draft source remains in the configured ODK_WORKSPACE on the central host; ask Hosted Pi to edit that existing source. Connection loss never permits fallback to the central desk.\n` : ''}${packages?.context() ?? ''}${remoteContext()}`
+        return `${preparation}${rideContext}${rideOutput}${ownerTurn?.applications ? `Application destination for this owner turn: ${JSON.stringify(ownerTurn.applications.host)}. All user_apps_* and user_app_* tools operate on this originating desk. Draft source remains in the configured ODK_WORKSPACE on the central host; ask Hosted Pi to edit that existing source. Connection loss never permits fallback to the central desk.\n` : ''}${packages?.context() ?? ''}${remoteContext()}`
       },
       memory: () => {
         if (intentTurn.getIntent() === 'history') {
@@ -513,24 +536,55 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       },
       afterTurn: async (_text, answer, signal) => {
         if(intentTurn.getIntent()==='ride' && reviewed?.rideTurn) {
+          answer=readRideAnswer(answer)
           let evidence=reviewed.rideTurn()
           if(evidence && !evidence.calls.length) {
             const correction=sessionAdapter(session)
             const abort=()=>{void correction.abort().catch(()=>{})}
             signal.addEventListener('abort',abort,{once:true})
-            try {answer=await correction.prompt('Host validation: no DiDi tool ran in this owner turn. Historical previews and prices are not current results. For a current quote, call didi_search for both endpoints, then didi_estimate with the returned names and string coordinates. Reading personal_agent_proposals or a saved preview is not a current interactive quote. If route details are missing, ask for them. Do not repeat any mutation or invent a confirmation. The host retains the actual owner text and confirmation authority unchanged. Owner request: '+JSON.stringify(currentTurn))}
+            try {answer=readRideAnswer(await correction.prompt('Host validation: no DiDi tool ran in this owner turn. Historical previews and prices are not current results. For a current quote, call didi_search for both endpoints, then didi_estimate with the returned names and string coordinates. Reading personal_agent_proposals or a saved preview is not a current interactive quote. If route details are missing, ask for them. Do not repeat any mutation or invent a confirmation. The host retains the actual owner text and confirmation authority unchanged. Owner request: '+JSON.stringify(currentTurn)))}
             finally {signal.removeEventListener('abort',abort)}
             evidence=reviewed.rideTurn()
           }
           if(evidence && !evidence.calls.length)return '本轮没有获取新的滴滴结果。请确认城市、起点和终点后重新查询。'
-          if(evidence && !evidence.quote && evidence.calls.every(method=>['search','estimate','estimatePreview'].includes(method)))
+          if(evidence && !evidence.quote && evidence.calls.every(method=>['search','estimate','estimatePreview'].includes(method))) {
+            const facts=evidence.placeFacts ?? []
+            if(evidence.calls.every(method=>method==='search') && facts.length && answer.length<=4096 && rideGeneratedReply?.message===answer) {
+              const spans=facts.flatMap(place=>[place.name,...place.details]).filter(Boolean)
+              const numbers=new Set([...spans.flatMap(numericLiterals),...facts.map((_,index)=>String(index+1))])
+              const narrative=spans.sort((a,b)=>b.length-a.length).reduce((text,span)=>text.split(span).join(''),answer)
+              const priceClaim=/(?:[\d一二三四五六七八九十百千两]+(?:\.\d+)?\s*(?:元|块)|[¥￥]\s*\d|(?:报价|预估价|车费|费用|金额|价格)\s*(?:为|是|约|大约|大概|[:：])?\s*\d)/u
+              if(numericLiterals(answer).every(value=>numbers.has(value)) && !priceClaim.test(narrative)
+                && !/已下单|下单成功|叫车成功|已叫车|取消成功|已取消/.test(answer)) {
+                try {
+                  const presentation=validateReplyProjection(rideGeneratedReply.presentation,answer,{requireUi:true,copyOnly:true,requiredText:rideReplyRequiredText(answer)})
+                  const nodes=node=>[node,...node.children.flatMap(nodes)]
+                  const all=nodes(presentation.ui)
+                  const named=value=>facts.some(place=>value.includes(place.name))
+                  if(visibleUiText(presentation.ui).some(named) && all.filter(node=>node.type==='Option').every(node=>named(node.props.label))
+                    && !all.some(node=>['Reading','Metric'].includes(node.type) && /价格|报价|车费|费用|金额/.test(node.props.label) && numericLiterals(node.props.value).length))return answer
+                } catch { /* Keep only supported current search results below. */ }
+              }
+            }
             return Number.isFinite(evidence.retryAfterMs) ? '滴滴查询频率受限，请一分钟后重新查价。'
               : ['本轮没有获取新的滴滴预估价。请确认起点和终点后重新查询。',...(evidence.places?.length ? ['本轮地点搜索结果：',...evidence.places.map(name=>`- ${name}`)] : [])].join('\n')
+          }
           const quoteCalls=['search','estimate','estimatePreview']
           if(evidence?.quote && evidence.calls.every(method=>[...quoteCalls,'propose'].includes(method))
               && (evidence.completedCalls ?? evidence.calls).every(method=>quoteCalls.includes(method))) {
-            if(evidence.quote.expiresAt<=Date.now())return '这次滴滴预估价已过期，请重新查询。'
-            rideReply={...rideEstimateReply({...evidence.quote,status:'quoted',interactive:true,items:evidence.quote.items.slice(0,3),timeZone:'Asia/Shanghai'}),expiresAt:evidence.quote.expiresAt}
+            const quotes=(evidence.quotes?.length ? evidence.quotes : [evidence.quote]).map(rideQuoteReply)
+            const expiresAt=Math.min(...quotes.map(quote=>quote.expiresAt))
+            if(expiresAt<=Date.now())return '这次滴滴预估价已过期，请重新查询。'
+            const canonical=quotes.length===1 ? quotes[0].message
+              : '以下是多条独立路线报价，分段价不是全程报价，也不代表一条含途经点的订单。\n\n'+quotes.map((quote,index)=>`路线${index+1}\n${quote.message}`).join('\n\n')
+            const numbers=new Set(numericLiterals(canonical))
+            const complete=answer.length<=4096 && quotes.every(quote=>answer.includes(quote.message))
+              && numericLiterals(answer).every(value=>numbers.has(value))
+              && !/已下单|下单成功|叫车成功|已叫车|取消成功|已取消/.test(answer)
+              && (quotes.length===1 || /(?:不等于|不是|非|不能)[^。\n]{0,12}全程报价/u.test(answer))
+            const message=complete ? answer : canonical
+            rideReply={message,expiresAt,quotes,presentation:quotes.length===1 && message===quotes[0].message ? quotes[0].presentation : fallbackReplyProjection(message)}
+            if(rideGeneratedReply)rideGeneratedReply.message=rideReply.message
             return rideReply.message
           }
         }
@@ -559,54 +613,118 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         const plain = { text: typeof original === 'string' ? original : '', ui: undefined }
         if (config.childAgent || !plain.text.trim()) return plain
         const quotePresentation=rideReply?.message===original ? rideReply.presentation : undefined
-        if (!preserveText && !reviewedRemote && !quotePresentation && original.length <= 180 && !/[\r\n]/.test(original)) return plain
-        const quoteLayout=quotePresentation ? {text:quotePresentation.text,ui:{type:'Suggestion',props:{},children:[
-          quotePresentation.ui.children[0],
-          {type:'Readings',props:{},children:[{type:'Reading',props:{label:'计划路线',value:quotePresentation.ui.children[1]?.props.value ?? ''},children:[]}]},
-          ...quotePresentation.ui.children.slice(2),
+        const quoteSources=quotePresentation ? rideReply.quotes : []
+        const ridePresentation = rideResponse && !preserveText && !reviewedRemote
+        const rideSnapshot = ridePresentation ? reviewed?.rideStatus?.() : undefined
+        const requiredText = ridePresentation ? rideReplyRequiredText(original, rideSnapshot) : []
+        const hasConfirmation = requiredText.some(text => /^确认(?:叫车|取消订单)/.test(text))
+        const confirmationExpiry = hasConfirmation && rideSnapshot?.proposal?.kind === 'create' ? rideSnapshot.quote?.expiresAt : undefined
+        const remainingConfirmationMs = () => typeof confirmationExpiry === 'number' ? confirmationExpiry - Date.now() : Infinity
+        // Reserve time for the next owner input and the actual submission turn.
+        const expiringConfirmation = () => remainingConfirmationMs() < 45000
+          ? fallbackReplyProjection(remainingConfirmationMs() <= 0 ? '这次滴滴预估价已过期，请重新查询。' : '这次滴滴预估价剩余有效时间不足，请重新查询。') : undefined
+        const expiring = expiringConfirmation()
+        if (expiring) return expiring
+        if (!preserveText && !reviewedRemote && !ridePresentation && !quotePresentation && original.length <= 180 && !/[\r\n]/.test(original)) return plain
+        if(quotePresentation && rideReply.expiresAt-Date.now()<16000)return fallbackReplyProjection('这次滴滴预估价剩余有效时间不足，请重新查询。')
+        const bindings={}, identities=new Map(),sourceGroups=[],sourceNotes=[]
+        const bind=node=>{
+          const id='source_'+Object.keys(bindings).length
+          bindings[id]=node;return id
+        }
+        const bindNote=node=>{
+          const key=JSON.stringify(node)
+          if(!identities.has(key))identities.set(key,bind(node))
+          return identities.get(key)
+        }
+        for(const quote of quoteSources) {
+          sourceGroups.push({details:quote.presentation.ui.children.slice(1,3).map((node,index)=>bind({type:'Reading',props:{label:index?'有效期':'路线',value:node.props.value},children:[]})),readings:quote.presentation.ui.children[0].children.map(bind)})
+          for(const node of quote.presentation.ui.children.slice(3))sourceNotes.push(bindNote(node))
+        }
+        if(quoteSources.length){
+          let context=[original]
+          for(const quote of quoteSources)context=context.flatMap(text=>text.split(quote.message))
+          for(const text of context.flatMap(text=>text.split(/^路线\d+\s*$/m)).map(text=>text.trim()).filter(Boolean))
+            sourceNotes.push(bindNote({type:'Text',props:{value:text},children:[]}))
+        }
+        const notes=[...new Set(sourceNotes)]
+        const quoteLayout=quoteSources.length ? {text:'',ui:{type:'Suggestion',props:{},children:[
+          ...sourceGroups.map(group=>({type:'Stack',props:{},children:[...group.details.map(id=>bindings[id]),
+            {type:'Readings',props:{},children:group.readings.map(id=>bindings[id])}]})),...notes.map(id=>bindings[id]),
         ]}} : undefined
-        const instructions = preserveText ? `${replyProjectionInstructions}\nFor this retained reviewed update, set "text" to "" and copy the entire supplied reply exactly into one Text node. Preserve all wording, whitespace, Markdown, and limitations. Do not summarize or rephrase. This exact copy can exceed the per-string limit within the whole-tree byte limit.`
-          : quotePresentation ? `${replyProjectionInstructions}\nThis quote has host-verified content. A complete layout example is ${JSON.stringify(quoteLayout)}. Keep every exact price label/value pair in Reading nodes, and preserve the route, expiry, and limitations. You may reorder or group them with shared primitives. The route can use Text or Reading. Use only exact source labels. Return complete JSON with all closing braces. Do not turn prices into prose or omit context.` : replyProjectionInstructions
+        const rideInstructions = ridePresentation ? '\nFor this ride reply, OpenUI is required even for a short status or unavailable result: never return ui:null. Use concise shared Readings, Text, and Badge primitives. Keep the result, route, product, current price, validity, exact confirmation phrase, and material uncertainty where present. Every requiredText span must appear unchanged. Text, Badge, Heading, Option labels, and any nonempty text lead must each copy one exact source span; Reading labels may briefly name the source fact. Show at most one source-supported next step, and none when the source has none. Do not add follow-up advice. Omit coordinates, historical account snapshots, and implementation details unless they explain an actual unresolved result. Keep fees unknown when the source does; do not infer free cancellation. This read-only presentation never confirms or performs an order or cancellation. Use an empty text when the UI already states the result.' : ''
+        const instructions = (preserveText ? `${replyProjectionInstructions}\nFor this retained reviewed update, set "text" to "" and copy the entire supplied reply exactly into one Text node. Preserve all wording, whitespace, Markdown, and limitations. Do not summarize or rephrase. This exact copy can exceed the per-string limit within the whole-tree byte limit.`
+          : quotePresentation ? boundReplyProjectionInstructions : replyProjectionInstructions
+        ) + (quotePresentation ? '' : rideInstructions)
         const validate = value => {
-          const projection = validateReplyProjection(value, original, { requireUi: preserveText || Boolean(quotePresentation) })
+          const projection = validateReplyProjection(value, original, { requireUi: preserveText || Boolean(quotePresentation) || ridePresentation, requiredText, copyOnly: ridePresentation })
           if (preserveText && (projection.text !== '' || projection.ui.children.length !== 1
             || projection.ui.children[0].type !== 'Text' || projection.ui.children[0].props.value !== original))
             throw Error('Retained projection must preserve the exact reviewed update')
           if(rideReply?.message===original) {
             const nodes=node=>[node,...node.children.flatMap(nodes)]
-            const readings=nodes(projection.ui).filter(node=>node.type==='Reading')
-            const required=rideReply.presentation.ui.children[0].children
-            if(!required.every(node=>readings.some(reading=>reading.props.label===node.props.label && reading.props.value===node.props.value)))throw Error('Current quote requires all returned readings')
+            const all=nodes(projection.ui)
+            const normalizeLabel=value=>value.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu,'').toLowerCase()
+            const sourceLabels=new Set(original.split(/\r?\n/).map(normalizeLabel))
+            const routes=new Set(quoteSources.map(quote=>quote.presentation.ui.children[1]?.props.value).filter(Boolean))
+            for(const quote of quoteSources) {
+              const route=quote.presentation.ui.children[1]?.props.value
+              const groups=quoteSources.length===1 ? [projection.ui] : all.filter(node=>['Suggestion','Stack','Row','Readings'].includes(node.type)
+                && visibleUiText(node).includes(route) && [...routes].filter(value=>visibleUiText(node).includes(value)).length===1)
+              if(!groups.some(group=>{
+                const readings=nodes(group).filter(node=>node.type==='Reading'),used=new Set()
+                return [...quote.presentation.ui.children[0].children].sort((a,b)=>b.props.label.length-a.props.label.length).every(expected=>{
+                  const reading=readings.find(node=>!used.has(node) && node.props.value===expected.props.value
+                    && (node.props.label===expected.props.label || (quoteSources.length>1 && node.props.label.endsWith(expected.props.label)
+                      && sourceLabels.has(normalizeLabel(node.props.label.slice(0,-expected.props.label.length))))))
+                  if(reading)used.add(reading)
+                  return Boolean(reading)
+                })
+              }))throw Object.assign(Error('Current quotes require their own returned readings'),{code:'reply_quote_group_mismatch'})
+            }
             const shown=visibleUiText(projection.ui).join('\n')
-            if(!rideReply.presentation.ui.children.slice(1).every(node=>shown.includes(node.props.value)))throw Error('Current quote requires its route, expiry, and limitations')
+            if(!quoteSources.every(quote=>quote.presentation.ui.children.slice(1).every(node=>shown.includes(node.props.value))))throw Error('Current quotes require their routes, expiry, and limitations')
           }
           return projection
+        }
+        if (ridePresentation && rideGeneratedReply?.message===original) {
+          try {
+            const presentation=validate(rideGeneratedReply.presentation)
+            config.onReplyProjectionDiagnostic?.({phase:'ride_projected',outcome:'generated',origin:'reply'})
+            return presentation
+          } catch (error) {
+            config.onReplyProjectionDiagnostic?.({phase:'ride_reply_format',outcome:'invalid',code:
+              ['reply_value_unbound','reply_copy_repeated','reply_required_text_missing','reply_quote_group_mismatch','reply_binding_invalid','reply_node_invalid','reply_root_invalid','reply_lead_invalid'].includes(error?.code) ? error.code : 'invalid_projection'})
+          }
         }
         try {
           let reviewFeedback
           for (let attempt = 0; attempt < (reviewedRemote ? 2 : 1); attempt++) {
             const projected = await generateWithinDeadline({
               signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal,
-              timeoutMs: quotePresentation ? Math.min(Number((config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 30000),Math.max(1,rideReply.expiresAt-Date.now()))
+              timeoutMs: quotePresentation ? Math.min(Number((config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 30000),Math.max(1000,rideReply.expiresAt-Date.now()-15000))
+                : ridePresentation ? Math.min(15000,Number((config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 15000),Math.max(1,remainingConfirmationMs()-45000))
                 : (config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 15000,
               onDiagnostic: config.onReplyProjectionDiagnostic,
-              formatCorrection: preserveText || quotePresentation ? () => `${instructions}\nThe previous response was incomplete or failed validation. Preserve every required leaf above and close every JSON object and array.` : replyProjectionFormatCorrection,
-              parse: parseReplyProjection,
-              validate,
+              formatCorrection: quotePresentation ? error => {const code=error && typeof error==='object' && 'code' in error?error.code:undefined;return (code==='reply_root_invalid'?'The previous root was not Suggestion. ':code==='reply_node_invalid'?'The previous node or child list violated the shared component schema. ':code==='reply_lead_invalid'?'The previous response used the wrong outer fields. ':'')+'Return only JSON with exactly one openui string, not text/ui fields. Use Suggestion exactly once as root, never as a nested group. Stack or Row can group mixed components. Readings has one to eight Reading references only; OptionSet has one to eight Option references only. Each complete assignment occupies one line. Arrange every supplied source component exactly once. Keep each sourceGroup with its own details and readings in one container. Never redeclare source_* components, copy values, or add literal leaves.'} : preserveText || ridePresentation ? () => `${instructions}\nThe previous response was incomplete or failed validation. Preserve every required leaf and requiredText span, and close every JSON object and array.` : replyProjectionFormatCorrection,
+              parse: quotePresentation ? raw=>{try{return parseBoundReplyProjection(raw,bindings)}catch(error){config.onReplyProjectionDiagnostic?.({phase:'bound_openui',outcome:'invalid',code:error?.code==='reply_binding_invalid'?'reply_binding_invalid':'reply_openui_structure'});throw error}} : parseReplyProjection,
+              validate: value=>{try{return validate(value)}catch(error){if(quotePresentation)config.onReplyProjectionDiagnostic?.({phase:'bound_openui',outcome:'invalid',code:['reply_value_unbound','reply_required_text_missing','reply_copy_repeated','reply_quote_group_mismatch','reply_node_invalid','reply_root_invalid','reply_lead_invalid'].includes(error?.code)?error.code:'invalid_projection'});throw error}},
               create: async () => {
                 const loader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), noExtensions: true, noSkills: true, noPromptTemplates: true,
                   settingsManager: SettingsManager.inMemory({}), agentsFilesOverride: () => ({ agentsFiles: [] }),
                   appendSystemPromptOverride: () => [], systemPromptOverride: () => instructions })
                 await loader.reload()
-                const { session: generator } = await createSession({ cwd, resourceLoader: loader, modelRuntime: boundedDecisionModels(modelRuntime, { jsonObject: true }), model: session.model, thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools: [], ephemeral: true,
+                const { session: generator } = await createSession({ cwd, resourceLoader: loader, modelRuntime: boundedDecisionModels(modelRuntime, { jsonObject: true, ...(ridePresentation ? {maxTokens:1536} : {}) }), model: session.model, thinkingLevel: ridePresentation ? 'off' : session.getThinkingLevel?.(), tools: [], customTools: [], ephemeral: true,
                   settingsManager: SettingsManager.inMemory({ defaultTools: [], retry: { enabled: false }, compaction: { enabled: false } }), sessionManager: SessionManager.inMemory(cwd) })
                 return generator
               },
               prompt: (worker, text) => sessionAdapter(worker).prompt(text),
-            }, { reply: original, ...(reviewFeedback ? { reviewFeedback } : {}) })
+            }, { reply: original, ...(quotePresentation ? {openuiSource:renderReplyProjectionBindings(bindings),sourceGroups,sourceNotes:notes} : {}), ...(requiredText.length ? { requiredText } : {}), ...(reviewFeedback ? { reviewFeedback } : {}) })
             const presentation = validate(projected)
-            if(rideReply?.message===original && rideReply.expiresAt<=Date.now())return fallbackReplyProjection('这次滴滴预估价已过期，请重新查询。')
-            if(rideReply?.message===original)config.onReplyProjectionDiagnostic?.({phase:'ride_projected',outcome:'generated'})
+            const expired = expiringConfirmation()
+            if (expired) return expired
+            if(rideReply?.message===original && rideReply.expiresAt-Date.now()<15000)return fallbackReplyProjection(rideReply.expiresAt<=Date.now()?'这次滴滴预估价已过期，请重新查询。':'这次滴滴预估价剩余有效时间不足，请重新查询。')
+            if(ridePresentation || rideReply?.message===original)config.onReplyProjectionDiagnostic?.({phase:'ride_projected',outcome:'generated',origin:quotePresentation?'bound_openui':'projection'})
             if (reviewedRemote && presentation.ui) {
               const key = 'retained-update'
               const records = [{ key, revision: createHash('sha256').update(original).digest('hex'), conclusion: original, taskName,
@@ -623,9 +741,15 @@ export async function createPersonalAgent(config, { createSession = createDurabl
           throw Error('Retained presentation requires review')
         } catch (error) {
           if (preserveText || reviewedRemote) throw error
+          const expired = expiringConfirmation()
+          if (expired) return expired
           if(rideReply?.message===original) {
             config.onReplyProjectionDiagnostic?.({phase:'ride_projected',outcome:'structured_fallback'})
-            return Date.now()<rideReply.expiresAt ? rideReply.presentation : fallbackReplyProjection('这次滴滴预估价已过期，请重新查询。')
+            return rideReply.expiresAt-Date.now()>=15000 ? quoteSources.length>1 ? quoteLayout : rideReply.presentation : fallbackReplyProjection(rideReply.expiresAt<=Date.now()?'这次滴滴预估价已过期，请重新查询。':'这次滴滴预估价剩余有效时间不足，请重新查询。')
+          }
+          if(ridePresentation) {
+            config.onReplyProjectionDiagnostic?.({phase:'ride_projected',outcome:'structured_fallback'})
+            return fallbackReplyProjection(original)
           }
           return plain
         }
