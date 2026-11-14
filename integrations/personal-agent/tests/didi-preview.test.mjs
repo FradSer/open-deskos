@@ -4,18 +4,36 @@ import { createRidePreview } from '../src/didi/preview.mjs'
 
 test('only current model tool calls establish owner quote evidence',async()=>{
  const {createDidiTurn}=await import('../src/didi/index.mjs')
- let resolve;const quote={expiresAt:Date.now()+120000,items:[{productName:'Fixture',priceText:'21元'}]}
+ let resolve;const quote={expiresAt:Date.now()+120000,route:{from_name:'Fixture origin',to_name:'Fixture destination'},
+  items:[1,2,3,4].map(n=>({productName:'Fixture '+n,priceText:(20+n)+'元'}))}
  const controller={beginTurn(){},snapshot:()=>({sandbox:false}),estimate:()=>new Promise(done=>{resolve=done}),propose:async()=>{throw Error('No selected product')}}
  const turn=createDidiTurn(controller);const tool=turn.tools.find(tool=>tool.name==='didi_estimate')
  turn.beginTurn('old request');const late=tool.execute('old',{})
  assert.deepEqual(turn.evidence().calls,['estimate']);turn.beginTurn('new request');resolve(quote);await late
  assert.deepEqual(turn.evidence(),{calls:[],quote:undefined})
- const current=tool.execute('current',{});resolve(quote);await current
+ const current=tool.execute('current',{});resolve(quote);const displayed=await current
  assert.deepEqual(turn.evidence().quote,{...quote,sandbox:false})
+ const source=displayed.structuredContent.result.replySource
+ assert.equal(typeof source,'string');assert.match(source,/Fixture origin → Fixture destination/)
+ assert.match(source,/Fixture 1.*21元/);assert.match(source,/Fixture 3.*23元/);assert.doesNotMatch(source,/Fixture 4/)
+ assert.match(source,/\d{2}:\d{2}:\d{2} 前有效/);assert.doesNotMatch(source,new RegExp(String(quote.expiresAt)))
+ assert.match(source,/预估价非最终车费/)
  await turn.tools.find(tool=>tool.name==='didi_propose').execute('refused',{})
  assert.deepEqual(turn.evidence().calls,['estimate','propose'])
  assert.deepEqual(turn.evidence().completedCalls,['estimate'])
+ const other={...quote,route:{from_name:'Fixture destination',to_name:'Fixture airport'},expiresAt:quote.expiresAt+3000}
+ const second=tool.execute('second',{});resolve(other);await second
+ assert.deepEqual(turn.evidence().quotes,[{...quote,sandbox:false},{...other,sandbox:false}])
+ const refreshed={...quote,expiresAt:quote.expiresAt+6000}
+ const refresh=tool.execute('refresh',{});resolve(refreshed);await refresh
+ assert.deepEqual(turn.evidence().quotes,[{...refreshed,sandbox:false},{...other,sandbox:false}])
  turn.beginTurn('');assert.deepEqual(turn.evidence(),{calls:[],quote:undefined})
+ controller.search=async()=>Array.from({length:12},(_,i)=>({display_name:'Mall '+i,city:'Fixture city',address:'Road '+(1880+i)}))
+ turn.beginTurn('List candidates')
+ await turn.tools.find(tool=>tool.name==='didi_search').execute('places',{})
+ assert.equal(turn.evidence().places.length,8)
+ assert.equal(turn.evidence().placeFacts.length,12)
+ assert.deepEqual(turn.evidence().placeFacts[11],{name:'Mall 11',details:['Fixture city','Road 1891']})
 })
 
 test('Given mixed-city and ambiguous real places, preview never guesses or mutates an order', async () => {

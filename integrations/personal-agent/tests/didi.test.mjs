@@ -1,7 +1,7 @@
 import { checkProactivePath, protectProactivePath } from '../src/proactive-private.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -16,7 +16,7 @@ async function fixture(t) {
     calls.push({name,args});
     if(name==='maps_textsearch') return [{display_name:args.keywords,location:{lng:1,lat:2}}];
     if(name==='taxi_estimate') return {traceId:'trace',items:[{productName:'快车',productCategory:'1',priceText:'20元'}]};
-    if(name==='taxi_create_order') { assert.equal(JSON.parse(await readFile(join(dir,'state.json'),'utf8')).phase,'submitting'); if(failCreate) throw Error('secret'); return {orderId:'order',statusCode:0}; }
+    if(name==='taxi_create_order') { assert.equal(JSON.parse(await readFile(join(dir,'state.json'),'utf8')).phase,'submitting'); if(failCreate) throw Error('secret'); return {orderId:'order',statusCode:0,status:'created'}; }
     if(name==='taxi_query_order') return {orderId:args.order_id || 'unrelated',statusCode};
     if(name==='taxi_cancel_order') return {success:true};
     return {};
@@ -35,8 +35,33 @@ test('expired and changed quotes revoke confirmation',async t=>{
 test('ambiguous create blocks retry and never adopts an unrelated account order after restart',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);f.fail();await f.engine.submit();assert.equal(f.engine.snapshot().phase,'unknown');await f.engine.close();const restarted=await createRideEngine(f.options);await restarted.status();assert.equal(restarted.snapshot().phase,'unknown');assert.equal(restarted.snapshot().order,null);await assert.rejects(restarted.submit());await assert.rejects(restarted.estimate({}));await restarted.close();
 });
+test('fresh empty account query releases only a legacy account-only unknown state',async t=>{
+ const f=await fixture(t);await f.engine.close();
+ const legacy=JSON.parse(await readFile(f.options.stateFile,'utf8'));legacy.phase='unknown';
+ await writeFile(f.options.stateFile,JSON.stringify(legacy));
+ const engine=await createRideEngine({...f.options,call:(name,args)=>name==='taxi_query_order'
+  ? Promise.resolve({statusUnavailable:true,statusText:'您当前没有未完成的订单。',noActiveOrder:true}) : f.options.call(name,args)});
+ t.after(()=>engine.close());
+ const state=await engine.status();assert.equal(state.phase,'idle');assert.equal(state.order,null);assert.equal(state.reconciliation.identityVerified,false);assert.equal(f.timers.length,0);
+ await assert.rejects(engine.submit());await assert.rejects(engine.propose({productCategory:'1'}));
+ await engine.search({keywords:'A',city:'北京市'});await engine.search({keywords:'B',city:'北京市'});
+ await engine.estimate({from_lng:'1',from_lat:'2',from_name:'A',to_lng:'1',to_lat:'2',to_name:'B'});
+ const proposal=await engine.propose({productCategory:'1'});await assert.rejects(engine.submit());
+ engine.beginTurn(proposal.confirmationPhrase);assert.equal((await engine.submit()).phase,'active');
+ assert.equal(f.calls.filter(call=>call.name==='taxi_create_order').length,1);
+ await engine.close();
+});
 test('cancel separately requires current user confirmation',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);await f.engine.submit();const c=await f.engine.proposeCancel({reason:'计划改变'});await assert.rejects(f.engine.cancel());f.engine.beginTurn(c.confirmationPhrase);await f.engine.cancel();assert.equal(f.engine.snapshot().phase,'terminal');await assert.rejects(f.engine.cancel());
+ await f.engine.close();
+ const engine=await createRideEngine({...f.options,call:async(name,args)=>{
+  assert.equal(name,'taxi_query_order');assert.equal(args.order_id,'order');return {statusCode:7,statusText:'订单已取消'};
+ }});
+ try {
+  const count=f.timers.length;const state=await engine.status();
+  assert.equal(state.phase,'terminal');assert.equal(state.order.orderId,'order');assert.equal(state.order.statusText,'订单已取消');assert.equal(state.order.status,undefined);assert.equal(f.timers.length,count);
+  await assert.rejects(engine.cancel());
+ } finally {await engine.close()}
 });
 test('poll intervals and terminal stop',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);await f.engine.submit();assert.equal(f.timers.at(-1).ms,30000);f.status(2);await f.engine.status();assert.equal(f.timers.at(-1).ms,60000);f.status(5);await f.engine.status();assert.equal(f.engine.snapshot().phase,'terminal');
@@ -80,7 +105,7 @@ test('malformed status types never authorize terminal state',async t=>{
 test('cancel uncertainty stays sticky across unknown then active statuses',async t=>{
  const f=await fixture(t);await f.engine.close();const engine=await createRideEngine({...f.options,call:async(name,args)=>{if(name==='taxi_cancel_order')throw Error('lost');return f.options.call(name,args);}});
  await engine.search({keywords:'A',city:'北京市'});await engine.search({keywords:'B',city:'北京市'});await engine.estimate({from_lng:'1',from_lat:'2',from_name:'A',to_lng:'1',to_lat:'2',to_name:'B'});const p=await engine.propose({productCategory:'1'});engine.beginTurn(p.confirmationPhrase);await engine.submit();const c=await engine.proposeCancel();engine.beginTurn(c.confirmationPhrase);await engine.cancel();
- f.status('UNRECOGNIZED');await engine.status();assert.equal(engine.snapshot().phase,'cancel_unknown');f.status(0);await engine.status();assert.equal(engine.snapshot().phase,'cancel_unknown');await assert.rejects(engine.proposeCancel());await engine.close();
+ f.status('UNRECOGNIZED');await engine.status();assert.equal(engine.snapshot().phase,'cancel_unknown');f.status(0);await engine.status();assert.equal(engine.snapshot().phase,'cancel_unknown');await assert.rejects(engine.proposeCancel());f.status(7);assert.equal((await engine.status()).phase,'terminal');await assert.rejects(engine.cancel());await engine.close();
 });
 test('unsearched endpoints are rejected',async t=>{const f=await fixture(t);await assert.rejects(f.engine.estimate({from_lng:'1',from_lat:'2',from_name:'invented',to_lng:'1',to_lat:'2',to_name:'B'}));});
 test('a new owner turn cannot estimate from an earlier turn search',async t=>{
@@ -115,7 +140,7 @@ test('read-only estimates preserve active and uncertain transaction state',async
 
 test('Given active order, When query is text-only, Then identity stays blocked and polling continues until structured recovery',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);await f.engine.submit();await f.engine.close();
- let result={statusUnavailable:true,statusText:'订单已完成，取消成功。'};
+ let result={statusUnavailable:true,statusText:'您当前没有未完成的订单。',noActiveOrder:true};
  const engine=await createRideEngine({...f.options,call:async()=>result});t.after(()=>engine.close());
  const state=await engine.status();assert.equal(state.phase,'unknown');assert.equal(state.order.orderId,'order');assert.equal(state.order.statusCode,0);assert.equal(state.order.statusUnavailable,true);assert.equal(state.order.statusText,result.statusText);assert.equal(state.sandbox,true);assert.equal(f.timers.at(-1).ms,30000);
  await assert.rejects(engine.estimate({}));await assert.rejects(engine.proposeCancel());await assert.rejects(engine.cancel());
@@ -134,7 +159,7 @@ test('Given arrived order and text-only cancel response, Then uncertainty polls 
 });
 test('Given ambiguous create, Then text-only account query never supplies order identity',async t=>{
  const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);f.fail();await f.engine.submit();await f.engine.close();
- const engine=await createRideEngine({...f.options,call:async()=>({statusUnavailable:true,statusText:'订单已完成'})});t.after(()=>engine.close());
+ const engine=await createRideEngine({...f.options,call:async()=>({statusUnavailable:true,statusText:'您当前没有未完成的订单。',noActiveOrder:true})});t.after(()=>engine.close());
  const state=await engine.status();assert.equal(state.order,null);assert.equal(state.phase,'unknown');assert.equal(state.reconciliation.identityVerified,false);assert.equal(state.reconciliation.currentOrder.statusUnavailable,true);assert.equal(f.timers.at(-1).ms,30000);await assert.rejects(engine.estimate({}));await engine.close();
 });
 

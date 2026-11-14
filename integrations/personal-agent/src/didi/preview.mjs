@@ -60,6 +60,25 @@ export function createRidePreview({ call, now = Date.now, ttlMs = 120000 }) {
   }
 }
 
+/** Protect current transaction facts without giving presentation any action authority.
+ * @param {string} reply
+ * @param {{quote?: {expiresAt?: number, route?: {from_name?: string, to_name?: string}} | null, proposal?: {kind?: string, product?: {productName?: string, priceText?: string}} | null, order?: {orderId?: string, statusCode?: string | number} | null}} [snapshot]
+ */
+export function rideReplyRequiredText(reply, snapshot = undefined) {
+  const confirmations = [...reply.matchAll(/确认叫车[\t ]+[^\r\n]{1,64}?[\t ]+\d{6}(?!\d)|确认取消订单[\t ]+\d{6}(?!\d)/g)].map(match => match[0])
+  const caveats = reply.split(/[。\n；]/u).map(text => text.trim().replace(/^[-*]\s+/, '')).filter(text =>
+    /取消费|费用|车费|预估价|估价|下单结果|取消结果|订单状态|途经点|分段|全程报价/.test(text) && /未|不|无法|未知|不明|可能|只读|非/.test(text))
+  const quote = snapshot?.quote
+  const values = [...confirmations, ...caveats,
+    ...[...reply.matchAll(/\d{2}:\d{2}:\d{2}/g)].map(match => match[0]),
+    '沙箱测试，不代表真实车辆或真实行程', snapshot?.order?.orderId,
+    ...(String(snapshot?.order?.statusCode) === '7' ? ['已取消'] : []),
+    ...(snapshot?.proposal?.kind === 'create' ? [quote?.route?.from_name, quote?.route?.to_name,
+      snapshot.proposal.product?.productName, snapshot.proposal.product?.priceText, String(quote?.expiresAt)] : []),
+  ]
+  return [...new Set(values.filter(value => typeof value === 'string' && value.length > 0 && reply.includes(value)))]
+}
+
 export function rideEstimateReply(estimate) {
   if (estimate.status === 'choose_places') return { message: '滴滴找到了多个匹配地点。请在对话中明确起点和终点，再查预估价。' }
   if (estimate.status === 'needs_location') return { message: '滴滴未找到完整路线。请在对话中提供城市、起点和终点，再查预估价。' }
@@ -80,4 +99,8 @@ export function rideEstimateReply(estimate) {
   const ui = { type: 'Suggestion', props: {}, children: [{ type: 'Readings', props: {}, children: readings },
     ...notes.map(value=>({type:'Text',props:{value},children:[]}))] }
   return { message, expiresAt: estimate.expiresAt, validUntil, presentation: { text: label, ui } }
+}
+
+export function rideQuoteReply(quote) {
+  return rideEstimateReply({ ...quote, status: 'quoted', interactive: true, items: quote.items.slice(0, 3), timeZone: 'Asia/Shanghai' })
 }

@@ -7,7 +7,7 @@ import { randomUUID, randomInt } from 'node:crypto';
 export class DidiError extends Error {}
 
 const blocked = phase => ['submitting','unknown','active','cancelling','cancel_unknown'].includes(phase);
-const statusCode = value => (typeof value === 'number' && Number.isInteger(value)) || typeof value === 'string' ? (['0','1','2','4','5'].includes(String(value)) ? String(value) : null) : null;
+const statusCode = value => (typeof value === 'number' && Number.isInteger(value)) || typeof value === 'string' ? (['0','1','2','4','5','7'].includes(String(value)) ? String(value) : null) : null;
 const interval = status => ['0','1'].includes(statusCode(status)) ? 30000 : ['2','4'].includes(statusCode(status)) ? 60000 : null;
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 1024;
 
@@ -135,7 +135,7 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     }),
     status: () => serial(async () => {
       const result=await call('taxi_query_order',state.order ? {order_id:state.order.orderId} : {});
-      if(result.statusUnavailable === true && (typeof result.statusText !== 'string' || !result.statusText.trim() || result.statusText.length > 4096)) throw new DidiError('订单状态说明缺失或过长；请稍后查询。');
+      if((result.statusUnavailable === true || Object.hasOwn(result,'statusText')) && (typeof result.statusText !== 'string' || !result.statusText.trim() || result.statusText.length > 4096)) throw new DidiError('订单状态说明缺失或过长；请稍后查询。');
       if(state.order) {
         if(Object.hasOwn(result,'orderId') && (!text(result.orderId) || result.orderId!==state.order.orderId)) throw new DidiError('订单查询身份不匹配；请人工核实。');
         if(result.statusUnavailable === true) {
@@ -146,13 +146,19 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
         } else {
           if(result.statusCode===undefined) throw new DidiError('订单状态缺失；请稍后查询。');
           state.order={...state.order,...result,orderId:state.order.orderId};
-          delete state.order.statusUnavailable;delete state.order.statusText;
-          state.phase=statusCode(result.statusCode)==='5' ? 'terminal' : state.phase==='cancel_unknown' ? 'cancel_unknown' : interval(result.statusCode) ? 'active' : 'unknown';
+          delete state.order.statusUnavailable;
+          if(!Object.hasOwn(result,'statusText'))delete state.order.statusText;
+          if(!Object.hasOwn(result,'status'))delete state.order.status;
+          state.phase=['5','7'].includes(statusCode(result.statusCode)) ? 'terminal' : state.phase==='cancel_unknown' ? 'cancel_unknown' : interval(result.statusCode) ? 'active' : 'unknown';
         }
       } else {
         // Account-current order is evidence, never proof of an ambiguous submission's identity.
         state.reconciliation={observedAt:now(),currentOrder:result,identityVerified:false};
-        if((text(result.orderId) || result.statusUnavailable === true) && state.phase!=='unknown') {state.phase='unknown';disarm();}
+        if(result.noActiveOrder === true && !Object.hasOwn(result,'orderId')) {
+          // A create always persists its quote before submission. Without it or
+          // an order, this legacy unknown came only from account observation.
+          if(state.phase==='unknown' && !state.quote && !state.proposal) {state.phase='idle';disarm();}
+        } else if((text(result.orderId) || result.statusUnavailable === true) && state.phase!=='unknown') {state.phase='unknown';disarm();}
       }
       await save();schedule();return snapshot();
     }),

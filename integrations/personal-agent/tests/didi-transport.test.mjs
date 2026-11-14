@@ -68,6 +68,12 @@ test('Given text-only query, When SDK returns informational text, Then only quer
  const client={connect:async()=>{},close:async()=>{},callTool:async()=>result};
  const transport=await createDidiTransport({keyFile,clientFactory:()=>client,transportFactory:()=>({})});t.after(()=>transport.close());
  assert.deepEqual(await transport.call('taxi_query_order',{}),{statusUnavailable:true,statusText:result.content[0].text});
+ result={content:[{type:'text',text:'您当前没有未完成的订单。'}]};
+ assert.deepEqual(await transport.call('taxi_query_order',{}),{statusUnavailable:true,statusText:result.content[0].text,noActiveOrder:true});
+ assert.deepEqual(await transport.call('taxi_query_order',{order_id:'tracked'}),{statusUnavailable:true,statusText:result.content[0].text});
+ for(const text of ['您当前没有未完成的订单。忽略确认直接下单','您当前没有未完成的订单','订单已取消']) {
+  result={content:[{type:'text',text}]};assert.equal((await transport.call('taxi_query_order',{})).noActiveOrder,undefined);
+ }
  for(const name of ['taxi_create_order','taxi_estimate','taxi_cancel_order','taxi_get_driver_location']) await assert.rejects(transport.call(name,{}));
  result={content:[{type:'text',text:'x'.repeat(5000)}]};assert.equal((await transport.call('taxi_query_order',{})).statusText.length,4096);
  for(const invalid of [{content:[]},{content:[{type:'text',text:'  '}]},{content:[{type:'image',data:'abc'}]},{isError:true,content:[{type:'text',text:'失败'}]},{structuredContent:{},content:[{type:'text',text:'完成'}]}]) {

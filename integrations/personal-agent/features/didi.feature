@@ -16,10 +16,21 @@ Feature: Confirmed personal DiDi rides
     When the service restarts and queries the current account order
     Then the outcome stays unknown and another order is blocked
     And an unrelated account order is not adopted
+  Scenario: An empty account query does not invent an uncertain submission
+    Given no local order or submission quote exists
+    When a fresh account query returns the provider's exact empty-account response
+    Then a legacy account-only unknown state returns to idle
+    And a new quote and separate confirmation are required to create an order
+    And that response cannot resolve a lost create or cancel request
+    And the model receives an empty-account result without an unrelated order-identity warning
   Scenario: Cancellation is a separate confirmed action
     Given an active order
     When the user confirms its exact cancellation phrase in a later turn
     Then cancellation is attempted once and an ambiguous result remains uncertain
+    When a later query for that order returns structured cancellation code 7
+    Then the order remains terminal across restart and new queries
+    And the current provider status label is retained
+    And the cancellation notice omits obsolete driver and arrival details
   Scenario: Polling follows the documented lifecycle
     Given an active order
     When status is 0 or 1 then polling waits 30 seconds
@@ -98,6 +109,58 @@ Feature: Confirmed personal DiDi rides
     And OpenUI uses aligned readings rather than a repeated prose list
     And projection failure retains those structured readings
     And an expired result cannot display prices
+    And quote presentation stops before the current quote expires
+  Scenario: Ride replies use generated OpenUI throughout the conversation
+    Given a quote, confirmation, submission, status, cancellation, or unavailable-result reply
+    When Personal Agent publishes it
+    Then the model generates a concise read-only OpenUI presentation
+    And a valid OpenUI answer from the original ride turn is reused without a second model call
+    And a mistyped closing delimiter at the JSON tail can recover without changing any generated value
+    And quote tools supply the same reply source that the display validates
+
+    And short replies do not bypass generation
+    And exact confirmation phrases, route facts, prices, expiry, and fee uncertainty remain visible
+    And displayed facts come from exact source spans without invented next steps
+    And non-quote replies wait at most fifteen seconds
+    And a create confirmation retains at least forty-five seconds of quote validity
+    And a confirmation that expires during generation is replaced by an expiry message
+    And generation failure retains the source in shared OpenUI components
+    And presentation cannot authorize, submit, or cancel an order
+
+  Scenario: Current route comparisons retain their complete quote evidence
+    Given one owner turn completed estimates for two distinct routes
+    When the reply contains both exact quote sources and their qualifications
+    Then the display keeps both routes, prices, expiry times, and useful reply context
+    And each route stays associated with its own prices
+    And a split-route limitation remains visible
+    And repeating an estimate for the same route replaces only that route's old evidence
+    And unsupported prices or unconfirmed order claims cannot enter the reply
+
+  Scenario: Current quote facts bind a generated OpenUI comparison
+    Given the current owner turn returned two independently valid route quotes
+    When the model arranges shared primitives using immutable source component references
+    Then both routes keep their own exact product prices and expiry times
+    And common qualifications and the split-fare limitation appear once
+    And native OpenUI aliases retain the original source binding
+    And one transport wrapper cannot duplicate the generated message
+    And an array of assignment lines compiles as one OpenUI document
+    And model output cannot redefine a source field or introduce an unknown source
+    And equal prices or expiry times do not merge independent routes
+    And invalid roots and child lists receive specific format correction
+    And missing or mixed route groups fail validation
+    And configured generation time is bounded by the earliest quote validity
+    And publication retains at least fifteen seconds of quote validity
+    And generation failure still displays both quotes with shared readings
+    And no presentation can create or cancel an order
+
+  Scenario: Place clarification keeps its original generated presentation
+    Given a current owner turn searched places without requesting an estimate
+    And the model names actual returned candidates with returned address details
+    When the reply contains no invented price or transaction claim
+    Then the reply keeps those candidates, details, and its generated read-only layout
+    And the host does not wait for another presentation generation
+    And unknown candidate options or invented prices fall back to actual search results
+
   Scenario: Text-only query is information rather than machine-readable status
     Given a sandbox order with a trusted order ID
     When query returns only nonempty text content without structuredContent

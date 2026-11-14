@@ -90,13 +90,15 @@ export async function createDidiTransport({ keyFile, sandbox = true, connectTime
           report(name,'success',started,{count:parsed.length});
           return parsed;
         }
-        // Sandbox query responses can omit the documented structured status. Text is
-        // informational only; never use this compatibility path for mutations.
+        // Queries can omit structured status. Only the exact account-empty reply
+        // has a bounded meaning; it cannot identify or settle a submitted order.
         if (name === 'taxi_query_order' && result.structuredContent === undefined) {
           const statusText = (result.content ?? []).filter(part => part.type === 'text' && typeof part.text === 'string').map(part => part.text.trim()).filter(Boolean).join('\n').slice(0,4096);
           if (!statusText) throw safeError();
           report(name,'success',started,{statusUnavailable:true});
-          return {statusUnavailable:true,statusText};
+          const noActiveOrder = !Object.hasOwn(args,'order_id') && result.content?.length === 1
+            && result.content[0].type === 'text' && result.content[0].text.trim() === '您当前没有未完成的订单。';
+          return {statusUnavailable:true,statusText,...(noActiveOrder ? {noActiveOrder:true} : {})};
         }
         if (!result.structuredContent || typeof result.structuredContent !== 'object') throw safeError();
         const data=result.structuredContent;
