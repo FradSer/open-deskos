@@ -386,6 +386,13 @@ app.whenReady().then(async () => {
             if (titleNode.title !== titleNode.textContent) throw Error('WeRead full title is unavailable');
             const title = titleNode.getBoundingClientRect();
             const excerpt = tile.querySelector('.weread-text');
+            const excerptSize = parseFloat(getComputedStyle(excerpt).fontSize);
+            const titleSize = parseFloat(getComputedStyle(titleNode).fontSize);
+            const authorSize = parseFloat(getComputedStyle(author).fontSize);
+            const dateSize = parseFloat(getComputedStyle(tile.querySelector('.weread-date')).fontSize);
+            if (excerptSize > (frame.width >= 800 ? 64 : 48) || titleSize < authorSize * 1.25 || authorSize !== dateSize) {
+              throw Error('Reading type hierarchy changed: ' + JSON.stringify({ excerptSize, titleSize, authorSize, dateSize }));
+            }
             if (frame.width < 250) {
               const assertCompact = { excerptHeight: excerpt.clientHeight, lineHeight: parseFloat(getComputedStyle(excerpt).lineHeight), footerHeight: row.height, cellHeight: frame.height };
               if (excerpt.clientHeight < parseFloat(getComputedStyle(excerpt).lineHeight) * 3 - 1 || row.height > frame.height * 0.44) throw Error('Compact WeRead attribution crowds the excerpt: ' + JSON.stringify(assertCompact));

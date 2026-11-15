@@ -13,20 +13,15 @@
 
   function fitValue(node) {
     if (!node) return
-    const chars = Math.max(1, (node.textContent || '').length)
     const avail = node.clientWidth || 0
-    let size = Math.min(96, Math.floor(avail / (chars * 0.62)))
-    size = Math.max(DATA_FONT_FLOOR, size)
+    if (!avail) return
+    let size = 96
     node.style.fontSize = `${size}px`
-    let guard = 30
+    let guard = 83
     while (guard-- > 0 && size > DATA_FONT_FLOOR && node.scrollWidth > node.clientWidth + 1) {
-      size = Math.max(DATA_FONT_FLOOR, size - 4)
+      size = Math.max(DATA_FONT_FLOOR, size - 1)
       node.style.fontSize = `${size}px`
     }
-    // One extra step down: measured metrics shift as fallback, Montserrat,
-    // and Zpix faces settle at different times, and the fit must hold for
-    // all of them without remeasuring on every font load.
-    node.style.fontSize = `${Math.max(DATA_FONT_FLOOR, size - 4)}px`
   }
 
   function escapeAttr(value) {
@@ -76,7 +71,7 @@
     return matches
   }
 
-  function fitWidgetRows(list) {
+  function fitWidgetRows(list, value) {
     if (!list.clientWidth) return false
     const rows = [...list.querySelectorAll('.futu-holding')]
     const clipped = node => node.scrollWidth > node.clientWidth + 1
@@ -87,6 +82,12 @@
     // Preserve complete readings in the Widget. The App has the full list.
     while (shown > 1 && list.scrollHeight > list.clientHeight + 1) {
       rows[--shown].hidden = true
+    }
+    // Only a Cell too short for one complete row may reduce the main reading.
+    let size = parseFloat(value.style.fontSize)
+    while (shown === 1 && size > DATA_FONT_FLOOR && list.scrollHeight > list.clientHeight + 1) {
+      size = Math.max(DATA_FONT_FLOOR, size - 2)
+      value.style.fontSize = `${size}px`
     }
     return shown < rows.length
   }
@@ -121,7 +122,7 @@
         : !expanded && positions.length > rows.length ? 'More in App' : 'Today'
       writeText(refs.detail, [stale ? 'Stale' : '', detail].filter(Boolean).join(' · '))
       fitValue(refs.value)
-      if (!expanded && fitWidgetRows(refs.rows) && !stale && !summary.mixedCurrencies) {
+      if (!expanded && fitWidgetRows(refs.rows, refs.value) && !stale && !summary.mixedCurrencies) {
         writeText(refs.detail, 'More in App')
       }
       return
@@ -238,6 +239,18 @@
       }
       if (typeof document !== 'undefined' && document.fonts?.ready?.then) {
         document.fonts.ready.then(queueRefit).catch(() => {})
+        document.fonts.addEventListener?.('loadingdone', queueRefit)
+        ctx.trackCleanup?.(() => document.fonts.removeEventListener?.('loadingdone', queueRefit))
+      }
+      if (typeof document !== 'undefined') {
+        const themeObserver = typeof MutationObserver === 'function' ? new MutationObserver(queueRefit) : null
+        themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+        const stylesheetLoaded = event => { if (event.target?.tagName === 'LINK' && event.target.rel === 'stylesheet') queueRefit() }
+        document.addEventListener('load', stylesheetLoaded, true)
+        ctx.trackCleanup?.(() => {
+          themeObserver?.disconnect()
+          document.removeEventListener('load', stylesheetLoaded, true)
+        })
       }
       let tickCount = 0
       ctx.onTick(() => {

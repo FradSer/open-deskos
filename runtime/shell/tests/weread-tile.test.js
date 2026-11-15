@@ -215,9 +215,9 @@ test('theme switches keep the cover decode and failed covers retry on refresh', 
 
 test('excerpt fitting reserves the resolved row gap instead of the fixed fallback', async () => {
   const result = await mountWith({ status: 'live', highlight: { title: 'Book', markText: 'Complete reading' } }, 900, {
-    gap: '36px', scrollHeight: size => parseFloat(size) > 70 ? 430 : 420,
+    gap: '36px', scrollHeight: size => parseFloat(size) > 46 ? 430 : 420,
   })
-  assert.equal(result.nodes.get('.weread-text').style.fontSize, '70px')
+  assert.equal(result.nodes.get('.weread-text').style.fontSize, '46px')
   assert.equal(result.text('.weread-text'), 'Complete reading')
 })
 
@@ -274,7 +274,7 @@ test('highlight meta splits into bracket-free title, author, and date lines', as
   assert.match(text('.weread-date'), /^\d{4}-\d{2}-\d{2}$/)
   assert.equal(nodes.get('.weread-date').hidden, false)
   assert.equal(text('.weread-text'), '道可道，非常道')
-  assert.equal(nodes.get('.weread-text').style.fontSize, '72px')
+  assert.equal(nodes.get('.weread-text').style.fontSize, '48px')
 })
 
 test('missing author and date collapse their lines without breaking fit', async () => {
@@ -307,12 +307,14 @@ test('excerpt responds to available width while author and date share a size', a
   assert.equal(size('author'), size('date'))
 })
 
-test('a wide two-row Widget keeps the display scale of a short excerpt', async () => {
+test('a short two-row excerpt keeps a restrained scale without changing its content', async () => {
   const state = { status: 'live', highlight: { title: 'Book', markText: 'Read slowly.' } }
   const wide = await mountWith(state, 900, { frameWidth: 900 })
   const compact = await mountWith(state, 600, { frameWidth: 600 })
-  assert.equal(wide.nodes.get('.weread-text').style.fontSize, '96px')
-  assert.equal(compact.nodes.get('.weread-text').style.fontSize, '72px')
+  assert.equal(wide.nodes.get('.weread-text').style.fontSize, '64px')
+  assert.equal(compact.nodes.get('.weread-text').style.fontSize, '48px')
+  assert.equal(wide.text('.weread-text'), state.highlight.markText)
+  assert.equal(compact.text('.weread-text'), state.highlight.markText)
 })
 
 test('cover follows book details on the right', () => {

@@ -34,6 +34,14 @@ Feature: Calm and truthful Futu holdings styling
     And holding returns have transparent backgrounds
     And supporting state text is readable
 
+  Scenario: Compact holdings keep the aggregate as the primary reading
+    Given a live portfolio in a Cell from 186 to 360 pixels
+    When complete holding rows need two lines
+    Then the aggregate return remains at least 36 pixels
+    And its type is at least 1.8 times the holding type
+    And fewer complete rows appear before the aggregate shrinks
+    And the App retains all holdings
+
   Scenario: State captions stay whole in a narrow cell
     Given every reachable tile state in a cell too narrow for long captions
     Then each state caption renders on one line without an ellipsis

@@ -118,7 +118,7 @@ Feature: WeRead highlight widget
   Scenario: Home keeps chatbot and settings while Reading hosts WeRead
     Given the home layout is loaded
     Then it contains the chatbot and settings widgets
-    And the reading page hosts the WeRead widget spanning three columns and three rows
+    And the reading page hosts the WeRead widget spanning three columns and two rows
 
   Scenario: WeRead widget shows the latest personal highlight
     Given the WeRead API returns recent highlights
@@ -167,10 +167,11 @@ Feature: WeRead highlight widget
   Scenario: Reading excerpt has a restrained display scale
     Given a short highlight on the wide three-column by two-row Reading page
     When the widget fits its text
-    Then a wide excerpt can use up to 96 pixels when it fits the available height
-    And compact excerpts use at most 72 pixels
+    Then a wide excerpt can use up to 64 pixels when it fits the available height
+    And compact excerpts use at most 48 pixels
     And the cover appears to the right of the book details
     And the source cover remains subordinate to the excerpt
+    And the book title stays larger than its author and date
 
   Scenario: Reading uses at most three responsive text sizes
     Given a highlight with a title, author, and date

@@ -18,6 +18,8 @@
   font-weight: 400;
   letter-spacing: normal;
   text-transform: none;
+  line-height: 1.2;
+  flex: none;
 }
 
 .futu-ratio {
@@ -45,6 +47,7 @@
 .widget .futu-ratio {
   font-family: inherit;
   font-weight: 400;
+  flex: none;
 }
 
 .futu-ratio.is-stale.is-gain,
@@ -63,11 +66,12 @@
 .futu-note {
   color: var(--odk-secondary-strong);
   font-size: 18px;
-  line-height: 1.4;
+  line-height: 1.2;
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: none;
 }
 
 .futu-holdings {
@@ -95,6 +99,7 @@
   white-space: nowrap;
   overflow: hidden;
   padding: 1px 0;
+  flex: none;
 }
 
 .futu-holding + .futu-holding {
@@ -142,9 +147,6 @@
   color: var(--odk-secondary-strong);
 }
 
-.widget .futu-body:has(.futu-holdings.is-stacked) .futu-ratio {
-  font-size: clamp(24px, 17cqi, 40px) !important;
-}
 .widget .futu-holdings.is-stacked .futu-holding {
   grid-template-columns: minmax(0, 1fr) minmax(0, 46%);
   grid-template-areas: "symbol return" "price return";

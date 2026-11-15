@@ -35,7 +35,13 @@ app.whenReady().then(async () => {
   const result = await win.webContents.executeJavaScript(`(async () => {
     const ellipsized = (node) => node.scrollWidth > node.clientWidth + 1
     const rowsFor = host => [...host.querySelectorAll('.futu-holding:not([hidden])')]
-    const fullyDrawn = row => !ellipsized(row) && [...row.children].every(node => !ellipsized(node) && node.offsetWidth > 0)
+    const fullyDrawn = row => {
+      const bounds = row.getBoundingClientRect()
+      return !ellipsized(row) && [...row.children].every(node => {
+        const box = node.getBoundingClientRect()
+        return !ellipsized(node) && node.offsetWidth > 0 && box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1
+      })
+    }
     const cleanups = new WeakMap()
     const release = host => {
       for (const cleanup of cleanups.get(host)) cleanup()
@@ -111,6 +117,7 @@ app.whenReady().then(async () => {
           moreInApp: rows.length === 3 || host.querySelector('.futu-note').textContent === 'More in App',
           visible: rows.length,
           holdingsFont: parseFloat(getComputedStyle(row).fontSize),
+          primaryFont: parseFloat(getComputedStyle(host.querySelector('.futu-ratio')).fontSize),
           heightFits: host.scrollHeight <= host.clientHeight + 1 && list.scrollHeight <= list.clientHeight + 1,
           symbolText: row.querySelector('.futu-sym').textContent,
           priceText: row.querySelector('.futu-price').textContent,
@@ -130,6 +137,7 @@ app.whenReady().then(async () => {
       const list = retained.querySelector('.futu-holdings')
       switched.push({
         theme, complete: rowsFor(retained).every(fullyDrawn),
+        primaryFits: !ellipsized(retained.querySelector('.futu-ratio')),
         contained: list.scrollHeight <= list.clientHeight + 1,
       })
     }
@@ -163,9 +171,10 @@ app.whenReady().then(async () => {
     assert.equal(row.changeText, '-12.36%', where)
     assert.equal(row.label, 'TQQQ, price 1234.56, today -12.36%', where)
     assert.ok(row.holdingsFont >= (row.name === 'wide' ? 20 : 14) && row.holdingsFont <= 24, where)
+    if (row.cell >= NARROW_CELL) assert.ok(row.primaryFont >= 36 && row.primaryFont >= row.holdingsFont * 1.8, 'Aggregate remains primary: ' + where)
   }
   for (const theme of result.switched) {
-    assert.ok(theme.complete && theme.contained, JSON.stringify(theme))
+    assert.ok(theme.complete && theme.contained && theme.primaryFits, JSON.stringify(theme))
   }
   for (const caption of result.captions) {
     const where = JSON.stringify(caption)
