@@ -21,7 +21,7 @@
         const running = scan?.summary?.running ?? sessions.filter(session => session.status === 'running').length
         count.textContent = live ? String(running) : '--'
         label.textContent = live ? (running > 0 ? 'Working...' : 'Idle') : 'Unavailable'
-        summary.textContent = live ? `${sessions.filter(session => session.status === 'settled').length} idle` : 'Open Pi Sessions'
+        summary.textContent = live ? `${sessions.filter(session => session.status === 'settled').length} idle` : 'Pi Sessions'
         el.classList.toggle('pi-widget-working', live && running > 0)
         el.classList.toggle('pi-widget-wide-count', live && count.textContent.length > 2)
       }

@@ -69,7 +69,7 @@ test('the Widget and App show prices and returns without exposing quantities', a
     assert.match(rows, /aria-label="TEM, price 64\.25, today \+3\.10%"/)
     assert.match(rows, /class="futu-price">64\.25<\/span>/)
     assert.doesNotMatch(rows, /781/)
-    if (!expanded) assert.equal(nodes.get('#futu-detail').textContent, 'More in App')
+    if (!expanded) assert.equal(nodes.get('#futu-detail').textContent, 'Today')
     else {
       assert.match(el.innerHTML, /<span>Price<\/span>/)
       assert.match(rows, /aria-label="TSLA, price 345\.60, today 0\.00%"/)
@@ -93,7 +93,7 @@ test('stale snapshot renders dimmed values with an explicit stale label', async 
 })
 
 test('non-live states render short honest labels without numbers', async () => {
-  for (const [state, label] of [['unconfigured', 'Connect Futu'], ['needs-auth', 'Access required'], ['unavailable', 'Open to refresh'], ['syncing', 'Syncing']]) {
+  for (const [state, label] of [['unconfigured', 'Not connected'], ['needs-auth', 'Access required'], ['unavailable', 'Unavailable'], ['syncing', 'Syncing']]) {
     const { nodes } = await mountWith({ state })
     assert.equal(nodes.get('#futu-value').textContent, '--')
     assert.equal(nodes.get('#futu-detail').textContent, label)

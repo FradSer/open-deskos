@@ -164,10 +164,10 @@
           drawCover()
         }
         if (state.status === 'unconfigured') {
-          title.textContent = 'Connect WeRead'
+          title.textContent = 'Not connected'
           author.textContent = ''
           date.textContent = ''
-          text.textContent = 'Connect WeRead, then open to refresh.'
+          text.textContent = 'WeRead highlights are unavailable.'
         } else if (highlight) {
           title.textContent = stripBrackets(highlight.title) || 'WeRead'
           author.textContent = highlight.author || ''
@@ -177,7 +177,7 @@
           title.textContent = state.status === 'error' ? 'Sync unavailable' : 'No highlights'
           author.textContent = ''
           date.textContent = ''
-          text.textContent = state.status === 'error' ? 'Open WeRead and click the reading.' : 'Save a highlight in WeRead.'
+          text.textContent = state.status === 'error' ? 'WeRead highlights are unavailable.' : 'No saved WeRead highlights.'
         }
         title.title = title.textContent
         author.hidden = !author.textContent

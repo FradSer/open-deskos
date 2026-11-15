@@ -114,7 +114,7 @@ app.whenReady().then(async () => {
         geometry.push({
           theme, name, cell,
           rowsContained: rows.every(fullyDrawn),
-          moreInApp: rows.length === 3 || host.querySelector('.futu-note').textContent === 'More in App',
+          noAppInstruction: host.querySelector('.futu-note').textContent === 'Today',
           visible: rows.length,
           holdingsFont: parseFloat(getComputedStyle(row).fontSize),
           primaryFont: parseFloat(getComputedStyle(host.querySelector('.futu-ratio')).fontSize),
@@ -163,7 +163,7 @@ app.whenReady().then(async () => {
   for (const row of result.geometry) {
     const where = JSON.stringify(row)
     assert.equal(row.rowsContained, true, where)
-    assert.equal(row.moreInApp, true, where)
+    assert.equal(row.noAppInstruction, true, where)
     assert.ok(row.visible > 0, where)
     assert.equal(row.heightFits, true, where)
     assert.equal(row.symbolText, 'TQQQ', where)

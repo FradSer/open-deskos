@@ -7,9 +7,11 @@ Feature: Widget continuations in the desk pane
     And an upward swipe from the bottom handle restores the source page and Widget focus
     And a paging drag does not open an App
 
-  Scenario: A Widget shows that it opens an App
+  Scenario: A Widget keeps its App entry without visual navigation prompts
     Given a display-only Widget has a declared App
-    Then the Widget shows a themed launch cue at its trailing edge
+    Then the Widget has no navigation arrow or launch cue
+    And its visible reading has no instructions to open an App
+    And unavailable states show source status without opening, connection, or retry instructions
     And the full card remains one named keyboard and touch target
     And pressing the card gives feedback without moving the reading
 

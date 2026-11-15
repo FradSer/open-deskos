@@ -340,7 +340,7 @@ test('the AI usage Widget states a healthy window and every unavailable reading 
 
   tile.update({ state: 'unauthorized' })
   assert.equal(tile.text('.quota-state'), 'Unauthorized')
-  assert.equal(tile.text('.quota-tile-context'), 'Renew access')
+  assert.equal(tile.text('.quota-tile-context'), 'Access required')
   assert.deepEqual(tile.meter(), { hidden: true, now: null, spoken: null, label: null, width: '0%', low: false, rule: true })
 
   tile.update({ state: 'unavailable' })
@@ -369,7 +369,7 @@ test('the AI usage Widget counts accounts with no usable window and invents no p
   tile.update({ state: 'available', snapshot: { accounts: [] } })
   assert.equal(tile.text('.quota-tile-value'), '--%')
   assert.equal(tile.text('.quota-state'), 'No data')
-  assert.equal(tile.text('.quota-tile-context'), 'Open to refresh')
+  assert.equal(tile.text('.quota-tile-context'), 'No quota data')
   assert.deepEqual(tile.meter(), { hidden: true, now: null, spoken: null, label: null, width: '0%', low: false, rule: true })
 })
 
@@ -425,5 +425,5 @@ test('the quota Widget identifies the service that owns its reported window', ()
   assert.equal(tile.text('.widget-heading'), 'Codex')
   tile.update({ state: 'unconfigured' })
   assert.equal(tile.text('.widget-heading'), 'AI usage')
-  assert.equal(tile.text('.quota-tile-context'), 'Connect an account')
+  assert.equal(tile.text('.quota-tile-context'), 'No accounts')
 })

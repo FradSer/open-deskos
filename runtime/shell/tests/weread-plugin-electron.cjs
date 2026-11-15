@@ -325,8 +325,8 @@ app.whenReady().then(async () => {
       if (surfaceReplacement) assert.equal(results[1].scrollable, true, 'Independent surface acceptance must exercise actual overflow keys')
       if (results[1].scrollable) await checkKeyboardScroll()
       for (const next of [
-        { state: { empty: true }, title: 'No highlights', text: 'Save a highlight in WeRead.' },
-        { state: { fail: true }, title: 'Sync unavailable', text: 'Open WeRead and click the reading.' },
+        { state: { empty: true }, title: 'No highlights', text: 'No saved WeRead highlights.' },
+        { state: { fail: true }, title: 'Sync unavailable', text: 'WeRead highlights are unavailable.' },
         { state: {}, title: 'Long English 与中文书名', text: markText },
         { state: { missing: true, rejectedCover: true }, title: 'WeRead', text: markText },
       ]) {
@@ -362,10 +362,10 @@ app.whenReady().then(async () => {
       await host.setEnabled(id, true)
       assertSource()
       await setWidget(true)
-      await wait(`document.querySelector('.weread-title').textContent === 'Connect WeRead'`)
+      await wait(`document.querySelector('.weread-title').textContent === 'Not connected'`)
       results.push(await collect())
       assert.equal(providerCalls, before, 'Unconfigured source cannot contact the provider')
-      assert.equal(results.at(-1).text, 'Connect WeRead, then open to refresh.')
+      assert.equal(results.at(-1).text, 'WeRead highlights are unavailable.')
       const key = `${size.join('x')}/${theme}`
       if (!signed || restartVersion) baseline.set(key, results)
       else assert.deepEqual(results, baseline.get(key), `WeRead rendered parity ${key}`)

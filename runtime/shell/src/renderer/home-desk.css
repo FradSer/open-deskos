@@ -305,25 +305,8 @@ html[data-theme='pixel'] #home-summary .dash {
   color: var(--odk-primary); -webkit-tap-highlight-color: transparent;
 }
 .widget-launch:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: -4px; }
-.widget-launch-cue {
-  position: absolute; inset-block-end: 2px; inset-inline-end: 2px;
-  display: grid; place-items: center; inline-size: 20px; block-size: 20px;
-  color: var(--odk-secondary-strong); pointer-events: none;
-}
-.widget-launch-cue svg { inline-size: 100%; block-size: 100%; scale: -1 1; }
-.widget-launch-cue:dir(rtl) svg { scale: none; }
-.widget-launch:is(:focus-visible, :active, [aria-busy="true"]) .widget-launch-cue { color: var(--odk-primary); }
 #pages-track:not(.dragging) .widget-launch:active { background-color: color-mix(in srgb, var(--odk-primary) 7%, transparent); }
-@media (hover: hover) {
-  #pages-track:not(.dragging) .widget-launch:hover .widget-launch-cue { color: var(--odk-primary); }
-}
 .widget-launch[aria-busy="true"] { cursor: progress; }
-.widget-launch[aria-busy="true"] .widget-launch-cue svg { visibility: hidden; }
-.widget-launch[aria-busy="true"] .widget-launch-cue::after {
-  content: ''; position: absolute; inline-size: 2px; block-size: 2px;
-  background: currentColor; box-shadow: -4px 0 currentColor, 4px 0 currentColor;
-  forced-color-adjust: none;
-}
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   #status-bar, #app-view .app-header { background: var(--odk-bg); backdrop-filter: none; -webkit-backdrop-filter: none; }

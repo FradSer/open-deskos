@@ -118,12 +118,14 @@
       const rows = visibleHoldings(positions, refs)
       writeRows(refs.rows, rows)
       const time = formatTime(reading.updatedAt)
-      const detail = summary.mixedCurrencies ? 'Mixed currencies' : stale ? time : expanded && time ? `Updated ${time}`
-        : !expanded && positions.length > rows.length ? 'More in App' : 'Today'
+      const detail = summary.mixedCurrencies ? 'Mixed currencies' : stale ? time : expanded && time ? `Updated ${time}` : 'Today'
       writeText(refs.detail, [stale ? 'Stale' : '', detail].filter(Boolean).join(' · '))
+      refs.detail.setAttribute('aria-label', refs.detail.textContent)
       fitValue(refs.value)
-      if (!expanded && fitWidgetRows(refs.rows, refs.value) && !stale && !summary.mixedCurrencies) {
-        writeText(refs.detail, 'More in App')
+      if (!expanded) {
+        fitWidgetRows(refs.rows, refs.value)
+        const shown = [...refs.rows.querySelectorAll('.futu-holding:not([hidden])')].length
+        refs.detail.setAttribute('aria-label', `${refs.detail.textContent}; ${shown} of ${positions.length} holdings shown`)
       }
       return
     }
@@ -134,10 +136,11 @@
     refs.rows.innerHTML = ''
     writeText(refs.results, '')
     if (state === 'live') writeText(refs.detail, summary ? 'No holdings' : 'Invalid Futu data')
-    else if (state === 'unconfigured') writeText(refs.detail, 'Connect Futu')
+    else if (state === 'unconfigured') writeText(refs.detail, 'Not connected')
     else if (state === 'needs-auth') writeText(refs.detail, expanded ? 'Futu access required' : 'Access required')
-    else if (state === 'unavailable') writeText(refs.detail, expanded ? 'Refresh to retry' : 'Open to refresh')
+    else if (state === 'unavailable') writeText(refs.detail, expanded ? 'Refresh to retry' : 'Unavailable')
     else writeText(refs.detail, 'Syncing')
+    refs.detail.setAttribute('aria-label', refs.detail.textContent)
   }
 
   function mountHoldings(el, ctx, expanded = false) {
@@ -155,7 +158,7 @@
             <p id="futu-results" class="futu-results" role="status"></p>
           </div><div class="futu-columns" aria-hidden="true"><span>Symbol</span><span>Price</span><span>Today</span></div>` : ''}
           <ul class="futu-holdings" id="futu-rows" ${expanded ? 'tabindex="0" aria-label="Holdings"' : ''}></ul>
-          <div class="futu-note" id="futu-detail" ${expanded ? 'role="status"' : ''}>Syncing holdings</div>
+          <div class="futu-note" id="futu-detail" ${expanded ? 'role="status"' : 'role="note"'}>Syncing holdings</div>
         </div>`
       const refs = { value: el.querySelector('#futu-value'), detail: el.querySelector('#futu-detail'), rows: el.querySelector('#futu-rows') }
       let active = true

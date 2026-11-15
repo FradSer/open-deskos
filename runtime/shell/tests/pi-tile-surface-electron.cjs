@@ -77,8 +77,8 @@ app.whenReady().then(async () => {
     { count: '0', label: 'Idle', summary: '2 idle', response: { ok: true, summary: { running: 0, workspacesCount: 2 }, sessions: [{ status: 'settled', updatedAt: '2026-10-01', latestGoal: 'Old' }, { status: 'settled', updatedAt: '2026-10-10', latestGoal: 'Fresh 中文' }, { status: 'exited' }] } },
     { count: '0', label: 'Idle', summary: '0 idle', response: { ok: true, sessions: [], summary: { running: 0, workspacesCount: 0 } } },
     { count: '123', label: 'Working...', summary: '0 idle', response: { ok: true, sessions: [], summary: { running: 123, workspacesCount: 1 } } },
-    { count: '--', label: 'Unavailable', summary: 'Open Pi Sessions', response: { ok: false, source: { label: 'Disconnected Mac' } } },
-    { count: '--', label: 'Unavailable', summary: 'Open Pi Sessions', reject: true },
+    { count: '--', label: 'Unavailable', summary: 'Pi Sessions', response: { ok: false, source: { label: 'Disconnected Mac' } } },
+    { count: '--', label: 'Unavailable', summary: 'Pi Sessions', reject: true },
     { count: '1', label: 'Working...', summary: '0 idle', response: { ok: true, sessions: [{ status: 'running', activity: 'Recover <script>unsafe</script>' }], summary: { running: 1, workspacesCount: 1 } } },
   ]
   const baseline = new Map(), tickCount = await js('piTileTicks.size')

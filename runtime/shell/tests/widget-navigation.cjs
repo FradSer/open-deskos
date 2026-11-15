@@ -104,6 +104,7 @@ app.whenReady().then(async () => {
       if (odkTheme.get()==='liquid-glass') await until(() => ['sdk','fallback'].includes(document.documentElement.dataset.liquidGlass));
     })()`)
     await capture(`${theme}${variant}-weread-widget`)
+    if (theme === 'pixel') await verifyPixelCover('.widget .weread-cover', 'widget')
     const before = await js(`(() => {
       const tile = document.querySelector('.w-weread');
       const cover = tile.querySelector('.weread-cover').getBoundingClientRect();
@@ -119,6 +120,7 @@ app.whenReady().then(async () => {
       if (odkTheme.get()==='liquid-glass') await until(() => document.documentElement.dataset.liquidGlass==='fallback' || (document.documentElement.dataset.liquidGlass==='sdk' && document.getElementById('app-view').classList.contains('lg-surface')));
     })()`)
     await capture(`${theme}${variant}-weread-app`)
+    if (theme === 'pixel') await verifyPixelCover('.weread-app .weread-cover', 'app')
     const after = await js(`(() => {
       const card=document.getElementById('app-view');
       const cover=card.querySelector('.weread-cover'),box=cover.getBoundingClientRect();
@@ -141,6 +143,23 @@ app.whenReady().then(async () => {
       assert.equal(after.metadata[i].color,before.metadata[i].color)
     }
     await js('odkAppPlatform.closeApp()')
+  }
+  async function verifyPixelCover(selector, label) {
+    const clip = await js(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)}), style = getComputedStyle(node);
+      if (!style.filter.includes('odk-pixel-media-compact')) throw Error('WeRead cover lacks the shared Pixel filter');
+      const box = node.getBoundingClientRect();
+      return { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width), height: Math.ceil(box.height) };
+    })()`)
+    const filtered = await capturePaintedPage(win, clip)
+    await js(`document.querySelector(${JSON.stringify(selector)}).style.filter = 'none'`)
+    let unfiltered
+    try { unfiltered = await capturePaintedPage(win, clip) }
+    finally { await js(`document.querySelector(${JSON.stringify(selector)}).style.removeProperty('filter')`) }
+    assert.notDeepEqual(filtered.toBitmap(), unfiltered.toBitmap(), `${label}: Pixel filter changes actual cover pixels`)
+    assert.ok((await js(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).filter`)).includes('odk-pixel-media-compact'))
+    fs.writeFileSync(path.join(evidence, 'pixel-'+label+'-cover.png'), filtered.toPNG())
+    console.log('PASS Pixel '+label+' cover: actual filtered pixels and restored shared filter')
   }
   async function comparePortraitCover() {
     const cover=nativeImage.createFromBitmap(Buffer.from(Array(8).fill([80,160,100,255]).flat()),{width:2,height:4}).toDataURL()
@@ -344,9 +363,8 @@ app.whenReady().then(async () => {
   const widgetLaunch = '[data-widget="odk.tile.weather"] .widget-launch'
   const point = await js(`(() => {
     const button = document.querySelector(${JSON.stringify(widgetLaunch)});
-    const cue = button.querySelector('.widget-launch-cue svg');
-    if (!cue || getComputedStyle(cue).visibility !== 'visible' || cue.getAttribute('fill') !== 'currentColor') {
-      throw Error('Pixel Widget launch cue is missing');
+    if (button.querySelector('.widget-launch-cue, svg') || button.textContent.trim()) {
+      throw Error('Widget App entry must have no visible navigation prompt');
     }
     if (button.getAttribute('aria-label') !== 'Open Weather') throw Error('Widget launch must keep its accessible name');
     const rect = button.getBoundingClientRect();
@@ -385,7 +403,7 @@ app.whenReady().then(async () => {
     && document.querySelectorAll('#dots .dot')[0].getAttribute('aria-current') === 'page')`)
   await capture('widget-launch-returned')
   heldLaunch = null
-  console.log('PASS Widget launch cue, press, delayed request, retry, and source restoration')
+  console.log('PASS Prompt-free Widget launch, press, delayed request, retry, and source restoration')
   const hit = await js(`(() => {
     const launch = document.querySelector('[data-widget="odk.tile.futu"] .widget-launch');
     const rect = launch.getBoundingClientRect();

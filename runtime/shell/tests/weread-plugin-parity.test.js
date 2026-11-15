@@ -166,6 +166,33 @@ for (const replacement of [false, true, 'signed']) {
     assert.equal((await cached.read()).reading.state, 'live')
   })
 
+  test(`${name} resolves retained cover URLs without notebook access and retries an offline cover`, async t => {
+    const calls = []
+    let offline = true
+    const f = await fixture(t, replacement, { apiKey: '',
+      cache: { version: 2, syncedAt: timestamp, highlights: [{ title: 'Cached', markText: 'Saved', cover: 'https://controlled/retained' }] },
+      fetchImpl: async (url, options) => {
+        calls.push(url)
+        assert.equal(url, 'https://controlled/retained')
+        assert.equal(options.body, undefined)
+        assert.equal(options.headers?.Authorization, undefined)
+        if (offline) throw Error('cover offline')
+        return { ok: true, headers: { get: () => 'image/jpeg' }, arrayBuffer: async () => Buffer.from('retained cover') }
+      },
+    })
+    const before = f.host.get(DATA_PORTS.weread).snapshot()
+    const first = await f.ipc()
+    assert.equal(first.highlight.cover, '')
+    assert.equal(first.highlight.markText, 'Saved')
+    offline = false
+    const recovered = await f.ipc()
+    assert.equal(recovered.highlight.cover, 'data:image/jpeg;base64,' + Buffer.from('retained cover').toString('base64'))
+    assert.equal(recovered.updatedAt, before.updatedAt)
+    assert.equal(recovered.highlight.title, before.highlight.title)
+    assert.equal((await f.ipc()).highlight.cover, recovered.highlight.cover)
+    assert.equal(calls.length, 2)
+  })
+
   test(`${name} hides non-image, empty, and oversized covers and retries errors`, async t => {
     for (const state of [{ coverType: 'text/html' }, { cover: Buffer.alloc(0) }, { cover: Buffer.alloc(512 * 1024 + 1) }]) {
       const f = await fixture(t, replacement, { fetchImpl: api([], state) })

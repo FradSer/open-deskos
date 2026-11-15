@@ -362,12 +362,12 @@
         const total = Array.isArray(accounts) ? accounts.length : 0
 
         if (status.state === 'unconfigured') {
-          showWords('Unconfigured', '--%', 'Connect an account')
+          showWords('Unconfigured', '--%', 'No accounts')
           return
         }
         if (status.state === 'unavailable' || status.state === 'unauthorized') {
           const unauthorized = status.state === 'unauthorized'
-          showWords(unauthorized ? 'Unauthorized' : 'Unavailable', '--%', unauthorized ? 'Renew access' : 'Open to refresh')
+          showWords(unauthorized ? 'Unauthorized' : 'Unavailable', '--%', unauthorized ? 'Access required' : 'No quota data')
           return
         }
 
@@ -410,13 +410,13 @@
         // Accounts that returned no usable window are a count, never a reading.
         if (total > 0) {
           if (accounts.every((account) => account.error)) {
-            showWords('Unavailable', '--%', 'Check connection')
+            showWords('Unavailable', '--%', 'No quota data')
             return
           }
           showWords('Available', String(total), total === 1 ? '1 account' : `${total} accounts`)
           return
         }
-        showWords('No data', '--%', 'Open to refresh')
+        showWords('No data', '--%', 'No quota data')
       }
 
       ctx.onTick((now) => {

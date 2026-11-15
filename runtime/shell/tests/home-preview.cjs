@@ -80,6 +80,9 @@ async function verifyWidgetGrid(win, pageId, theme, width, report) {
         if (node.scrollWidth > node.clientWidth + 1 && s.textOverflow !== 'ellipsis' && !['auto','scroll'].includes(s.overflowX)) findings.push({ kind: 'text-overflow', id: card.dataset.widget, className: node.className });
       }
       if (!card.querySelector('.widget-launch') || !card.dataset.openApp) findings.push({ kind: 'missing-app-entry', id: card.dataset.widget });
+      const launcher = card.querySelector('.widget-launch');
+      if (launcher?.querySelector('svg,.widget-launch-cue') || launcher?.textContent.trim() || launcher?.title) findings.push({ kind: 'widget-navigation-prompt', id: card.dataset.widget });
+      if (/More in App|Open .+ to retry|Open .+ for details|Open to refresh|Open Pi Sessions/.test(card.textContent)) findings.push({ kind: 'widget-instruction', id: card.dataset.widget });
       const heading = card.querySelector('.widget-heading,.weread-title');
       const glyphs = card.querySelectorAll('.widget-title > svg,.widget-heading-icon');
       if (glyphs.length) findings.push({ kind: 'automatic-heading-icon', id: card.dataset.widget });

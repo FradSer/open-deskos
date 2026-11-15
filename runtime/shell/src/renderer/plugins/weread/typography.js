@@ -38,7 +38,9 @@
       }
       const height = basis.height - basis.padding - foot.offsetHeight - basis.gap
       const columns = Math.max(4, Math.sqrt(Math.max(1, text.textContent.length)) * 2.2)
-      let size = height <= 0 ? 14 : Math.min(basis.ceiling, Math.max(14, basis.width / columns))
+      const reference = source?.querySelector('.weread-text')
+      const referenceSize = reference?.textContent === text.textContent ? parseFloat(reference.style.fontSize || getComputedStyle(reference).fontSize) : NaN
+      let size = height <= 0 ? 14 : Math.min(basis.ceiling, Math.max(14, Number.isFinite(referenceSize) ? referenceSize : basis.width / columns))
       text.style.fontSize = `${size}px`
       let remaining = 60
       while (remaining-- > 0 && size > 14 && text.scrollHeight > height) {

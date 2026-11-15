@@ -156,7 +156,15 @@ function createWeReadSource({
   }
 
   async function refreshCurrent() {
-    if (!apiKey || lifetime.signal.aborted) return state
+    if (lifetime.signal.aborted) return state
+    if (!apiKey) {
+      const entry = recents[lastIndex]
+      if (entry && state.highlight) {
+        const cover = await resolveCover(entry.cover)
+        if (!lifetime.signal.aborted) state = { ...state, highlight: { ...state.highlight, cover } }
+      }
+      return state
+    }
     const nowMs = now()
     try {
       await syncRecents(nowMs, RESYNC_MS)

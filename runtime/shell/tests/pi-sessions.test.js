@@ -630,7 +630,7 @@ test('Pi Sessions widget reports scanner failure without fabricating zero sessio
 
   assert.equal(nodes['.pi-widget-count'].textContent, '--')
   assert.equal(nodes['.pi-widget-tag-label'].textContent, 'Unavailable')
-  assert.equal(nodes['.pi-widget-summary'].textContent, 'Open Pi Sessions')
+  assert.equal(nodes['.pi-widget-summary'].textContent, 'Pi Sessions')
   assert.doesNotMatch(fakeEl.innerHTML, /pi-widget-activity|class="w-state"/)
 })
 

@@ -64,7 +64,7 @@ test(`${independent ? 'independent' : 'default'} widget keeps connection failure
   await view.show(failed)
   assert.equal(view.node('.pi-widget-count').textContent, '--')
   assert.equal(view.node('.pi-widget-tag-label').textContent, 'Unavailable')
-  assert.equal(view.node('.pi-widget-summary').textContent, 'Open Pi Sessions')
+  assert.equal(view.node('.pi-widget-summary').textContent, 'Pi Sessions')
 })
 
 test(`${independent ? 'independent' : 'default'} tile shows working and idle counts without task details`, async () => {

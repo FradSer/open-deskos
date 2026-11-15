@@ -1,4 +1,15 @@
 Feature: WeRead highlight widget
+  Scenario: Cached highlights retain locally readable book covers without notebook access
+    Given a retained highlight has its original remote book cover URL
+    And notebook access is not configured
+    When the Widget requests that retained highlight
+    Then the source resolves the cover into local image data
+    And it sends no authenticated notebook request
+    And the book, excerpt, and timestamp stay unchanged
+    And a failed cover request remains eligible for retry
+    When Pixel is selected
+    Then the Widget and App covers use the shared two-pixel media filter
+
   Scenario: The latest highlight for a saved Intent stays separate from display rotation
     Given the WeRead source has newer and older highlights
     When an Intent reads the latest highlight through Open DeskOS Data
@@ -179,6 +190,11 @@ Feature: WeRead highlight widget
     Then the excerpt font size adapts to the available space
     And the title has one supporting size
     And the author and date share the same smallest size
+
+  Scenario: The App preserves its matching Widget excerpt size
+    Given the Widget fits an excerpt above its decoded book cover
+    When the App renders the same excerpt with different footer measurements
+    Then it retains the Widget excerpt size while the complete text fits
 
   Scenario: Reading excerpt uses the shared widget inset
     Given the reading widget is displayed on the desktop

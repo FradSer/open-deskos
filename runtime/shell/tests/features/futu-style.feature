@@ -81,7 +81,7 @@ Feature: Calm and truthful Futu holdings styling
     When the Widget renders in a narrow Cell
     Then each visible row keeps the symbol, price, and daily return
     And the rows fit without horizontal or vertical scrolling
-    And the Widget directs the user to the App when more holdings are available
+    And the Widget identifies the reading period without an App instruction
     When the theme changes without a resize
     Then the same fields remain readable
 

@@ -91,7 +91,15 @@ function source(options) {
   }
 
   async function refreshCurrent() {
-    if (!apiKey || lifetime.signal.aborted) return current
+    if (lifetime.signal.aborted) return current
+    if (!apiKey) {
+      const retained = entries[previous]
+      if (retained && current.highlight) {
+        const image = await cover(retained.cover)
+        if (!lifetime.signal.aborted) current = { ...current, highlight: { ...current.highlight, cover: image } }
+      }
+      return current
+    }
     const time = now()
     try {
       if (!entries.length || time - synced >= 30 * 60 * 1000) {

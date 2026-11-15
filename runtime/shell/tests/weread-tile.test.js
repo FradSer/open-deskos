@@ -290,8 +290,8 @@ test('missing author and date collapse their lines without breaking fit', async 
 
 test('unconfigured state stays honest across the new lines', async () => {
   const { nodes, text } = await mountWith({ status: 'unconfigured', highlight: null })
-  assert.equal(text('.weread-title'), 'Connect WeRead')
-  assert.equal(text('.weread-text'), 'Connect WeRead, then open to refresh.')
+  assert.equal(text('.weread-title'), 'Not connected')
+  assert.equal(text('.weread-text'), 'WeRead highlights are unavailable.')
   assert.equal(nodes.get('.weread-author').hidden, true)
   assert.equal(nodes.get('.weread-date').hidden, true)
 })
@@ -317,6 +317,18 @@ test('a short two-row excerpt keeps a restrained scale without changing its cont
   assert.equal(compact.text('.weread-text'), state.highlight.markText)
 })
 
+test('the matching App excerpt retains the fitted Widget size when its footer is measured differently', async () => {
+  const state = { status: 'live', highlight: { title: 'Book', markText: 'Complete reading' } }
+  const source = await mountWith(state, 900, { frameWidth: 900, gap: '36px', scrollHeight: size => parseFloat(size) > 46 ? 430 : 420 })
+  const app = createTile()
+  const copy = app.el.querySelector('.weread-copy'), text = app.el.querySelector('.weread-text'), foot = app.el.querySelector('.weread-foot')
+  copy.clientWidth = 900
+  copy.querySelector = selector => app.el.querySelector(selector)
+  text.textContent = state.highlight.markText
+  source.root.odkWeReadTypography.fit(app.el, copy, text, foot, source.el)
+  assert.equal(text.style.fontSize, source.nodes.get('.weread-text').style.fontSize)
+})
+
 test('cover follows book details on the right', () => {
   const css = fs.readFileSync('src/renderer/plugins/weread.css', 'utf8')
   assert.ok(wereadSource.indexOf('class="weread-meta"') < wereadSource.indexOf('class="weread-cover-wrap"'))
@@ -329,11 +341,11 @@ test('excerpt uses the shared widget inset without an oversized horizontal gutte
   assert.match(copy, /padding:\s*var\(--odk-widget-inset\)/)
 })
 
-test('unavailable and empty highlights state the next action without exposing source errors', async () => {
+test('unavailable and empty highlights state availability without instructions or source errors', async () => {
   const failed = await mountWith({ status: 'error', error: 'private-provider-stack', highlight: null })
-  assert.equal(failed.text('.weread-text'), 'Open WeRead and click the reading.')
+  assert.equal(failed.text('.weread-text'), 'WeRead highlights are unavailable.')
   const empty = await mountWith({ status: 'empty', highlight: null })
-  assert.equal(empty.text('.weread-text'), 'Save a highlight in WeRead.')
+  assert.equal(empty.text('.weread-text'), 'No saved WeRead highlights.')
 })
 
 }

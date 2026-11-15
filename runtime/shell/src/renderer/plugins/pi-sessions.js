@@ -211,7 +211,7 @@
       const unavailable = () => {
         count.textContent = '--'
         label.textContent = 'Unavailable'
-        summary.textContent = 'Open Pi Sessions'
+        summary.textContent = 'Pi Sessions'
         el.classList.remove('pi-widget-wide-count')
         el.classList.remove('pi-widget-working')
       }
