@@ -28,6 +28,24 @@ Test delayed and reversed refresh completions before changing polling intervals.
 Label fixture images as examples.
 Screenshots support explanation; they do not replace runtime assertions.
 
+## Source continuity
+
+For repeated collection items, inspect the source collection, retained sample, selection weights, and repeat cycle separately.
+Test uneven item counts across many entities; a larger cache alone does not prove varied selection.
+Compare synchronization time with display time before claiming fresh data.
+Check active credential availability without printing credentials.
+Distinguish retained offline content from successful provider synchronization.
+
+For required images, assert decoding through live and retained-cache paths under the actual content policy.
+Sample distinct image types and metadata paths, including imported items when supported.
+Compare painted pixels when a theme must alter media; a filter declaration alone does not prove its effect.
+Preserve the original aspect ratio and source identity.
+
+For refresh defects, measure content and frame bounds while a delayed response is pending and after it settles.
+Keep readable content during loading; preserve focus and page position when the response is unchanged.
+Check automatic refresh while long content is being read.
+Distinguish intentional new content from incidental layout movement.
+
 ## Shared-change coverage
 
 Map consumers of changed layout budgets, typography, tokens, or data owners before choosing checks.

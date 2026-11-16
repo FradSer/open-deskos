@@ -23,17 +23,52 @@ async function fixture(t) {
   };
   const options = {stateFile:join(dir,'state.json'),call,now:()=>now,setTimer:(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer;},clearTimer:()=>{}};
   const engine=await createRideEngine(options); t.after(async()=>{await engine.close();await rm(dir,{recursive:true,force:true});});
-  async function quote() { await engine.search({keywords:'A',city:'北京市'});await engine.search({keywords:'B',city:'北京市'});await engine.estimate({from_lng:'1',from_lat:'2',from_name:'A',to_lng:'1',to_lat:'2',to_name:'B'});return engine.propose({productCategory:'1'}); }
+  async function quote(propose = true) { await engine.search({keywords:'A',city:'北京市'});await engine.search({keywords:'B',city:'北京市'});await engine.estimate({from_lng:'1',from_lat:'2',from_name:'A',to_lng:'1',to_lat:'2',to_name:'B'});return propose ? engine.propose({productCategory:'1'}) : engine.snapshot().quote; }
   return {engine,quote,calls,options,timers,dir,fail:()=>{failCreate=true;},expire:()=>{now+=300001;},status:(s)=>{statusCode=s;}};
 }
 test('only subsequent host confirmation permits one create; state is private',async t=>{
  const f=await fixture(t);const p=await f.quote();await assert.rejects(f.engine.submit());f.engine.beginTurn(p.confirmationPhrase);await f.engine.submit();await assert.rejects(f.engine.submit());assert.equal(f.calls.filter(x=>x.name==='taxi_create_order').length,1);if(process.platform==='win32') checkProactivePath(join(f.dir,'state.json'));else assert.equal((await stat(join(f.dir,'state.json'))).mode&0o777,0o600);
 });
+test('host reply actions complete selection and separate confirmations without model generation',async t=>{
+ const f=await fixture(t);await f.quote(false);
+ const selection=f.engine.replyActions().find(action=>action.label.startsWith('选择快车'));
+ const prepared=await selection.perform();assert.match(prepared.message,/A.*B.*快车.*20元/s);
+ assert.equal(prepared.presentation.ui.type,'Suggestion');assert.equal(f.calls.some(x=>x.name==='taxi_create_order'),false);
+ await assert.rejects(selection.perform());
+ const confirm=f.engine.replyActions().find(action=>action.label==='确认叫车');
+ assert.ok(confirm);assert.match(confirm.context,/A.*B.*快车.*20元/s);
+ const created=await confirm.perform();assert.match(created.message,/订单已创建/);
+ assert.equal(f.calls.filter(x=>x.name==='taxi_create_order').length,1);await assert.rejects(confirm.perform());
+ assert.deepEqual(f.engine.replyActions().map(action=>action.label),['查看订单状态','取消订单']);
+ const request=f.engine.replyActions().find(action=>action.label==='取消订单');
+ const cancellation=await request.perform();assert.match(cancellation.message,/费用尚未确认/);
+ assert.equal(f.calls.some(x=>x.name==='taxi_cancel_order'),false);
+ const cancel=f.engine.replyActions().find(action=>action.label==='确认取消');
+ const cancelled=await cancel.perform();assert.match(cancelled.message,/已取消/);
+ assert.equal(f.calls.filter(x=>x.name==='taxi_cancel_order').length,1);await assert.rejects(cancel.perform());
+});
+
+test('host confirmation controls expire and are never restored after restart',async t=>{
+ const f=await fixture(t);await f.quote();const original=f.engine.replyActions()[0];
+ await f.engine.close();const restarted=await createRideEngine(f.options);t.after(()=>restarted.close());
+ assert.equal(restarted.replyActions().some(action=>action.id===original.id||action.label==='确认叫车'),false);
+ const selected=restarted.replyActions().find(action=>action.label.startsWith('选择快车'));assert.ok(selected);
+ restarted.beginTurn(selected.text);await restarted.propose({productCategory:'1'});f.expire();
+ assert.deepEqual(restarted.replyActions().map(action=>action.label),['重新查价']);
+ await assert.rejects(selected.perform());
+ assert.equal(f.calls.some(call=>call.name==='taxi_create_order'),false);
+ await restarted.close();
+ const g=await fixture(t);await g.quote();await g.engine.replyActions()[0].perform();
+ await g.engine.replyActions().find(action=>action.label==='取消订单').perform();
+ const cancellation=g.engine.replyActions()[0];g.expire();
+ await assert.rejects(cancellation.perform());g.engine.beginTurn(cancellation.text);await assert.rejects(g.engine.cancel());
+ assert.equal(g.calls.some(call=>call.name==='taxi_cancel_order'),false);
+});
 test('expired and changed quotes revoke confirmation',async t=>{
  const f=await fixture(t);let p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);f.expire();await assert.rejects(f.engine.submit());p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);await f.quote();await assert.rejects(f.engine.submit());
 });
 test('ambiguous create blocks retry and never adopts an unrelated account order after restart',async t=>{
- const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);f.fail();await f.engine.submit();assert.equal(f.engine.snapshot().phase,'unknown');await f.engine.close();const restarted=await createRideEngine(f.options);await restarted.status();assert.equal(restarted.snapshot().phase,'unknown');assert.equal(restarted.snapshot().order,null);await assert.rejects(restarted.submit());await assert.rejects(restarted.estimate({}));await restarted.close();
+ const f=await fixture(t);const p=await f.quote();f.engine.beginTurn(p.confirmationPhrase);f.fail();await f.engine.submit();assert.equal(f.engine.snapshot().phase,'unknown');assert.deepEqual(f.engine.replyActions().map(action=>action.label),['查看订单状态']);await f.engine.close();const restarted=await createRideEngine(f.options);await restarted.status();assert.equal(restarted.snapshot().phase,'unknown');assert.equal(restarted.snapshot().order,null);await assert.rejects(restarted.submit());await assert.rejects(restarted.estimate({}));await restarted.close();
 });
 test('fresh empty account query releases only a legacy account-only unknown state',async t=>{
  const f=await fixture(t);await f.engine.close();

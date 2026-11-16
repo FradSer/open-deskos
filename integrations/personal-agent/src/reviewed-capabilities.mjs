@@ -44,7 +44,7 @@ const DESCRIPTORS = Object.freeze({
       const turn=createDidiTurn(controller);
       return { tools: turn.tools, beginTurn: turn.beginTurn, rideTurn: turn.evidence,
         previewRide: (route, signal, valid) => controller.previewRide(route, signal, valid),
-        close: () => controller.close(), rideStatus: () => controller.snapshot() };
+        close: () => controller.close(), rideStatus: () => controller.snapshot(), replyActions: () => controller.replyActions() };
     },
   }),
   browser: Object.freeze({
@@ -124,6 +124,7 @@ export async function createReviewedCapabilities({ declarations = {}, stateDir, 
     close,
     previewRide: (route, signal, valid) => { const didi = active.find(({ id }) => id === 'didi'); if (!didi) throw Error('Reviewed ride capability not enabled'); return didi.runtime.previewRide(route, signal, valid); },
     rideStatus: () => active.find(({ id }) => id === 'didi')?.runtime.rideStatus?.(),
+    replyActions: () => active.find(({ id }) => id === 'didi')?.runtime.replyActions?.() ?? [],
     rideTurn: () => active.find(({ id }) => id === 'didi')?.runtime.rideTurn?.(),
   };
 }

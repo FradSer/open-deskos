@@ -1,4 +1,13 @@
 Feature: Confirmed personal DiDi rides
+  Scenario: Buttons complete the owner-confirmed ride workflow
+    Given a current quote and the resident host's available reply actions
+    When the owner selects a product and presses its later confirmation button
+    Then each button starts a separate owner turn through the existing intent router
+    And exactly one order is created
+    When the owner requests cancellation and presses its separate confirmation button
+    Then cancellation is attempted once
+    And expired, replaced, replayed, disconnected, or restarted confirmation controls cannot authorize an operation
+    And uncertain results offer only a status query
   Scenario: A model cannot authorize a purchase
     Given a fresh quote and selected product
     When the model submits without a subsequent exact host user confirmation
@@ -203,3 +212,12 @@ Feature: Confirmed personal DiDi rides
     When the command starts
     Then it reads no credential or resident environment
     And it creates no external model or MCP request
+
+  Scenario: Current ride buttons complete without another model round
+    Given the host holds a current interactive quote
+    When the owner selects a displayed product
+    Then the host prepares the confirmation from that quote immediately
+    And a shared OpenUI document shows the route, product, estimate, and expiry
+    And each later confirmation is a separate owner turn
+    And model latency cannot delay submission or cancellation
+    And expired or consumed actions cannot execute

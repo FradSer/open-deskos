@@ -81,6 +81,7 @@ Project guides override general advice.
 
 Read [design](references/design.md) for information, layout, typography, color, writing, accessibility, icons, and implementation patterns.
 For composition changes, reconcile current user constraints before changing shared geometry.
+For rotating collections, images, or refresh behavior, use the [source continuity checks](references/verification.md#source-continuity).
 Apply [shared-change coverage](references/verification.md#shared-change-coverage) when changing layout budgets, typography, tokens, or shared data.
 For assistant interfaces, apply the [generated-content contract](references/design.md#generated-content).
 Use existing product contracts and nearby implementations.

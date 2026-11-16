@@ -28,6 +28,8 @@ Keep surface-specific sizes and treatments out of unrelated Widgets.
 Derive the canvas from those constraints and the available pane dimensions.
 Check the complete composition before adjusting individual components.
 Tests establish constraints and behavior; user feedback establishes subjective acceptance.
+After a rejected redesign, restore the latest accepted composition before making further changes.
+Compare revisions with the same content, Cell, and theme.
 
 Widgets adapt to their measured Cell, not a host name or window width.
 Use container queries and content-driven composition.
@@ -42,6 +44,8 @@ Anchor useful headings at the shared top inset; center the reading within the re
 Choose headings per surface rather than adding them to every Widget.
 A provider name can identify a quota reading; a year percentage can explain itself.
 Keep an accessible App name when omitting a visible heading.
+Keep the full-card App entry without navigation arrows, launch cues, or opening instructions.
+Show source states in Widgets; put connection and recovery instructions in the App.
 Remove the unused header slot instead of hiding text inside reserved space.
 Keep counts, status capsules, and their summaries together.
 Check their gaps and containment across Cell sizes before increasing display numerals.
@@ -70,7 +74,7 @@ Measure rendered contrast, including opacity and backgrounds.
 Normal text requires 4.5:1 contrast; large text and essential control graphics require 3:1.
 Keep a label or icon when color communicates meaning.
 Use the same term for the same state.
-Name the actual failure and available recovery action.
+Name the actual failure; expose its recovery action on the interactive surface.
 Distinguish empty, unconfigured, unauthorized, unavailable, stale, malformed, and failed states.
 
 ## Surface-family consistency
@@ -138,6 +142,8 @@ Normalize, bound, and cache provider data in main.
 Expose narrow main/preload interfaces.
 Use `textContent` for untrusted strings.
 Main validates remote images before passing bounded safe assets or data URLs.
+Preserve required source images through live, retained-cache, and recovery paths.
+Apply theme media treatment to the element that paints the image.
 
 Use existing plugin implementations as examples:
 

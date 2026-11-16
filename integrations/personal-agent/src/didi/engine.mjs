@@ -2,7 +2,7 @@ import { createRidePreview } from './preview.mjs';
 import { checkProactivePath, protectProactivePath, createProactiveDirectory } from '../proactive-private.mjs';
 import { mkdir, lstat, readFile, open, rename, unlink, rmdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { randomUUID, randomInt } from 'node:crypto';
+import { randomUUID, randomInt, createHash } from 'node:crypto';
 
 export class DidiError extends Error {}
 
@@ -48,7 +48,8 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
   if (state.phase === 'submitting') state.phase = 'unknown';
   if (state.phase === 'cancelling') state.phase = 'cancel_unknown';
   // Confirmation authority is deliberately volatile and cannot survive restart.
-  let turn = 0; let userText = ''; let proposalTurn = -1; let timer; let closed = false; let queue = Promise.resolve();
+  let turn = 0; let userText = ''; let proposalTurn = -1; let proposalDeadline = 0; let timer; let closed = false; let queue = Promise.resolve();
+  const actionSession = randomUUID();
   const places = new Set();
   const previews = createRidePreview({ call, now, ttlMs: quoteTtlMs });
   const snapshot = () => structuredClone(state);
@@ -68,11 +69,81 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     const task = queue.then(() => { if (closed) throw new DidiError('打车服务已关闭。'); return operation(); });
     queue = task.catch(() => {}); return task;
   };
-  const disarm = () => { userText=''; proposalTurn=-1; };
+  const disarm = () => { userText=''; proposalTurn=-1; proposalDeadline=0; };
+  const environment = sandbox ? '沙箱测试，不代表真实车辆或真实行程' : '真实叫车';
+  let performingAction = false;
+  const actionReply = operation => {
+    const readings = [];
+    const add = (label, value) => readings.push({type:'Reading',props:{label,value:String(value)},children:[]});
+    let notice;
+    if (state.phase === 'proposed' && state.proposal?.kind === 'create') {
+      add('路线',`${state.quote.route.from_name} → ${state.quote.route.to_name}`);
+      add('车型',state.proposal.product.productName);
+      add('预估价',`${state.proposal.product.priceText}（预估，非最终车费）`);
+      add('有效期',new Date(state.quote.expiresAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'}));
+      notice = '请核对行程，点击“确认叫车”后才会下单。';
+    } else {
+      if (state.order) add('订单',state.order.orderId);
+      notice = state.phase === 'active' && state.proposal?.kind === 'cancel'
+        ? '取消费用尚未确认。点击“确认取消”后才会取消订单。'
+        : state.phase === 'active' ? '订单已创建。请以滴滴返回的后续订单状态为准。'
+          : state.phase === 'terminal' ? operation === 'cancel' || statusCode(state.order?.statusCode) === '7' ? '订单已取消。' : '订单已结束。'
+            : state.phase === 'idle' ? '当前没有确认的进行中订单。'
+              : '订单状态未确认，请查询状态，勿重复叫车或取消。';
+      if (state.order?.statusText) add('状态说明',state.order.statusText);
+    }
+    return {
+      message:[environment,...readings.map(node=>`${node.props.label} ${node.props.value}`),notice].join('\n'),
+      presentation:{text:'',ui:{type:'Suggestion',props:{},children:[
+        {type:'Badge',props:{value:environment},children:[]},
+        ...(readings.length ? [{type:'Readings',props:{},children:readings}] : []),
+        {type:'Text',props:{value:notice},children:[]},
+      ]}},
+    };
+  };
+  // Host-owned controls are separate from generated prose and cannot restore authority.
+  const replyActions = () => {
+    if (closed) return [];
+    const action = (label, command, context, expiresAt = undefined, execute = undefined, operation = '') => {
+      /** @type {{id:string,label:string,text:string,context:string,expiresAt?:number,perform?:()=>Promise<ReturnType<typeof actionReply>>}} */
+      const value = {
+      id: createHash('sha256').update(JSON.stringify([actionSession,state.phase,state.quote?.id,state.order?.orderId,state.proposal?.confirmationPhrase,label,command,expiresAt])).digest('hex'),
+      label, text: command, context: `${environment} · ${context}`,
+      ...(expiresAt === undefined ? {} : {expiresAt}),
+      };
+      if (execute) value.perform = async () => {
+        if (performingAction || !replyActions().some(current=>current.id===value.id)
+          || expiresAt !== undefined && now() >= expiresAt) throw new DidiError('当前操作已失效，请查看最新状态。');
+        performingAction = true;
+        try { api.beginTurn(command);await execute();return actionReply(operation); }
+        finally { performingAction = false; }
+      };
+      return value;
+    };
+    const status = () => action('查看订单状态','查询当前滴滴订单状态',state.order ? `订单 ${state.order.orderId}` : '结果尚未确认，请先查询，勿重复下单或取消。',undefined,()=>api.status());
+    if (['unknown','cancel_unknown','submitting','cancelling','terminal'].includes(state.phase)) return [status()];
+    if (state.phase === 'active') {
+      if (state.proposal?.kind === 'cancel' && proposalTurn >= 0 && now() < proposalDeadline
+        && state.proposal.orderId === state.order?.orderId && ['0','1','2'].includes(statusCode(state.order?.statusCode))) {
+        return [action('确认取消',state.proposal.confirmationPhrase,`订单 ${state.order.orderId} · 取消费用尚未确认，请以滴滴结果为准。`,proposalDeadline,()=>api.cancel(),'cancel')];
+      }
+      return [status(), ...(['0','1','2'].includes(statusCode(state.order?.statusCode))
+        ? [action('取消订单','请准备取消当前滴滴订单，先展示取消费用情况并等待我另行确认。',`订单 ${state.order.orderId}`,undefined,()=>api.proposeCancel())] : [])];
+    }
+    const quote = state.quote;
+    if (!quote || !['quoted','proposed'].includes(state.phase)) return [];
+    const route = `${quote.route.from_name} → ${quote.route.to_name}`;
+    if (now() >= quote.expiresAt) return [action('重新查价',`请重新查询从${quote.route.from_name}到${quote.route.to_name}的滴滴预估价，先核实当前地点和车型，不要下单。`,`${route} · 报价已过期。`)];
+    if (state.proposal?.kind === 'create' && state.proposal.quoteId === quote.id && proposalTurn >= 0) {
+      const product = state.proposal.product;
+      return [action('确认叫车',state.proposal.confirmationPhrase,`${route} · ${product.productName} · ${product.priceText}（预估，非最终车费）`,quote.expiresAt,()=>api.submit())];
+    }
+    return quote.items.slice(0,8).map(product => action(`选择${product.productName} · ${product.priceText}`,`选择当前滴滴报价中的${product.productName}，请展示路线和预估价并准备叫车确认，不要立即下单。`,`${route} · 预估价，非最终车费。`,quote.expiresAt,()=>api.propose({productCategory:product.productCategory})));
+  };
   const requireFree = () => { if(blocked(state.phase)) throw new DidiError('已有订单或结果不明；请先查询或人工核实。'); };
   const requireQuote = () => { if(!state.quote || now() >= state.quote.expiresAt) { disarm(); throw new DidiError('报价已过期；请重新估价并确认。'); } };
   const authorized = kind => {
-    if (!state.proposal || state.proposal.kind !== kind || proposalTurn < 0 || turn <= proposalTurn || userText.replace(/[\s，。！？,.!?]/g,'') !== state.proposal.confirmationPhrase.replace(/\s/g,'')) throw new DidiError('请在下一次用户输入中完整回复确认口令。');
+    if (!state.proposal || state.proposal.kind !== kind || proposalTurn < 0 || turn <= proposalTurn || proposalDeadline && now() >= proposalDeadline || userText.replace(/[\s，。！？,.!?]/g,'') !== state.proposal.confirmationPhrase.replace(/\s/g,'')) throw new DidiError('请在下一次用户输入中完整回复确认口令。');
     disarm();
   };
   const schedule = (retryAfterMs = 0) => {
@@ -94,6 +165,7 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     },
     beginTurn(input) { turn++; userText=typeof input === 'string' ? input : ''; places.clear(); },
     snapshot,
+    replyActions,
     search: args => serial(async () => {
       if(!text(args.keywords) || !text(args.city)) throw new DidiError('请提供地点关键词及完整城市名称。');
       const result = await call('maps_textsearch',{keywords:args.keywords,city:args.city});
@@ -120,7 +192,7 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     propose: ({productCategory}) => serial(async () => {
       requireFree();requireQuote();const product=state.quote.items.find(p=>p.productCategory===productCategory);if(!product) throw new DidiError('请选择报价中存在的车型。');
       disarm();const nonce=String(randomInt(100000,1000000));const confirmationPhrase=`确认叫车 ${product.productName} ${nonce}`;
-      state.proposal={kind:'create',quoteId:state.quote.id,product,confirmationPhrase};proposalTurn=turn;state.phase='proposed';await save();
+      state.proposal={kind:'create',quoteId:state.quote.id,product,confirmationPhrase};proposalTurn=turn;proposalDeadline=state.quote.expiresAt;state.phase='proposed';await save();
       return {sandbox,route:state.quote.route,product,expiresAt:state.quote.expiresAt,confirmationPhrase};
     }),
     submit: () => serial(async () => {
@@ -165,7 +237,7 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     proposeCancel: ({reason='' } = {}) => serial(async () => {
       if(state.phase!=='active' || !state.order || !['0','1','2'].includes(statusCode(state.order.statusCode))) throw new DidiError('当前订单无法取消或结果尚不明确。');
       if(typeof reason!=='string' || reason.length>512) throw new DidiError('取消原因过长。');
-      disarm();state.proposal={kind:'cancel',orderId:state.order.orderId,reason,confirmationPhrase:`确认取消订单 ${randomInt(100000,1000000)}`};proposalTurn=turn;await save();return structuredClone(state.proposal);
+      disarm();state.proposal={kind:'cancel',orderId:state.order.orderId,reason,confirmationPhrase:`确认取消订单 ${randomInt(100000,1000000)}`};proposalTurn=turn;proposalDeadline=now()+quoteTtlMs;await save();return structuredClone(state.proposal);
     }),
     cancel: () => serial(async () => {
       if(state.phase!=='active' || !state.order || state.proposal?.orderId!==state.order.orderId || !['0','1','2'].includes(statusCode(state.order.statusCode))) throw new DidiError('当前订单无法取消。');
