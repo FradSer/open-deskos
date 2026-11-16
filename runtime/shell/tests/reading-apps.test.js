@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 
 class Element {
-  constructor() { this.children = []; this.text = ''; this.disabled = false; this.style = {}; this.attributes = {}; this.classList = {add() {}, remove() {}}; this.clientWidth = 600; this.clientHeight = 600; this.offsetHeight = 100; this.scrollHeight = 100 }
+  constructor() { this.children = []; this.text = ''; this.disabled = false; this.style = {}; this.attributes = {}; this.classList = {add() {}, remove() {}, toggle() {}}; this.clientWidth = 600; this.clientHeight = 600; this.offsetHeight = 100; this.scrollHeight = 100 }
   set textContent(text) { this.text = String(text); this.children = [] }
   get textContent() { return this.text + this.children.map(child => child.textContent).join(' ') }
   replaceWith() {}
@@ -160,16 +160,24 @@ test('WeRead paginates without source requests and resets changed readings', asy
   assert.equal(calls, 1)
   rendered.resize()
   assert.equal(label.textContent, 'Page 2 of 3')
+  for (let index = 0; index < 60; index++) rendered.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls, 1, 'background ticks must not replace the open reading')
+  const retained = rendered.contentNode.children[0]
+  rendered.surface.click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(label.textContent, 'Page 2 of 3')
+  assert.equal(rendered.contentNode.children[0], retained, 'unchanged reading keeps its nodes')
   snapshot = { status: 'live', highlight: { markText: 'Changed reading', title: 'Book' } }
   rendered.surface.click()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
   assert.equal(label.textContent, 'Page 1 of 3')
   const transform = rendered.contentNode.style.transform
   rendered.release()
   navigate('End')
   assert.equal(rendered.contentNode.style.transform, transform)
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
 })
 
 

@@ -1,5 +1,14 @@
 Feature: Independent resident Personal Agent
 
+  Scenario: Current host actions complete a ride without voice input
+    Given a generated reply and current host-owned reply actions
+    When the owner selects a product with a standard message button
+    Then a separate reply shows the route, product, estimate, and confirmation button
+    And confirmation requires another explicit button press
+    And the active order offers status and a separate cancellation confirmation
+    And buttons do not replace the owner's draft or open a popup
+    And stale or disconnected controls cannot be submitted
+
   Scenario: A saved redundant reply uses its original text
     Given a saved reply says "验证场" in its heading, reading label, and reading value
     When Windows receives the reply or its retained history
@@ -82,14 +91,14 @@ Feature: Independent resident Personal Agent
     And its feedback, execution state, and result stay inside that message
     And an unknown execution outcome cannot be repeated
 
-  Scenario: Latest navigation occupies its own row
+  Scenario: Latest navigation floats above the input overlay
     Given a recommendation message shows actions near the end of the conversation
     When the owner scrolls earlier messages
-    Then Jump to latest occupies a row between the conversation and composer
-    And it cannot cover a message or its controls
-    And long recommendation text fits within the remaining conversation height
+    Then Jump to latest floats above the input overlay without changing conversation bounds
+    And it receives input above message content
+    And long recommendations and their controls remain reachable by scrolling
     When the owner activates Jump to latest
-    Then the conversation shows its latest message and the navigation row disappears
+    Then the conversation shows its latest message and the navigation button disappears
 
   Scenario: Agent surfaces are geometrically concentric
     Given a recommendation message renders inside the conversation
@@ -98,6 +107,8 @@ Feature: Independent resident Personal Agent
     And a chip inside the card matches the inset radius
     And a read-only option list uses the inset radius without adding a control
     And an action button shares the card radius with the card it sits beside
+    And host reply buttons subtract the bubble inset from its outer radius
+    And their leading and bottom insets match the bubble padding
     And each surface in the nested group uses the concentric scale
     And the Pixel theme collapses every level of that scale to zero
 
@@ -189,7 +200,8 @@ Feature: Independent resident Personal Agent
     And recommendation advice, OpenUI headings, and reading values use the same reading size
     And read-only alternatives use the same reading size in an unframed list
     And buttons, interactive selectors, and reading labels use 20 pixels
-    And metadata, status badges, and input hints use 18 pixels
+    And metadata and status badges use 18 pixels
+    And the input hint shares the 24-pixel entered text typography
     And the draft text uses the same size as the sent message
     And the advice keeps visual priority through weight where the theme permits synthetic weight
     And the Pixel theme keeps its single weight hierarchy through order and colour instead
@@ -446,7 +458,7 @@ Feature: Independent resident Personal Agent
     When the owner uses a compact window or changes the theme
     Then each incoming update shows a session identifier with its complete value available
     And Reply and Cancel reply have keyboard access and touch targets of at least 44 pixels
-    And the selected thread uses the existing conversation scroll region above the fixed composer
+    And the selected thread uses the existing conversation scroll region behind the fixed composer
     And returning to all messages retains the original updates
 
   Scenario: A previous host cannot silently drop a session reference
@@ -795,3 +807,12 @@ Feature: Independent resident Personal Agent
     And the suggestion advice matches the model reply's text size in the same conversation
     And the resident retains the exact Widget reading, selected field, value, and time
     And the card omits evidence disclosures and raw source identifiers
+
+  Scenario: Order controls remain usable without generated confirmation prose
+    Given a current ride quote has host-owned product buttons
+    When the owner selects a product with a pointer
+    Then its OpenUI confirmation appears without model generation
+    When the owner confirms with the keyboard
+    Then exactly one order request occurs
+    And cancellation also requires its separate confirmation
+    And the composer draft remains unchanged

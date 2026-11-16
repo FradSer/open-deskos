@@ -12,19 +12,21 @@ Feature: Built-in App interiors
     Then the excerpt and bottom book row retain their visual hierarchy and typography
     And book metadata remains legible on the Windows handheld
     And non-three-by-four covers retain their original aspect ratio on both surfaces
-    And the excerpt, title, author, and mark date have the same rendered font sizes on both surfaces
+    And the App fits its excerpt to its own available reading area
+    And its title, author, and mark date respond to the App width
     And the App has no Refresh button or reserved header space
     And clicking the App refreshes the highlight once without overlapping requests
     And Enter or Space can refresh the focused App
     And selecting text or changing reading pages does not refresh it
     And source recovery instructions describe clicking the reading
 
-  Scenario: An expanded WeRead App retains its visible Widget type scale
+  Scenario: An expanded WeRead App grows its excerpt independently
     Given a narrow layout shows WeRead in a compact fallback card
     When that Widget opens an expanded App
-    Then the App retains the last visible Widget typography reference
-    And new highlights use that reference width and readable size floors
-    And an App without a mounted Widget fits its own reading lane
+    Then the App chooses the largest excerpt size that fits its own reading lane
+    And its primary text stays at least 24 pixels
+    And longer readings use fixed pages instead of shrinking below that floor
+    And an App without a mounted Widget uses the same fitting rule
 
   Scenario: Existing Renderer replacement preserves built-in views
     Given Pomodoro, Year progress, and Built-in views use registered App surfaces

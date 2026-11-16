@@ -6,6 +6,37 @@ const os = require('node:os')
 const path = require('node:path')
 const { createPersonalAgentClient } = require('../src/personal-agent-client')
 
+test('host reply actions cross the channel as current controls and never accept renderer commands',async t=>{
+  const { PersonalAgentService }=await import(integrationURL('personal-agent/src/service.mjs'))
+  const { listen }=await import(integrationURL('personal-agent/src/socket.mjs'))
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'odk-actions-'))
+  const action={id:'a'.repeat(64),label:'确认叫车',text:'确认叫车 快车 123456',context:'A → B · 快车 · 20元',expiresAt:Date.now()+60000}
+  let actions=[action];const requests=[]
+  const service=new PersonalAgentService({getReplyActions:()=>actions,record:async()=>{throw Error('No microphone')},transcribe:async()=>'',prompt:async text=>{requests.push(text);actions=[];return '已受理'}})
+  service.setState('idle','等待确认')
+  const endpoint=path.join(dir,'a.sock');const server=await listen(endpoint,service)
+  const client=createPersonalAgentClient({socketPath:endpoint})
+  t.after(async()=>{client.stop();await service.close();await server.close();await fs.rm(dir,{recursive:true,force:true})})
+  client.start()
+  await new Promise(resolve=>{const unsub=client.subscribe(status=>{if(status.textInput){unsub();resolve()}})})
+  assert.deepEqual(client.snapshot().replyActions,[{id:action.id,label:action.label,context:action.context,expiresAt:action.expiresAt}])
+  const {parseReplyActions}=require('../src/openui-frame')
+  const {projectPersonalAgentFrame}=require('../src/personal-agent-frame')
+  const frame={state:'idle',replyActions:[action]}
+  assert.equal(parseReplyActions({...frame,state:'thinking'}).length,0)
+  assert.equal(parseReplyActions({...frame,replyActions:[{...action,expiresAt:Date.now()-1}]}).length,0)
+  assert.equal(parseReplyActions({...frame,replyActions:[action,action]}).length,0)
+  assert.equal(parseReplyActions({...frame,ownerOnly:true}).length,0)
+  assert.equal(parseReplyActions({...frame,ownerOnly:true},{allowOwnerOnly:true}).length,1,'a local reminder quote can continue by button')
+  assert.deepEqual(projectPersonalAgentFrame({...frame,ownerOnly:true}).replyActions,[],'private owner turns grant no remote controls')
+  assert.equal(Object.hasOwn(parseReplyActions(frame)[0],'text'),false)
+  assert.equal((await client.replyActionReceipt('b'.repeat(64))).accepted,false)
+  assert.equal((await client.replyActionReceipt(action.id)).accepted,true)
+  await service.pending
+  assert.deepEqual(requests,[action.text]);assert.equal((await client.replyActionReceipt(action.id)).accepted,false)
+  client.stop();assert.equal((await client.replyActionReceipt(action.id)).accepted,false)
+})
+
 test('typed input is acknowledged by the resident service and never replayed', async t => {
   const { PersonalAgentService } = await import(integrationURL('personal-agent/src/service.mjs'))
   const { listen } = await import(integrationURL('personal-agent/src/socket.mjs'))

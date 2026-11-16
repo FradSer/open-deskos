@@ -40,10 +40,20 @@ Cached health does not prove live provider connectivity.
 
 ## Preserved behavior and lifecycle
 
-Synchronization retains the existing eight-notebook limit, twenty-highlight limit, and thirty-minute refresh interval.
-Highlight selection preserves four-book cooldown, random endpoints, and concurrent request completion behavior.
-Cover handling preserves image types, the 512 KiB limit, empty-image rejection, cached values, and retry behavior.
-Cache schema version 2 and existing highlights remain unchanged.
+The notebook catalog contains up to one hundred books.
+Each synchronization reads up to sixteen books, with four concurrent bookmark requests and a thirty-minute refresh interval.
+Each batch includes the most recently updated notebook.
+Books with no synchronization record fill the remaining places; older synchronization records follow.
+Each batch replaces its books' highlights and retains highlights from other catalog books.
+The source retains up to two hundred highlights, taking one recent highlight per book during each selection round.
+Retained highlights remain sorted by creation time for the latest-highlight reading.
+Display rotation visits each retained book before repeating a book.
+Selection preserves four-book cooldown when enough books remain, random endpoints, and concurrent request completion behavior.
+Cover handling limits each image to one MiB and rejects empty images.
+Generic binary responses require a JPEG, PNG, GIF, or WebP signature before conversion into local image data.
+Cached values and failed-cover retries remain supported.
+Cache schema version 2 remains compatible with existing highlights.
+Optional `bookSync` timestamps retain synchronization order across restarts.
 Cache read or write failures do not prevent successful live readings.
 
 Cancellation aborts owned requests and prevents new requests or late state and cache writes.

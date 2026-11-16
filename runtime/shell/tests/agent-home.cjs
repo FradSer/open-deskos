@@ -869,6 +869,22 @@ async function assertComposerInputs() {
       publishStatus({state:'idle',cancelInput:true});await settle()
       await evaluate(`document.querySelector('.agent-keys').click();document.querySelector('textarea').value='';document.querySelector('textarea').dispatchEvent(new Event('input'))`)
       assert.equal(await evaluate(`document.querySelector('.agent-send').disabled`),true,'blank input cannot send')
+      const emptyInput=await evaluate(`(()=>{const n=document.querySelector('textarea'),s=getComputedStyle(n),p=getComputedStyle(n,'::placeholder'),r=n.getBoundingClientRect(),send=document.querySelector('.agent-send').getBoundingClientRect();return{body:parseFloat(s.fontSize),hint:parseFloat(p.fontSize),height:r.height,buttonHeight:send.height,lineCenter:r.top+parseFloat(s.paddingTop)+parseFloat(s.lineHeight)/2,buttonCenter:send.top+send.height/2}})()`)
+      assert.equal(emptyInput.hint,emptyInput.body,'the hint and entered text share one input baseline')
+      assert.ok(Math.abs(emptyInput.height-emptyInput.buttonHeight)<1&&Math.abs(emptyInput.lineCenter-emptyInput.buttonCenter)<1,'the empty input line is centered with its controls: '+JSON.stringify({theme,width,...emptyInput}))
+      if([1920,320].includes(width)) {
+        const hint=await evaluate(`(()=>{const n=document.querySelector('textarea');n.blur();const r=n.getBoundingClientRect(),s=getComputedStyle(n,'::placeholder');return{x:Math.ceil(r.left+3),y:Math.floor(r.top),width:Math.floor(r.width-6),height:Math.floor(r.height),color:s.color.match(/[0-9.]+/g).slice(0,3).map(Number)}})()`)
+        const bitmap=(await capturePaintedPage(win,{x:hint.x,y:hint.y,width:hint.width,height:hint.height})).toBitmap()
+        let first=hint.height,last=-1
+        for(let y=0;y<hint.height;y++)for(let x=0;x<hint.width;x++){
+          const offset=(y*hint.width+x)*4,color=[bitmap[offset+2],bitmap[offset+1],bitmap[offset]]
+          if(color.reduce((sum,value,i)=>sum+Math.abs(value-hint.color[i]),0)<90){first=Math.min(first,y);last=Math.max(last,y)}
+        }
+        const center=hint.y+(first+last+1)/2
+        assert.ok(last>=first&&Math.abs(center-emptyInput.buttonCenter)<=2,'the visible placeholder is optically centered with the controls: '+JSON.stringify({theme,width,center,buttonCenter:emptyInput.buttonCenter,first,last}))
+      }
+      await evaluate(`document.querySelector('textarea').value='Message…';document.querySelector('textarea').dispatchEvent(new Event('input'))`)
+      assert.equal(await evaluate(`document.querySelector('textarea').getBoundingClientRect().height`),emptyInput.height,'typing the first line does not move the input frame')
       await evaluate(`document.querySelector('textarea').value='Draft 中文\\nSecond line';document.querySelector('textarea').dispatchEvent(new Event('input'))`)
       assert.equal(await evaluate(`document.querySelector('.agent-send').disabled`),false)
       const before = micToggles
@@ -904,9 +920,15 @@ async function assertComposerInputs() {
       assert.equal(await evaluate(`document.querySelector('.agent-send').disabled`),false)
       const final=await evaluate(`(()=>{const q=s=>document.querySelector(s),s=q('.agent-send').getBoundingClientRect(),c=q('.agent-composer').getBoundingClientRect(),p=q('.agent-panel').getBoundingClientRect();return{x:s.x,y:s.y,width:s.width,height:s.height,overflow:q('.agent-conversation').scrollWidth-q('.agent-conversation').clientWidth,fits:c.right<=p.right&&c.bottom<=p.bottom}})()`)
       assert.equal(final.x,recording.x);assert.equal(final.y,recording.y);assert.equal(final.width,recording.width);assert.ok(final.fits&&final.overflow<=1)
+      await evaluate(`document.querySelector('.agent-conversation').scrollTop=document.querySelector('.agent-conversation').scrollHeight`)
       await evaluate(`document.querySelector('textarea').value='Long line 中文\\n'.repeat(12);document.querySelector('textarea').dispatchEvent(new Event('input'))`)
+      await settle()
       const long=await evaluate(`(()=>{const n=document.querySelector('textarea'),s=getComputedStyle(n);return{height:n.clientHeight,max:parseFloat(s.lineHeight)*4+parseFloat(s.paddingTop)+parseFloat(s.paddingBottom),scroll:n.scrollHeight>n.clientHeight,overflow:s.overflowY}})()`)
       assert.ok(long.height<=long.max+1&&long.scroll,JSON.stringify({theme,width,...long}));assert.equal(long.overflow,'auto')
+      const overlay=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),r=c.getBoundingClientRect(),f=document.querySelector('.agent-input-overlay').getBoundingClientRect(),last=c.lastElementChild.getBoundingClientRect();c.scrollTop=Math.max(0,c.scrollTop-160);window.overlayReadingAnchor=[...c.querySelectorAll('.agent-message')].find(n=>n.getBoundingClientRect().bottom>r.top);window.overlayReadingTop=overlayReadingAnchor.getBoundingClientRect().top;return{clearance:f.top-last.bottom,bottom:r.bottom,input:f.bottom}})()`)
+      assert.ok(overlay.clearance>=11&&overlay.bottom>=overlay.input,'a taller input keeps the final message above its overlay: '+JSON.stringify({theme,width,...overlay}))
+      await evaluate(`document.querySelector('textarea').value='Short draft';document.querySelector('textarea').dispatchEvent(new Event('input'))`);await settle()
+      assert.ok(await evaluate(`Math.abs(overlayReadingAnchor.getBoundingClientRect().top-overlayReadingTop)<1`),'resizing the floating input preserves the visible message')
     }
   }
   // A stale idle reconnect cannot release an uncertain request or replay it.
@@ -1425,8 +1447,60 @@ app.whenReady().then(async () => {
   }
   if (process.argv.includes('--scroll-controls-only')) {
     const evidence=process.env.ODK_AGENT_SCROLL_EVIDENCE
+    async function assertComposerOverlay(theme,width) {
+      const layout=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),r=c.getBoundingClientRect(),f=document.querySelector('.agent-composer').getBoundingClientRect(),p=document.querySelector('.agent-panel').getBoundingClientRect();return{bottom:r.bottom,composerTop:f.top,composerBottom:f.bottom,panelBottom:p.bottom,hit:!!document.elementFromPoint(f.x+f.width/2,f.y+f.height/2)?.closest('.agent-composer')}})()`)
+      assert.ok(Math.abs(layout.bottom-layout.panelBottom)<=1&&layout.bottom>=layout.composerBottom&&layout.bottom-layout.composerTop>=44,'the conversation extends beneath the input capsule to the pane edge: '+JSON.stringify({theme,width,...layout}))
+      assert.equal(layout.hit,true,'the floating composer owns input above conversation content')
+      const crop=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),b=[...c.querySelectorAll('.agent-message-bubble')].at(-2),f=document.querySelector('.agent-composer').getBoundingClientRect();c.scrollTop+=b.getBoundingClientRect().top-f.top+48;return{x:Math.ceil(b.getBoundingClientRect().left+8),y:Math.floor(f.top)-18,width:6,height:4}})()`)
+      await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+      const frame=await capturePaintedPage(win),normal=frame.crop(crop).toBitmap()
+      if(evidence)fs.writeFileSync(path.join(evidence,`composer-gradient-${theme}-${width}.png`),frame.toPNG(),{mode:0o600})
+      let backgroundFrame
+      if(width===1280) {
+        const inputCrop=await evaluate(`(()=>{const r=document.querySelector('.agent-composer').getBoundingClientRect();return{x:Math.ceil(r.left+80),y:Math.floor(r.top+r.height/2),width:6,height:6}})()`)
+        const covered=frame.crop(inputCrop).toBitmap()
+        let withoutMessage
+        try {
+          await evaluate(`document.querySelector('.agent-conversation').style.visibility='hidden';new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`)
+          backgroundFrame=await capturePaintedPage(win)
+          withoutMessage=backgroundFrame.crop(inputCrop).toBitmap()
+        } finally { await evaluate(`document.querySelector('.agent-conversation').style.removeProperty('visibility')`) }
+        assert.deepEqual(covered,withoutMessage,'message ink cannot show through the floating input capsule')
+      }
+      let plain,plainFrame
+      try {
+        await evaluate(`document.querySelector('.agent-conversation').style.maskImage='none';new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`)
+        plainFrame=await capturePaintedPage(win)
+        plain=plainFrame.crop(crop).toBitmap()
+      } finally {
+        await evaluate(`document.querySelector('.agent-conversation').style.removeProperty('mask-image')`)
+      }
+      assert.deepEqual(normal,plain,'readings above the lower gradient keep full contrast')
+      if([1280,480].includes(width)) {
+        if(!backgroundFrame)try {
+          await evaluate(`document.querySelector('.agent-conversation').style.visibility='hidden';new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`)
+          backgroundFrame=await capturePaintedPage(win)
+        } finally { await evaluate(`document.querySelector('.agent-conversation').style.removeProperty('visibility')`) }
+        const regions=await evaluate(`(()=>{const r=document.querySelector('.agent-conversation').getBoundingClientRect(),f=document.querySelector('.agent-composer').getBoundingClientRect();return{upper:{x:${crop.x},y:Math.ceil(f.bottom)+2,width:6,height:2},lower:{x:${crop.x},y:Math.floor(r.bottom)-4,width:6,height:2}}})()`)
+        const ratio=rect=>{
+          const faded=frame.crop(rect).toBitmap(),full=plainFrame.crop(rect).toBitmap(),background=backgroundFrame.crop(rect).toBitmap()
+          let visible=0,total=0
+          for(let i=0;i<full.length;i+=4)for(let channel=0;channel<3;channel++){
+            visible+=Math.abs(faded[i+channel]-background[i+channel]);total+=Math.abs(full[i+channel]-background[i+channel])
+          }
+          assert.ok(total>100,'a real scrolling message must occupy the sampled lower edge')
+          return visible/total
+        }
+        const upper=ratio(regions.upper),lower=ratio(regions.lower)
+        assert.ok(lower>0.2&&lower<0.55&&upper>lower+0.025&&upper<0.8,'the lower edge fades progressively while retaining visible content: '+JSON.stringify({theme,width,upper,lower}))
+        console.log('CONVERSATION_BOTTOM_FADE '+JSON.stringify({theme,width,upper,lower}))
+      }
+      const end=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');c.scrollTop=c.scrollHeight;const last=c.lastElementChild.getBoundingClientRect(),footer=document.querySelector('.agent-input-overlay').getBoundingClientRect();return{clearance:footer.top-last.bottom}})()`)
+      assert.ok(end.clearance>=11,'the latest complete message and its actions stay above the input overlay: '+JSON.stringify({theme,width,...end}))
+      console.log('COMPOSER_OVERLAY '+JSON.stringify({theme,width,...layout,latestClearance:end.clearance}))
+    }
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
-    for(const theme of ['instrument','pixel','border-beam','liquid-glass'])for(const [width,height]of [[1920,1280],[480,854],[320,480]]) {
+    for(const theme of ['instrument','pixel','border-beam','liquid-glass'])for(const [width,height]of [[1920,1280],[1280,800],[480,854],[320,480]]) {
       await resize(width,height);await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
       const examples=[['训练进展怎么样？','合成示例：中文识别训练有新进展：验证集 CER 降到 37.35%，最佳和最后检查点已保存到 Drive。控制器仍依赖 Mac 在线，请暂时保留原终端；独立测试还没做。'],['v8 模型有什么变更？','合成示例：v8 模型完成：前留白缩到 10 mm，前两角改为 R12，可编辑模型包已生成。原键盘和触控板位置未改；实体下盖与触控板仍需试装。']]
       for(let i=0;i<8;i++)publishStatus({state:'idle',ownerTurnId:`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`,transcript:examples[i%2][0],message:examples[i%2][1]})
@@ -1437,10 +1511,13 @@ app.whenReady().then(async () => {
       assert.equal(before.latestHidden,true)
       assert.ok(before.extent>40,'the scroll fixture must exceed the near-latest threshold: '+JSON.stringify({theme,width,extent:before.extent}))
       await evaluate(`(async()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),end=performance.now()+2000;c.scrollTop=0;while(c.scrollTop!==0||b.hidden){if(performance.now()>end)throw Error('Native earlier scroll did not settle: '+JSON.stringify({scrollTop:c.scrollTop,scrollHeight:c.scrollHeight,clientHeight:c.clientHeight,distance:c.scrollHeight-c.clientHeight-c.scrollTop,overlayHidden:b.hidden}));await new Promise(r=>setTimeout(r,20))}})()`)
-      const active=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),f=document.querySelector('.agent-composer'),r=b.getBoundingClientRect(),s=getComputedStyle(c),cr=c.getBoundingClientRect();return {height:c.clientHeight,composer:f.getBoundingClientRect().top,width:c.clientWidth,visible:!b.hidden,position:getComputedStyle(b).position,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b||b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),inside:r.top>=cr.bottom&&r.bottom<=f.getBoundingClientRect().top,touch:r.height,scrolling:c.dataset.scrolling,color:s.scrollbarColor,overflow:c.scrollHeight>c.clientHeight,scrollTop:c.scrollTop,distance:c.scrollHeight-c.clientHeight-c.scrollTop}})()`)
-      assert.equal(active.position,'static','Jump to latest occupies its own row')
+      const active=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-latest'),f=document.querySelector('.agent-composer'),r=b.getBoundingClientRect(),s=getComputedStyle(c),cr=c.getBoundingClientRect();return {height:c.clientHeight,composer:f.getBoundingClientRect().top,width:c.clientWidth,visible:!b.hidden,position:getComputedStyle(b).position,layer:Number(getComputedStyle(b).zIndex),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b||b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),inside:r.top>=cr.top&&f.getBoundingClientRect().top-r.bottom>=0&&f.getBoundingClientRect().top-r.bottom<=16&&r.left>=cr.left&&r.right<=cr.right,bottomGap:f.getBoundingClientRect().top-r.bottom,ordered:!!(c.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING),touch:r.height,scrolling:c.dataset.scrolling,color:s.scrollbarColor,overflow:c.scrollHeight>c.clientHeight,scrollTop:c.scrollTop,distance:c.scrollHeight-c.clientHeight-c.scrollTop}})()`)
+      if(evidence&&[1920,1280].includes(width))fs.writeFileSync(path.join(evidence,`latest-position-${theme}-${width}.png`),(await capturePaintedPage(win)).toPNG(),{mode:0o600})
+      assert.equal(active.position,'absolute','Jump to latest floats above the scroll view')
+      assert.ok(active.layer>0,'the latest control stays above conversation content')
       assert.ok(active.visible&&active.hit&&active.inside&&active.touch>=44&&active.overflow,JSON.stringify({theme,width,...active}))
-      assert.ok(active.height<before.height);assert.equal(active.composer,before.composer);assert.equal(active.width,before.width)
+      assert.equal(active.height,before.height,'the latest control does not consume conversation space');assert.equal(active.composer,before.composer);assert.equal(active.width,before.width)
+      assert.equal(active.ordered,true,'Jump to latest follows the conversation in keyboard order')
       assert.equal(active.scrolling,'true');assert.ok(!active.color.startsWith('rgba(0, 0, 0, 0)'),active.color)
       await evaluate('new Promise(r=>setTimeout(r,200))')
       const gutter=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),r=c.getBoundingClientRect();return{x:Math.floor(r.right-6),y:Math.ceil(r.top),width:6,height:Math.floor(r.height)-1}})()`)
@@ -1480,10 +1557,24 @@ app.whenReady().then(async () => {
         await evaluate(`(async()=>{const end=performance.now()+2000;while(document.querySelector('.agent-conversation').scrollTop===0){if(performance.now()>end)throw Error('Native touch did not scroll');await new Promise(r=>setTimeout(r,20))}})()`)
         await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled',{enabled:false})
       }
+      if(width===1280) {
+        const target=await evaluate(`(()=>{const r=document.querySelector('.agent-latest').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+        await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',...target})
+        if(evidence)fs.writeFileSync(path.join(evidence,`latest-hover-${theme}-${width}.png`),(await capturePaintedPage(win)).toPNG(),{mode:0o600})
+        await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...target})
+        if(evidence)fs.writeFileSync(path.join(evidence,`latest-pressed-${theme}-${width}.png`),(await capturePaintedPage(win)).toPNG(),{mode:0o600})
+        assert.ok(await evaluate(`document.querySelector('.agent-latest').matches(':active')`),'the floating control receives native press feedback')
+        await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...target})
+        assert.ok(await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');return c.scrollHeight-c.clientHeight-c.scrollTop<2&&document.querySelector('.agent-latest').hidden})()`),'a native pointer click reaches the latest message')
+        await evaluate(`document.querySelector('.agent-conversation').scrollTop=0;new Promise(r=>setTimeout(r,30))`)
+      }
       await evaluate(`document.querySelector('.agent-latest').focus()`)
       for(const type of ['keyDown','char','keyUp'])await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='char'?{text:'\r'}:{})})
       assert.equal(await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');return c.scrollHeight-c.clientHeight-c.scrollTop<2&&document.querySelector('.agent-latest').hidden})()`),true)
       assert.equal(await evaluate(`document.activeElement===document.querySelector('.agent-conversation')`),true,'keyboard activation restores focus to the log')
+      const focus=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),s=getComputedStyle(c),probe=document.createElement('span');probe.style.color='var(--odk-stroke-focus)';c.append(probe);const color=getComputedStyle(probe).color;probe.remove();return {style:s.outlineStyle,width:parseFloat(s.outlineWidth),offset:parseFloat(s.outlineOffset),color:s.outlineColor,expected:color}})()`)
+      assert.ok(focus.style==='solid'&&focus.width>=2&&focus.offset<=-2&&focus.color===focus.expected,'conversation focus follows the theme without clipping: '+JSON.stringify({theme,viewportWidth:width,...focus}))
+      await assertComposerOverlay(theme,width)
     }
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
     assert.equal(await evaluate(`getComputedStyle(document.querySelector('.agent-conversation')).transitionDuration`),'0s')
@@ -1493,7 +1584,7 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate(`matchMedia('(forced-colors: active)').matches`),true)
     assert.equal(await evaluate(`getComputedStyle(document.querySelector('.agent-conversation')).maskImage`),'none','forced colors retain an unmasked conversation')
     console.log('Scrollbar forced-colors:',await evaluate(`getComputedStyle(document.querySelector('.agent-conversation')).scrollbarColor`))
-    console.log('PASS inline latest control, scroll-only scrollbar, keyboard and reduced motion across four themes and sizes');finish(0);return
+    console.log('PASS bottom floating latest control above messages, stable conversation, scroll-only scrollbar, keyboard and reduced motion across four themes and sizes');finish(0);return
   }
   if (process.argv.includes('--simple-conversation-only')) {
     await assertSimpleConversation();console.log('PASS calm conversation, explicit source reply, retained receipts and compact themes');finish(0);return
@@ -1623,7 +1714,7 @@ app.whenReady().then(async () => {
           const elevated=getComputedStyle(probe).color;probe.remove()
           const themedFill = pillStyle.backgroundColor === elevated &&
             ['backgroundImage', 'backdropFilter'].every(property => pillStyle[property] === piStyle[property])
-          return {visibleTop:Math.abs(artTop-headBounds.top)<=6,artSize:Math.abs(onee.getBoundingClientRect().height-avatar.width)<1,unclipped:getComputedStyle(document.querySelector('.agent-avatar')).overflow==='visible',visibleOverlap:artBottom>pill.top&&artBottom-pill.top<avatar.height*0.25,onee:!!onee&&onee.getAttribute('viewBox')==='-150 -150 300 300'&&onee.querySelectorAll('path[d]').length>=4,sharedCapsule:hasOutline&&identity.querySelector('.agent-capsule').contains(document.querySelector('.agent-state')), centered:Math.abs(avatar.x+avatar.width/2-(panel.x+panel.width/2))<1,topAligned:Math.abs(avatar.top-headBounds.top)<1,overlap:avatar.bottom-pill.top>=avatar.height*0.12&&avatar.bottom-pill.top<=avatar.height*0.2,transparentHeader,themedFill,scrollsUnderHeader:conversation.top<=headBounds.top&&conversation.bottom>headBounds.bottom,clearStart:conversation.top+parseFloat(getComputedStyle(list).paddingBlockStart)>=headBounds.bottom,editor:!identity.hidden&&pill.height>=44,composer:composer.bottom<=panel.bottom&&composer.right<=panel.right&&inputRow.width>=panel.width-45&&composer.width>=panel.width-45&&noToggle,conversation:conversation.height>=40&&conversation.bottom<=composer.top,noStateFooter:document.querySelector('.agent-state').closest('.agent-head')!==null};
+          return {visibleTop:Math.abs(artTop-headBounds.top)<=6,artSize:Math.abs(onee.getBoundingClientRect().height-avatar.width)<1,unclipped:getComputedStyle(document.querySelector('.agent-avatar')).overflow==='visible',visibleOverlap:artBottom>pill.top&&artBottom-pill.top<avatar.height*0.25,onee:!!onee&&onee.getAttribute('viewBox')==='-150 -150 300 300'&&onee.querySelectorAll('path[d]').length>=4,sharedCapsule:hasOutline&&identity.querySelector('.agent-capsule').contains(document.querySelector('.agent-state')), centered:Math.abs(avatar.x+avatar.width/2-(panel.x+panel.width/2))<1,topAligned:Math.abs(avatar.top-headBounds.top)<1,overlap:avatar.bottom-pill.top>=avatar.height*0.12&&avatar.bottom-pill.top<=avatar.height*0.2,transparentHeader,themedFill,scrollsUnderHeader:conversation.top<=headBounds.top&&conversation.bottom>headBounds.bottom,clearStart:conversation.top+parseFloat(getComputedStyle(list).paddingBlockStart)>=headBounds.bottom,editor:!identity.hidden&&pill.height>=44,composer:composer.bottom<=panel.bottom&&composer.right<=panel.right&&inputRow.width>=panel.width-45&&composer.width>=panel.width-45&&noToggle,conversation:conversation.height>=40&&conversation.bottom>=composer.bottom&&conversation.bottom<=panel.bottom+1,noStateFooter:document.querySelector('.agent-state').closest('.agent-head')!==null};
         })()`)
         const readingSpace=await evaluate(`(()=>{const head=document.querySelector('.agent-head'),avatar=document.querySelector('.agent-avatar .bs-avatar svg'),pane=document.getElementById('personal-agent').getBoundingClientRect(),bounds=avatar.getBBox(),matrix=avatar.getScreenCTM(),top=new DOMPoint(bounds.x,bounds.y).matrixTransform(matrix).y;return {header:head.getBoundingClientRect().height,avatarTop:top-pane.top}})()`)
         assert.ok(readingSpace.header<=(width<640?92:120),theme+' '+width+': the idle identity leaves space for messages '+JSON.stringify(readingSpace))
@@ -1654,8 +1745,9 @@ app.whenReady().then(async () => {
       return changed
     }
     const firstEdge=await evaluate(`(()=>{
-      const box=document.querySelector('.agent-conversation .agent-message-bubble').getBoundingClientRect();
-      return {x:Math.floor(box.left+box.width/2)-40,y:Math.ceil(box.top)+2,width:80,height:6};
+      const bubble=document.querySelector('.agent-conversation .agent-message-bubble'),box=bubble.getBoundingClientRect();
+      // Sample the leading edge away from the floating latest control.
+      return {x:Math.floor(box.left+parseFloat(getComputedStyle(bubble).borderTopLeftRadius)+8),y:Math.ceil(box.top)+2,width:80,height:6};
     })()`)
     await settleConversationMask()
     const softenedEdge=(await capturePaintedPage(win,firstEdge)).toBitmap()
@@ -2043,7 +2135,8 @@ app.whenReady().then(async () => {
       sameNode: node === window.overviewBeforePaging, border: parseFloat(getComputedStyle(node).borderTopWidth) }
   })()`
   const firstCard = await evaluate(overview)
-  assert.equal(firstCard.bounds.height, await evaluate('window.__odkGrid.cellDim'), 'Overview is exactly one grid row high')
+  assert.ok(firstCard.bounds.height >= await evaluate('window.__odkGrid.cellDim'), 'Overview retains at least one grid row')
+  assert.equal(firstCard.bounds.bottom, await evaluate(`document.getElementById('pages-viewport').getBoundingClientRect().top`), 'Overview fills spare height before the Widget viewport')
   assert.equal(firstCard.border, 0, 'Overview stays borderless')
   const swipe = await evaluate(`(() => { const r = document.querySelector('#home-summary').getBoundingClientRect(); return { x: Math.round(r.right - 30), y: Math.round(r.top + 24), end: Math.round(r.left + 30) } })()`)
   win.webContents.sendInputEvent({ type: 'mouseDown', x: swipe.x, y: swipe.y, button: 'left', clickCount: 1 })

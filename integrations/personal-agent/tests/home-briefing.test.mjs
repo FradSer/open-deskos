@@ -8,6 +8,29 @@ import { compileHomeSelection, homeFactVariables, homeTemplateVariables, generat
 const reading = (value = 2) => ({ id: 'odk.tile.pi-sessions', label: 'Pi Sessions', kind: 'tile', state: 'live', updatedAt: 1000, value: { count: value } })
 const output = { items: [{ text: 'Two sessions are visible.', readingIds: ['odk.tile.pi-sessions'] }] }
 
+test('excluded sources are never read, counted, passed to generation or retained on failure', async t => {
+  const sources = [reading(), { ...reading(), id: 'odk.tile.weread', label: 'WeRead' },
+    { ...reading(), id: 'odk.tile.weread.latest', label: 'Latest book' }]
+  const frames = [], readIds = []
+  let generatedInput
+  const home = new HomeBriefing({ requireBindings: true,
+    preferences: { version: 1, mustShow: [], privateSources: [], excludedSources: ['odk.tile.weread'] },
+    list: async () => sources, read: async id => { readIds.push(id); return sources.find(source => source.id === id) },
+    generate: async input => {
+      generatedInput = input
+      throw Error('Fixture generation failure')
+    }, publish: frame => frames.push(frame) })
+  t.after(() => home.close())
+  await home.refresh()
+  assert.deepEqual(generatedInput.readings.map(source => source.id), [reading().id])
+  assert.doesNotMatch(JSON.stringify({ readings: generatedInput.readings, variables: generatedInput.variables, previous: generatedInput.previous }), /WeRead|weread/)
+  assert.deepEqual([...new Set(readIds)], [reading().id])
+  assert.equal(home.frame.coverage.totalSources, 1)
+  assert.equal(home.frame.omittedSources, 0)
+  assert.doesNotMatch(JSON.stringify(frames), /WeRead|weread/)
+  assert.equal(home.frame.state, 'error')
+})
+
 test('continuous source pushes refresh current facts within one second without another selection', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 })
   let count = 2, calls = 0

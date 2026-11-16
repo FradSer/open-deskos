@@ -1285,6 +1285,12 @@ The owner Markdown preference file reserves display slots. It does not change
 the declared `mode` or `priority` of a source. The host compiles owner
 directives into validated source IDs. Owner prose stays untrusted data and
 never enters the selection prompt.
+`Exclude` removes a source and its subordinate readings before data reads and generation.
+Excluded sources cannot supply previous output, selection context, recovery facts, or coverage counts.
+Exclusion takes precedence over required display slots.
+An existing Markdown file replaces legacy JSON preferences.
+When Markdown is absent, validated legacy JSON rules remain available.
+The legacy Futu identity maps to the current `futu-poller` source.
 
 The Agent reads every visible entry returned by the source inventory.
 Four readers run concurrently, with a ten-second deadline for each read.
@@ -1358,6 +1364,8 @@ Up to four independent batches run concurrently within one generation deadline.
 Each candidate includes its display cost, with separator allowance.
 Format corrections identify oversized selections and request fewer facts.
 Overview limits each response to 2,048 tokens.
+Selection sessions disable conversation thinking without changing the resident Agent settings.
+Magpie routing groups use the shared JSON transport adapter and its supported reasoning setting.
 [Model Studio](https://help.aliyun.com/en/model-studio/deep-thinking) requests explicitly disable thinking.
 This policy applies only to Overview sessions.
 Long facts can supply analysis context without being selectable for display.
@@ -1416,6 +1424,7 @@ The paragraph exposes coverage through an accessible description and a pointer t
 It has no attribution footer, measurement timestamp, or source controls.
 
 Generation failure rereads sources and selects complete current facts within the same display budget.
+Batch failures cancel sibling requests and reach this recovery boundary.
 This fallback has an `error` state and a zero success timestamp.
 It does not restore a fixed portfolio, weather, and Pi combination.
 If current facts cannot be read, retained content remains explicitly stale.

@@ -215,12 +215,15 @@ never enters the model prompt. Displayed values stay bound to current local
 readings.
 
 Write one directive per line. Precede each directive with its dated status.
-Use the closed vocabulary `holdings` or `Pi sessions`. The host ignores a
+Use the closed vocabulary `Futu`, `holdings`, `WeRead`, or `Pi sessions`. The host ignores a
 superseded directive. The host rejects an unknown directive.
 
 ```markdown
 <!-- observed: 2026-11-05 | status: active -->
 Always show: holdings
+
+<!-- observed: 2026-11-15 | status: active -->
+Exclude: WeRead
 
 <!-- observed: 2026-11-05 | status: active -->
 Never disclose: Pi sessions
@@ -230,11 +233,17 @@ Never disclose: Pi sessions
 stops a source from showing its contents. The source still shows an aggregate
 count. Pi sessions are private by default, so Overview states how many sessions
 run rather than what a session works on. A missing or invalid file keeps this
-default. Restart the resident service after editing the file. Use the operator
+default. `Exclude` removes the source and subordinate readings before reads and generation.
+Excluded readings also leave coverage counts, previous context, and local recovery.
+Exclusion takes precedence over `Always show`.
+When Markdown is absent, validated legacy JSON rules remain available.
+An existing Markdown file takes precedence over legacy JSON.
+The legacy Futu identity maps to the current `futu-poller` source.
+Restart the resident service after editing the file. Use the operator
 helper:
 
 ```sh
 node integrations/personal-agent/scripts/set-overview-preferences.mjs --show
 node integrations/personal-agent/scripts/set-overview-preferences.mjs \
-  --always-show holdings --never-disclose "Pi sessions"
+  --always-show Futu --exclude WeRead --never-disclose "Pi sessions"
 ```

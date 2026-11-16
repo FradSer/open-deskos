@@ -15,6 +15,23 @@ function fixture(overrides = {}) {
   return { service, calls }
 }
 
+test('reply actions revalidate current host identity and start separate owner turns',async()=>{
+ let actions=[{id:'a'.repeat(64),label:'确认叫车',text:'确认叫车 快车 123456',context:'A → B · 快车 · 20元',expiresAt:Date.now()+60000}];
+ const requests=[];let finish;
+ const {service}=fixture({getReplyActions:()=>actions,prompt:async(text,_snapshot,_reply,owner)=>{requests.push({text,owner});return new Promise(resolve=>{finish=resolve})}});
+ service.setState('idle','等待确认');assert.equal(service.status.replyActions[0].label,'确认叫车');
+ assert.equal(Object.hasOwn(service.status.replyActions[0],'text'),false,'commands stay on the resident host');
+ assert.equal(service.sendReplyAction('b'.repeat(64)),false);
+ const applications={host:{name:'WIN',platform:'win32'}};
+ assert.equal(service.sendReplyAction(actions[0].id,applications),true);
+ assert.equal(service.sendReplyAction(actions[0].id,applications),false,'a second click cannot start another turn');
+ assert.deepEqual(service.status.replyActions,[]);assert.equal(requests[0].text,'确认叫车 快车 123456');
+ assert.equal(requests[0].owner.applications,applications);
+ actions=[];finish('订单状态');await service.pending;
+ assert.equal(service.sendReplyAction('a'.repeat(64)),false,'an old rendered control cannot return');
+ await service.close();
+});
+
 test('a remote recording reserves the shared turn and stop requests do not wait for upload',async()=>{
  let ready,stops=0,cleanups=0,transcriptions=0,prompts=0,localRecords=0
  const recording={done:new Promise(resolve=>{ready=resolve}),stop:async()=> 'remote.wav',cleanup:async()=>{cleanups++}}
@@ -981,4 +998,15 @@ test('the reminder ride entry reaches the existing order engine only after a sep
   assert.equal(providerCalls.filter(call => call.name === 'taxi_create_order').length, 1)
   assert.equal(engine.snapshot().phase, 'active')
   assert.equal(projections, 3)
+})
+
+
+test('host action results publish OpenUI immediately without prompt or projection',async()=>{
+ let release,performed=0;const gate=new Promise(resolve=>{release=resolve})
+ const action={id:'c'.repeat(64),label:'Confirm',text:'private canonical command',context:'Current operation',perform:async()=>{performed++;await gate;return {message:'Confirmed',presentation:{text:'',ui:{type:'Suggestion',props:{},children:[{type:'Text',props:{value:'Confirmed'},children:[]}]}}}}}
+ const {service}=fixture({getReplyActions:()=>[action],prompt:async()=>assert.fail('host action must not wait for a model'),projectReply:async()=>assert.fail('host result already has shared OpenUI')})
+ service.setState('idle','Ready');assert.equal(Object.hasOwn(service.status.replyActions[0],'perform'),false)
+ assert.equal(service.sendReplyAction(action.id),true);const owner=service.status.ownerTurnId
+ assert.ok(owner);assert.equal(service.status.transcript,'Confirm');assert.equal(service.sendReplyAction(action.id),false)
+ release();await service.pending;assert.equal(performed,1);assert.equal(service.status.state,'idle');assert.equal(service.status.message,'Confirmed');assert.equal(service.status.replyPresentation.ui.type,'Suggestion');await service.close()
 })

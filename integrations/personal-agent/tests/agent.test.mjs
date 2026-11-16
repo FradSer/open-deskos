@@ -1639,6 +1639,24 @@ test('Overview disables Model Studio thinking at the SDK request boundary withou
   assert.equal(payload.enable_thinking, undefined, 'Owner requests keep their existing provider policy')
 })
 
+test('Overview routing groups use the supported JSON transport and a bounded output budget', async t => {
+  const { streamSimple } = await import('@earendil-works/pi-ai/api/openai-completions')
+  const { fixtureModel } = await import('./helpers/pi-fixture.mjs')
+  let generatedRuntime, payload
+  const runtime = { streamSimple: (model, context, options) => streamSimple(model, context, {
+    ...options, apiKey: 'synthetic-only', onPayload: async value => { payload = await options.onPayload?.(value, model) ?? value; throw Error('Stop fixture before transport') },
+  }) }
+  const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'disabled' }, async emit => {
+    emit({ type: 'message_end', message: assistant('{"items":[]}') })
+  }, options => { generatedRuntime = options.modelRuntime }, false, runtime)
+  const model = { ...fixtureModel, provider: 'magpie', id: 'group/lite', reasoning: true, api: 'openai-completions' }
+  await bot.generateBriefing({ readings: [{ id: 'one', label: 'One', state: 'live', value: { count: 1 } }] })
+  await generatedRuntime.streamSimple(model, { messages: [{ role: 'user', content: 'Select facts', timestamp: Date.now() }] }, { reasoning: 'high', maxTokens: 16000 }).result()
+  assert.deepEqual(payload.response_format, { type: 'json_object' })
+  assert.equal(payload.reasoning_effort, 'none')
+  assert.ok((payload.max_tokens ?? payload.max_completion_tokens) <= 2048)
+})
+
 test('oversized selections receive exact character costs and a specific retry correction', async t => {
   let attempts = 0
   const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'disabled' }, async (emit, text) => {
@@ -1735,7 +1753,7 @@ test('analysis-only selections retry inside the bounded provider validation', as
 })
 
 
-test('Overview follows a changed native model and thinking selection while retaining its bounded adapter', async t => {
+test('Overview follows the native model with short selection reasoning while preserving conversation settings', async t => {
   const initial = { provider: 'fixture', id: 'initial' }
   const selected = { provider: 'fixture', id: 'selected' }
   let options
@@ -1746,7 +1764,8 @@ test('Overview follows a changed native model and thinking selection while retai
   await bot.configureSelection({ model: selected, thinkingLevel: 'low' })
   await bot.generateBriefing({ readings: [{ id: 'one', label: 'One', state: 'live', value: { count: 1 } }] })
   assert.deepEqual(options.model, selected)
-  assert.equal(options.thinkingLevel, 'low')
+  assert.equal(options.thinkingLevel, 'off')
+  assert.equal(bot.selection.thinkingLevel, 'low')
   assert.notEqual(options.modelRuntime, runtime)
   assert.equal(typeof options.modelRuntime.streamSimple, 'function')
 })

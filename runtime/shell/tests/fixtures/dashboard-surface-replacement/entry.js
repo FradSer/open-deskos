@@ -83,14 +83,17 @@
       let paint = null
       function fitCopy() {
         if (!current() || !host?.clientHeight || !paragraph.clientWidth) return
-        const inset = parseFloat(root.getComputedStyle(shell).paddingBottom) || 0
-        const height = host.clientHeight - paragraph.getBoundingClientRect().top + host.getBoundingClientRect().top - host.scrollTop - inset
+        const style = root.getComputedStyle(shell)
+        const inset = parseFloat(style.paddingBottom) || 0
+        const gap = parseFloat(style.rowGap) || 0
+        const height = host.clientHeight - (header.getBoundingClientRect().bottom - host.getBoundingClientRect().top + host.scrollTop) - gap - inset
         if (height <= 0) return
-        let size = 48
-        do {
+        const minimum = root.getComputedStyle(host).overflowY === 'clip' ? 14 : 16
+        const maximum = Math.min(64, Math.max(24, Math.floor(paragraph.clientWidth / 12)))
+        for (let size = maximum; size >= minimum; size--) {
           paragraph.style.setProperty('--overview-copy-size', size + 'px')
           if (paragraph.scrollHeight <= height && paragraph.scrollWidth <= paragraph.clientWidth) break
-        } while (--size >= 16)
+        }
       }
       const resizeCopy = () => {
         if (!current() || !host || paint !== null) return

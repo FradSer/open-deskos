@@ -1,4 +1,23 @@
 Feature: Widget continuations in the desk pane
+  Scenario: Paging never paints Widgets behind Personal Agent messages
+    Given populated Widget pages and Personal Agent messages in each supported theme
+    When a mouse or touch drag moves a Widget across the desk boundary
+    Then the Widget content and glass material remain inside the paging viewport
+    And the Personal Agent message gaps keep their original background
+    And its transparent header, name capsule, and composer remain unchanged
+    And compact pages keep vertical scrolling while horizontal touch drags change pages
+    When paging settles or nested page scrolling ends
+    Then fully visible Widgets regain their glass material
+    And partially clipped Widgets retain a readable clipped fallback
+
+  Scenario: Refresh keeps the reading canvas stable
+    Given the WeRead App displays a complete excerpt
+    When a mouse, touch, or keyboard refresh waits for the source
+    Then the excerpt and App frame keep their position and size
+    And the current excerpt remains readable until the response arrives
+    And an unchanged response preserves the focused excerpt and reading page
+    And automatic ticks do not replace an excerpt while it is being read
+
   Scenario: Every Widget opens its App
     Given a populated Home, Desk, or Reading page
     When the user clicks a Widget or presses Enter or Space on it

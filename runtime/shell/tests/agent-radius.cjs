@@ -4,6 +4,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const os = require('node:os')
 const fs = require('node:fs')
+const { capturePaintedPage } = require('./helpers/native-page-capture')
 
 app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.disableHardwareAcceleration()
@@ -55,6 +56,11 @@ app.whenReady().then(async () => {
   }
   ipcMain.handle('odk-personal-agent-text', () => ({ accepted: true }))
   ipcMain.handle('odk-personal-agent-proposal', () => ({ accepted: true }))
+  let status = { state: 'idle', judgment: { status: 'ready', provider: 'model', model: 'fixture' },
+    proposals: [proposal], proposalCapabilities: { read: true, respond: true, acknowledge: true },
+    remote: { state: 'partial', messages: [remoteMessage], replies: [] } }
+  ipcMain.removeHandler('odk-personal-agent-status')
+  ipcMain.handle('odk-personal-agent-status', () => status)
 
   const win = new BrowserWindow({
     show: false, width: 480, height: 960, useContentSize: true,
@@ -62,13 +68,15 @@ app.whenReady().then(async () => {
   })
   win.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: /^https?:/.test(details.url) }))
   await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'))
+  win.webContents.debugger.attach('1.3')
   const run = script => win.webContents.executeJavaScript(script)
   await delay(700)
   await run(`(() => { if (window.odkPersonalAgent) window.odkPersonalAgent.supportsReplyTo = true })()`)
-  win.webContents.send('odk-personal-agent-status', {
-    state: 'idle', proposals: [proposal], proposalCapabilities: { read: true, respond: true, acknowledge: true },
-    remote: { state: 'partial', messages: [remoteMessage], replies: [] },
-  })
+  status = { ...status, state: 'thinking', transcript: '请把检查结果和下一步简洁列出。' }
+  win.webContents.send('odk-personal-agent-status', status)
+  await delay(30)
+  status = { ...status, state: 'idle', message: '检查已完成。当前数据已核对，可以继续查看详细结果。' }
+  win.webContents.send('odk-personal-agent-status', status)
   await delay(350)
   await run(`document.querySelector('[data-proposal-action="execute"]')?.click()`)
   await delay(150)
@@ -180,10 +188,68 @@ app.whenReady().then(async () => {
   })()`)
 
   const record = { theme: null, values: {} }
+  const captureDir = process.argv.find(arg => arg.startsWith('--capture-dir='))?.slice('--capture-dir='.length)
+  if (captureDir) fs.mkdirSync(captureDir, { recursive: true })
+  const surfaceColors = () => run(`(() => {
+    const color = value => {
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d'); context.fillStyle = value; context.fillRect(0,0,1,1);
+      return [...context.getImageData(0,0,1,1).data];
+    };
+    const read = selector => {
+      const node = document.querySelector(selector), style = getComputedStyle(node);
+      return { fill: color(style.backgroundColor), foreground: color(style.color),
+        edge: color(style.outlineColor), edgeWidth: style.outlineWidth, edgeStyle: style.outlineStyle,
+        border: style.borderTopWidth, size: style.fontSize };
+    };
+    const probe = document.createElement('i'); probe.style.color = 'var(--odk-surface)'; document.body.append(probe);
+    const base = color(getComputedStyle(probe).color); probe.remove();
+    return { base, assistant: read('.agent-update .agent-message-bubble'), owner: read('.agent-message-user'),
+      generated: read('.agent-recommendation .agent-message-bubble'), ordinary: read('.agent-message-assistant:not(.agent-update):not(.agent-recommendation) .agent-message-bubble'),
+      supporting: color(getComputedStyle(document.querySelector('.agent-session-name')).color) };
+  })()`)
+  const luminance = color => color.slice(0,3).map(channel => {
+    const value = channel / 255; return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [0.2126,0.7152,0.0722][index], 0)
+  const contrast = (a,b) => (Math.max(luminance(a),luminance(b))+0.05)/(Math.min(luminance(a),luminance(b))+0.05)
   for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) for (const [width, height] of [[1280, 800], [480, 960]]) {
     win.setContentSize(width, height)
     await run(`odkTheme.set(${JSON.stringify(theme)}); document.fonts.ready`)
     await delay(320)
+    if (captureDir && width === 1280) {
+      await run('document.querySelector(".agent-conversation").scrollTop=document.querySelector(".agent-conversation").scrollHeight')
+      for (const [name, fill, owner, edge] of [
+        ['raised', 'var(--odk-elevated)', 'var(--odk-elevated)', 'transparent'],
+        ['edged', 'color-mix(in srgb, var(--odk-elevated) 45%, var(--odk-button))', 'color-mix(in srgb, var(--odk-elevated) 45%, var(--odk-button))', 'color-mix(in srgb, var(--odk-stroke-focus) 20%, var(--odk-stroke))'],
+        ['layered', 'color-mix(in srgb, var(--odk-elevated) 45%, var(--odk-button))', 'var(--odk-button)', 'color-mix(in srgb, var(--odk-stroke-focus) 20%, var(--odk-stroke))'],
+      ]) {
+        const key = await win.webContents.insertCSS('.agent-message-bubble,.agent-message-user{background:'+fill+'!important;outline:1px solid '+edge+'!important;outline-offset:-1px!important}.agent-message-user{background:'+owner+'!important}')
+        try {
+          await run('document.fonts.ready');
+          const region = await run(`(() => { const r=document.getElementById('personal-agent').getBoundingClientRect();return {x:Math.floor(r.x),y:Math.floor(r.y),width:Math.floor(r.width),height:Math.floor(r.height)} })()`)
+          fs.writeFileSync(path.join(captureDir, theme+'-'+name+'.png'), (await capturePaintedPage(win, region)).toPNG())
+        } finally { await win.webContents.removeInsertedCSS(key) }
+      }
+    }
+    const colors = await surfaceColors()
+    if (captureDir) {
+      const region = await run(`(() => { const r=document.getElementById('personal-agent').getBoundingClientRect();return {x:Math.floor(r.x),y:Math.floor(r.y),width:Math.floor(r.width),height:Math.floor(r.height)} })()`)
+      fs.writeFileSync(path.join(captureDir, theme+'-'+width+'-actual.png'), (await capturePaintedPage(win,region)).toPNG())
+    }
+    record.values[theme+'/'+width+'/surfaces'] = colors
+    assert.ok(luminance(colors.assistant.fill) > luminance(colors.base), theme+': reply fill rises above the base surface')
+    assert.ok(contrast(colors.owner.fill, colors.assistant.fill) >= 1.12 && luminance(colors.owner.fill)>luminance(colors.assistant.fill), theme+': owner and Agent fills have a visible tonal difference')
+    for (const role of ['assistant','owner','generated','ordinary']) {
+      const surface = colors[role]
+      assert.equal(surface.fill[3],255, theme+'/'+role+': an opaque fill keeps text contrast independent of the backdrop')
+      assert.equal(surface.size,'24px',theme+'/'+role+': message type stays at 24px')
+      assert.ok(contrast(surface.foreground,surface.fill)>=4.5,theme+'/'+role+': message text stays readable')
+      assert.ok(surface.edgeWidth==='1px' && surface.edgeStyle==='solid' && contrast(surface.edge,surface.fill)>=1.3,theme+'/'+role+': an inset edge separates the message')
+      assert.equal(surface.border,'0px',theme+'/'+role+': the edge cannot change padding or wrapping')
+    }
+    assert.ok(contrast(colors.supporting,colors.assistant.fill)>=4.5,theme+': the source caption stays readable on its reply bubble')
+    assert.deepEqual(colors.assistant.fill,colors.generated.fill,theme+': generated content shares the reply surface')
+    assert.deepEqual(colors.assistant.fill,colors.ordinary.fill,theme+': ordinary replies share the same surface')
     const m = await read()
     record.theme = theme
     record.values[`${theme}/${width}`] = m
@@ -276,7 +342,21 @@ app.whenReady().then(async () => {
     }
     console.log(`AGENT_RADIUS ${theme}/${width} ${JSON.stringify({ bubble, card, inset, control, chip, send: m.parts.composerButton?.tl })}`)
   }
+  for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+    await run(`odkTheme.set(${JSON.stringify(theme)}); document.fonts.ready`)
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-contrast',value:'more'}]})
+    const increased = await surfaceColors()
+    for (const role of ['assistant','owner','generated','ordinary']) assert.ok(contrast(increased[role].edge,increased[role].fill)>=3,theme+'/'+role+': increased contrast uses a strong message edge')
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]})
+    const forced = await surfaceColors()
+    for (const role of ['assistant','owner','generated','ordinary']) {
+      assert.ok(contrast(forced[role].foreground,forced[role].fill)>=4.5 && contrast(forced[role].edge,forced[role].fill)>=3,theme+'/'+role+': system colors keep text and message edges visible')
+      assert.deepEqual(forced[role].fill,forced.assistant.fill,theme+': system canvas overrides tonal role differences')
+    }
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[]})
+  }
   fs.writeFileSync(path.join(os.tmpdir(), 'odk-agent-radius.json'), JSON.stringify(record, null, 2))
+  if (captureDir) fs.writeFileSync(path.join(captureDir,'contrast-metrics.json'),JSON.stringify(record,null,2))
   console.log('AGENT_RADIUS_PASS: full assistant lane, equal Reply insets and concentric radii across four themes and two widths')
   clearTimeout(timer)
   win.destroy()

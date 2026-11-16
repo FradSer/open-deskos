@@ -317,16 +317,22 @@ test('a short two-row excerpt keeps a restrained scale without changing its cont
   assert.equal(compact.text('.weread-text'), state.highlight.markText)
 })
 
-test('the matching App excerpt retains the fitted Widget size when its footer is measured differently', async () => {
-  const state = { status: 'live', highlight: { title: 'Book', markText: 'Complete reading' } }
-  const source = await mountWith(state, 900, { frameWidth: 900, gap: '36px', scrollHeight: size => parseFloat(size) > 46 ? 430 : 420 })
-  const app = createTile()
-  const copy = app.el.querySelector('.weread-copy'), text = app.el.querySelector('.weread-text'), foot = app.el.querySelector('.weread-foot')
-  copy.clientWidth = 900
-  copy.querySelector = selector => app.el.querySelector(selector)
-  text.textContent = state.highlight.markText
-  source.root.odkWeReadTypography.fit(app.el, copy, text, foot, source.el)
-  assert.equal(text.style.fontSize, source.nodes.get('.weread-text').style.fontSize)
+test('the App grows to its own reading area and keeps a 24px pagination floor', async () => {
+  const source = await mountWith({ status: 'live', highlight: { title: 'Book', markText: 'Complete reading' } }, 900)
+  const app = createTile(),copy=app.el.querySelector('.weread-copy'),text=app.el.querySelector('.weread-text'),foot=app.el.querySelector('.weread-foot')
+  app.el.clientWidth=900;copy.clientWidth=900;copy.clientHeight=900
+  let textHeight=8
+  Object.defineProperty(text,'scrollHeight',{get:()=>parseFloat(text.style.fontSize||14)*textHeight})
+  text.textContent='Complete reading'
+  source.root.odkWeReadTypography.fit(app.el,copy,text,foot,{expanded:true})
+  assert.equal(text.style.fontSize,'91px','the largest fitting App size uses its own height')
+  assert.ok(parseFloat(text.style.fontSize)>parseFloat(source.nodes.get('.weread-text').style.fontSize))
+  copy.clientHeight=500
+  source.root.odkWeReadTypography.fit(app.el,copy,text,foot,{expanded:true})
+  assert.equal(text.style.fontSize,'41px','the same reading adapts when vertical space shrinks')
+  textHeight=100
+  source.root.odkWeReadTypography.fit(app.el,copy,text,foot,{expanded:true})
+  assert.equal(text.style.fontSize,'24px','long readings keep the App floor before pagination')
 })
 
 test('cover follows book details on the right', () => {

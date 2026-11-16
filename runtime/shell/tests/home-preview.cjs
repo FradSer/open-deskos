@@ -52,7 +52,7 @@ async function verifyWidgetGrid(win, pageId, theme, width, report) {
     const overview = { present: !!summary, columns: 3, rows: 1, row: 1, box: box?.toJSON(), narrative };
     if (!box || summary.closest('#pages-track') || !narrative
       || Math.abs(box.left - frame.left) > 1 || Math.abs(box.right - frame.right) > 1
-      || Math.abs(box.height - cellH) > 1 || box.bottom > viewport.top + 1
+      || box.height < cellH - 1 || Math.abs(box.bottom - viewport.top) > 1
       || Math.abs(frame.top - viewport.top - gapY) > 1) findings.push({ kind: 'overview-region-missing-or-changed' });
     for (let col = 1; col <= 3; col++) positions.add(col + ',1');
     const range = value => { const [start, end] = String(value).split('/').map(Number); return { start, span: Number.isFinite(end) ? end - start : 1 }; };

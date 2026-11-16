@@ -1,4 +1,4 @@
-import { DEFAULT_OVERVIEW_PREFERENCES } from './overview-preferences.mjs'
+import { DEFAULT_OVERVIEW_PREFERENCES, isExcludedOverviewSource } from './overview-preferences.mjs'
 import { projectHydraSnapshot } from './producer-readings.mjs'
 import { resolveHomeTemplate, homeTemplateVariables, homeFactVariables, compileHomeSelection, homeSelectionInstructions, homeAttention, fallbackHomeSelection, rebindHomeSelection, stripHomeJoiner, roundHomeNumber } from './home-template.mjs'
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -50,7 +50,7 @@ function failureKind(stage, error, code, status) {
   if (status >= 500) return 'provider_server_error'
   if (status >= 400) return 'provider_request_rejected'
   if (code && /^E[A-Z0-9_]+$/.test(code)) return 'transport_failure'
-  if (error?.message === 'Suggestion generation timed out') return 'generation_timeout'
+  if (error?.name === 'TimeoutError' || error?.message === 'Suggestion generation timed out') return 'generation_timeout'
   if (error?.name === 'SyntaxError') return 'invalid_model_json'
   if (stage === 'readings') return 'reading_failure'
   if (stage === 'validate') return 'invalid_model_output'
@@ -260,7 +260,8 @@ export class HomeBriefing {
           const catalog = await this.list(controller.signal)
           if (!Array.isArray(catalog)) throw Error('Invalid source catalog')
           if (!current()) throw Error('Home closed')
-          const entries = catalog.filter(e => e && e.home?.mode !== 'hidden' && typeof e.id === 'string' && ID.test(e.id)
+          const eligible = catalog.filter(e => e && e.home?.mode !== 'hidden' && !isExcludedOverviewSource(e, this.preferences))
+          const entries = eligible.filter(e => typeof e.id === 'string' && ID.test(e.id)
             && typeof e.label === 'string' && e.label.trim() && e.label.length <= 128 && !/[\x00-\x1f]/.test(e.label))
             .map(entry => ({ ...entry, ...(entry.home !== undefined ? { home: homeDeclaration(entry.home) } : {}) }))
           const results = new Array(entries.length)
@@ -291,7 +292,7 @@ export class HomeBriefing {
             if (partialValue(source.value)) incompleteSources++
             readings.push(source)
           }
-          const omittedSources = catalog.filter(entry => entry?.home?.mode !== 'hidden').length - readings.length
+          const omittedSources = eligible.length - readings.length
           this.coverage = { totalSources: entries.length + omittedSources, readSources: entries.length, failedSources, incompleteSources }
           return { readings, omittedSources }
         }

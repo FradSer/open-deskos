@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('odkPersonalAgent', {
   cancelRecording: () => ipcRenderer.invoke('odk-personal-agent-cancel'),
   supportsReplyTo: true,
   sendText: (text, replyTo) => replyTo === undefined ? ipcRenderer.invoke('odk-personal-agent-text', text) : ipcRenderer.invoke('odk-personal-agent-text', text, replyTo),
+  replyAction: id => ipcRenderer.invoke('odk-personal-agent-reply-action', id),
   getStatus: () => ipcRenderer.invoke('odk-personal-agent-status'),
   consumerReady: (id) => ipcRenderer.invoke('odk-personal-agent-consumer-ready', id),
   openProposalGmail: (proposalId, messageId) => ipcRenderer.invoke('odk-personal-agent-gmail-open', proposalId, messageId),

@@ -2,9 +2,9 @@
 const { projectFutuPresentation } = require('../src/plugins/readings/futu')
 const { app, BrowserWindow, ipcMain, session, nativeImage } = require('electron')
 const phase = process.argv.find(argument => argument.startsWith('--navigation-phase='))?.split('=')[1]
-const phases = ['continuations', 'responsive']
+const phases = ['continuations', 'responsive', 'glass-containment']
 if (phase && !phases.includes(phase)) throw Error('Unknown navigation phase: ' + phase)
-if (!phase && !process.argv.includes('--weread-compare')) {
+if (!phase && !process.argv.includes('--weread-compare') && !process.argv.includes('--weread-refresh')) {
   const { runFixture } = require('./helpers/electron-fixture')
   const results = phases.map(name => runFixture('widget-navigation.cjs', ['--navigation-phase=' + name], { timeout: 65000 }))
   console.log('WIDGET_NAVIGATION_PHASE_STATUS: ' + JSON.stringify(results.map(result => result.status)))
@@ -12,7 +12,7 @@ if (!phase && !process.argv.includes('--weread-compare')) {
   app.exit(results.every(result => result.status === 0 && !result.error && !result.signal) ? 0 : 1)
   return
 }
-if (process.platform === 'linux') app.disableHardwareAcceleration()
+if (process.platform === 'linux' && phase !== 'glass-containment') app.disableHardwareAcceleration()
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -37,9 +37,13 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_window, _permission, callback) => callback(false))
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_request, callback) => callback({ cancel: true }))
   const preview = installHomePreviewFixtures(ipcMain)
-  let wereadReading, wereadRequests = 0
+  let wereadReading, heldWeRead, wereadRequests = 0
   ipcMain.removeHandler('odk-weread-highlight')
-  ipcMain.handle('odk-weread-highlight', () => { wereadRequests++; return wereadReading || {status:'live', highlight:preview.highlight} })
+  ipcMain.handle('odk-weread-highlight', async () => {
+    wereadRequests++
+    if (heldWeRead) await heldWeRead
+    return wereadReading || {status:'live', highlight:preview.highlight}
+  })
   const endpoint = createAppManagerEndpoint()
   let heldLaunch
   ipcMain.handle('odk-app-manager-intent', async (_event, intent) => {
@@ -94,6 +98,129 @@ app.whenReady().then(async () => {
     assert.equal(frame.isEmpty(), false)
     fs.writeFileSync(path.join(evidence, name + '.png'), frame.toPNG())
   }
+  if (phase === 'glass-containment') {
+    const runs = []
+    for (const [width, height] of [[1280, 800], [1920, 1280], [960, 640]]) {
+      win.setContentSize(width, height)
+      await js(`until(() => innerWidth === ${width} && innerHeight === ${height})`)
+      for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+        await js(`(async () => {
+          await odkTheme.set('${theme}');
+          document.querySelectorAll('.dot')[1].click();
+          await document.fonts.ready;
+          await until(() => document.getElementById('pages-track').getAnimations().every(a => a.playState !== 'running'));
+          if ('${theme}' === 'liquid-glass') await until(() => ['sdk', 'fallback'].includes(document.documentElement.dataset.liquidGlass));
+        })()`)
+        for (const pointer of ['mouse', 'touch']) {
+          if (theme === 'liquid-glass') await js(`until(() => ['sdk', 'fallback'].includes(document.documentElement.dataset.liquidGlass))`)
+          const state = await js(`(() => {
+            const viewport = document.getElementById('pages-viewport').getBoundingClientRect();
+            const widget = document.querySelector('[data-widget="odk.tile.hydra"]').getBoundingClientRect();
+            const agent = document.getElementById('personal-agent').getBoundingClientRect();
+            const header = document.querySelector('.agent-head');
+            const capsule = document.querySelector('.agent-capsule');
+            const composer = document.querySelector('.agent-composer').getBoundingClientRect();
+            return { glass: document.documentElement.dataset.liquidGlass,
+              origin: { x: widget.x + widget.width / 2, y: Math.min(widget.bottom, viewport.bottom) - Math.min(widget.height / 2, 80) },
+              distance: viewport.width * .6,
+              strip: { x: Math.ceil(agent.x) + 2, y: Math.ceil(viewport.y) + 20, width: 10, height: Math.min(240, Math.floor(viewport.height) - 40) },
+              composer: [composer.x, composer.y, composer.width, composer.height],
+              headerBackground: getComputedStyle(header).backgroundColor,
+              capsule: [getComputedStyle(capsule).backgroundColor, getComputedStyle(capsule).borderTopWidth] };
+          })()`)
+          const before = await capturePaintedPage(win)
+          if (pointer === 'mouse') await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+            type: 'mousePressed', ...state.origin, button: 'left', buttons: 1, clickCount: 1,
+          })
+          else await touch('touchStart', [{ ...state.origin, id: 1 }])
+          for (const distance of [12, 40, .2 * state.distance, .5 * state.distance, state.distance]) {
+            const point = { x: state.origin.x + distance, y: state.origin.y }
+            if (pointer === 'mouse') await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+              type: 'mouseMoved', ...point, button: 'left', buttons: 1,
+            })
+            else await touch('touchMove', [{ ...point, id: 1 }])
+          }
+          assert.equal(await js(`document.getElementById('pages-track').classList.contains('dragging')`), true,
+            'Native input must hold a real paging drag')
+          const during = await capturePaintedPage(win)
+          const prefix = `${theme}-${width}-${pointer}`
+          fs.writeFileSync(path.join(evidence, prefix + '-before.png'), before.toPNG())
+          fs.writeFileSync(path.join(evidence, prefix + '-drag.png'), during.toPNG())
+          const oldPixels = before.crop(state.strip).toBitmap({ scaleFactor: 1 })
+          const newPixels = during.crop(state.strip).toBitmap({ scaleFactor: 1 })
+          let changedPixels = 0, maxChannelDelta = 0
+          for (let i = 0; i < oldPixels.length; i += 4) {
+            const delta = Math.max(...oldPixels.subarray(i, i + 4).map((value, channel) => Math.abs(value - newPixels[i + channel])))
+            maxChannelDelta = Math.max(maxChannelDelta, delta)
+            // A rebuilt SDK filter can round the unchanged gradient by 2/255.
+            // The original leaked material changes these channels by 157/255.
+            if (delta > 2) changedPixels++
+          }
+          const result = { theme, width, height, pointer, glass: state.glass, changedPixels, maxChannelDelta, strip: state.strip }
+          runs.push(result)
+          fs.writeFileSync(path.join(evidence, 'containment.json'), JSON.stringify({ synthetic: true, runs }, null, 2) + '\n')
+          console.log('WIDGET_CONTAINMENT ' + JSON.stringify(result))
+          assert.equal(changedPixels, 0, 'Paging must not paint Widget material behind Personal Agent messages: ' + prefix)
+          assert.deepEqual(await js(`(() => {
+            const header = document.querySelector('.agent-head'), capsule = document.querySelector('.agent-capsule');
+            const composer = document.querySelector('.agent-composer').getBoundingClientRect();
+            return { composer: [composer.x, composer.y, composer.width, composer.height],
+              headerBackground: getComputedStyle(header).backgroundColor,
+              capsule: [getComputedStyle(capsule).backgroundColor, getComputedStyle(capsule).borderTopWidth] };
+          })()`), { composer: state.composer, headerBackground: state.headerBackground, capsule: state.capsule },
+          'Paging preserves the transparent header, outlined capsule, and composer geometry')
+          if (pointer === 'mouse') await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+            type: 'mouseReleased', x: state.origin.x + state.distance, y: state.origin.y, button: 'left', buttons: 0, clickCount: 1,
+          })
+          else await touch('touchEnd', [])
+          await js(`(async () => {
+            await until(() => document.querySelectorAll('.dot')[0].getAttribute('aria-current') === 'page');
+            await until(() => document.getElementById('pages-track').getAnimations().every(a => a.playState !== 'running'));
+            if ('${theme}' === 'liquid-glass' && '${state.glass}' === 'sdk') await until(() => {
+              const viewport = document.getElementById('pages-viewport').getBoundingClientRect();
+              return [...document.querySelectorAll('[data-page-id="home"] .widget')].filter(node => {
+                const r = node.getBoundingClientRect();
+                return r.left >= viewport.left && r.right <= viewport.right && r.top >= viewport.top && r.bottom <= viewport.bottom;
+              }).every(node => node.classList.contains('lg-surface'));
+            });
+            document.querySelectorAll('.dot')[1].click();
+            if ('${theme}' === 'liquid-glass' && '${state.glass}' === 'sdk') await until(() => document.querySelector('[data-widget="odk.tile.hydra"]').classList.contains('lg-surface'));
+          })()`)
+        }
+        if (width === 960) {
+          const scroll = await js(`(() => {
+            document.querySelectorAll('.dot')[0].click();
+            const page = document.querySelector('[data-page-id="home"]');
+            page.scrollTop = 0;
+            const r = page.getBoundingClientRect();
+            return { x: r.x + r.width / 2, y: r.y + r.height / 2, maximum: page.scrollHeight - page.clientHeight };
+          })()`)
+          assert.ok(scroll.maximum > 80, 'The compact fixture must require page scrolling')
+          await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+            type: 'mouseWheel', x: scroll.x, y: scroll.y, deltaX: 0, deltaY: 80,
+          })
+          const afterScroll = await js(`(async () => {
+            const page = document.querySelector('[data-page-id="home"]');
+            await until(() => page.scrollTop > 0);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const viewport = document.getElementById('pages-viewport').getBoundingClientRect();
+            return { top: page.scrollTop, glass: document.documentElement.dataset.liquidGlass,
+              escaped: [...page.querySelectorAll('.lg-surface')].filter(node => {
+                const r = node.getBoundingClientRect();
+                return r.left < viewport.left || r.right > viewport.right || r.top < viewport.top || r.bottom > viewport.bottom;
+              }).map(node => node.dataset.widget) };
+          })()`)
+          assert.deepEqual(afterScroll.escaped, [], 'Nested page scrolling releases glass outside the viewport')
+          runs.push({ theme, width, height, pointer: 'wheel', ...afterScroll })
+          fs.writeFileSync(path.join(evidence, 'containment.json'), JSON.stringify({ synthetic: true, runs }, null, 2) + '\n')
+        }
+      }
+    }
+    console.log('PASS Widget content and glass remain inside the desk during native mouse and touch paging')
+    console.log('WIDGET_NAVIGATION_EVIDENCE ' + evidence)
+    finish(0)
+    return
+  }
   async function compareWeRead(theme, variant = '', expectedCoverRatio = 3/4) {
     await js(`(async () => {
       await odkTheme.set('${theme}');
@@ -101,7 +228,10 @@ app.whenReady().then(async () => {
       await until(() => [...document.querySelectorAll('link[rel=stylesheet]')].every(link => link.sheet));
       await document.fonts.ready;
       await until(() => !!document.querySelector('.weread-date')?.textContent && !document.querySelector('.weread-cover-wrap').hidden && Math.abs(document.querySelector('.widget .weread-cover').width/document.querySelector('.widget .weread-cover').height-${expectedCoverRatio})<0.01);
-      if (odkTheme.get()==='liquid-glass') await until(() => ['sdk','fallback'].includes(document.documentElement.dataset.liquidGlass));
+      document.querySelector('.widget.w-weread').scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      if (odkTheme.get()==='liquid-glass') await until(() => document.documentElement.dataset.liquidGlass==='fallback'
+        || (document.documentElement.dataset.liquidGlass==='sdk' && document.querySelector('.widget.w-weread').classList.contains('lg-surface')));
     })()`)
     await capture(`${theme}${variant}-weread-widget`)
     if (theme === 'pixel') await verifyPixelCover('.widget .weread-cover', 'widget')
@@ -131,7 +261,8 @@ app.whenReady().then(async () => {
     assert.deepEqual(after.frame,before.frame,theme+': WeRead App material and radius must match its Widget')
     assert.equal(after.text,before.text)
     assert.equal(await js("document.querySelector('.weread-app .reading-refresh')"),null,'WeRead must have no Refresh button')
-    assert.equal(after.quoteSize,before.quoteSize,theme+': excerpt font sizes must match')
+    assert.ok(after.quoteSize>before.quoteSize,theme+': the larger App grows its excerpt independently of the Widget')
+    assert.ok(after.quoteSize>=24 && after.quoteSize<=96,theme+': App primary text stays within its reading scale')
     assert.ok(Math.abs(after.coverRatio-after.naturalRatio)<0.01,'WeRead App must retain the original cover ratio')
     assert.ok(Math.abs(before.coverRatio-after.naturalRatio)<0.01,'WeRead Widget must retain the original cover ratio')
     for (let i=0;i<3;i++) {
@@ -139,7 +270,7 @@ app.whenReady().then(async () => {
       assert.ok(before.metadata[i].size >= (i===0?18:16),'WeRead Widget metadata must remain legible')
       assert.ok(after.metadata[i].size >= (i===0?18:16),'WeRead App metadata must remain legible')
       assert.equal(after.metadata[i].weight,before.metadata[i].weight)
-      assert.equal(after.metadata[i].size,before.metadata[i].size,theme+': metadata font sizes must match')
+      if (i>0) assert.equal(after.metadata[i].size,after.metadata[1].size,theme+': author and date share one supporting size')
       assert.equal(after.metadata[i].color,before.metadata[i].color)
     }
     await js('odkAppPlatform.closeApp()')
@@ -176,6 +307,15 @@ app.whenReady().then(async () => {
     for (const input of ['mouse','touch','keyboard']) {
       const title='Refreshed with '+input
       wereadReading={status:'live',highlight:{...preview.highlight,title}}
+      let release
+      heldWeRead = new Promise(resolve => { release = resolve })
+      const before = await js(`(() => {
+        const app = document.querySelector('.weread-app'), quote = app.querySelector('.weread-text');
+        window.retainedWeReadQuote = quote;
+        return [app, app.querySelector('.weread-page-viewport'), quote].map(node => {
+          const box=node.getBoundingClientRect(); return [box.x,box.y,box.width,box.height];
+        });
+      })()`)
       const point=await js(`(()=>{const box=document.querySelector('.weread-app .weread-text').getBoundingClientRect();return {x:box.x+12,y:box.y+12}})()`)
       if (input==='mouse') {
         await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point})
@@ -188,8 +328,22 @@ app.whenReady().then(async () => {
         await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
         await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
       }
+      try {
+        await js(`until(()=>document.querySelector('.weread-app').getAttribute('aria-busy')==='true')`)
+        await js(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`)
+        const pending = await js(`(() => {
+          const app=document.querySelector('.weread-app');
+          return [app,app.querySelector('.weread-page-viewport'),app.querySelector('.weread-text')].map(node=>{
+            const box=node.getBoundingClientRect();return [box.x,box.y,box.width,box.height];
+          });
+        })()`)
+        assert.deepEqual(pending, before, input+': pending refresh must not move the reading canvas')
+        assert.equal(await js(`retainedWeReadQuote === document.querySelector('.weread-app .weread-text')`), true)
+      } finally { heldWeRead = undefined; release() }
       await js(`until(()=>document.querySelector('.reading-book-title')?.textContent===${JSON.stringify(title)} && document.querySelector('.weread-app').getAttribute('aria-busy')==='false')`)
     }
+    await js(`document.querySelector('.weread-app .weread-text').focus({preventScroll:true});window.retainedWeReadQuote=document.activeElement;document.querySelector('.weread-app').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));until(()=>document.querySelector('.weread-app').getAttribute('aria-busy')==='false')`)
+    assert.equal(await js(`document.activeElement===retainedWeReadQuote && retainedWeReadQuote.isConnected`), true, 'unchanged refresh retains excerpt focus')
     await js('odkAppPlatform.closeApp()')
     wereadReading=undefined
     console.log('PASS WeRead content refresh: native mouse, touch, and keyboard')
@@ -222,6 +376,7 @@ app.whenReady().then(async () => {
             const label=surface.querySelector('.weread-page-number').textContent;
             if(!/^Page 1 of [0-9]+$/.test(label) || Number(label.split(' of ')[1])<2) throw Error('Long reading needs named pages: '+label);
             const pages=Number(label.split(' of ')[1]);
+            if(parseFloat(getComputedStyle(surface.querySelector('.weread-text')).fontSize)<24) throw Error('Long App readings must paginate at 24px or larger');
             for (const node of surface.querySelectorAll('.weread-text,.weread-title,.weread-author,.weread-date')) {
               if(parseFloat(getComputedStyle(node).fontSize)<14) throw Error('Unreadable text size');
               const text=node.firstChild;
@@ -324,7 +479,10 @@ app.whenReady().then(async () => {
             })()`),true,'Resize and theme changes retain the final reading character')
             await js("document.querySelector('.weread-app .weread-foot').focus()")
             win.setContentSize(320,480)
-            await js(`until(()=>document.querySelector('.weread-page-viewport').clientWidth<320)`)
+            await js(`until(()=>{
+              const viewport=document.querySelector('.weread-page-viewport'),content=document.querySelector('.weread-app .reading-content');
+              return viewport.clientWidth<320 && parseFloat(content.style.columnWidth)===viewport.clientWidth;
+            })`)
             assert.equal(await js(`(() => {
               const viewport=document.querySelector('.weread-page-viewport'),bounds=viewport.getBoundingClientRect();
               const focused=document.activeElement;
@@ -340,6 +498,12 @@ app.whenReady().then(async () => {
     }
     wereadReading=undefined
     console.log('PASS WeRead App: 32 long English/CJK layouts with and without covers retain every character without scroll views')
+  }
+  if (process.argv.includes('--weread-refresh')) {
+    await verifyWeReadRefresh()
+    console.log('WIDGET_NAVIGATION_EVIDENCE '+evidence)
+    finish(0)
+    return
   }
   if (process.argv.includes('--weread-compare')) {
     win.setContentSize(1280,800)

@@ -1,5 +1,6 @@
 const net = require('node:net')
 const { parseReplyPresentation, parseVoiceFailure } = require('./personal-agent-frame')
+const { parseReplyActions } = require('./openui-frame')
 const { parseConversation } = require('./conversation-frame')
 const { parseReplyTo } = require('./personal-agent-reply-reference')
 const { randomUUID } = require('node:crypto')
@@ -135,11 +136,12 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     return sent
   }
 
-  function requestText(text, replyTo) {
+  function requestText(text, replyTo, actionId) {
     const reference = replyTo === undefined ? undefined : parseReplyTo(replyTo)
     if (reference === null || (reference && status.replyInput !== true)) return Promise.resolve({accepted:false,delivery:'refused'})
-    const context = reference ? { replyTo: reference } : {}
-    if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 3000
+    const context = actionId === undefined ? (reference ? { replyTo: reference } : {}) : { actionId }
+    if ((actionId === undefined ? typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 3000
+        : typeof actionId !== 'string' || !/^[a-f0-9]{64}$/.test(actionId) || reference !== undefined)
       || status.textInput !== true || textRequests.size || !['idle', 'error'].includes(status.state)) return Promise.resolve({accepted:false,delivery:'refused'})
     const requestId = randomUUID()
     if (Buffer.byteLength(JSON.stringify({ v: 1, type: 'text', text, requestId, ...context })) > 4095) return Promise.resolve({accepted:false,delivery:'refused'})
@@ -220,6 +222,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
         const replyPresentation = parseReplyPresentation(record, { allowOwnerOnly: Boolean(proposalReply) })
         publish({
           state: record.state,
+          ...(record.replyActions === undefined ? {} : {replyActions: parseReplyActions(record,{allowOwnerOnly:Boolean(proposalReply)})}),
           ...(replyPresentation ? { replyPresentation } : {}),
           ...(proposalReply ? { proposalReply } : {}),
           ...(parseVoiceFailure(record) ? {voiceFailure:parseVoiceFailure(record)} : {}),
@@ -319,6 +322,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     cancelRecording: () => status.state === 'recording' && status.cancelInput === true && write('cancel_recording'),
     sendText: async (text, replyTo) => (await requestText(text, replyTo)).accepted,
     sendTextReceipt: requestText,
+    replyActionReceipt: id => requestText('',undefined,id),
     servicePush,
     proposalCommand: ({ type, ...payload }) => ['proposal_respond', 'proposal_list', 'proposal_presented'].includes(type) && write(type, payload),
     snapshot: () => ({ ...status }),

@@ -41,7 +41,7 @@
 .weread-app:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: -4px; }
 .weread-page-viewport { flex: 1; min-height: 0; min-width: 0; overflow: clip; }
 #app-view .weread-app .weread-copy { height: 100%; padding: 0; overflow: visible; }
-#app-view .weread-app .weread-text { overflow: visible; flex: none; }
+#app-view .weread-app .weread-text { overflow: visible; flex: none; font-size: clamp(24px, 6cqi, 96px); }
 #app-view .weread-app .weread-foot { max-height: none; overflow: visible; align-items: safe center; }
 #app-view .weread-app :is(.weread-title, .weread-author, .weread-date) { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .weread-app img.weread-cover { aspect-ratio: auto; }

@@ -275,12 +275,16 @@
       let fitFrame = null
       const fitCopy = () => {
         if (!active() || !host?.clientHeight || !narrative.clientWidth) return
-        const bottom = parseFloat(root.getComputedStyle(el.querySelector('.dash')).paddingBottom) || 0
-        const available = host.clientHeight - (narrative.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop) - bottom
+        const style = root.getComputedStyle(el.querySelector('.dash'))
+        const bottom = parseFloat(style.paddingBottom) || 0
+        const gap = parseFloat(style.rowGap) || 0
+        const header = el.querySelector('.dash-head').getBoundingClientRect()
+        const available = host.clientHeight - (header.bottom - host.getBoundingClientRect().top + host.scrollTop) - gap - bottom
         if (available <= 0) return
-        // Fit only the copy. The date row and the 3x1 card keep their geometry.
+        // Measure from the header so copy alignment cannot change its own budget.
         const minimum = root.getComputedStyle(host).overflowY === 'clip' ? 14 : 16
-        for (let size = 48; size >= minimum; size--) {
+        const maximum = Math.min(64, Math.max(24, Math.floor(narrative.clientWidth / 12)))
+        for (let size = maximum; size >= minimum; size--) {
           narrative.style.setProperty('--overview-copy-size', `${size}px`)
           if (narrative.scrollHeight <= available && narrative.scrollWidth <= narrative.clientWidth) break
         }

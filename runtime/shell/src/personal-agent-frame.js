@@ -1,6 +1,6 @@
 const { parseConversation } = require('./conversation-frame')
 const { parseReplyTo } = require('./personal-agent-reply-reference')
-const { validOpenUITree, parseReplyPresentation } = require('./openui-frame')
+const { validOpenUITree, parseReplyPresentation, parseReplyActions } = require('./openui-frame')
 /**
  * The Personal Agent frame the Android Shell Host receives.
  *
@@ -112,6 +112,7 @@ function projectPersonalAgentFrame(status) {
     return personalAgentUnavailable('Personal Agent state unavailable')
   }
   const frame = { state: status.state, voiceInput: false }
+  if (status.replyActions !== undefined) frame.replyActions = parseReplyActions(status)
   const ownerOnly = status.ownerOnly === true
   const voiceFailure = parseVoiceFailure(status)
   if (voiceFailure) frame.voiceFailure = voiceFailure

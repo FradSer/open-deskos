@@ -1,6 +1,7 @@
 // Explicit live-provider acceptance. No microphone, task submission, or owner-state writes.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,7 @@ import { homeFactVariables } from '../src/home-template.mjs'
 import { createTaskReadings, createRemoteReadings } from '../src/producer-readings.mjs'
 import { declaredSources } from '../tests/helpers/declared-sources.mjs'
 import { odkDataRequest } from '../src/odk-data.mjs'
+import { loadOwnerMarkdownPreferences, isExcludedOverviewSource, isRequiredOverviewSource } from '../src/overview-preferences.mjs'
 
 if (!process.argv.includes('--run')) {
   console.log('Use --run to authorize live Overview model requests with configured Pi authentication.')
@@ -20,25 +22,28 @@ if (!process.argv.includes('--run')) {
 const output = process.env.ODK_OVERVIEW_LIVE_OUTPUT || await mkdtemp(join(tmpdir(), 'odk-overview-live-'))
 await mkdir(output, { recursive: true, mode: 0o700 })
 const stateDir = await mkdtemp(join(tmpdir(), 'odk-overview-agent-'))
+const shellPrefix = existsSync(new URL('../../../runtime/shell/src/odk-data.js', import.meta.url)) ? '../../../runtime/shell/' : '../../../'
 const fingerprint = async () => Object.fromEntries(await Promise.all([
-  ...['agent.mjs', 'home-briefing.mjs', 'home-template.mjs', 'producer-readings.mjs'].map(name => `../src/${name}`),
-  '../tests/helpers/declared-sources.mjs', '../../../runtime/shell/src/odk-data-registry.js',
-  '../../../runtime/shell/src/personal-agent-readings.js', '../../../runtime/shell/src/odk-data.js',
+  ...['agent.mjs', 'home-briefing.mjs', 'home-template.mjs', 'producer-readings.mjs', 'overview-preferences.mjs', 'model-client-identity.mjs'].map(name => `../src/${name}`),
+  '../tests/helpers/declared-sources.mjs', ...['odk-data-registry.js', 'personal-agent-readings.js', 'odk-data.js'].map(name => `${shellPrefix}src/${name}`),
   './test-home-briefing-live.mjs',
 ].map(async name => [name, createHash('sha256').update(await readFile(new URL(name, import.meta.url))).digest('hex')])))
 const report = { realModel: true, microphoneCapture: false, ownerTaskSubmission: false, sourceHashes: await fingerprint(), scenarios: [], passed: false }
 let bot, current, requests = 0
 try {
-  bot = await createPersonalAgent({ stateDir,
+  bot = await createPersonalAgent({ stateDir, model: process.env.ODK_PERSONAL_AGENT_MODEL,
     personal: { profile: 'personal', skillPaths: [], memoryFile: join(stateDir, 'memory.json') },
     env: { ...process.env, ODK_JEV_PROVIDER: 'disabled' },
   }, { createRuntime: async options => {
     const runtime = await ModelRuntime.create(options)
     return new Proxy(runtime, { get(target, key) {
       if (key === 'streamSimple') return (model, context, options) => target.streamSimple(model, context, {
-        ...options, onPayload: payload => {
+        ...options, onPayload: async payload => {
+          const body = await options.onPayload?.(payload, model) ?? payload
           current.controls.push({ model: model.id, provider: model.provider,
-            enableThinking: payload.enable_thinking, maxTokens: payload.max_tokens ?? payload.max_completion_tokens ?? payload.max_output_tokens })
+            enableThinking: body.enable_thinking, reasoningEffort: body.reasoning_effort, responseFormat: body.response_format,
+            maxTokens: body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens })
+          return body
         },
       })
       const value = Reflect.get(target, key, target)
@@ -49,6 +54,7 @@ try {
     if (options.ephemeral) {
       assert.deepEqual(options.tools, [])
       assert.deepEqual(options.customTools, [])
+      assert.equal(options.thinkingLevel, 'off')
       let telemetry
       const prompt = result.session.prompt.bind(result.session)
       result.session.subscribe(event => {
@@ -83,11 +89,13 @@ try {
     return result
   } })
   report.model = bot.generationModel
+  const ownerPreferences = await loadOwnerMarkdownPreferences()
   async function check(name, access, expected, synthetic, mutate) {
     current = { seenSources: new Set(), seenFacts: new Set(), requests: 0, telemetry: [], failures: [], controls: [], mutate: undefined }
     let sourceFacts
     const home = new HomeBriefing({ ...access, requireBindings: true,
-      generate: input => { sourceFacts = homeFactVariables(input.readings, input.now); return bot.generateBriefing(input) }, publish() {}, onFailure: failure => current.failures.push(failure) })
+      ...(synthetic ? {} : { preferences: ownerPreferences }),
+      generate: input => { sourceFacts = homeFactVariables(input.readings, input.now, input.preferences); return bot.generateBriefing(input) }, publish() {}, onFailure: failure => current.failures.push(failure) })
     const started = Date.now()
     if (mutate) current.mutate = () => { mutate(); home.invalidate() }
     try {
@@ -98,11 +106,17 @@ try {
         items: home.frame.items, passed: false }
       report.scenarios.push(row)
       assert.equal(home.frame.state, 'live', 'Real generation must succeed without fallback')
+      assert.ok(home.frame.generatedAt > 0)
       assert.equal(current.seenFacts.size, sourceFacts.length, 'Every current fact must reach the model for consideration')
       assert.equal(home.frame.omittedSources, 0)
       const selected = home.frame.items.flatMap(item => item.sources)
       const serviceBySource = new Map(sourceFacts.map(fact => [fact.id, fact.serviceId]))
       const services = selected.map(source => serviceBySource.get(source.id))
+      if (!synthetic) {
+        assert.ok(sourceFacts.every(fact => !isExcludedOverviewSource(fact, ownerPreferences)))
+        const required = sourceFacts.filter(fact => fact.displayable !== false && isRequiredOverviewSource(fact, ownerPreferences))
+        for (const fact of required) assert.ok(selected.some(source => source.id === fact.id), 'Required owner sources must remain visible')
+      }
       assert.equal(new Set(services).size, services.length, 'Each service can display only one fact')
       row.selectedServices = services
       if (!synthetic) assert.ok(!current.seenSources.has('odk.data.connection'), 'The live source inventory must be reachable')
@@ -111,6 +125,10 @@ try {
       // the cap is still set at the SDK boundary (see overview agent tests).
       for (const control of current.controls) {
         if (control.maxTokens !== undefined) assert.ok(control.maxTokens <= 2048, 'Overview output budget must reach the provider')
+        if (control.provider === 'magpie' && control.model.startsWith('group/')) {
+          assert.equal(control.reasoningEffort, 'none')
+          assert.deepEqual(control.responseFormat, { type: 'json_object' })
+        }
         if (control.provider === 'bailian') {
           assert.equal(control.enableThinking, false)
           // Qwen owns enable_thinking semantics; a provider alias can also host other model families.

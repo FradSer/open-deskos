@@ -91,7 +91,14 @@ test('selection covers every service in importance order within the display budg
     source('futu', 'portfolio', { todayChangePercent: 0.3 }),
   ]
   const result = await generateHomeSelection(readings, {
-    choose: async request => ({ items: [{ sources: request.variables.filter(variable => variable.displayable).map(variable => variable.selector) }] }),
+    choose: async request => {
+      const services = new Set()
+      return { items: [{ sources: request.variables.filter(variable => {
+        if (!variable.displayable || services.has(variable.serviceId)) return false
+        services.add(variable.serviceId)
+        return true
+      }).map(variable => variable.selector) }] }
+    },
   })
   assert.deepEqual(new Set(result.items.flatMap(item => item.readingIds)), new Set(readings.map(reading => reading.id)))
   assert.ok(boundText(result, readings).length <= 240)
@@ -136,7 +143,7 @@ test('a busy service cannot crowd other services out of selection', async () => 
   assert.ok(boundText(result, readings).length <= 240)
 })
 
-test('a failed generation batch falls back to current local facts', async () => {
+test('a failed generation batch cancels siblings and reaches the source recovery boundary', async () => {
   const readings = Array.from({ length: 300 }, (_, index) => source(`source-${index}`, 'mail', { subject: `Fixture ${index}` }))
   let release, entered, calls = 0, siblingAborted = false
   const siblingStarted = new Promise(resolve => { entered = resolve })
@@ -148,8 +155,7 @@ test('a failed generation batch falls back to current local facts', async () => 
   } })
   await siblingStarted
   release()
-  const result = await pending
-  assert.ok(result.items.length > 0, 'a failing selector still yields local facts')
+  await assert.rejects(pending, /synthetic selector failure/)
   assert.equal(siblingAborted, true, 'sibling selection is cancelled')
 })
 

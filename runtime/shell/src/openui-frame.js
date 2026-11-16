@@ -64,4 +64,20 @@ function parseReplyPresentation(status, { allowOwnerOnly = false } = {}) {
   return { text: presentation.text, ui: presentation.ui }
 }
 
-module.exports = { validOpenUITree, parseReplyPresentation }
+function parseReplyActions(status, {allowOwnerOnly = false} = {}) {
+  const values = status.replyActions
+  if (!['idle','error'].includes(status.state) || status.ownerOnly === true && !allowOwnerOnly || status.replyTo
+    || !Array.isArray(values) || values.length > 8) return []
+  const clean = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value)
+  const ids = new Set(), actions = []
+  for (const value of values) {
+    if (!value || !/^[a-f0-9]{64}$/.test(value.id) || ids.has(value.id)
+      || !clean(value.label,80) || !clean(value.context,2400)
+      || value.expiresAt !== undefined && (!Number.isSafeInteger(value.expiresAt) || value.expiresAt <= Date.now())) return []
+    ids.add(value.id)
+    actions.push({id:value.id,label:value.label,context:value.context,...(value.expiresAt === undefined ? {} : {expiresAt:value.expiresAt})})
+  }
+  return actions
+}
+
+module.exports = { validOpenUITree, parseReplyPresentation, parseReplyActions }

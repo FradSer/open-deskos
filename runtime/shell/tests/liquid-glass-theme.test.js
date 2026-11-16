@@ -94,6 +94,9 @@ function fakeAppearanceEnvironment({ sdk, adapter = true, voiceControl = false }
   const backdrop = fakeElement('liquid-glass-backdrop', rootBox)
   const summary = fakeElement('home-summary', rootBox)
   const viewport = fakeElement('pages-viewport', viewportBox)
+  const track = fakeElement('pages-track', viewportBox)
+  let moving = false
+  track.getAnimations = () => moving ? [{ playState: 'running' }] : []
   const dash = fakeElement('dash', { left: 700, top: 80, right: 950, bottom: 180, width: 250, height: 100 })
   const widget = fakeElement('widget', { left: 650, top: 240, right: 800, bottom: 390, width: 150, height: 150 }, true)
   const card = fakeElement('app-view', rootBox)
@@ -104,7 +107,7 @@ function fakeAppearanceEnvironment({ sdk, adapter = true, voiceControl = false }
     readyState: 'complete',
     documentElement: { dataset: { theme: 'liquid-glass' } },
     head: { appendChild() {} },
-    getElementById(id) { return ({ 'home-desk': desk, 'desk-content': content, 'liquid-glass-backdrop': backdrop, 'home-summary': summary, 'pages-viewport': viewport, 'app-view': card })[id] },
+    getElementById(id) { return ({ 'home-desk': desk, 'desk-content': content, 'liquid-glass-backdrop': backdrop, 'home-summary': summary, 'pages-viewport': viewport, 'pages-track': track, 'app-view': card })[id] },
     querySelectorAll(selector) { return selector.includes('#home-summary') ? [dash, widget] : [widget, ...(selector.includes('#app-view') && !card.hidden ? [card] : []), ...(voiceControl && selector.includes('.agent-composer') ? [mic] : [])] },
     createElement() { return fakeElement('unused', { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }) },
     addEventListener() {},
@@ -124,8 +127,54 @@ function fakeAppearanceEnvironment({ sdk, adapter = true, voiceControl = false }
     setTimeout: () => 1,
     clearTimeout() {},
   }
-  return { root, doc, desk, content, backdrop, dash, widget, card, mic, scenes, reconcile() { mutationCallback(); scheduled() }, targets: () => [dash, widget], getScene: () => scenes[0], addScene(scene) { scenes.push(scene) } }
+  return { root, doc, desk, content, backdrop, dash, widget, card, mic, track, setMoving(value) { moving = value }, scenes, reconcile() { mutationCallback(); scheduled() }, targets: () => [dash, widget], getScene: () => scenes[0], addScene(scene) { scenes.push(scene) } }
 }
+
+test('Widget glass stays inside its viewport during paging and nested scrolling', async () => {
+  const registered = new Set()
+  const environment = fakeAppearanceEnvironment({ voiceControl: true, sdk: {
+    createGlassScene() {
+      return {
+        setContent() {},
+        addSurface(target) { registered.add(target); return () => registered.delete(target) },
+        dispose() {},
+      }
+    },
+  } })
+  const controller = createLiquidGlassAppearance(environment.root, environment.doc)
+  const { widget, mic, track } = environment
+  await controller.setActive(true)
+  assert.ok(registered.has(widget))
+  assert.ok(registered.has(mic))
+
+  const box = widget.getBoundingClientRect()
+  const original = { ...box }
+  for (const clipped of [
+    { left: 590, right: 740 }, { left: 900, right: 1050 },
+    { top: 190, bottom: 340 }, { top: 700, bottom: 850 },
+  ]) {
+    Object.assign(box, original, clipped)
+    environment.reconcile()
+    assert.equal(registered.has(widget), false, 'A partially clipped Widget uses its local CSS material')
+    assert.ok(registered.has(mic), 'The Agent composer keeps its independent glass surface')
+    Object.assign(box, original)
+    environment.reconcile()
+    assert.ok(registered.has(widget), 'A fully visible Widget regains its SDK material')
+  }
+  for (const mode of ['drag', 'transition']) {
+    if (mode === 'drag') track.classList.add('dragging')
+    else environment.setMoving(true)
+    environment.reconcile()
+    assert.equal(registered.has(widget), false, mode + ' uses clipped local material between frames')
+    assert.ok(registered.has(mic))
+    track.classList.remove('dragging')
+    environment.setMoving(false)
+    environment.reconcile()
+    assert.ok(registered.has(widget), 'Settled paging restores glass')
+  }
+  await controller.setActive(false)
+  assert.equal(registered.size, 0)
+})
 
 test('Personal Agent composer shares the bounded Widget material lifecycle', async () => {
   const added = [], removed = []

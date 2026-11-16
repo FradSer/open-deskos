@@ -86,8 +86,8 @@ function homeGenerationModels(source) {
     try { modelStudio ||= /(?:^|\.)(?:dashscope(?:-intl)?|maas)\.aliyuncs\.com$/.test(new URL(model.baseUrl).hostname) } catch {}
     const selected = modelStudio && model.api === 'openai-completions' && model.reasoning
       ? { ...model, compat: { ...model.compat, thinkingFormat: 'qwen', supportsReasoningEffort: false } } : model
-    return source.streamSimple(selected, context, { ...options,
-      maxTokens: Math.min(2048, options?.maxTokens > 0 ? options.maxTokens : 2048) })
+    return source.streamSimple(selected, context, hy4OptionsWithoutReasoning(selected, { ...options,
+      maxTokens: Math.min(2048, options?.maxTokens > 0 ? options.maxTokens : 2048) }, { maxTokens: 2048, jsonObject: true, groupReasoningEffort: 'none' }))
   }
   return new Proxy(source, { get(target, key) {
     if (key === 'streamSimple') return stream
@@ -783,6 +783,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       },
       intents,
       rideStatus: () => reviewed?.rideStatus(),
+      replyActions: () => reviewed?.replyActions() ?? [],
       get lastTaskResult() { return structuredClone(lastTaskResult) },
       get generationModel() {return session.model ? `${session.model.provider}/${session.model.id}` : config.model ?? 'default'},
       generateBriefing: async ({ signal, ...input }) => {
@@ -810,7 +811,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
               settingsManager: SettingsManager.inMemory({}), agentsFilesOverride: () => ({ agentsFiles: [] }),
               appendSystemPromptOverride: () => [], systemPromptOverride: () => homeInstructions })
             await loader.reload()
-            const { session: generator } = await createSession({ cwd, resourceLoader: loader, modelRuntime: homeGenerationModels(modelRuntime), model: session.model ?? model, thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools: [], ephemeral: true,
+            const { session: generator } = await createSession({ cwd, resourceLoader: loader, modelRuntime: homeGenerationModels(modelRuntime), model: session.model ?? model, thinkingLevel: 'off', tools: [], customTools: [], ephemeral: true,
               settingsManager: SettingsManager.inMemory({ defaultTools: [], retry: { enabled: false }, compaction: { enabled: false } }), sessionManager: SessionManager.inMemory(cwd) })
             return generator
           },

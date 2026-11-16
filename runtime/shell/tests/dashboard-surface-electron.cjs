@@ -121,6 +121,7 @@ app.whenReady().then(async () => {
     frame('live', [item([{ text: '0.00% Futu holdings.', icon: 'portfolio' }])]),
     frame('live', [{ text: '<img src=x onerror=alert(1)> 中文 remains literal.', sources: [source] }]), frame('empty', [], 2)]
   const baseline = []
+  const placementBaseline = new Map()
   await js('window.dashboardFormerNodes = []')
   await js(`(async () => {
     if (!await window.odkAppPlatform.openApp({ appId: 'year' })) throw Error('Clock App did not open');
@@ -208,6 +209,61 @@ app.whenReady().then(async () => {
       else assert.deepEqual(view, baseline[index], `${phase} ${theme} ${index} parity`)
       index++
     }
+    // Exercise the real fixed Overview placement, including replacement parity.
+    for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+      await js(`window.odkTheme.set(${JSON.stringify(theme)})`)
+      for (const [width, height] of [[1280, 800], [1920, 1280]]) {
+        win.setContentSize(width, height)
+        await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+          width, height, deviceScaleFactor: 1, mobile: false,
+        })
+        assert.deepEqual(await js('[innerWidth, innerHeight]'), [width, height])
+        const sizes = []
+        for (const text of ['Futu +1.23%.', 'Futu +1.23%, quota 82.00%, weather 24.50°C, humidity 44.20%, soil 68.10%, and 3 active sessions; current readings remain visible alongside the desk Widgets and keep their exact values as the available Overview area changes.', 'Futu +1.23%.']) {
+          const current = frame('live', [item([{ text, icon: 'portfolio' }])])
+          win.webContents.send('odk-personal-agent-status', { state: 'idle', message: '', briefing: current })
+          const measurement = await js(`(async () => {
+            const expected = ${JSON.stringify(current)};
+            const until = performance.now() + 3000;
+            while (JSON.stringify(window.odkServices.homeBriefing.snapshot()) !== JSON.stringify(expected)) {
+              if (performance.now() > until) throw Error('Adaptive briefing did not arrive');
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            await document.fonts.ready;
+            for (let count=0; count<3; count++) await new Promise(requestAnimationFrame);
+            const host = document.querySelector('#home-summary');
+            const narrative = dashboardPage.querySelector('#dash-narrative');
+            const rect = narrative.getBoundingClientRect();
+            const inset = parseFloat(getComputedStyle(dashboardPage.querySelector('.dash')).paddingBottom) || 0;
+            const available = host.clientHeight - (rect.top - host.getBoundingClientRect().top + host.scrollTop) - inset;
+            const size = parseFloat(getComputedStyle(narrative).fontSize);
+            if (narrative.textContent !== expected.items[0].text) throw Error('Adaptive copy lost text');
+            if (size > 16 && (narrative.scrollHeight > available + 1 || narrative.scrollWidth > narrative.clientWidth + 1)) throw Error('Adaptive copy overflows above its readable floor');
+            const viewport = document.querySelector('#pages-viewport').getBoundingClientRect();
+            const trailing = viewport.top - rect.bottom;
+            if (Math.abs(host.getBoundingClientRect().bottom - viewport.top) > 1) throw Error('Overview does not use its full allocated row');
+            if (size > 16 && (trailing < -1 || trailing > 12)) throw Error('Overview leaves an empty band above Widgets: '+trailing);
+            if ([...narrative.querySelectorAll('[data-briefing]')].some(node => getComputedStyle(node).fontSize !== size+'px')) throw Error('Inline facts did not inherit the fitted size');
+            const bounds = node => { const r=node.getBoundingClientRect(); return [r.x,r.y,r.width,r.height]; };
+            return { size, header: bounds(dashboardPage.querySelector('.dash-head')),
+              widgets: [...document.querySelectorAll('[data-page-id="home"] [data-widget]')].map(bounds) };
+          })()`)
+          const key = theme + ':' + width
+          const geometry = { header: measurement.header, widgets: measurement.widgets }
+          if (!placementBaseline.has(key)) placementBaseline.set(key, geometry)
+          else assert.deepEqual(geometry, placementBaseline.get(key), `${phase} ${key}: copy updates retain date and Widget geometry`)
+          sizes.push(measurement.size)
+        }
+        assert.ok(sizes[0] > 48, `${phase} ${theme} ${width}: short Overview should use available space`)
+        assert.ok(sizes[1] < sizes[0], `${phase} ${theme} ${width}: dense Overview should shrink`)
+        assert.equal(sizes[2], sizes[0], `${phase} ${theme} ${width}: short Overview should grow again`)
+      }
+    }
+    win.setContentSize(1920, 1280)
+    await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: 1920, height: 1280, deviceScaleFactor: 1, mobile: false,
+    })
+    await js("window.odkTheme.set('instrument')")
     const back = await js(`(() => {
       const rect = document.querySelector('#app-back').getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) throw Error('Back target absent');

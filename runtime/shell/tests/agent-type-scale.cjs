@@ -42,7 +42,8 @@ const proposal = {
 const READING = {
   '.personal-agent-proposal-advice': 24, '.openui-badge': 18, '.openui-heading': 24, '.openui-text': 24,
   '.personal-agent-preview-label': 20, '.personal-agent-preview-value': 24, '.personal-agent-proposal-primary': 20,
-  '[data-proposal-action="snooze"]': 20, '.openui-options-label': 18, '.openui-option': 20,
+  // Read-only options are message content and retain the 24px reading role.
+  '[data-proposal-action="snooze"]': 20, '.openui-options-label': 18, '.openui-option': 24,
 }
 const PANEL = {
   '.agent-name': 24, '.agent-state': 18, '.agent-mic-label': 20,
@@ -175,7 +176,7 @@ app.whenReady().then(async () => {
         assert.equal(size, READING[name], `${theme}/${width}: ${name} uses its type role`)
       }
       assert.deepEqual(Object.fromEntries(measured.panel), PANEL, `${theme}/${width}: identity and composer follow the type scale`)
-      assert.equal(measured.placeholder, 18, `${theme}/${width}: input hint is supporting text`)
+      assert.equal(measured.placeholder, 24, `${theme}/${width}: input hint shares the entered text baseline`)
       assert.deepEqual([measured.ownerSize, measured.replySize, measured.headingSize], [24, 24, 24],
         `${theme}/${width}: messages and Markdown headings use the reading size`)
       assert.ok(!measured.textNodes.some(text => /suggest(ed|ion)/i.test(text)), `${theme}/${width}: internal suggestion wording must not appear: ${JSON.stringify(measured.textNodes)}`)

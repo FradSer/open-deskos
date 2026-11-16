@@ -22,9 +22,9 @@ export function openDeskOSClientHeaders(name = clientName()) {
  * Magpie Hy4 and JSON routing-group requests need explicit reasoning and format options.
  * @param {import('@earendil-works/pi-ai').Model<import('@earendil-works/pi-ai').Api>} model
  * @param {import('@earendil-works/pi-ai').SimpleStreamOptions} [options]
- * @param {{maxTokens?: number, jsonObject?: boolean}} [constraints]
+ * @param {{maxTokens?: number, jsonObject?: boolean, groupReasoningEffort?: 'low'|'none'}} [constraints]
  */
-export function hy4OptionsWithoutReasoning(model, options = {}, { maxTokens, jsonObject = false } = {}) {
+export function hy4OptionsWithoutReasoning(model, options = {}, { maxTokens, jsonObject = false, groupReasoningEffort = 'low' } = {}) {
   const structuredGroup = jsonObject && model.id.startsWith('group/')
   if (model.provider !== 'magpie' || model.api !== 'openai-completions'
     || model.id !== 'hunyuan-eval/hy4-dev' && !structuredGroup) return options
@@ -38,7 +38,7 @@ export function hy4OptionsWithoutReasoning(model, options = {}, { maxTokens, jso
       const transformed = await options.onPayload?.(payload, effectiveModel)
       const body = transformed === undefined ? payload : transformed
       if (!body || typeof body !== 'object' || Array.isArray(body)) return body
-      return { ...body, reasoning_effort: structuredGroup ? 'low' : 'none', ...(jsonObject ? { response_format: { type: 'json_object' } } : {}) }
+      return { ...body, reasoning_effort: structuredGroup ? groupReasoningEffort : 'none', ...(jsonObject ? { response_format: { type: 'json_object' } } : {}) }
     },
   }
 }

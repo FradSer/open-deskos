@@ -217,7 +217,7 @@ The [child contract](../../../integrations/personal-agent/docs/AGENT_TASKS.md) o
 | Variable | Layer | Default | Consumer | Kind | Note |
 | --- | --- | --- | --- | --- | --- |
 | `XDG_CONFIG_HOME` | device | `~/.config` | integrations/personal-agent/src/overview-preferences.mjs | config | Root for the default Overview preference file on Unix hosts |
-| `ODK_OVERVIEW_PREFERENCES_MD` | device | `~/.config/odk/overview-preferences.md` | integrations/personal-agent/src/overview-preferences.mjs | config | Owner Markdown directives for required and private sources; mode `0600` |
+| `ODK_OVERVIEW_PREFERENCES_MD` | device | `~/.config/odk/overview-preferences.md` | integrations/personal-agent/src/overview-preferences.mjs | config | Owner Markdown directives for required, private, and excluded sources; mode `0600` |
 | `ODK_MODEL_CLIENT_NAME` | device | Open deskOS | integrations/personal-agent/src/model-client-identity.mjs | config | Shared client name for gateway requests; its spaces are escaped for Usage |
 | `ODK_JEV_PROVIDER` | device | typesafe | integrations/personal-agent/src/jev-client.mjs | config | Select typesafe or opencode; disabled uses ordinary model judgment |
 | `OPENCODE_API_KEY` | device | none | External consumer: Pi ModelRuntime | config | Native Pi OpenCode environment credential; stored credentials take precedence |

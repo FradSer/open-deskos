@@ -56,6 +56,7 @@
         }
         const refreshButton = el.querySelector('.reading-refresh')
         let pending = false
+        let readingKey
         let observer
         ctx.trackCleanup(() => { released = true })
         const fit = () => {
@@ -63,20 +64,7 @@
           surface.classList.remove('weread-paginated')
           pagination.hidden = true
           content.style.transform = ''
-          const widget = document.querySelector?.('.widget.w-weread')
-          const wrapping = ['title', 'author', 'date'].flatMap(key => {
-            const node = content.querySelector('.weread-' + key)
-            const reference = widget?.querySelector('.weread-' + key)
-            if (!node || !reference) return []
-            const previous = node.style.whiteSpace
-            node.style.whiteSpace = getComputedStyle(reference).whiteSpace
-            return [{ node, previous }]
-          })
-          try {
-            root.odkWeReadTypography.fit(surface, content, content.querySelector('.weread-text'), content.querySelector('.weread-foot'), widget)
-          } finally {
-            for (const { node, previous } of wrapping) node.style.whiteSpace = previous
-          }
+          root.odkWeReadTypography.fit(surface, content, content.querySelector('.weread-text'), content.querySelector('.weread-foot'), { expanded: true })
           if (content.scrollHeight > viewport.clientHeight + 1) {
             pagination.hidden = false
             surface.classList.add('weread-paginated')
@@ -103,12 +91,19 @@
           pending = true
           if (refreshButton) refreshButton.disabled = true
           surface.setAttribute('aria-busy', 'true')
+          const previousStatus = status.textContent
+          status.classList.toggle('sr-only', tapToRefresh && !!content.querySelector('.weread-text'))
           status.textContent = 'Refreshing'
           try {
             const snapshot = await load(force)
             if (released) return
             const oldText = content.textContent
-            render(content, status, snapshot)
+            const highlight = snapshot?.highlight
+            const nextKey = tapToRefresh ? JSON.stringify([snapshot?.status, highlight?.markText, highlight?.title, highlight?.author, highlight?.createTime, highlight?.cover]) : undefined
+            if (!tapToRefresh || nextKey !== readingKey) {
+              render(content, status, snapshot)
+              readingKey = nextKey
+            } else status.textContent = previousStatus
             if (observer) {
               observer.disconnect()
               observer.observe(viewport)
@@ -123,6 +118,7 @@
             pending = false
             if (!released) {
               if (refreshButton) refreshButton.disabled = false
+              status.classList.remove('sr-only')
               surface.setAttribute('aria-busy', 'false')
               fit()
             }
@@ -162,8 +158,10 @@
           })
         } else refreshButton.addEventListener('click', () => refresh(true))
         refresh(true)
-        let ticks = 0
-        ctx.onTick(() => { if (++ticks % 30 === 0) refresh() })
+        if (!tapToRefresh) {
+          let ticks = 0
+          ctx.onTick(() => { if (++ticks % 30 === 0) refresh() })
+        }
       },
     })
   }

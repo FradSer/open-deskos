@@ -21,13 +21,16 @@
             <div class="agent-identity"><div class="agent-capsule" role="group" aria-label="Personal Agent"><h1 class="agent-name"></h1><span class="agent-state" role="status">Checking Personal Agent…</span></div></div></header>
           <nav class="agent-thread-nav" aria-label="Session thread" hidden><button class="agent-thread-all" type="button">All messages</button><span></span></nav>
         </div>
-        <div class="agent-history"><div class="agent-conversation" tabindex="0" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text"><p class="agent-empty">Ask about your desk.</p></div>
+        <div class="agent-history">
+        <div class="agent-conversation" tabindex="0" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text"><p class="agent-empty">Ask about your desk.</p></div>
         <button class="agent-latest" type="button" hidden>Jump to latest <svg data-tabler="arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 5l0 14" /><path d="M18 13l-6 6" /><path d="M6 13l6 6" /></svg></button>
         </div>
+        <div class="agent-input-overlay">
         <aside class="agent-reply-context" aria-label="Reply reference" hidden><div><span class="agent-reply-session"></span><span class="agent-reply-preview"></span></div><button class="agent-reply-cancel" type="button">Cancel reply</button></aside>
         <p class="agent-input-notice" role="status" hidden></p>
         <div class="agent-input-row"><form class="agent-pi-form" aria-label="Pi configuration" aria-live="off" hidden><div class="agent-pi-choice-label"><span></span><div class="agent-pi-choice" role="radiogroup" tabindex="-1"></div></div><label class="agent-pi-secret-label" hidden><span></span><input class="agent-pi-value" autocomplete="off" maxlength="3000" /></label><p class="agent-pi-status" role="status"></p><a class="agent-pi-auth-link" target="_blank" rel="noreferrer" hidden>Open Pi sign-in</a><div class="agent-pi-actions"><button type="submit">Apply</button><button type="button" class="agent-pi-close">Close</button></div></form>
         <form class="agent-composer" data-mode="voice"><button class="agent-keys" type="button" aria-label="Switch to keyboard input"><svg data-tabler="keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2l0 -8" /><path d="M6 10l0 .01" /><path d="M10 10l0 .01" /><path d="M14 10l0 .01" /><path d="M18 10l0 .01" /><path d="M6 14l0 .01" /><path d="M18 14l0 .01" /><path d="M10 14l4 .01" /></svg></button><button class="agent-mic" type="button" aria-label="Start voice request"><svg data-tabler="microphone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M8 21l8 0" /><path d="M12 17l0 4" /></svg><span class="agent-mic-label">Tap to talk</span></button><button class="agent-cancel" type="button" aria-label="Cancel recording" title="Cancel recording · Escape" hidden><svg data-tabler="x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></svg></button><div class="agent-recording-feedback" hidden><div class="agent-input-level" role="meter" aria-label="Microphone input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div></div><textarea rows="1" maxlength="3000" aria-label="Message Personal Agent"></textarea><button class="agent-send" type="submit" aria-label="Send message"><svg data-tabler="arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" /></svg></button></form></div>
+        </div>
       </div>`
       const $ = selector => el.querySelector(selector)
       const conversation = $('.agent-conversation')
@@ -35,6 +38,7 @@
       const input = $('textarea')
       const composer = $('.agent-composer')
       const inputRow = $('.agent-input-row')
+      const inputOverlay = $('.agent-input-overlay')
       let closePiConfig = () => {}
       let proposalState = { caption: '', detail: '' }
       let updatingSuggestions = false
@@ -621,6 +625,73 @@
         owner.presentationKey = renderReplyBody(owner.response, reply, presentation) ? key : undefined
       }
 
+      const replyActions = document.createElement('div')
+      replyActions.className = 'agent-reply-actions'
+      replyActions.setAttribute('role','group')
+      replyActions.setAttribute('aria-label','Next steps')
+      let replyActionsKey = '', replyActionPending = false, replyActionUncertain = false, actionExpiry
+      let standaloneActions
+      function updateReplyActions(status) {
+        clearTimeout(actionExpiry)
+        const actions = ['idle','error'].includes(status.state) && (!status.ownerOnly || status.proposalReply) && !status.replyTo
+          && Array.isArray(status.replyActions) && typeof root.odkPersonalAgent?.replyAction === 'function' ? status.replyActions : []
+        const key = JSON.stringify(actions)
+        if (!actions.length) {
+          replyActions.remove();standaloneActions?.closest('article').remove();standaloneActions = undefined;replyActionsKey = ''
+          if (status.state === 'thinking') replyActionUncertain = false
+          return
+        }
+        if (replyActionsKey !== key) {
+          replyActions.replaceChildren();replyActionsKey = key;replyActionUncertain = false
+          for (const context of new Set(actions.map(action => action.context))) {
+            const caption = document.createElement('p');caption.className = 'agent-reply-action-context';caption.textContent = context
+            replyActions.append(caption)
+          }
+          const controls = document.createElement('div');controls.className = 'agent-reply-action-controls'
+          for (const action of actions) {
+            const control = document.createElement('button')
+            control.type = 'button';control.textContent = action.label;control.dataset.replyAction = action.id
+            control.addEventListener('click',async () => {
+              if (replyActionPending || replyActionUncertain || pending || activeSubmission || !['idle','error'].includes(lastStatus)
+                || !lastSnapshot?.replyActions?.some(value => value.id === action.id)
+                || action.expiresAt !== undefined && action.expiresAt <= Date.now()) return
+              replyActionPending = true
+              const submittedKey = replyActionsKey
+              for (const button of replyActions.querySelectorAll('button')) button.disabled = true
+              try {
+                const receipt = await root.odkPersonalAgent.replyAction(action.id)
+                if (released) return
+                if (receipt?.accepted && replyActionsKey === submittedKey) replyActionUncertain = true
+                if (!receipt?.accepted) {
+                  const uncertain = receipt?.delivery !== 'refused'
+                  if (replyActionsKey === submittedKey) replyActionUncertain = uncertain
+                  showNotice(uncertain ? 'Delivery is unconfirmed. Check before resending.' : 'This action is no longer available. Check the latest status.', 'Check status',checkStatus)
+                }
+              } catch { if (!released) {if (replyActionsKey === submittedKey) replyActionUncertain = true;showNotice('Delivery is unconfirmed. Check before resending.','Check status',checkStatus)} }
+              finally {replyActionPending = false;if (!released) updateReplyActions(lastSnapshot)}
+            })
+            controls.append(control)
+          }
+          replyActions.append(controls)
+        }
+        const owner = (status.ownerTurnId && ownerTurns.get(status.ownerTurnId)) || turn
+        const proposal = status.proposalReply && [...conversation.querySelectorAll('.personal-agent-proposal')].find(node => node.dataset.proposalId === status.proposalReply.id)
+        const bubble = status.proposalReply ? proposal?.closest('.agent-message-bubble') : owner?.response?.closest('.agent-message-bubble')
+        if (bubble) {
+          standaloneActions?.closest('article').remove();standaloneActions = undefined;bubble.append(replyActions)
+        } else {
+          if (!standaloneActions) standaloneActions = message('assistant','')
+          standaloneActions.closest('.agent-message-bubble').append(replyActions)
+        }
+        for (const [index,button] of [...replyActions.querySelectorAll('button')].entries()) {
+          const expired = actions[index].expiresAt !== undefined && actions[index].expiresAt <= Date.now()
+          button.disabled = expired || replyActionPending || replyActionUncertain || pending || Boolean(activeSubmission)
+        }
+        const deadline = Math.min(...actions.map(action => action.expiresAt).filter(value => Number.isFinite(value) && value > Date.now()))
+        if (Number.isFinite(deadline)) actionExpiry = setTimeout(() => { if (!released) updateReplyActions(lastSnapshot) },Math.min(2147483647,deadline-Date.now()+1))
+      }
+      ctx.trackCleanup?.(() => {clearTimeout(actionExpiry);replyActions.remove()})
+
       function readinessCaption(value, judgment) {
         if (judgment !== undefined) return judgment.status === 'ready' && ['model', 'jev'].includes(judgment.provider) ? '' : 'Connection unavailable'
         return value?.status === 'verified' ? '' : value?.status === 'checking' ? 'Connecting…' : 'Connection unavailable'
@@ -706,6 +777,7 @@
         }
         renderCapsuleState(status)
         lastStatus = status.state
+        updateReplyActions(status)
         if (activeSubmission?.uncertain) {
           showNotice('Delivery is unconfirmed. Check before resending.', 'Check status', checkStatus)
         } else if (status.state === 'unavailable') {
@@ -784,12 +856,12 @@
       })
       const layoutObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
         for (const entry of entries) {
-          if (entry.target === headerOverlay) {
-            const atLatest = conversation.scrollTop > 0 &&
+          if (entry.target === headerOverlay || entry.target === inputOverlay) {
+            const atLatest = (conversation.scrollTop > 0 || entry.target === inputOverlay) &&
               conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop <= 1
             const anchor = [...conversation.querySelectorAll('.agent-message')].find(node => !node.hidden && node.getBoundingClientRect().bottom > conversation.getBoundingClientRect().top)
             const before = anchor?.getBoundingClientRect().top
-            conversation.style.setProperty('--agent-header-height', `${entry.contentRect.height}px`)
+            conversation.parentElement.style.setProperty(entry.target === headerOverlay ? '--agent-header-height' : '--agent-input-height', `${entry.contentRect.height}px`)
             if (atLatest) latest()
             else if (anchor?.isConnected) conversation.scrollTop += anchor.getBoundingClientRect().top - before
             lastScrollTop = conversation.scrollTop
@@ -798,6 +870,7 @@
       }) : null
       layoutObserver?.observe(headerOverlay)
       layoutObserver?.observe(composer)
+      layoutObserver?.observe(inputOverlay)
       $('.agent-reply-cancel').addEventListener('click', () => { if (!pending) { selectedReply = null;openThread(null);replyContext();fieldControl().focus({ preventScroll: true }) } })
       $('.agent-thread-all').addEventListener('click', () => { openThread(null);conversation.focus({ preventScroll: true }) })
       async function startVoice() {

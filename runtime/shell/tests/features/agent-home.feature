@@ -76,7 +76,8 @@ Feature: Personal Agent home briefing
   Scenario: Overview survives a failing selection model
     Given current sources provide facts
     When the selection model fails
-    Then Overview shows current local facts without an error marker
+    Then Overview shows current local facts with the existing failure indicator
+    And it records no successful generation timestamp
     And the failure does not stop later refreshes
 
   Scenario: Pi sessions are summarized by count
@@ -216,6 +217,8 @@ Feature: Personal Agent home briefing
     Then its provider request disables thinking and bounds output tokens
     And virtual model defaults retain a positive output bound
     And the resident Agent keeps its original model configuration
+    And a gateway alias cannot inherit prolonged conversation reasoning
+    And a routing group receives the required JSON response format
 
   Scenario: Busy Pi activity does not starve Overview
     Given a model selection is pending while Pi activity changes
@@ -298,6 +301,19 @@ Feature: Personal Agent home briefing
     And weekday, date, card geometry, and Widget placement stay unchanged
     And copy fits within the remaining area above its readable floor
     And longer content remains reachable at that floor
+    And short copy grows above 48 pixels when the available space permits
+    And dense copy shrinks and short copy grows again after an update
+    And resizing between handheld and desktop sizes refits the same Overview
+    And replacement and restored Dashboard implementations keep this behavior
+
+  Scenario: Overview uses its row without an empty band above Widgets
+    Given Overview stays above the three-column two-row Widget grid
+    When short or dense briefing text renders at handheld or desktop sizes
+    Then Overview uses the full allocated row above the Widget viewport
+    And its last line leaves at most twelve pixels inside that row
+    And the date stays at the top while copy resizes independently
+    And Widget dimensions, gaps, pagination, and page positions stay unchanged
+    And replacement and restored Dashboard implementations retain the same spacing
 
   Scenario: Home preserves the saved name in a read-only capsule
     Given the Agent has a previously saved name
@@ -313,10 +329,22 @@ Feature: Personal Agent home briefing
     And each Agent reply has a background container
     And short and long Agent replies share the same width
     And each independent notification has its own message container
-    And consecutive messages have a visible 20 pixel gap
+    And consecutive messages have a visible 24 pixel gap
     And the heading and input icons stay synchronized with the accessible identity
     And conversation messages have no avatars or timestamps
     And streaming updates preserve the message containers
+
+  Scenario: Message surfaces remain distinct and readable in every theme
+    Given the conversation contains owner messages, ordinary replies, and generated replies
+    When the Shell renders each supported theme at handheld and compact sizes
+    Then Agent bubbles use a visibly elevated neutral fill
+    And owner messages use a distinct brighter fill
+    And each bubble has a visible inset edge without changing its layout
+    And primary and supporting message text have at least 4.5 to 1 contrast
+    And replies keep their 24 pixel type, padding, and Reply placement
+    And the floating header remains transparent around its outlined name capsule
+    And increased contrast strengthens message edges
+    And forced colors use the system canvas and text colors
 
   Scenario: The Overview date stays legible on the handheld
     Given the Shell renders Overview at 1280 by 800
@@ -624,7 +652,7 @@ Feature: Personal Agent home briefing
     When Home renders in Instrument, Pixel, or Border Beam
     Then Overview spans the same left and right edges as the Widget grid
     And Overview and Widgets use the largest three-row square canvas that fits the pane
-    And Overview occupies one square unit of height across all three columns
+    And Overview uses the row above Widgets across all three columns
     And six complete Widgets and pagination remain visible on the reference panel
     And handheld panels fit all six Widgets without vertical canvas scrolling
     And every handheld Widget remains square and uses its compact composition
@@ -637,7 +665,8 @@ Feature: Personal Agent home briefing
     Then the same Overview remains above the viewport
     And its bounds and briefing content stay constant
     And WeRead fills the two rows below Overview on Reading
-    And Overview has no border and keeps one grid-row height
+    And Overview has no border and keeps at least one grid-row height
+    And Overview fills spare height before the Widget viewport
 
   Scenario: The conversation uses spare width beside a square canvas
     Given Home has a three-column three-row canvas
@@ -655,10 +684,14 @@ Feature: Personal Agent home briefing
     Then one avatar is centered above a compact name and status capsule
     And the capsule is a read-only group with no arrow or identity editor
     And assistant replies use rounded bubbles without repeated avatars
-    And the composer stays below the single conversation scroll region
+    And the composer floats over the bottom of the single conversation scroll region
     And scrolling earlier messages preserves the composer position
     And Jump to latest restores the newest message
-    And Jump to latest overlays the conversation without moving messages or the composer
+    And Jump to latest floats above message content at the bottom of the conversation
+    And showing or hiding it preserves the conversation and composer bounds
+    And its keyboard order follows the conversation before the composer
+    And hover, pressed, and keyboard focus states use the current theme
+    And returning to the conversation shows its focus outline inside the scroll view
     And scroll controls are checked after the native scroll event settles
     And messages and the scroll track fade into the top edge of the conversation
     And scrolling messages remain visible throughout the avatar and name region, including its top edge
@@ -718,7 +751,7 @@ Scenario: Personal Agent reports completed tasks as short conversation messages
   And source identifiers and audit labels stay outside the conversation
   And legacy reports remain complete in the same message timeline
   And unavailable task connections use a short header status
-  And the existing conversation is the only scroll region above the fixed composer
+  And the existing conversation is the only scroll region behind the fixed composer
   And keyboard focus and the current reading position survive repeated frames
 
 Scenario: Personal Agent keeps provider diagnostics out of the conversation
@@ -779,6 +812,19 @@ Scenario: Conversation type adapts to the available Agent pane
   And composer input remains at least 20 pixels without clipping its short placeholder
   And long CJK text wraps inside the single conversation scroller
   And the fixed composer and 44-pixel controls remain visible in each supported theme
+
+Scenario: The input capsule floats over the full conversation
+  Given a long conversation in each theme at desktop and compact sizes
+  When the owner scrolls through messages above the composer
+  Then the conversation continues behind the input capsule to the bottom of the Agent pane
+  And the lower scroll edge fades with the same gradual visibility as the header
+  And the floating input capsule and its controls stay outside the gradient
+  And the composer receives input above the messages
+  And Jump to latest floats directly above the input controls
+  When the composer grows or a reply reference appears
+  Then its overlay reserves enough scroll space without moving the visible message
+  When the owner reaches the latest message
+  Then the complete last message and its actions stay above the input overlay
 
 Scenario: A compact desk gives Overview a full readable row
   Given the desk is 480 or 320 pixels wide and stacks below the conversation
@@ -911,6 +957,9 @@ Scenario: Hidden previews capture the current native viewport
   Scenario: Keyboard drafts remain usable while the Agent thinks
     Given the keyboard composer is empty
     Then Send is disabled
+    And the placeholder and typed text share the 24-pixel input typography
+    And the first input line stays vertically centered with the microphone and Send
+    And the first typed character does not change the single-line input height
     When the user writes a multiline draft
     Then the field expands upwards to four lines and then scrolls
     And Send keeps its fixed position and 44-pixel minimum target

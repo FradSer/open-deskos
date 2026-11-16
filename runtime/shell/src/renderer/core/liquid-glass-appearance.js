@@ -57,13 +57,20 @@
       if (!rootElement || !contentElement) return []
       const rootBox = rootElement.getBoundingClientRect()
       const viewport = doc.getElementById('pages-viewport')?.getBoundingClientRect()
+      const track = doc.getElementById('pages-track')
+      const paging = track?.classList.contains('dragging')
+        || track?.getAnimations?.().some(animation => animation.playState === 'running')
       return [...doc.querySelectorAll(TARGETS)].filter(target => {
         const box = target.getBoundingClientRect()
         if (root.getComputedStyle?.(target)?.visibility === 'hidden') return false
         if (box.width < 2 || box.height < 2 || box.right <= rootBox.left || box.left >= rootBox.right
           || box.bottom <= rootBox.top || box.top >= rootBox.bottom) return false
+        // The SDK paints material into the shared backdrop, outside the pager's
+        // DOM clip. Moving or partially clipped Widgets use their local CSS
+        // material until they settle fully inside the viewport.
         if (target.closest('#pages-viewport') && viewport
-          && (box.right <= viewport.left || box.left >= viewport.right || box.bottom <= viewport.top || box.top >= viewport.bottom)) return false
+          && (paging || box.left < viewport.left || box.right > viewport.right
+            || box.top < viewport.top || box.bottom > viewport.bottom)) return false
         return true
       }).slice(0, MAX_SURFACES)
     }
@@ -172,7 +179,10 @@
         if (agent) mutationObserver.observe(agent, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'data-mode'] })
       }
       addListener(root, 'resize', scheduleReconcile, { passive: true })
-      addListener(doc.getElementById('pages-viewport'), 'scroll', scheduleReconcile, { passive: true })
+      addListener(doc.getElementById('pages-viewport'), 'scroll', scheduleReconcile, { passive: true, capture: true })
+      for (const event of ['transitionrun', 'transitionend', 'transitioncancel']) {
+        addListener(doc.getElementById('pages-track'), event, scheduleReconcile)
+      }
       addListener(doc, 'odk-page-shown', scheduleReconcile, true)
     }
 

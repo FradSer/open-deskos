@@ -79,7 +79,7 @@ function api(calls, state) {
     if (state.fail) throw Error('controlled offline')
     if (!options?.body) return { ok: true, headers: { get: () => state.coverType || 'image/jpeg' }, arrayBuffer: async () => state.cover || Buffer.from('cover') }
     const body = JSON.parse(options.body)
-    assert.equal(body.skill_version, '1.0.4')
+    assert.equal(body.skill_version, '1.0.5')
     assert.equal(options.headers.Authorization, 'Bearer controlled-key')
     return { ok: true, json: async () => body.api_name === '/user/notebooks'
       ? { books: state.books ?? [1, 2].map(id => ({ bookId: String(id), noteCount: 1, book: { title: `Book ${id}`, writer: `Author ${id}`, coverUrl: 'https://controlled/cover' } })) }
@@ -194,12 +194,15 @@ for (const replacement of [false, true, 'signed']) {
   })
 
   test(`${name} hides non-image, empty, and oversized covers and retries errors`, async t => {
-    for (const state of [{ coverType: 'text/html' }, { cover: Buffer.alloc(0) }, { cover: Buffer.alloc(512 * 1024 + 1) }]) {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    const imported = await fixture(t, replacement, { fetchImpl: api([], { coverType: 'application/octet-stream', cover: png }) })
+    assert.equal((await imported.ipc()).highlight.cover, 'data:image/png;base64,' + png.toString('base64'), 'imported book covers use their verified raster type')
+    for (const state of [{ coverType: 'text/html' }, { coverType: 'application/octet-stream', cover: Buffer.from('<svg/>') }, { cover: Buffer.alloc(0) }, { cover: Buffer.alloc(1024 * 1024 + 1) }]) {
       const f = await fixture(t, replacement, { fetchImpl: api([], state) })
       assert.equal((await f.ipc()).highlight.cover, '')
     }
     const calls = []
-    const state = { cover: Buffer.alloc(512 * 1024) }
+    const state = { cover: Buffer.alloc(1024 * 1024) }
     const f = await fixture(t, replacement, { fetchImpl: api(calls, state) })
     assert.equal((await f.ipc()).highlight.cover.length, 'data:image/jpeg;base64,'.length + state.cover.toString('base64').length)
     let failed = true
@@ -213,7 +216,7 @@ for (const replacement of [false, true, 'signed']) {
     assert.match((await retry.ipc()).highlight.cover, /^data:image\/jpeg;base64,/)
   })
 
-  test(`${name} preserves four-book cooldown and bounded notebook synchronization`, async t => {
+  test(`${name} rotates the library fairly with bounded notebook synchronization`, async t => {
     const cached = await fixture(t, replacement, { cache: { version: 2, syncedAt: timestamp,
       highlights: ['A', 'B', 'C', 'D', 'E'].map(title => ({ title, markText: title })) },
       fetchImpl() { throw Error('fresh cache must not synchronize') },
@@ -223,20 +226,45 @@ for (const replacement of [false, true, 'signed']) {
     for (let index = 0; index < 6; index++) titles.push((await cached.ipc()).highlight.title)
     assert.deepEqual(titles, ['B', 'C', 'D', 'E', 'A', 'B'])
     const requests = []
-    const bounded = await fixture(t, replacement, { fetchImpl: async (_url, options) => {
+    let active = 0
+    let peak = 0
+    let libraryTime = timestamp
+    const bounded = await fixture(t, replacement, { now: () => libraryTime, fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body)
       requests.push(body)
+      if (body.api_name === '/book/bookmarklist') {
+        peak = Math.max(peak, ++active)
+        await new Promise(resolve => setImmediate(resolve))
+        active--
+      }
       return { ok: true, json: async () => body.api_name === '/user/notebooks'
-        ? { books: Array.from({ length: 10 }, (_entry, index) => ({ bookId: String(index), noteCount: 3, book: { title: `Book ${index}` } })) }
-        : { updated: Array.from({ length: 3 }, (_entry, index) => ({ type: 1, markText: `Text ${body.bookId}-${index}`, createTime: Number(body.bookId) * 3 + index })) } }
+        ? { books: Array.from({ length: 61 }, (_entry, index) => ({ bookId: String(index), noteCount: 20, book: { title: `Book ${index}` } })) }
+        : { updated: Array.from({ length: 20 }, (_entry, index) => ({ type: 1, markText: `Text ${body.bookId}-${index}`, createTime: (body.bookId === '0' ? Math.floor(libraryTime / 1000) : Number(body.bookId) * 100) + index })) } }
     } })
     await bounded.ipc()
-    assert.equal(requests.length, 9)
-    assert.deepEqual(requests.slice(1).map(body => body.bookId), ['0', '1', '2', '3', '4', '5', '6', '7'])
-    const saved = JSON.parse(fs.readFileSync(bounded.cacheFile, 'utf8'))
-    assert.equal(saved.highlights.length, 20)
-    assert.equal(saved.highlights[0].markText, 'Text 7-2')
-    assert.equal(saved.highlights.at(-1).markText, 'Text 1-1')
+    for (let batch = 1; batch < 4; batch++) {
+      libraryTime += 30 * 60 * 1000
+      await bounded.ipc()
+    }
+    assert.equal(requests.length, 68, 'each sync stays within a sixteen-book budget')
+    assert.equal(new Set(requests.filter(body => body.bookId).map(body => body.bookId)).size, 61)
+    const rotating = await fixture(t, replacement, { cache: JSON.parse(fs.readFileSync(bounded.cacheFile)),
+      now: () => libraryTime, fetchImpl: bounded.configuration.fetchImpl })
+    const rotated = []
+    for (let index = 0; index < 61; index++) {
+      if (index === 30) libraryTime += 30 * 60 * 1000
+      rotated.push((await rotating.ipc()).highlight.title)
+    }
+    assert.equal(requests.length, 85)
+    assert.equal(new Set(rotated).size, 61, 'every book appears before a repeat')
+    assert.ok(peak <= 4, `bookmark concurrency ${peak} exceeds four`)
+    const saved = JSON.parse(fs.readFileSync(rotating.cacheFile, 'utf8'))
+    assert.equal(saved.highlights.length, 200)
+    assert.equal(new Set(saved.highlights.map(entry => entry.title)).size, 61)
+    assert.equal(saved.highlights[0].markText, 'Text 0-19')
+    assert.equal(saved.highlights[0].createTime, Math.floor(libraryTime / 1000) + 19, 'latest notebook remains current while older books synchronize')
+    const counts = Object.values(Object.groupBy(saved.highlights, entry => entry.title)).map(entries => entries.length)
+    assert.ok(Math.max(...counts) - Math.min(...counts) <= 1)
   })
 
   test(`${name} preserves API errors and tolerates cache read and write failures`, async t => {

@@ -21,7 +21,8 @@ function boundedText(text, limit, label) {
 
 /** @typedef {{stop: () => Promise<string>, cleanup: () => Promise<void>, done: Promise<void>}} Recording */
 /** @typedef {{text: string, ui?: object}} ReplyPresentation */
-/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
+/** @typedef {{id: string, label: string, text: string, context: string, expiresAt?: number, perform?: () => Promise<{message: string, presentation: ReplyPresentation}>}} ReplyAction */
+/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getReplyActions?: () => ReplyAction[], failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
 
 export class PersonalAgentService {
   /** @param {Dependencies} dependencies */
@@ -250,7 +251,39 @@ export class PersonalAgentService {
     if (!this.starting && ['idle', 'error'].includes(this.status.state)) this.setState(this.status.state, this.status.message, this.status.transcript, this.status.voiceFailure, this.status.replyPresentation)
   }
 
+  replyActions() {
+    if (this.closed || this.starting || !['idle','error'].includes(this.status.state)) return []
+    try { return this.dependencies.getReplyActions?.() ?? [] } catch { return [] }
+  }
+
+  sendReplyAction(id, applications = undefined) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return false
+    const action = this.replyActions().find(value => value.id === id)
+    if (!action || action.expiresAt !== undefined && action.expiresAt <= Date.now()) return false
+    if (typeof action.perform === 'function') {
+      if (this.watch?.responding) return false
+      this.replyFrame = {ownerTurnId:randomUUID()}
+      this.watch?.setBusy(true)
+      this.setState('thinking','',action.label)
+      this.pending = (async () => {
+        try {
+          const result = await action.perform()
+          if (!this.closed) {
+            this.setState('idle',result.message,this.status.transcript,undefined,result.presentation)
+            this.watch?.interact()
+          }
+        } catch {
+          console.warn(JSON.stringify({event:'reply_action_failed'}))
+          if (!this.closed) this.setState('error','操作结果未确认，请先查看最新状态。')
+        } finally {this.watch?.setBusy(false)}
+      })()
+      return true
+    }
+    return this.sendText(action.text, undefined, applications)
+  }
+
   setState(state, message = '', transcript = this.status.transcript, voiceFailure = undefined, replyPresentation = undefined) {
+    clearTimeout(this.replyActionTimer)
     const limit = this.proposalFrame.proposals.length ? 8192 : 16384
     const reply = boundedText(message, limit, 'Response')
     const notifications = !this.starting && ['idle', 'error'].includes(state) ? this.pendingNotifications.splice(0) : []
@@ -260,6 +293,16 @@ export class PersonalAgentService {
       message: reply, ...(state === 'error' && ['microphone','timeout','unavailable','protocol','invalid_audio','cleanup'].includes(voiceFailure) ? {voiceFailure} : {}), ...(notifications.length ? { notifications } : {}),
       ...(state === 'idle' && replyPresentation ? { replyPresentation } : {}),
       transcript: boundedText(transcript, 4096, 'Transcript'),
+    }
+    if (this.dependencies.getReplyActions) {
+      this.status.replyActions = this.replyActions().map(({text,perform,...action}) => action)
+      const deadline = Math.min(...this.status.replyActions.map(action => action.expiresAt).filter(value => Number.isFinite(value) && value > Date.now()))
+      if (Number.isFinite(deadline)) {
+        this.replyActionTimer = setTimeout(() => {
+          if (!this.closed) this.setState(this.status.state,this.status.message,this.status.transcript,this.status.voiceFailure,this.status.replyPresentation)
+        },Math.min(2147483647,deadline-Date.now()+1))
+        this.replyActionTimer.unref?.()
+      }
     }
     for (const listener of this.listeners) listener(this.status)
     this.drainRemote()
@@ -501,6 +544,7 @@ export class PersonalAgentService {
   }
 
   close() {
+    clearTimeout(this.replyActionTimer)
     this.terminated = true
     if (!this.closing) {
       const attempt = this.suspending

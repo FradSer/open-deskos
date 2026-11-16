@@ -356,7 +356,10 @@ async function surfaceAffordances(win) {
             && (sdk ? style.borderTopColor === 'rgba(0, 0, 0, 0)' && style.boxShadow === 'none' && style.clipPath !== 'none' : style.borderTopColor !== 'rgba(0, 0, 0, 0)') && getComputedStyle(node, '::after').content === 'none'
             && !node.matches('[tabindex],button') && !node.querySelector('button:not(.widget-launch),input,select,textarea,a[href]')
             && node.querySelector('.widget-launch')?.tagName === 'BUTTON'
-        }), color: css.borderTopColor }
+        }), color: css.borderTopColor,
+          sdk: document.documentElement.dataset.liquidGlass === 'sdk' && nodes[0].classList.contains('lg-surface'),
+          edge: css.getPropertyValue('--odk-glass-edge').trim(),
+          radius: css.clipPath !== 'none' ? parseFloat(css.getPropertyValue('--lg-radius')) : parseFloat(css.borderTopLeftRadius) }
       })()`)
       check(`Widget reading and App continuation frame: ${theme} ${width}x${height}`, widgets.static, widgets)
       await openQuota(win)
@@ -366,9 +369,17 @@ async function surfaceAffordances(win) {
       const rest = await win.webContents.executeJavaScript(`(() => {
         document.querySelector('#app-back').focus()
         const frame = document.getElementById('app-view'), css = getComputedStyle(frame), rect = frame.getBoundingClientRect()
-        return { color: css.borderTopColor, widgetColor: getComputedStyle(document.querySelector('.widget[data-interaction="display-only"]')).borderTopColor, material: document.documentElement.dataset.liquidGlass, width: css.borderTopWidth, outline: css.outlineStyle, size: [rect.width, rect.height] }
+        return { color: css.borderTopColor, material: document.documentElement.dataset.liquidGlass,
+          sdk: document.documentElement.dataset.liquidGlass === 'sdk' && frame.classList.contains('lg-surface'),
+          clip: css.clipPath, edge: css.getPropertyValue('--odk-glass-edge').trim(),
+          radius: css.clipPath !== 'none' ? parseFloat(css.getPropertyValue('--lg-radius')) : parseFloat(css.borderTopLeftRadius),
+          width: css.borderTopWidth, outline: css.outlineStyle, size: [rect.width, rect.height] }
       })()`)
-      check(`App resting frame: ${theme} ${width}x${height}`, rest.width === '1px' && rest.color === widgets.color && rest.outline === 'none', rest)
+      // A clipped Widget uses the CSS edge while the stationary App can keep
+      // its SDK edge. Compare their shared material and effective geometry.
+      const matchingEdge = rest.sdk === widgets.sdk ? rest.color === widgets.color
+        : !widgets.sdk && rest.sdk && rest.color === 'rgba(0, 0, 0, 0)' && rest.clip !== 'none' && rest.edge === widgets.edge
+      check(`App resting frame: ${theme} ${width}x${height}`, rest.width === '1px' && matchingEdge && rest.radius === widgets.radius && rest.outline === 'none', { ...rest, widget: widgets })
       const active = await win.webContents.executeJavaScript(`(() => {
         document.querySelector('#quota-refresh').focus()
         const frame = document.getElementById('app-view'), css = getComputedStyle(frame), rect = frame.getBoundingClientRect()

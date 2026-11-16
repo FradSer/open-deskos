@@ -182,6 +182,7 @@ async function main() {
     createService() {
       service = new PersonalAgentService({
         getJudgmentStatus: () => runtime?.agent.judgmentStatus,
+        getReplyActions: () => runtime?.agent.replyActions?.() ?? [],
         checkJev: env.ODK_JEV_PROVIDER === 'disabled' ? signal => checkJevAuthentication({env, signal})
           : createOptionalJevHealthCheck({check: (signal, agent) => typeof agent.checkJevAuthentication === 'function'
             ? agent.checkJevAuthentication(signal) : { status: 'unavailable', reason: 'credential_unavailable' }, getAgent: () => runtime?.agent}),

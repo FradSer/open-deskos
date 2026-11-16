@@ -1,4 +1,21 @@
 Feature: WeRead highlight widget
+  Scenario: Imported book covers keep a bounded raster image
+    Given a book cover response uses the generic binary media type
+    When its bytes identify a supported raster image within one mebibyte
+    Then the source provides local image data with the detected raster media type
+    And non-image bytes and larger responses remain hidden
+
+  Scenario: Rotation covers the synchronized library instead of a few recent books
+    Given notebook access returns many books with uneven highlight counts
+    When the source synchronizes the library
+    Then its catalog includes up to one hundred notebooks
+    And each synchronization reads at most sixteen books with four concurrent bookmark requests
+    And later synchronizations visit books that were not recently synchronized
+    And each batch preserves the retained highlights from other books
+    And it retains up to two hundred highlights distributed across those books
+    And each available book appears before the rotation repeats a book
+    And the latest-highlight reading still returns the newest retained excerpt
+
   Scenario: Cached highlights retain locally readable book covers without notebook access
     Given a retained highlight has its original remote book cover URL
     And notebook access is not configured
@@ -191,10 +208,12 @@ Feature: WeRead highlight widget
     And the title has one supporting size
     And the author and date share the same smallest size
 
-  Scenario: The App preserves its matching Widget excerpt size
+  Scenario: The App fits its own reading area
     Given the Widget fits an excerpt above its decoded book cover
-    When the App renders the same excerpt with different footer measurements
-    Then it retains the Widget excerpt size while the complete text fits
+    When the App has more room for the same excerpt
+    Then its excerpt grows independently of the Widget size
+    And fitting reserves the App metadata and cover measurements
+    And its primary text stays at least 24 pixels
 
   Scenario: Reading excerpt uses the shared widget inset
     Given the reading widget is displayed on the desktop

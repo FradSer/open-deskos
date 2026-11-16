@@ -87,11 +87,11 @@ test('user-level Markdown directives compile into validated source rules', async
     '',
   ].join('\n')
   const compiled = compileOwnerMarkdown(body)
-  assert.deepEqual(compiled.mustShow, ['odk.service.futu-main'])
+  assert.deepEqual(compiled.mustShow, ['futu-poller'])
   assert.deepEqual(compiled.unapplied, ['Always show: Pi sessions'])
   assert.ok(!compiled.mustShow.includes('odk.app.pi-sessions'))
   const loaded = await loadOwnerMarkdownPreferences({ read: async () => body })
-  assert.deepEqual(loaded.mustShow, ['odk.service.futu-main'])
+  assert.deepEqual(loaded.mustShow, ['futu-poller'])
   assert.deepEqual(loaded.privateSources, DEFAULT_OVERVIEW_PREFERENCES.privateSources)
   const readings = [quota(), futu()]
   const text = resolveHomeTemplate(fallbackHomeSelection(readings, Date.now(), loaded), readings)
@@ -118,7 +118,7 @@ test('the resident entry point loads the owner Markdown, not the retired JSON', 
 test('the operator helper writes Markdown that the host compiles back', async () => {
   const { writeOwnerMarkdown, compileOwnerMarkdown } = await import('../src/overview-preferences.mjs')
   let stored = ''
-  const result = await writeOwnerMarkdown({ alwaysShow: ['holdings'] }, {
+  const result = await writeOwnerMarkdown({ alwaysShow: ['holdings'], neverDisclose: ['Pi sessions'], exclude: ['WeRead'] }, {
     env: { ODK_OVERVIEW_PREFERENCES_MD: '/owner/overview-preferences.md' },
     write: async (_path, body) => { stored = body },
     makeDirectory: async () => {},
@@ -128,8 +128,51 @@ test('the operator helper writes Markdown that the host compiles back', async ()
   assert.match(result.path, /owner/)
   assert.match(stored, /Always show: holdings/)
   assert.match(stored, /Never disclose: Pi sessions/)
+  assert.match(stored, /Exclude: WeRead/)
+  assert.equal(stored.match(/Never disclose: Pi sessions/g).length, 1)
   const compiled = compileOwnerMarkdown(stored)
-  assert.deepEqual(compiled.mustShow, ['odk.service.futu-main'])
+  assert.deepEqual(compiled.mustShow, ['futu-poller'])
   assert.ok(compiled.privateSources.includes('odk.app.pi-sessions'))
+  assert.deepEqual(compiled.excludedSources, ['odk.tile.weread'])
   assert.deepEqual(compiled.unapplied, [])
+})
+
+test('legacy owner rules retain the current Futu source until Markdown replaces them', async () => {
+  const legacy = JSON.stringify({ version: 1, mustShow: ['odk.service.futu-main'], privateSources: ['odk.app.pi-sessions'] })
+  const loaded = await loadOwnerMarkdownPreferences({ read: async path => {
+    if (path.endsWith('.md')) throw Object.assign(Error('Missing Markdown'), { code: 'ENOENT' })
+    assert.ok(path.endsWith('overview-preferences.json'))
+    return legacy
+  } })
+  assert.deepEqual(loaded.mustShow, ['futu-poller'])
+  let reads = 0
+  const replaced = await loadOwnerMarkdownPreferences({ read: async () => { reads++; return 'Exclude: WeRead' } })
+  assert.deepEqual(replaced.mustShow, [])
+  assert.equal(reads, 1, 'Existing Markdown is authoritative')
+})
+
+test('owner exclusion removes WeRead, its descendants and previous facts from all selection paths', async () => {
+  const preferences = await loadOwnerMarkdownPreferences({ read: async () => 'Always show: Futu\nExclude: WeRead' })
+  assert.deepEqual(preferences.mustShow, ['futu-poller'])
+  assert.deepEqual(preferences.excludedSources, ['odk.tile.weread'])
+  const readings = [source('futu-poller', 'portfolio', { todayChangePercent: 0.37 }),
+    source('odk.tile.weread', 'reading', { title: 'Excluded private book' }),
+    source('odk.tile.weread.latest', 'reading', { title: 'Excluded latest book' }), quota()]
+  const facts = homeFactVariables(readings, Date.now(), preferences)
+  assert.ok(facts.every(fact => !fact.id.startsWith('odk.tile.weread')))
+  let calls = 0
+  const generated = await generateHomeSelection(readings, { preferences,
+    previous: [{ sources: [{ id: 'odk.tile.weread' }] }],
+    choose: async request => {
+      calls++
+      assert.doesNotMatch(JSON.stringify(request), /Excluded|WeRead|weread/)
+      assert.ok(request.previous.every(item => item.services.length === 0))
+      return { items: [] }
+    } })
+  assert.ok(calls > 0)
+  for (const raw of [generated, fallbackHomeSelection(readings, Date.now(), preferences)]) {
+    const text = resolveHomeTemplate(raw, readings).items.map(item => item.text).join(' ')
+    assert.match(text, /\+0\.37%/)
+    assert.doesNotMatch(text, /Excluded|WeRead|weread/)
+  }
 })

@@ -206,6 +206,10 @@ function createSystemChannelPlugins() {
           if (client.sendTextReceipt) return client.sendTextReceipt(text, reference)
           return { accepted: await (reference ? client.sendText(text, reference) : client.sendText(text)) }
         })
+        bind(ctx, 'odk-personal-agent-reply-action', async (event, id) => {
+          if (pendingToggle || config.isConsumerFrame?.(event) !== true || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return {accepted:false}
+          return client.replyActionReceipt?.(id) ?? {accepted:false}
+        })
         bind(ctx, 'odk-personal-agent-proposal', (_event, command) => {
           if (!command || !['proposal_list', 'proposal_presented', 'proposal_respond'].includes(command.type) || JSON.stringify(command).length > 4096) return { accepted: false }
           if (command.type === 'proposal_respond' && (typeof command.id !== 'string' || command.id.length !== 36

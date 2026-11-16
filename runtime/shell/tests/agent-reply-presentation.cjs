@@ -4,6 +4,8 @@ const assert = require('node:assert/strict')
 const os = require('node:os')
 const fs = require('node:fs')
 const { capturePaintedPage } = require('./helpers/native-page-capture')
+const { integrationURL } = require('./helpers/repo-root')
+const { randomUUID } = require('node:crypto')
 
 const nativeGpu = (process.argv.includes('--native-gpu') || (process.platform === 'linux' && process.arch === 'arm64' && require('../src/gpu-config').resolveGpuBackend() === 'mali'))
   ? require('./helpers/native-gpu').nativeGpuCheck(app) : null
@@ -24,6 +26,7 @@ const reply = [
   '',
   '仍需确认：返回准确的 taskId、目标 cm5 和项目路径收据；创建 Widget 草稿并返回草稿路径及独立字段解析检查结果。',
 ].join('\n')
+let replyActionHandler = () => ({accepted:false,delivery:'refused'})
 
 app.whenReady().then(async () => {
   for (const channel of ['odk-opencode-go-status', 'odk-pi-sessions', 'odk-hydra-status', 'odk-weread-highlight',
@@ -34,6 +37,7 @@ app.whenReady().then(async () => {
   }
   ipcMain.handle('odk-personal-agent-text', () => ({ accepted: true }))
   ipcMain.handle('odk-personal-agent-proposal', () => ({ accepted: true }))
+  ipcMain.handle('odk-personal-agent-reply-action', (_event,id) => replyActionHandler(id))
 
   const win = new BrowserWindow({
     show: false, width: 480, height: 925, useContentSize: true,
@@ -324,6 +328,103 @@ app.whenReady().then(async () => {
     assert.deepEqual(actual.radii, ['4px', '12px'], theme + ': code backgrounds have rounded corners')
   }
   console.log('PASS inline and fenced OpenUI code with rounded corners across four themes at 320px')
+
+  // Drive real controls through the channel, service, and transaction engine.
+  // Only the provider and model are substituted; this cannot reach a real ride.
+  const { createRideEngine } = await import(integrationURL('personal-agent/src/didi/engine.mjs'))
+  const { PersonalAgentService } = await import(integrationURL('personal-agent/src/service.mjs'))
+  const { listen } = await import(integrationURL('personal-agent/src/socket.mjs'))
+  const { protectProactivePath } = await import(integrationURL('personal-agent/src/proactive-private.mjs'))
+  const { createPersonalAgentClient } = require('../src/personal-agent-client')
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(),'odk-reply-actions-'))
+  protectProactivePath(stateDir)
+  const calls = [], turns = []
+  let clock = Date.now()
+  const engine = await createRideEngine({stateFile:path.join(stateDir,'ride.json'),sandbox:true,now:()=>clock,
+    call:async (name,args) => {
+      calls.push(name)
+      if(name==='maps_textsearch')return [{display_name:args.keywords,location:{lng:1,lat:2}}]
+      if(name==='taxi_estimate')return {traceId:'fixture-quote',items:[{productName:'快车',productCategory:'1',priceText:'20元'},{productName:'出租车',productCategory:'2',priceText:'26元'}]}
+      if(name==='taxi_create_order')return {orderId:'fixture-order',statusCode:0}
+      if(name==='taxi_cancel_order')return {success:true}
+      if(name==='taxi_query_order')return {orderId:'fixture-order',statusCode:engine.snapshot().phase==='terminal'?7:0}
+      throw Error('Unexpected fixture call')
+    }})
+  const quote = async () => {
+    engine.beginTurn('Fixture quote')
+    await engine.search({keywords:'起点',city:'深圳市'});await engine.search({keywords:'终点',city:'深圳市'})
+    await engine.estimate({from_name:'起点',from_lng:'1',from_lat:'2',to_name:'终点',to_lng:'1',to_lat:'2'})
+  }
+  const service = new PersonalAgentService({getReplyActions:()=>engine.replyActions(),record:async()=>{throw Error('No microphone')},transcribe:async()=>'',
+    prompt:async () => {throw Error('A current host action must not wait for model generation')},
+    projectReply:async () => {throw Error('A host action already has shared OpenUI')}})
+  const stopTurns = service.subscribe(status=>{if(status.state==='thinking'&&status.ownerTurnId&&!turns.includes(status.ownerTurnId))turns.push(status.ownerTurnId)})
+  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\odk-actions-${randomUUID()}` : path.join(stateDir,'a.sock')
+  const token = randomUUID()
+  const server = await listen(endpoint,service,{token})
+  let serverClosed = false
+  const client = createPersonalAgentClient({socketPath:endpoint,token})
+  const unsubscribe = client.subscribe(status=>win.webContents.send('odk-personal-agent-status',status))
+  try {
+    await quote();service.setState('idle','沙箱测试，不代表真实车辆或真实行程。请选择车型。','Fixture quote')
+    client.start()
+    for(let i=0;i<100&&!client.snapshot().textInput;i++)await delay(10)
+    replyActionHandler=id=>client.replyActionReceipt(id)
+    await delay(180)
+    const click = async (label,mode='mouse') => {
+      const target = await run(`(() => {const button=[...document.querySelectorAll('.agent-reply-actions button')].find(node=>node.textContent.startsWith(${JSON.stringify(label)}));if(!button)return null;button.scrollIntoView({block:'center'});button.focus({preventScroll:true});const rect=button.getBoundingClientRect();return {id:button.dataset.replyAction,disabled:button.disabled,x:rect.x+rect.width/2,y:rect.y+rect.height/2,height:rect.height,font:getComputedStyle(button).fontSize}})()`)
+      assert.ok(target && !target.disabled,label+' is available');assert.ok(target.height>=44,label+' has a touch target')
+      if(mode==='keyboard') {win.webContents.focus();win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'});win.webContents.sendInputEvent({type:'char',keyCode:'\r'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})}
+      else {win.webContents.sendInputEvent({type:'mouseDown',x:Math.round(target.x),y:Math.round(target.y),button:'left',clickCount:1});win.webContents.sendInputEvent({type:'mouseUp',x:Math.round(target.x),y:Math.round(target.y),button:'left',clickCount:1})}
+      for(let i=0;i<150&&(!turns.length||service.status.state==='thinking'||client.snapshot().replyActions?.some(action=>action.id===target.id));i++)await delay(10)
+      await service.pending;await delay(100)
+      return target
+    }
+    await run(`(() => {const input=document.querySelector('.agent-composer textarea');input.value='保留我的草稿';input.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+    for(const theme of ['instrument','pixel','border-beam','liquid-glass']) {
+      await run(`odkTheme.set(${JSON.stringify(theme)})`)
+      for(const width of [320,480]) {
+        win.setContentSize(width,925);await delay(60)
+        assert.equal(await run(`(() => {const group=document.querySelector('.agent-reply-actions');return group.getBoundingClientRect().height>0&&group.scrollWidth<=group.clientWidth+1&&[...group.querySelectorAll('button')].every(node=>node.getBoundingClientRect().height>=44)})()`),true,theme+' '+width+' action layout')
+        const corners = await run(`(() => {
+          const group=document.querySelector('.agent-reply-actions'),bubble=group.closest('.agent-message-bubble')
+          const buttons=[...group.querySelectorAll('button')],outer=bubble.getBoundingClientRect(),style=getComputedStyle(bubble)
+          return {outerRadius:parseFloat(style.borderBottomLeftRadius),inset:parseFloat(style.paddingBottom),
+            radii:buttons.map(button=>parseFloat(getComputedStyle(button).borderBottomLeftRadius)),
+            leading:buttons[0].getBoundingClientRect().left-outer.left,bottom:outer.bottom-buttons.at(-1).getBoundingClientRect().bottom}
+        })()`)
+        assert.deepEqual(corners.radii,corners.radii.map(()=>Math.max(0,corners.outerRadius-corners.inset)),theme+' '+width+' action corners follow their message bubble')
+        assert.equal(corners.leading,corners.inset,theme+' '+width+' action leading inset')
+        assert.equal(corners.bottom,corners.inset,theme+' '+width+' action bottom inset')
+      }
+    }
+    win.setContentSize(1280,800);await delay(120)
+    await click('选择快车')
+    assert.equal(calls.includes('taxi_create_order'),false,'selection only prepares a proposal')
+    const confirm = await run(`document.querySelector('.agent-reply-actions button').dataset.replyAction`)
+    assert.match(await run(`document.querySelector('.agent-reply-actions').textContent`),/起点.*终点.*20元/s)
+    if(process.env.ODK_TEST_SCREENSHOT_DIR)fs.writeFileSync(path.join(process.env.ODK_TEST_SCREENSHOT_DIR,'ride-confirm-buttons.png'),(await capturePaintedPage(win)).toPNG())
+    await click('确认叫车','keyboard')
+    assert.equal(calls.filter(name=>name==='taxi_create_order').length,1)
+    assert.equal((await client.replyActionReceipt(confirm)).accepted,false,'consumed controls cannot be replayed')
+    await click('取消订单')
+    assert.equal(calls.includes('taxi_cancel_order'),false,'cancellation needs its separate confirmation')
+    assert.match(await run(`document.querySelector('.agent-reply-actions').textContent`),/费用尚未确认/)
+    await click('确认取消','keyboard')
+    assert.equal(calls.filter(name=>name==='taxi_cancel_order').length,1)
+    assert.equal(new Set(turns).size,4,'every control created a separate owner turn')
+    assert.equal(await run(`document.querySelector('.agent-composer textarea').value`),'保留我的草稿')
+    assert.ok(await run(`Boolean(document.querySelector('.agent-message-body .openui-suggestion'))`),'result uses shared OpenUI')
+    await quote();service.setState('idle','新报价','Fixture quote');await delay(150)
+    clock+=180000
+    const stale=client.snapshot().replyActions[0].id
+    assert.equal((await client.replyActionReceipt(stale)).accepted,false,'an expired quote is revalidated on the resident')
+    await server.close();serverClosed = true;await delay(80)
+    assert.equal(await run(`document.querySelectorAll('.agent-reply-actions button:not(:disabled)').length`),0,'disconnect removes controls')
+    console.log('PASS ride buttons: pointer selection, keyboard confirmation, one create/cancel, stale/replay/disconnect refusal, preserved draft, four themes x two widths')
+  } finally {
+    unsubscribe();stopTurns();client.stop();await service.close();if (!serverClosed) await server.close();await engine.close();fs.rmSync(stateDir,{recursive:true,force:true})
+  }
 
   if (nativeGpu) await nativeGpu(win)
   clearTimeout(timer)

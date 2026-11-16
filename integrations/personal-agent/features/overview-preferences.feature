@@ -25,6 +25,21 @@ Feature: Owner-configured Overview preferences
     Then the compiled Overview includes the Futu daily change
     And the displayed value comes from the current local reading
 
+  Scenario: Existing owner rules survive the Markdown upgrade
+    Given the owner has only the legacy JSON preference file
+    And it requires the Futu source
+    When the resident Agent loads the owner preferences
+    Then the current Futu poller retains its required display slot
+    And an existing Markdown file takes precedence over legacy rules
+
+  Scenario: The owner excludes WeRead from Overview generation
+    Given the owner states "Always show: Futu" and "Exclude: WeRead"
+    And WeRead publishes a Widget source and a latest-book source
+    When Overview reads sources and generates its summary
+    Then neither WeRead source is read or sent to the model
+    And previous WeRead facts cannot enter generation or local recovery
+    And the required Futu percentage stays visible
+
   Scenario: Pi sessions never disclose their work
     Given the owner forbids Pi session details in Overview
     And five Pi sessions report goals, projects and activity

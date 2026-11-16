@@ -557,8 +557,14 @@ for (const [name, file] of [['Weather layout', 'weather-layout.cjs'], ['Weather'
       assert.ok(statement, 'Software rendering must be selected before readiness')
       assert.ok(source.indexOf(statement) < source.indexOf('app.whenReady()'))
       let calls = 0
-      vm.runInNewContext(statement, { nativeGpu: null, process: { platform }, app: { disableHardwareAcceleration() { calls++ } } })
+      const context = { nativeGpu: null, phase: 'continuations', process: { platform }, app: { disableHardwareAcceleration() { calls++ } } }
+      vm.runInNewContext(statement, context)
       assert.equal(calls, platform === 'linux' ? 1 : 0)
+      if (name === 'Widget navigation') {
+        calls = 0
+        vm.runInNewContext(statement, { ...context, phase: 'glass-containment' })
+        assert.equal(calls, 0, 'The material containment check preserves native GPU rendering on every host')
+      }
     })
   }
 }
@@ -702,21 +708,22 @@ function runNavigationCli(results, argv = []) {
   return { requests, exits, logs }
 }
 
-test('default navigation runs both complete phases and retains every phase result', () => {
-  const actual = runNavigationCli([{ status: 0 }, { status: 0 }])
+test('default navigation runs every complete phase and retains every phase result', () => {
+  const actual = runNavigationCli([{ status: 0 }, { status: 0 }, { status: 0 }])
   assert.deepEqual(actual.requests.map(request => [request.file, ...request.args]), [
     ['widget-navigation.cjs', '--navigation-phase=continuations'],
     ['widget-navigation.cjs', '--navigation-phase=responsive'],
+    ['widget-navigation.cjs', '--navigation-phase=glass-containment'],
   ])
   assert.ok(actual.requests.every(request => request.options.timeout === 65000))
   assert.deepEqual(actual.exits, [0])
-  assert.ok(actual.logs.some(line => line === 'WIDGET_NAVIGATION_PHASE_STATUS: [0,0]'))
+  assert.ok(actual.logs.some(line => line === 'WIDGET_NAVIGATION_PHASE_STATUS: [0,0,0]'))
 })
 
 test('navigation aggregate rejects child errors, signals, and incomplete exits', () => {
   for (const rejected of [{ status: 1 }, { status: null }, { status: 0, signal: 'SIGTERM' }, { status: 0, error: Error('ETIMEDOUT') }]) {
-    const actual = runNavigationCli([rejected, { status: 0 }])
-    assert.equal(actual.requests.length, 2, 'a failed first phase does not omit later coverage')
+    const actual = runNavigationCli([rejected, { status: 0 }, { status: 0 }])
+    assert.equal(actual.requests.length, 3, 'a failed first phase does not omit later coverage')
     assert.deepEqual(actual.exits, [1])
   }
 })

@@ -46,7 +46,7 @@ const controlledFetch = async (url, options) => {
   assert.equal(cacheLoaded, false, 'Retained recent cache must avoid API synchronization')
   apiCalls++
   const body = JSON.parse(options.body)
-  assert.equal(body.skill_version, '1.0.4')
+  assert.equal(body.skill_version, '1.0.5')
   if (mode === 'error') return { ok: false, status: 503 }
   assert.ok(['live', 'empty'].includes(mode))
   if (body.api_name === '/user/notebooks') {
