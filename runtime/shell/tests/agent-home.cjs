@@ -789,7 +789,7 @@ async function assertThreadReferences() {
   const owner={id:'acbd1234-1234-4123-8123-123456789abc',at:at+300,threadId:source.threadId,sessionId:source.sessionId,
     text:'请检查一段较长的引用 '.repeat(12).trim(),replyTo:{messageId:next.id,sourceKey:source.key,sourceRevision:next.sources[0].revision},status:'answered',answer:'引用现在随消息气泡一起显示。'}
   const selector=item=>`[data-remote-id="${item.id}"]`
-  const read=async (messages,replies=[])=>{publishStatus({state:'idle',jev:{status:'verified'},remote:{state:'live',messages,replies,total:3}});await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')}
+  const read=async (messages,replies=[],decisions=[])=>{publishStatus({state:'idle',jev:{status:'verified'},remote:{state:'live',messages,replies,decisions,total:3}});await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')}
   await read([other,first])
   await evaluate(`window.__referenceOrigin=document.querySelector('${selector(first)}')`)
   await read([next])
@@ -816,6 +816,18 @@ async function assertThreadReferences() {
   }
   await read([next],[owner]);await read([next],[owner])
   assert.equal(await evaluate(`[...document.querySelectorAll('.agent-message-reference span')].filter(node=>node.textContent.startsWith(${JSON.stringify(owner.text.slice(0,30))})).length`),1,'A replayed native answer quotes its exact owner message once')
+  const decision = { id: 'ac'.repeat(32), threadId: source.threadId, sessionId: owner.sessionId, kind: 'approval',
+    taskName: name, label: 'Confirm a read-only check', at: at + 500 }
+  const notice = '[data-gateway-decision-id="' + decision.id + '"]'
+  await read([next], [owner], [decision])
+  await read([next], [owner], [decision, decision])
+  assert.equal(await evaluate('document.querySelectorAll(' + JSON.stringify(notice) + ').length'), 1)
+  assert.equal(await evaluate('document.querySelectorAll(' + JSON.stringify(notice + ' button') + ').length'), 1)
+  await evaluate('document.querySelector(' + JSON.stringify(notice + ' .agent-session-open') + ').click()')
+  assert.equal(await evaluate("document.querySelector('.agent-thread-nav span').textContent"), name)
+  await read([next], [owner])
+  assert.equal(await evaluate('document.querySelector(' + JSON.stringify(notice) + ')'), null)
+  await evaluate("document.querySelector('.agent-thread-all').click()")
   for (const theme of ['instrument','pixel','border-beam','liquid-glass']) {
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
     for (const [width,height] of [[1280,800],[320,480]]) {

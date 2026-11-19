@@ -183,6 +183,7 @@
       const promptsByReply = new WeakMap()
       const seenNotifications = new Set()
       const remoteMessages = new Map()
+      const decisionMessages = new Map()
       const durableReplies = new Map()
       const remoteRecords = new Map()
       const timeline = new Map()
@@ -421,7 +422,7 @@
           label.addEventListener('click', () => { openThread({ id: source.threadId, sessionId: source.sessionId, name: taskName(source) }); latest() })
         }
         row.append(label)
-        if (/^[a-f0-9]{64}$/.test(item.id) && typeof source.key === 'string' && source.key.trim() && /^[a-f0-9]{64}$/.test(source.revision)) {
+        if (item && /^[a-f0-9]{64}$/.test(item.id) && typeof source.key === 'string' && source.key.trim() && /^[a-f0-9]{64}$/.test(source.revision)) {
           const button = document.createElement('button')
           button.type = 'button';button.className = 'agent-session-reply'
           button.textContent = 'Reply';button.dataset.sourceKey = source.key
@@ -635,6 +636,39 @@
         orderTimeline()
         showThread(selectedThread)
       }
+      function renderGatewayDecisions(decisions = []) {
+        const active = new Set()
+        for (const item of decisions) {
+          if (active.has(item.id)) continue
+          active.add(item.id)
+          let row = decisionMessages.get(item.id)
+          if (!row) {
+            const body = message('assistant', '')
+            const article = body.closest('article')
+            article.classList.add('agent-update')
+            article.dataset.gatewayDecisionId = item.id
+            const actions = document.createElement('div')
+            actions.className = 'agent-message-actions agent-update-sources'
+            body.closest('.agent-message-bubble').append(actions)
+            row = { article, body, actions, taskName: '' }
+            decisionMessages.set(item.id, row)
+          }
+          const summary = item.kind === 'approval' ? 'Your approval is needed' : 'Your input is needed'
+          const content = item.label ? summary + ' · ' + item.label : summary
+          if (row.body.textContent !== content) row.body.textContent = content
+          if (row.taskName !== item.taskName) {
+            const focused = row.actions.contains(document.activeElement)
+            row.actions.replaceChildren(sessionLabel(item))
+            row.taskName = item.taskName
+            if (focused) row.actions.querySelector('button')?.focus({ preventScroll: true })
+          }
+          timelineEntry(row.article, item.at, [item.threadId])
+        }
+        for (const [id, row] of decisionMessages) if (!active.has(id)) {
+          removeMessage(row.article)
+          decisionMessages.delete(id)
+        }
+      }
 
       // A generated card is the result, not a hidden appendix. Render it in full
       // by default. A very long card stays a card: its bottom fades out and a
@@ -797,6 +831,7 @@
         const busy = ['starting', 'sending', 'recording', 'transcribing', 'thinking'].includes(status.state)
         if (status.state === 'unavailable') for (const owner of ownerTurns.values()) owner.live = false
         renderRemote(status.remote)
+        renderGatewayDecisions(status.state === 'unavailable' ? [] : status.remote?.decisions)
         renderHistory(status.conversation)
         const newTurn = !proposalReply && !status.replyTo && status.transcript && (!turn || (status.ownerTurnId ? status.ownerTurnId !== turn.ownerTurnId : status.transcript !== turn.prompt || (turn.completed && status.state === 'thinking')))
         if (newTurn) {

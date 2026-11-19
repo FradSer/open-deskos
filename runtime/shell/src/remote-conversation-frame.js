@@ -45,7 +45,17 @@ function parseRemoteConversation(value) {
     replies.push({...(reply.sessionId!==undefined?{sessionId:reply.sessionId}:{}),id:reply.id,threadId:reply.threadId,text:reply.text,replyTo:reference,status:reply.status,at:reply.at,
       ...(reply.answer!==undefined?{answer:reply.answer}:{}),...(receipt?{receipt:{...(receipt.accepted!==undefined?{accepted:receipt.accepted}:{}),...(receipt.delivery?{delivery:receipt.delivery}:{}),...(receipt.mutationId?{mutationId:receipt.mutationId}:{})}}:{})})
   }
-  return {state:value.state,messages,...(value.omittedReplies!==undefined?{omittedReplies:value.omittedReplies}:{}),...(value.expiredReplies!==undefined?{expiredReplies:value.expiredReplies}:{}),...(value.replies!==undefined?{replies}:{}),total:Number.isSafeInteger(value.total)?value.total:messages.length,
+  const decisions = new Map()
+  if (Array.isArray(value.decisions) && value.decisions.length <= 32) {
+    for (const item of value.decisions) {
+      if (!sha(item?.id) || decisions.has(item.id) || !sha(item.threadId) || !text(item.sessionId, 36) || !uuid(item.sessionId.toLowerCase())
+        || !Number.isSafeInteger(item.at) || item.at < 0 || !['approval', 'input'].includes(item.kind)
+        || !text(item.taskName, 40) || !item.taskName.trim() || !text(item.label, 120) || /[\r\n\t]/.test(item.label)) continue
+      const { id, threadId, sessionId, at, kind, taskName, label } = item
+      decisions.set(id, { id, threadId, sessionId, at, kind, taskName, label })
+    }
+  }
+  return {state:value.state,messages,...(value.decisions!==undefined?{decisions:[...decisions.values()]}:{}),...(value.omittedReplies!==undefined?{omittedReplies:value.omittedReplies}:{}),...(value.expiredReplies!==undefined?{expiredReplies:value.expiredReplies}:{}),...(value.replies!==undefined?{replies}:{}),total:Number.isSafeInteger(value.total)?value.total:messages.length,
     expiredMessages:Number.isSafeInteger(value.expiredMessages)?value.expiredMessages:0,omitted:Number.isSafeInteger(value.omitted)?value.omitted:0,hasMore:value.hasMore===true,heldCount:Number.isSafeInteger(value.heldCount)?value.heldCount:0}
 }
 module.exports={parseRemoteConversation}

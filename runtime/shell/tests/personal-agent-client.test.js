@@ -11,6 +11,19 @@ const path = require('node:path')
 const { once } = require('node:events')
 const { integrationURL } = require('./helpers/repo-root')
 const { createPersonalAgentClient, resolvePersonalAgentSocketPath } = require('../src/personal-agent-client')
+const { parseRemoteConversation } = require('../src/remote-conversation-frame')
+
+test('Gateway decisions project one read-only reminder without changing ordinary conversation records', () => {
+  const decision = { id: 'a'.repeat(64), threadId: 'b'.repeat(64), sessionId: '64a7f377-3169-447c-9b85-547a2454c28f',
+    at: 1, kind: 'approval', taskName: 'Agent task', label: 'Review a sample' }
+  const completion = { id: 'c'.repeat(64), text: 'Task finished.', sources: [],
+    verification: 'reported_unverified', synthesisVerification: 'passed', omittedSources: 0 }
+  const projected = parseRemoteConversation({ state: 'live', messages: [completion],
+    decisions: [{ ...decision, options: ['approve'], action: 'respond' }, decision, { ...decision, id: 'd'.repeat(64), kind: 'finished' }] })
+  assert.deepEqual(projected.messages, [completion])
+  assert.deepEqual(projected.decisions, [decision])
+  assert.deepEqual(parseRemoteConversation({ state: 'live', messages: [], decisions: [] }).decisions, [])
+})
 
 test('separate home frames preserve voice replies and stale content across reconnect', { timeout: 3000 }, async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-home-channel-'))
