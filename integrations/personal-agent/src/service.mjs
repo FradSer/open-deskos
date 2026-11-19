@@ -100,6 +100,7 @@ export class PersonalAgentService {
 
   attachRemoteUpdates(remote) {
     this.remoteUnsubscribe?.()
+    this.remote?.setDecisionBusy?.(true)
     this.remote = remote
     this.remoteRefreshQueued = Boolean(remote)
     this.publishRemote(remote?.snapshot() ?? { state: 'disabled', messages: [] })
@@ -116,7 +117,9 @@ export class PersonalAgentService {
   }
 
   drainRemote() {
-    if(this.closed || this.starting || !['idle','error'].includes(this.status.state) || !this.remoteRefreshQueued || !this.remote || this.remoteRefreshing)return this.remoteRefreshing
+    const busy = this.closed || this.starting || !['idle', 'error'].includes(this.status.state)
+    this.remote?.setDecisionBusy?.(busy)
+    if(busy || !this.remoteRefreshQueued || !this.remote || this.remoteRefreshing)return this.remoteRefreshing
     const remote=this.remote
     this.remoteRefreshQueued=false
     const pending=Promise.resolve().then(()=>remote.drain?.()??remote.poll()).catch(()=>{}).finally(()=>{
@@ -315,6 +318,7 @@ export class PersonalAgentService {
     if (this.status.state === 'recording') return this.finish()
     if (!['idle', 'error'].includes(this.status.state)) return
     this.starting = true
+    this.drainRemote()
     this.watch?.setBusy(true)
     this.pending = this.start()
     await this.pending
@@ -585,6 +589,7 @@ export class PersonalAgentService {
     this.remoteUnsubscribe?.()
     this.remoteUnsubscribe=undefined
     this.remoteRefreshQueued=false
+    this.remote?.setDecisionBusy?.(true)
     this.remote = undefined
     this.closed = true
     if (this.jev?.status === 'checking') this.jev = { status: 'unavailable' }

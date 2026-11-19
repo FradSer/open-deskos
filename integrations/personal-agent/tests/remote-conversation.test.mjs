@@ -5,9 +5,87 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 import { RemoteConversation, validateRemoteSummary, validateRemoteReview } from '../src/remote-conversation.mjs'
+import { createRemoteAgentReader } from '../src/remote-pi-reader.mjs'
+import { PersonalAgentService } from '../src/service.mjs'
 const row = (key,revision='a'.repeat(64)) => ({ key, machine:'synthetic-mac',sessionId:key,project:'/synthetic/project',revision,updatedAt:1,state:'settled',availability:'live',conclusionOutcome:'reported_finished',eventId:revision,latestEventIsAssistant:true,conclusionIsLatestAssistant:true,conclusion:'Computed total: 6',truncated:false,control:'report_only' })
 const updates = (value, records) => [{text:value,taskName:'Task result',sourceKeys:records.map(record=>record.key)}]
 const nativeLiteral = () => ({...row('native-source'),agent:'claude',control:'configured',target:'mac',taskId:'12345678-1234-4123-8123-123456789abc',sessionId:'12345678-1234-4123-8123-123456789abc',taskRevision:'b'.repeat(64),endpointKind:'agent_gateway',currentTurnId:null,lastTurnId:'abcdefab-1234-4123-8123-123456789abc',turnOutcome:'finished',historyTruncated:false,conclusion:'原会话继续'})
+
+test('Gateway decision discovery uses current live requests from configured project roots', async t => {
+  const session = nativeLiteral()
+  const waiting = { taskId: session.taskId, project: session.project, agent: 'claude', state: 'waiting', lifecycle: 'live',
+    currentTurnId: session.lastTurnId, capabilities: { respond: true },
+    requests: [{ requestId: '1', kind: 'approval', label: 'Run a read-only check', input: { private: 'never forwarded' } },
+      { requestId: '1', kind: 'approval', label: 'Duplicate' }, { requestId: '2', kind: 'status', label: 'Finished' }] }
+  const target = { id: 'mac', endpointKind: 'agent_gateway', roots: ['/synthetic'] }
+  const reader = await createRemoteAgentReader({ env: {}, targets: [target], link: {}, backfill: async () => null,
+    request: async (configured, request) => {
+      assert.equal(configured, target)
+      assert.deepEqual(request, { command: 'list', project: '/synthetic', refresh: false })
+      return { endpointKind: 'agent_gateway', tasks: [{ ...waiting, state: 'settled' },
+        { ...waiting, project: '/other' }, { ...waiting, lifecycle: 'interrupted' }, waiting] }
+    } })
+  t.after(() => reader.close())
+  const decisions = await reader.readDecisions()
+  assert.equal(decisions.length, 1)
+  assert.equal(decisions[0].threadId, reader.thread(session))
+  assert.equal(decisions[0].kind, 'approval')
+  assert.equal(decisions[0].label, 'Run a read-only check')
+  assert.equal(JSON.stringify(decisions).includes('never forwarded'), false)
+})
+
+test('shared decision reminders recheck after a busy owner turn and keep one identity across restart', async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-gateway-decisions-')))
+  protectProactivePath(directory)
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const source = nativeLiteral()
+  const reads = []
+  const revoked = { id: 'a'.repeat(64), threadId: 'b'.repeat(64), sessionId: source.sessionId, kind: 'approval', label: 'Withdrawn' }
+  const pending = { ...revoked, id: 'c'.repeat(64), kind: 'input', label: 'Select a sample' }
+  const service = new PersonalAgentService({})
+  const options = { file: join(directory, 'state.json'),
+    read: async () => ({ ok: true, records: [source], total: 1, nextCursor: null }),
+    readDecisions: signal => new Promise(resolve => reads.push({ resolve, signal })),
+    synthesize: async () => { throw Error('Native result needs no model') }, publish: frame => service.publishRemote(frame) }
+  const remote = new RemoteConversation(options)
+  const displays = [[], []]
+  for (const display of displays) service.subscribe(frame => display.push(frame.remote?.decisions ?? []))
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  service.attachRemoteUpdates(remote)
+  await tick()
+  assert.equal(reads.length, 1)
+  service.setState('thinking')
+  assert.equal(reads[0].signal.aborted, true)
+  service.setState('idle')
+  await tick()
+  assert.equal(reads.length, 2)
+  reads[1].resolve([])
+  reads[0].resolve([revoked])
+  await tick()
+  assert.deepEqual(remote.snapshot().decisions, [])
+
+  service.setState('thinking')
+  service.setState('idle')
+  await tick()
+  reads[2].resolve([pending, pending])
+  await tick()
+  const reminders = remote.snapshot().decisions
+  assert.equal(reminders.length, 1)
+  assert.equal(reminders[0].id, pending.id)
+  for (const display of displays) {
+    assert.deepEqual(display.at(-1), reminders)
+    assert.ok(display.every(items => items.length <= 1 && items.every(item => item.id === pending.id)))
+  }
+  assert.deepEqual(remote.snapshot().messages.map(item => item.text), [source.conclusion])
+  await remote.close()
+  const restored = new RemoteConversation({ ...options, readDecisions: async () => [pending] })
+  assert.deepEqual(restored.snapshot().decisions, [])
+  restored.setDecisionBusy(false)
+  await tick()
+  assert.deepEqual(restored.snapshot().decisions, reminders)
+  await restored.close()
+  await service.close()
+})
 test('a short confirmed native answer remains exact without summary, projection, or restart replay',async t=>{
  const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-native-literal-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
  let calls=0,projections=0

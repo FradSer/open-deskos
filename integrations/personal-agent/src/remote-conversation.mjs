@@ -7,6 +7,10 @@ import { createProactiveDirectory, checkProactivePath, readProactiveFile, openPr
 import { parseReplyProjection, replyProjectionNodeRules, validateReplyProjection } from './reply-projection.mjs'
 import { visibleUiText } from './recommendations/index.mjs'
 const LIMIT = 2 * 1024 * 1024
+const DECISION_POLL_MS = 5000
+const DECISION_RECEIPT_LIMIT = 1024
+/** @typedef {{id:string, threadId:string, sessionId:string, agent?:string, kind:'approval'|'input', label:string}} GatewayDecision */
+/** @typedef {{id:string, at:number}} DecisionReceipt */
 const text = (v,n) => typeof v === 'string' && v.length <= n && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v)
 const validTaskName = value => text(value,40) && value.trim()===value && value.length>0 && !/[\r\n\t]/.test(value)
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -185,6 +189,9 @@ function readState(file) {
   try { lstatSync(file) } catch(error) { if(error.code==='ENOENT')return {version:1,seen:[],attempted:[],messages:[],cursor:null,sweep:[],present:[]};throw error }
   const value=JSON.parse(readProactiveFile(file,LIMIT))
   if(value.version!==1 || !Array.isArray(value.seen) || value.seen.length>8192 || !Array.isArray(value.messages) || value.messages.length>64 || value.cursor!==null && !text(value.cursor,4096))throw Error('Invalid remote conversation checkpoint')
+  if (value.decisionReceipts !== undefined && (!Array.isArray(value.decisionReceipts) || value.decisionReceipts.length > DECISION_RECEIPT_LIMIT
+    || value.decisionReceipts.some(receipt => !receipt || !/^[a-f0-9]{64}$/.test(receipt.id) || !Number.isSafeInteger(receipt.at) || receipt.at < 0)
+    || new Set(value.decisionReceipts.map(receipt => receipt.id)).size !== value.decisionReceipts.length)) throw Error('Invalid Gateway decision receipts')
   if(value.messages.some(message=>message?.replyPresentationReview!==undefined && message.replyPresentationReview!=='passed'))throw Error('Invalid retained presentation review')
   value.replies??=[]
   if(!Array.isArray(value.replies) || value.replies.length>128 || new Set(value.replies.map(reply=>reply?.id)).size!==value.replies.length || value.replies.some(reply=>!validSessionReply(reply)) || value.expiredReplies!==undefined && (!Number.isSafeInteger(value.expiredReplies) || value.expiredReplies<0))throw Error('Invalid session reply checkpoint')
@@ -205,7 +212,7 @@ function readState(file) {
 }
 /** Received data has no owner-turn capability. Reply results require a known native mutation receipt. */
 export class RemoteConversation {
-  constructor({file,read,synthesize,publish,thread=sessionThread,nameTasks,projectPresentation,onPresentationDiagnostic,readReplyResult=undefined,onReplyDiagnostic=undefined,onSynthesisDiagnostic=undefined}) {
+  constructor({file,read,synthesize,publish,thread=sessionThread,nameTasks,projectPresentation,onPresentationDiagnostic,readReplyResult=undefined,onReplyDiagnostic=undefined,onSynthesisDiagnostic=undefined,readDecisions=undefined}) {
     createProactiveDirectory(dirname(file));
     const directory=dirname(file),info=lstatSync(directory)
     if(!info.isDirectory() || realpathSync(directory)!==directory || process.platform!=='win32' && (info.uid!==process.getuid?.() || info.mode&0o077))throw Error('Unsafe remote conversation directory')
@@ -213,8 +220,58 @@ export class RemoteConversation {
     this.projectPresentation=projectPresentation;this.onPresentationDiagnostic=onPresentationDiagnostic
     this.readReplyResult=readReplyResult;this.onReplyDiagnostic=onReplyDiagnostic;this.replyReads=new AbortController();this.replyRefreshing=undefined;this.replyRefreshQueued=false
     this.nameTasks=nameTasks;this.thread=thread;this.data=readState(file);this.state='stale';this.omitted=0;this.pending=null;this.closed=false;this.epoch=0;this.checkedAt=0;this.unavailable=0;this.subscriptionUnavailable=0;this.subscribe=undefined;this.replyDispatches=new Set()
+    this.readDecisions = readDecisions
+    /** @type {Array<GatewayDecision & DecisionReceipt>} */
+    this.decisions = []
     // Owner turns are not replayed after restart. Preserve uncertain delivery evidence.
     if(this.data.replies?.some(reply=>['queued','dispatching'].includes(reply.status)))this.save({...this.data,replies:this.data.replies.map(reply=>({...reply,status:reply.status==='queued'?'failed':reply.status==='dispatching'?'unknown':reply.status}))})
+  }
+  setDecisionBusy(busy) {
+    if (this.closed || !this.readDecisions || this.decisionBusy === busy) return
+    this.decisionBusy = busy
+    if (busy) {
+      clearTimeout(this.decisionTimer)
+      this.decisionController?.abort()
+      return
+    }
+    void this.refreshDecisions()
+  }
+  async refreshDecisions() {
+    const controller = new AbortController()
+    this.decisionController = controller
+    try {
+      const requests = await this.readDecisions(controller.signal)
+      if (controller.signal.aborted) return
+      const receipts = new Map(/** @type {DecisionReceipt[]} */ (this.data.decisionReceipts ?? []).map(receipt => [receipt.id, receipt]))
+      const active = new Map()
+      let changed = false
+      for (const request of requests) {
+        if (!receipts.has(request.id)) {
+          receipts.set(request.id, { id: request.id, at: Date.now() })
+          changed = true
+        }
+        active.set(request.id, { ...request, at: receipts.get(request.id).at })
+      }
+      if (changed) {
+        // Retain active receipts even when the archive is at capacity.
+        const inactive = [...receipts.values()].filter(receipt => !active.has(receipt.id))
+        const current = [...active.keys()].map(id => receipts.get(id))
+        this.save({ ...this.data, decisionReceipts: [...inactive, ...current].slice(-DECISION_RECEIPT_LIMIT) })
+      }
+      this.publishDecisions([...active.values()])
+    } catch {
+      if (!controller.signal.aborted) this.publishDecisions([])
+    } finally {
+      if (!controller.signal.aborted) {
+        this.decisionTimer = setTimeout(() => { void this.refreshDecisions() }, DECISION_POLL_MS)
+        this.decisionTimer.unref?.()
+      }
+    }
+  }
+  publishDecisions(decisions) {
+    if (JSON.stringify(this.decisions) === JSON.stringify(decisions)) return
+    this.decisions = decisions
+    this.publish(this.snapshot())
   }
   subscriptionState(count) { if(!this.closed){this.subscriptionUnavailable=count;this.publish(this.snapshot())} }
   hasAssistantUpdate(key, revision) { return this.data.seen.some(source=>source.key===key && source.revision===revision && source.presentation==='assistant_update') || this.data.messages.some(message=>message.presentation==='assistant_update' && message.sources.some(source=>source.key===key && source.revision===revision)) }
@@ -245,6 +302,10 @@ export class RemoteConversation {
     const frame={state:this.subscriptionUnavailable && this.state==='live'?'partial':this.state,checkedAt:this.checkedAt,omitted:this.omitted,unavailableSources:this.unavailable+this.subscriptionUnavailable,
       hasMore:Boolean(this.data.cursor),disconnectedSources:this.data.inventoryComplete===true?this.data.seen.filter(source=>!this.data.present.includes(source.key)).length:0,heldCount:this.data.attempted.filter(a=>!this.data.seen.some(s=>s.key===a.key && s.revision===a.revision) || !this.hasAssistantUpdate(a.key,a.revision)).length,
       replies:this.replySnapshot(),expiredReplies:this.data.expiredReplies??0,omittedReplies:0,total:all.length,expiredMessages:this.data.expiredMessages??0,offset,nextOffset:offset+messages.length<all.length?offset+messages.length:null,messages}
+    if (includePresentation && this.readDecisions) {
+      frame.decisions = this.decisions.map(({ id, at, threadId, sessionId, kind, label, agent }) =>
+        ({ id, at, threadId, sessionId, kind, label, taskName: names.get(threadId) || providerTaskName({ agent }) }))
+    }
     const measure=()=>{
       frame.nextOffset=offset+frame.messages.length<all.length?offset+frame.messages.length:null
       frame.omittedReplies=(this.data.replies??[]).length-frame.replies.length
@@ -616,5 +677,8 @@ export class RemoteConversation {
     this.unavailable+=this.data.seen.filter(source=>source.availability==='unavailable' && (!complete || sweep.has(source.key))).length
     this.state=omitted||this.unavailable||cursor||this.snapshot().heldCount?'partial':'live';this.publish(this.snapshot())
   }
-  close(){this.closed=true;this.epoch++;this.replyReads.abort();return Promise.all([this.draining??this.pending??Promise.resolve(),this.replyRefreshing??Promise.resolve()]).then(()=>{})}
+  close(){
+    this.setDecisionBusy(true)
+    this.closed=true;this.epoch++;this.replyReads.abort();return Promise.all([this.draining??this.pending??Promise.resolve(),this.replyRefreshing??Promise.resolve()]).then(()=>{})
+  }
 }

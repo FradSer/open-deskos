@@ -117,3 +117,8 @@ Feature: One resident gateway for remote coding agents
     And later snapshots update the message instead of repeating it
     And unknown process state remains unknown
     And the report channel grants no control authority
+  Scenario: A cancelled native approval is absent from current requests
+    Given a live native turn is waiting for a tool approval
+    When the provider withdraws that approval before the turn ends
+    Then the Gateway snapshot no longer lists the request
+    And the snapshot still identifies the live turn

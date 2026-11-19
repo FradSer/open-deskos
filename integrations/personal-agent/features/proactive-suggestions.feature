@@ -1,4 +1,21 @@
 Feature: Owner controlled proactive Personal Agent proposals
+
+  Scenario: A live Agent Gateway request produces one shared decision reminder
+    Given the CM5 Personal Agent reads a configured Agent Gateway
+    And a completed turn already appears in its original conversation
+    When a live turn starts waiting for the owner to decide
+    Then the Personal Agent publishes one reminder linked to that conversation
+    And both Shell Hosts receive the same reminder identity and time
+    And a repeated observation, reconnect, or restart creates no second reminder
+    And the reminder has no authority to respond to the request
+
+  Scenario: The Personal Agent checks the current request after a busy turn
+    Given the Personal Agent is busy with an owner turn
+    When a Gateway request appears and is withdrawn before the owner turn ends
+    Then a new Gateway read after the owner turn finds no request to remind about
+    And a result from a read started before the busy turn cannot publish a reminder
+    When a different live request is still pending after the owner turn ends
+    Then that request produces one shared reminder
   Proposals are read-only agent state, never plugin instructions or authorization.
   Generated text never supplies action authority. Owner-approved catalogs define executable actions.
 

@@ -6,17 +6,48 @@ import { loadShellModule } from './plugin-composition.mjs'
 import { loadTargets, taskRequest, carriedProject, watchTaskCompletions } from './task-client.mjs'
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const uuid=value=>typeof value==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
+const decisionKind = { approval: 'approval', confirm: 'approval', input: 'input', select: 'input', editor: 'input' }
+const decisionIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value)
 /** @param {{env?: NodeJS.ProcessEnv, link?: any, targets?: any[], request?: typeof taskRequest, backfill?: (source: any, options?: {signal?: AbortSignal}) => Promise<any>}} [options]
  * Shared Link reports and separately configured control targets never infer authority from each other. */
 export async function createRemoteAgentReader({env=process.env,link,targets,request=taskRequest,backfill}={}) {
   const client=link??loadShellModule('odk-link-client.js').createOdkLinkClient({env})
   const fill=backfill??loadShellModule('pi-session-backfill.js').createPiBackfill({env})
   const configured=targets??await loadTargets(env.ODK_TASK_TARGETS_FILE)
+  const gateways = configured.filter(target => target.endpointKind === 'agent_gateway')
   const lifetime=new AbortController()
   const subscriptions=[],subscriptionStates=new Map()
   let inventory=[],unavailable=0,incomplete=0
   let active=lifetime.signal
   const reported=new Map()
+  async function readDecisions(signal = undefined) {
+    const active = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : []), AbortSignal.timeout(15000)])
+    const decisions = new Map()
+    for (const target of gateways) for (const root of target.roots.slice(0, 32)) {
+      let page
+      try { page = await request(target, { command: 'list', project: root, refresh: false }, active, 5000) }
+      catch { active.throwIfAborted(); continue }
+      if (page.endpointKind !== 'agent_gateway' || !Array.isArray(page.tasks)) continue
+      for (const task of page.tasks.slice(0, 64)) {
+        if (!uuid(task?.taskId) || !carriedProject(task.project, Boolean(target.host))
+          || !(task.project === root || task.project.startsWith(root.replace(/\/$/, '') + '/'))
+          || task.lifecycle !== 'live' || !['waiting', 'running'].includes(task.state) || task.capabilities?.respond !== true
+          || !decisionIdentity(task.currentTurnId) || !Array.isArray(task.requests)) continue
+        const threadId = sessionThread({ control: 'configured', target: target.id, project: task.project, sessionId: task.taskId })
+        const agent = typeof task.agent === 'string' && /^[a-z][a-z0-9-]{0,47}$/.test(task.agent) ? task.agent : undefined
+        for (const item of task.requests) {
+          if (!decisionIdentity(item?.requestId) || !Object.hasOwn(decisionKind, item.kind)) continue
+          const id = hash([task.taskId, task.currentTurnId, item.requestId])
+          if (decisions.has(id)) continue
+          const label = typeof item.label === 'string' ? item.label.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120) : ''
+          decisions.set(id, { id, threadId, sessionId: task.taskId, agent, kind: decisionKind[item.kind], label })
+          if (decisions.size === 32) return [...decisions.values()]
+        }
+      }
+    }
+    active.throwIfAborted()
+    return [...decisions.values()]
+  }
   async function loadInventory() {
     inventory=[];unavailable=0;incomplete=configured.reduce((count,target)=>count+Math.max(0,target.roots.length-32),0);const seen=new Set()
     for(const target of configured)for(const project of target.roots.slice(0,32)) {
@@ -83,7 +114,7 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
         const record={...source,...(event?{conclusion:event.text.slice(0,2048),conclusionOutcome:event.stopReason==='stop'?'reported_finished':'unknown',eventId:event.eventId??null,conclusionIsLatestAssistant:event===fetched.events.findLast(item=>item?.kind==='assistant'),latestEventIsAssistant:fetched.events.at(-1)?.kind==='assistant',truncated:event.truncated===true || event.text.length>2048,historyTruncated:fetched.truncated===true,backend:source.gateway===true?'configured_gateway_tail':'configured_log_tail'}:{backend:'reported_tail'}),availability:event || source.conclusion?'live':'unavailable'}
         record.revision=hash({...record,revision:undefined,updatedAt:undefined,threadId:undefined});return record
   }
-  return {thread(source){return sessionThread(source,configured.filter(target=>target.reportMachines?.includes(source.machine)).length===1?configured.find(target=>target.reportMachines?.includes(source.machine)).id:undefined)},subscribe(onCompletion,onUnavailable=(_count)=>{}){
+  return {readDecisions: gateways.length ? readDecisions : undefined, thread(source){return sessionThread(source,configured.filter(target=>target.reportMachines?.includes(source.machine)).length===1?configured.find(target=>target.reportMachines?.includes(source.machine)).id:undefined)},subscribe(onCompletion,onUnavailable=(_count)=>{}){
     if(subscriptions.length || lifetime.signal.aborted)return ()=>{}
     for(const target of configured)subscriptions.push(watchTaskCompletions(target,{signal:lifetime.signal,onCompletion,onState:state=>{subscriptionStates.set(target.id,state);onUnavailable([...subscriptionStates.values()].filter(value=>value==='unavailable').length)}}))
     return ()=>{for(const subscription of subscriptions)void subscription.close().catch(()=>{})}
@@ -203,6 +234,7 @@ export async function attachRemoteConversation({agent,env,stateDir,publish=(_fra
   try {
     reader=await createReader({env})
     const remote=new RemoteConversation({file:join(stateDir,'personal-agent','remote-conversation.json'),read:cursor=>reader.read(cursor),synthesize:input=>agent.summarizeRemote(input),nameTasks:agent.nameRemoteTasks?input=>agent.nameRemoteTasks(input):undefined,
+      readDecisions:reader.readDecisions,
       readReplyResult:reader.replyResult?(source,receipt,signal)=>reader.replyResult(source,receipt,signal):undefined,
       onReplyDiagnostic:event=>console.warn(JSON.stringify({event:'remote_reply_result',...event})),
       onSynthesisDiagnostic:event=>console.warn(JSON.stringify({event:'remote_synthesis',...event})),

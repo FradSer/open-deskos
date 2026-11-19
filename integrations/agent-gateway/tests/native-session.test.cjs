@@ -78,6 +78,27 @@ for(const api of [undefined,{baseUrl:'https://api.example.test',model:'chosen-mo
   assert.equal(input.length, 2)
 })
 
+test('a native approval withdrawn during a live turn is no longer in the snapshot', async t => {
+  const nativeSessionId = '12345678-1234-4123-8123-123456789abc'
+  let canUseTool
+  const claudeSdk = { query({ prompt, options }) {
+    canUseTool = options.canUseTool
+    return { initializationResult: async () => ({}), close() {}, async *[Symbol.asyncIterator]() {
+      for await (const _value of prompt) { /* Keep the native turn open. */ }
+    } }
+  } }
+  const runtime = await openNativeSession('claude', { cwd: process.cwd(), command: process.execPath, nativeSessionId, claudeSdk })
+  t.after(() => runtime.close())
+  const { nativeTurnId } = await runtime.prompt('Wait for approval')
+  const controller = new AbortController()
+  const decision = canUseTool('AskUserQuestion', {}, { toolUseID: 'test-approval', signal: controller.signal })
+  assert.equal(runtime.snapshot().requests[0].requestId, 'test-approval')
+  controller.abort()
+  assert.equal((await decision).behavior, 'deny')
+  assert.deepEqual(runtime.snapshot().requests, [])
+  assert.equal(runtime.snapshot().nativeTurnId, nativeTurnId)
+})
+
 test('Claude resumed SDK answers never reuse an earlier journal message identity',async()=>{
  const events=[],nativeSessionId='12345678-1234-4123-8123-123456789abc'
  const claudeSdk={query({prompt}){return{

@@ -158,8 +158,14 @@ async function openNativeSession(agent, options = {}) {
       },
       canUseTool(toolName, input, context) {
         return new Promise(resolve => {
+          if (context.signal.aborted) { resolve({ behavior: 'deny', message: 'Request cancelled' }); return }
           const requestId = context.toolUseID || randomUUID()
-          const abort = () => { pendingRequests.delete(requestId); resolve({ behavior: 'deny', message: 'Request cancelled' }) }
+          const abort = () => {
+            pendingRequests.delete(requestId)
+            requestDescriptions.delete(requestId)
+            if (!pendingRequests.size && state === 'waiting') state = 'running'
+            resolve({ behavior: 'deny', message: 'Request cancelled' })
+          }
           pendingRequests.set(requestId, { kind: 'claude-tool', input, resolve, signal: context.signal, abort })
           context.signal.addEventListener('abort', abort, { once: true })
           state = 'waiting'; notify({ type: 'request', requestId, kind: toolName === 'AskUserQuestion' ? 'input' : 'approval', label: bounded(toolName, 200), input })
@@ -249,7 +255,7 @@ async function openNativeSession(agent, options = {}) {
         pendingRequests.delete(requestId)
       }
       requestDescriptions.delete(requestId)
-      state = 'running'
+      state = pendingRequests.size ? 'waiting' : 'running'
       return { accepted: true }
     },
     async close() {

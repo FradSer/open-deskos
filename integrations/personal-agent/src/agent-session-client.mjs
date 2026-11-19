@@ -29,6 +29,7 @@ export async function agentSessionTaskRequest(target, request, signal, timeout =
   if (mutationId && !UUID.test(mutationId)) throw taskNotSentError('Invalid mutation identity')
   if (MUTATIONS.has(command) && command !== 'start' && !DIGEST.test(request.expectedRevision || '')) throw taskNotSentError('Read the current agent session revision before control')
   const payload = { version: 1, requestId: randomUUID(), command, project: request.project,
+    ...(command === 'list' && request.refresh === false ? { refresh: false } : {}),
     ...(sessionId ? { sessionId } : {}), ...(mutationId ? { mutationId } : {}),
     ...(command === 'start' ? { agent: request.agent || 'pi', text: request.prompt } : {}),
     ...(command === 'resume' && request.prompt !== undefined ? { text: request.prompt } : {}),
