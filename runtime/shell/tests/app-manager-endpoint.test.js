@@ -6,7 +6,7 @@ test('ships English names for every built-in view', () => {
   const endpoint = createAppManagerEndpoint()
   assert.deepEqual(endpoint.list().map((app) => app.name), [
     'Devices', 'Futu holdings', 'Weather', 'Hydra plants', 'WeRead',
-    'Pomodoro', 'Year progress', 'Built-in views', 'Pi Sessions', 'AI usage & quotas',
+    'Pomodoro', 'Year progress', 'Built-in views', 'Agent Sessions', 'AI usage & quotas',
   ])
 })
 

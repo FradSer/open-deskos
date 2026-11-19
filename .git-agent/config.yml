@@ -29,3 +29,9 @@ scopes:
       description: Build automation, codegen scripts, and repository infrastructure in tools/; does not cover core application logic
     - name: screenshots
       description: Visual test artifacts, product screenshots, and UI captures in screenshots/; does not cover source code or assets
+    - name: rsch
+      description: Hardware research, firmware simulation, and companion-agent studies in research/; does not cover production drivers.
+    - name: features
+      description: Root repository acceptance definitions in features/; does not cover implementation or nested feature files.
+    - name: tst
+      description: Root test harnesses and regression suites in tests/; does not cover application code or feature specs in features/.

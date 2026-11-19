@@ -65,7 +65,7 @@
   },
   {
     "appId": "pi-sessions",
-    "name": "Pi Sessions",
+    "name": "Agent Sessions",
     "kind": "ui",
     "version": "builtin",
     "source": "builtin",

@@ -935,6 +935,7 @@ async function main() {
   window.addEventListener('keydown', (event) => {
     if (!appView.hidden && (appView.contains(document.activeElement) || document.activeElement?.matches?.('#dots .dot'))) {
       if (event.key === 'Escape') {
+        if (CSS.supports('selector(:open)') && event.target?.closest?.('select:open')) return
         event.preventDefault()
         if (appView.dataset.returnGesture !== 'true') returnFromApp().catch(error => console.error('App return failed:', error))
         return

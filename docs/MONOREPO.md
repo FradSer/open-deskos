@@ -17,6 +17,7 @@ node tools/repo.mjs affected --since HEAD
 node tools/repo.mjs run recommendations test
 node tools/repo.mjs run recommendations typecheck
 node tools/repo.mjs run personal-agent test
+node tools/repo.mjs run agent-gateway test
 node tools/repo.mjs run shell fast
 ```
 

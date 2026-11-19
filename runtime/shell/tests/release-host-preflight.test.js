@@ -33,6 +33,20 @@ test('a host receipt is bound to the exact content digest', () => {
   assert.notEqual(receiptPath(root, first.digest, env), receiptPath(root, second.digest, env))
 })
 
+test('the receipt includes packaged gateway source and checks', () => {
+  const root = fixture(), gateway = path.join(root, 'integrations', 'agent-gateway')
+  fs.mkdirSync(path.join(gateway, 'src'), { recursive: true })
+  fs.mkdirSync(path.join(gateway, 'tests'), { recursive: true })
+  fs.writeFileSync(path.join(gateway, 'src', 'driver.cjs'), 'first')
+  fs.writeFileSync(path.join(gateway, 'tests', 'driver.test.cjs'), 'first test')
+  const first = contentDigest(root)
+  fs.writeFileSync(path.join(gateway, 'src', 'driver.cjs'), 'changed')
+  const second = contentDigest(root)
+  assert.notEqual(first.digest, second.digest)
+  fs.writeFileSync(path.join(gateway, 'tests', 'driver.test.cjs'), 'changed test')
+  assert.notEqual(second.digest, contentDigest(root).digest)
+})
+
 test('--require refuses staging without a passing receipt for this content', () => {
   const root = fixture()
   const env = environment(root)

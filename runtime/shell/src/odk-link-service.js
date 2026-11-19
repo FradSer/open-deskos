@@ -31,7 +31,7 @@ const AUTH_TIMEOUT_MS = 10000
 const MAX_CONNECTIONS = 64
 const MAX_EVENT_TEXT = 200
 const MAX_RECORD_BYTES = 1024 * 1024
-const SESSION_STATUSES = new Set(['running', 'settled', 'exited'])
+const SESSION_STATUSES = new Set(['running', 'settled', 'exited', 'unknown'])
 const HOSTED_PI_STATUSES = new Set(['pending', 'running', 'settled', 'finished', 'failed', 'cancelled', 'interrupted'])
 const HOSTED_PI_TURN_OUTCOMES = new Set(['finished', 'failed', 'cancelled', 'interrupted'])
 const ODK_LINK_PROTOCOL = 1
@@ -146,7 +146,7 @@ function reportedSession(session, machine) {
     pid: null,
     // A settled session is idle at its prompt, not a dead process: only an
     // exited report means the Pi process that owned it is gone.
-    isAlive: status !== 'exited',
+    isAlive: status === 'running' || status === 'settled',
     status,
     cwd: typeof session.cwd === 'string' ? session.cwd : '',
     workspaceName: typeof session.workspaceName === 'string' && session.workspaceName.length > 0
@@ -159,7 +159,21 @@ function reportedSession(session, machine) {
     modifiedFiles: [],
     source: 'odk-link',
     reportedBy: machine,
+    ...agentFields(session),
   }
+}
+
+function agentFields(session) {
+  if (typeof session.agent !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(session.agent)
+    || !boundedIdentity(session.nativeSessionId)) return {}
+  return { agent: session.agent, nativeSessionId: session.nativeSessionId,
+    ...(typeof session.historyOnly === 'boolean' ? { historyOnly: session.historyOnly } : {}),
+    ...(session.status === 'unknown' && session.historyOnly === false && session.isAlive === true ? { isAlive: true } : {}),
+    ...(session.gateway === true ? { gateway: true } : {}),
+    ...(typeof session.revision === 'string' && /^[a-f0-9]{64}$/.test(session.revision) ? { revision: session.revision } : {}),
+    ...(boundedIdentity(session.nativeTurnId) ? { nativeTurnId: session.nativeTurnId } : {}),
+    ...(typeof session.state === 'string' && ['starting', 'idle', 'running', 'waiting', 'error', 'uncertain', 'ended', 'interrupted', 'unknown'].includes(session.state) ? { state: session.state } : {}),
+    ...(session.capabilities && typeof session.capabilities === 'object' ? { capabilities: Object.fromEntries(['read', 'reply', 'cancel', 'respond', 'resume'].map(key => [key, session.capabilities[key] === true])) } : {}) }
 }
 
 function tokenMatches(expected, presented) {
@@ -326,6 +340,7 @@ function normalizedReport(session, id, machine) {
     activity: boundedJsonText(session.activity, 4 * 1024),
     ...(session.discovered === true ? { discovered: true } : {}),
     ...(typeof session.name === 'string' ? { name: boundedJsonText(session.name, 512) } : {}),
+    ...agentFields(session),
   }
   for (const limit of [4096, 2048, 1024, 512, 256, 0]) {
     if (Buffer.byteLength(JSON.stringify(reportedSession(report, machine))) <= MAX_REPORTED_SESSION_BYTES) break
@@ -340,6 +355,8 @@ function latestReport(reports) {
   // In-process state wins over inventory copies while its owner is alive.
   // An exited direct report may yield to a newer discovered/resumed session.
   const values = [...reports.values()]
+  const gateway = values.filter(report => report.gateway === true)
+  if (gateway.length) return gateway.reduce((latest, candidate) => reportTime(candidate) >= reportTime(latest) ? candidate : latest)
   const direct = values.filter(report => report.discovered !== true && ['running', 'settled'].includes(report.status))
   const candidates = direct.length > 0 ? direct : values
   // Map order is receipt order; equal timestamps prefer the latest receipt.
@@ -443,7 +460,7 @@ function createOdkLinkService({
   function machineState(machine) {
     let state = machines.get(machine)
     if (!state) {
-      state = { machine, sessions: new Map(), links: new Map(), connectedAt: now(), lastSeenAt: now() }
+      state = { machine, sessions: new Map(), links: new Map(), observations: new Map(), connectedAt: now(), lastSeenAt: now() }
       machines.set(machine, state)
     }
     return state
@@ -501,8 +518,15 @@ function createOdkLinkService({
     publishDiscoveryHint()
   }
 
-  function applySessions(state, socket, sessions) {
+  function applySessions(state, socket, sessions, observation) {
     if (!Array.isArray(sessions)) return
+    if (observation !== undefined) state.observations.set(socket, {
+      available: observation?.available === true,
+      unboundProcesses: Number.isSafeInteger(observation?.unboundProcesses) && observation.unboundProcesses >= 0
+        ? Math.min(4096, observation.unboundProcesses) : 0,
+      at: now(),
+    })
+    else state.observations.delete(socket)
     const seen = new Set()
     let omittedSessions = 0
     for (const session of sessions) {
@@ -533,13 +557,22 @@ function createOdkLinkService({
     if (omittedSessions > 0) safeWrite(socket, { v: ODK_LINK_PROTOCOL, type: 'error', reason: 'reporting session identity exceeds metadata budget', omittedSessions })
   }
 
-  function applyEvents(state, socket, sessionId, events) {
+  function applyEvents(state, socket, sessionId, events, replace = false) {
     const entry = state.sessions.get(sessionId)
     if (!entry?.reports.has(socket) || !Array.isArray(events)) return
+    if (entry.session.gateway === true && entry.session !== entry.reports.get(socket)) return
     const bounded = events.map(boundedEvent).filter(Boolean)
-    if (bounded.length === 0) return
+    if (bounded.length === 0 && !replace) return
     const previous = entry.events.at(-1)
-    entry.events = retainEvents([...entry.events, ...bounded])
+    if (replace && entry.reports.get(socket)?.gateway === true) entry.events = retainEvents(bounded)
+    else {
+      const positions = new Map(), merged = []
+      for (const event of [...entry.events, ...bounded]) {
+        if (event.eventId && positions.has(event.eventId)) merged[positions.get(event.eventId)] = event
+        else { if (event.eventId) positions.set(event.eventId, merged.length); merged.push(event) }
+      }
+      entry.events = retainEvents(merged)
+    }
     publishCompletion(entry)
     const latest = entry.events.at(-1)
     if (entry.session.status !== 'running' && latest?.kind === 'assistant'
@@ -928,14 +961,14 @@ function createOdkLinkService({
           const joined = machineState(machine)
           joined.connectedAt = now()
           joined.links.set(socket, new Set())
-          socket.write(encodeJsonLine({ v: ODK_LINK_PROTOCOL, type: 'ack', at: now() }))
+          socket.write(encodeJsonLine({ v: ODK_LINK_PROTOCOL, type: 'ack', at: now(), capabilities: ['agent-sessions-v1'] }))
           continue
         }
         const state = machineState(machine)
         state.lastSeenAt = now()
-        if (record.type === 'sessions') applySessions(state, socket, record.sessions)
+        if (record.type === 'sessions') applySessions(state, socket, record.sessions, record.observation)
         else if (record.type === 'events') {
-          applyEvents(state, socket, String(record.sessionId ?? ''), record.events)
+          applyEvents(state, socket, String(record.sessionId ?? ''), record.events, record.replace === true)
         } else if (record.type === 'bye') {
           socket.end()
         } else if (['list', 'launch', 'history', 'attach', 'prompt', 'cancel', 'end'].includes(record.type)) {
@@ -956,6 +989,7 @@ function createOdkLinkService({
       if (!state) return
       for (const id of state.links.get(socket) || []) forgetReport(state, socket, id)
       state.links.delete(socket)
+      state.observations.delete(socket)
       if (state.links.size === 0) machines.delete(machine)
     })
   }
@@ -974,14 +1008,16 @@ function createOdkLinkService({
     for (const [machine, state] of machines) {
       for (const [id, entry] of state.sessions) {
         const candidate = { machine, entry }
-        const current = chosen.get(id)
-        if (current === undefined || preferReport(candidate, current)) chosen.set(id, candidate)
+        const identity = JSON.stringify([entry.session.agent || 'pi', entry.session.nativeSessionId || id])
+        const current = chosen.get(identity)
+        if (current === undefined || preferReport(candidate, current)) chosen.set(identity, candidate)
       }
     }
     return chosen
   }
 
   function preferReport(candidate, current) {
+    if ((candidate.entry.session.gateway === true) !== (current.entry.session.gateway === true)) return candidate.entry.session.gateway === true
     const candidateHasEvents = candidate.entry.events.length > 0
     const currentHasEvents = current.entry.events.length > 0
     if (candidateHasEvents !== currentHasEvents) return candidateHasEvents
@@ -1091,8 +1127,11 @@ function createOdkLinkService({
     }
     sessions.sort((a, b) => (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0))
     const machines_ = [...machines.keys()].sort()
+    const observations = [...machines.values()].flatMap(state => [...state.observations.values()].sort((a, b) => b.at - a.at).slice(0, 1))
     return {
       ok: true,
+      ...(observations.length ? { observation: { available: observations.every(value => value.available),
+        unboundProcesses: observations.reduce((total, value) => total + value.unboundProcesses, 0) } } : {}),
       source: {
         kind: 'odk-link',
         label: machines_.length === 0 ? 'Open DeskOS Link' : `Open DeskOS Link · ${machines_.join(', ')}`,
@@ -1103,6 +1142,7 @@ function createOdkLinkService({
         running: sessions.filter((session) => session.status === 'running').length,
         settled: sessions.filter((session) => session.status === 'settled').length,
         exited: sessions.filter((session) => session.status === 'exited').length,
+        ...(sessions.some(session => session.status === 'unknown') ? { unknown: sessions.filter(session => session.status === 'unknown').length } : {}),
         workspacesCount: workspaces.size,
       },
       sessions,
@@ -1114,13 +1154,9 @@ function createOdkLinkService({
     // One session may be described by several machines, and only its owner has
     // its events. Answering from the first machine that merely knows the
     // session reports "no events yet" for a session that has a readable stream.
-    let known = false
-    for (const state of machines.values()) {
-      const entry = state.sessions.get(sessionId)
-      if (!entry) continue
-      known = true
-      if (entry.events.length > 0) return { ok: true, events: entry.events, truncated: true }
-    }
+    const matches = [...collectSessions().values()].filter(({ entry }) => entry.session.sessionId === sessionId)
+    const known = matches.length > 0 || [...machines.values()].some(state => state.sessions.has(sessionId))
+    for (const { entry } of matches) if (entry.events.length > 0) return { ok: true, events: entry.events, truncated: true }
     return { ok: false, reason: known ? 'no-reported-events' : SESSION_LOG_MISSING }
   }
 

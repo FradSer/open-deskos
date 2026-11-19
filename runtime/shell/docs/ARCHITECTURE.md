@@ -951,3 +951,27 @@ No configuration, credential, running service, or device was changed during arch
 - [OpenD gateway](https://openapi.futunn.com/futu-api-doc/en/opend/opend-intro.html) requires upstream provider connectivity.
 - [OpenD unlock semantics](https://openapi.futunn.com/futu-api-doc/en/trade/unlock.html) apply across client connections.
 - [OpenD device state](https://openapi.futunn.com/futu-api-doc/en/qa/opend.html) requires separate migration and login acceptance.
+
+
+<a id="adr-0042"></a>
+### ADR-0042: One Mac gateway for native agent sessions
+
+**Status:** Implemented shared interface. Native-provider and device acceptance retain separate evidence.
+
+DeskOS uses one resident Mac gateway for agent histories, replies, pending input, and cancellation.
+Pi RPC, Codex App Server, Claude Agent SDK, and configured ACP providers implement the same session interface.
+The [gateway contract](../../../integrations/agent-gateway/README.md) owns commands, installation, configuration protection, and limits.
+
+| Candidate | Decision |
+| --- | --- |
+| History scanning only | Rejected for control. A readable file cannot receive a native owner turn. |
+| Separate agent plugins and reply paths | Rejected. They change existing agent installations and duplicate authority rules. |
+| One gateway with native protocol adapters | Selected. One interface preserves provider identities and native execution semantics. |
+
+The gateway reads existing agent roots. Native processes can append session records and acquire their required runtime locks.
+The process policy refuses agent configuration changes. The gateway owns its separate private journal and immutable installation bundles.
+Reporting visibility grants no control. Each desk keeps its configured control binding and project boundary.
+Gateway-owned native connections survive desk disconnection. A lost receipt never replays a mutation.
+An external terminal remains read-only. Explicit native resume cannot silently create another session identity.
+The CM5 resident Personal Agent and Hosted Pi retain their existing execution owners.
+Existing Pi plugin and channel identifiers remain compatible. The visible shared surface is Agent Sessions.

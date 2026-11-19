@@ -71,6 +71,40 @@ async function withService(run, options = {}) {
 
 const jsonl = (record) => `${JSON.stringify(record)}\n`
 
+test('a shared gateway preserves provider identity and replaces streamed history without duplicating a legacy Pi report', async () => {
+  await withService(async (service, socketPath) => {
+    const legacy = await openReporter(service.port), gateway = await openReporter(service.port)
+    const nativeId = '12345678-1234-4123-8123-123456789abc', gatewayId = 'abcdefab-1234-4123-8123-123456789abc'
+    await legacy.identify([{ v: 1, type: 'sessions', sessions: [{ sessionId: nativeId, status: 'running', cwd: '/workspace' }] }])
+    await gateway.identify([{ v: 1, type: 'sessions', observation: { available: true, unboundProcesses: 2 }, sessions: [
+      { sessionId: gatewayId, agent: 'pi', nativeSessionId: nativeId, gateway: true, status: 'settled', revision: 'a'.repeat(64), capabilities: { read: true, reply: true }, cwd: '/workspace' },
+      { sessionId: 'codex-history', agent: 'codex', nativeSessionId: nativeId, gateway: true, status: 'unknown', historyOnly: true, capabilities: { read: true, reply: false }, cwd: '/workspace' },
+    ] }])
+    gateway.send({ v: 1, type: 'events', sessionId: gatewayId, replace: true, events: [{ kind: 'assistant', text: 'partial', eventId: 'message-1' }] })
+    gateway.send({ v: 1, type: 'events', sessionId: gatewayId, replace: true, events: [{ kind: 'assistant', text: 'complete', eventId: 'message-1', stopReason: 'stop' }] })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const client = createOdkLinkClient({ socketPath }), snapshot = await client.snapshot()
+    assert.equal(snapshot.sessions.length, 2)
+    const pi = snapshot.sessions.find(session => session.agent === 'pi'), codex = snapshot.sessions.find(session => session.agent === 'codex')
+    assert.equal(pi.sessionId, gatewayId)
+    assert.equal(pi.capabilities.reply, true)
+    assert.equal(codex.status, 'unknown')
+    assert.equal(codex.isAlive, false)
+    assert.equal(codex.historyOnly, true)
+    assert.deepEqual(snapshot.observation, { available: true, unboundProcesses: 2 })
+    assert.equal(snapshot.summary.unknown, 1)
+    const history = await client.sessionEvents(gatewayId)
+    assert.deepEqual(history.events.map(event => event.text), ['complete'])
+    gateway.send({ v: 1, type: 'sessions', sessions: [{ sessionId: nativeId, agent: 'pi', nativeSessionId: nativeId, gateway: true, status: 'settled', cwd: '/workspace' }] })
+    gateway.send({ v: 1, type: 'events', sessionId: nativeId, replace: true, events: [{ kind: 'assistant', text: 'gateway completion', eventId: 'authoritative-message' }] })
+    legacy.send({ v: 1, type: 'events', sessionId: nativeId, events: [{ kind: 'assistant', text: 'stale legacy copy' }] })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.deepEqual((await client.sessionEvents(nativeId)).events.map(event => event.text), ['gateway completion'])
+    assert.equal((await client.snapshot()).observation, undefined, 'an older reporter cannot retain stale observation metadata')
+    legacy.close(); gateway.close()
+  })
+})
+
 test('report metadata is projected and bounded so 64 escaped inventories remain readable', async () => {
   await withService(async (service, socketPath) => {
     const link = await openReporter(service.port)

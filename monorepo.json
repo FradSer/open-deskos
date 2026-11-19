@@ -69,11 +69,27 @@
       "packageName": "@odk/shell",
       "lockfile": "pnpm-lock.yaml",
       "dependsOn": [
+        "agent-gateway",
         "personal-agent",
         "remote-bridge",
         "futu-poller",
         "service-runtime"
       ]
+    },
+    {
+      "id": "agent-gateway",
+      "root": "integrations/agent-gateway",
+      "kind": "node",
+      "owner": "link",
+      "packageName": "@odk/agent-gateway",
+      "lockfile": "pnpm-lock.yaml",
+      "commands": {
+        "test": {
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "test"],
+          "mode": "check"
+        }
+      },
+      "dependsOn": []
     },
     {
       "id": "personal-agent",
@@ -459,6 +475,7 @@
       "runtime/shell/src/renderer"
     ],
     "backendRoots": [
+      "integrations/agent-gateway/src",
       "integrations/personal-agent/src",
       "integrations/gmail/src",
       "integrations/service-runtime",

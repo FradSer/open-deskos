@@ -16,7 +16,7 @@ const { createPiSessionsSource, createConfiguredPiSessionReader } = require('./p
 const { createOdkLinkClient, createOdkLinkTransport } = require('./odk-link-client')
 const { KIOSK_WINDOW_LOCK, enterPanel, resolvePanelBounds } = require('./panel')
 const { createPiSessionEventsSource } = require('./pi-session-events-source')
-const { readSessionEvents } = require('./pi-sessions')
+const { readAgentSessionEvents: readSessionEvents } = require('./agent-sessions-client')
 const { createHydraSource, connectHydraMqtt } = require('./hydra-mqtt')
 const { createPersonalAgentClient, resolvePersonalAgentSocketPath } = require('./personal-agent-client')
 const { createWeReadSource } = require('./weread-source')
@@ -203,14 +203,6 @@ async function main() {
   if (smokeMode || !shellHost.endpoint('plugin-control')) disabledPlugins.push('odk.system.plugin-control')
   if (smokeMode || !shellHost.endpoint('renderer-plugin-control')) disabledPlugins.push('odk.system.renderer-control')
   if (!smokeMode) {
-    // One statement of what this host cannot inspect, so a degraded reading is
-    // visible instead of being inferred from a blank column. The reader is
-    // Windows-only, so another host has nothing to report here.
-    if (shellHost.isWindows) {
-      const { createNativeProcessReader } = require('./platform/native-process-reader')
-      const { reason } = createNativeProcessReader()
-      if (reason) console.error(`Pi Sessions: ${reason}; session work directories read as unknown`)
-    }
     // A host outside the supported set still runs, but the desk says its
     // behavior there is unverified instead of presenting it as a supported host.
     if (!shellHost.supported) {

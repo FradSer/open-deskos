@@ -257,3 +257,9 @@ Feature: Immutable runtime release deployment
     Then its fixture creates the same directory before the copy
     And only declared manager sources are sealed
     And private files remain excluded
+
+  Scenario: A host receipt includes the shared agent gateway
+    Given a candidate contains the gateway source and native protocol checks
+    When gateway source or its tests change
+    Then the candidate requires a new host receipt
+    And the host checks run the gateway contracts through the packaged integration path

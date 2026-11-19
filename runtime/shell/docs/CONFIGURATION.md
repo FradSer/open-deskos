@@ -141,7 +141,15 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_MODEL_MIGRATION_LIBRARY` | L3 device | SSD migration script | runtime/shell/scripts/cm5-migrate-models-to-ssd.sh | — | Migration library path. |
 | `ODK_MODEL_SSD_MOUNT` | L3 device | SSD migration script | runtime/shell/scripts/cm5-migrate-models-to-ssd.sh | — | SSD mount point. |
 | `ODK_MODEL_SSD_ROOT` | L3 device | SSD migration script | runtime/shell/scripts/cm5-migrate-models-to-ssd.sh | — | Model storage root on the SSD. |
-| `SSH_ORIGINAL_COMMAND` | L3 host | SSH forced command | runtime/shell/scripts/pi-sessions-snapshot.js | — | SSH supplies the original command. The collector accepts only its fixed snapshot or exact-session request. |
+| `SSH_ORIGINAL_COMMAND` | L3 host | SSH forced command | integrations/agent-gateway/src/snapshot-cli.cjs | — | SSH supplies the original command. The collector accepts only its fixed snapshot or exact-session request. |
+| `ODK_AGENT_GATEWAY_STATE` | L3 host | Gateway environment | integrations/agent-gateway/src/paths.cjs | ~/.local/state/odk/agent-gateway | Private gateway state and socket. The path must remain outside agent roots. |
+| `ODK_AGENT_GATEWAY_CONFIG` | L3 host | Gateway environment | integrations/agent-gateway/src/daemon.cjs | ~/.config/odk/agent-gateway.json | Optional gateway project roots and native provider commands. No agent configuration is changed. |
+| `ODK_AGENT_GATEWAY_DESKS` | L3 host | Gateway environment | integrations/agent-gateway/src/daemon.cjs | ~/.config/odk/desks.json | Existing desk reporting settings. The gateway reads this file without changing it. |
+| `CODEX_HOME` | Native environment | Existing Codex installation | integrations/agent-gateway/src/readers.cjs | ~/.codex | Existing native history and configuration root. The gateway reads it without changing configuration. |
+| `CODEX_SQLITE_HOME` | Native child | Gateway process | integrations/agent-gateway/src/native-session.cjs | Gateway private native state | The gateway sets this child-only value. No setting is required on a desk. |
+| `CLAUDE_CONFIG_DIR` | Native environment | Existing Claude installation | integrations/agent-gateway/src/readers.cjs | ~/.claude | Existing native history and configuration root. The gateway reads it without changing configuration. |
+| `PI_PARENT_SESSION_ID` | Native identity | Parent agent process | integrations/agent-gateway/src/native-session.cjs | Unset in native child | The gateway removes the inherited identity before it starts another native session. |
+| `PI_SESSION_ID` | Native identity | Parent agent process | integrations/agent-gateway/src/native-session.cjs | Unset in native child | The gateway removes the inherited identity before it starts another native session. |
 | `ODK_PI_SSH_MACHINE` | L3 device | runtime.env | runtime/shell/src/pi-session-backfill.js | — | Explicit reporting-machine binding for the configured read-only conclusion collector. |
 | `ODK_PI_SSH_COLLECTOR` | L3 device | shell drop-in | runtime/shell/src/pi-sessions-source.js | — | Absolute collector path on the remote host. |
 | `ODK_PI_SSH_HOST` | L3 device | shell drop-in | runtime/shell/src/pi-sessions-source.js | — | Remote Pi collection host. |

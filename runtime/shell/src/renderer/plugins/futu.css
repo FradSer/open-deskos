@@ -197,14 +197,15 @@
 }
 .futu-toolbar label { display: grid; gap: var(--odk-space-1); min-inline-size: 0; color: var(--odk-secondary-strong); }
 .futu-toolbar :is(input, select) {
-  box-sizing: border-box;
   width: 100%;
   min-inline-size: 0;
-  min-block-size: 44px;
   margin: 0;
+  border-radius: min(10px, var(--odk-radius-card));
+}
+.futu-toolbar input {
+  min-block-size: 44px;
   padding-inline: var(--odk-space-2);
   border: 1px solid var(--odk-stroke);
-  border-radius: min(10px, var(--odk-radius-card));
   background: var(--odk-surface);
   color: var(--odk-primary);
   font: inherit;

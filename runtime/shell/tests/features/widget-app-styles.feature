@@ -66,6 +66,20 @@ Feature: Legible Widget and App interiors
     Then filters, disclosures, search fields, and action buttons have no transitions or press scaling
     And a disabled action keeps a distinct static treatment
 
+  Scenario: Dropdowns keep choices readable in every Shell theme
+    Given an App displays a dropdown at handheld or compact size
+    When the user opens its choices
+    Then the popup text has at least 4.5 to 1 contrast against an opaque fill
+    And selected and unselected options remain readable in high contrast mode
+    And the arrow has 16 pixels of padding at the end of the closed field
+    And the selected option has a visible checkmark
+    And long option labels wrap inside the window
+    When the user presses Escape
+    Then the popup closes and returns focus to the field
+    And the App stays open
+    When the user opens the dropdown and chooses another value
+    Then the App receives the selected value
+
   Scenario: Vertical keyboard input scrolls Home in both directions
     Given Home is selected in a 320 by 480 window with its scroll position at the top
     When the user presses ArrowDown and then ArrowUp

@@ -26,15 +26,27 @@ function walk(absolute, relative, files) {
 /** One digest for every input that can change test behaviour. */
 function contentDigest(root) {
   const files = []
+  const external = new Map()
   for (const entry of DIGEST_INPUTS) {
     const absolute = path.join(root, entry)
     if (fs.existsSync(absolute)) walk(absolute, entry, files)
+  }
+  const integration = [path.join(root, 'integrations', 'agent-gateway'), path.resolve(root, '../../integrations/agent-gateway')].find(directory => fs.existsSync(directory))
+  if (integration) {
+    const related = []
+    for (const entry of ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml']) {
+      if (fs.existsSync(path.join(integration, entry))) walk(path.join(integration, entry), entry, related)
+    }
+    for (const relative of related) {
+      const name = 'integrations/agent-gateway/' + relative
+      files.push(name); external.set(name, path.join(integration, relative))
+    }
   }
   const digest = createHash('sha256')
   for (const file of files.sort()) {
     digest.update(file)
     digest.update('\0')
-    digest.update(fs.readFileSync(path.join(root, file)))
+    digest.update(fs.readFileSync(external.get(file) || path.join(root, file)))
     digest.update('\0')
   }
   return { digest: digest.digest('hex'), files: files.length }

@@ -91,13 +91,22 @@ Keep the Pi extension directory at `pi-packages/packages/open-deskos`.
 
 **Controllable Pi Session**: A live Pi session with an explicit prompt-delivery endpoint. Monitoring grants no control. Accepted/queued delivery does not prove completion. Console and voice use the host control daemon; Attribution names only a Console.
 
-## Pi Sessions Inspection
+## Agent Sessions Inspection
+
+**Agent Gateway**: The Mac resident service that reads native agent histories and owns native reply connections. It installs no agent plugins.
+
+**Agent Session**: One provider-bound conversation. Its gateway identity and native identity remain separate. Pi, Codex, Claude, and ACP use one interface.
+
+**Unknown Session State**: A readable history without verified process state. It appears in All. It is neither Live nor Exited.
+
+The [gateway contract](../../integrations/agent-gateway/README.md) owns installation, native protocols, configuration protection, and mutation receipts.
+Existing `pi-sessions` plugin and channel identifiers remain compatibility identifiers.
 
 **Open DeskOS Link**: A package-initiated, token-authenticated connection from one Pi machine to one Open DeskOS runtime. It is the only channel through which that machine's Reported Sessions are known, and it never requires Open DeskOS to reach the machine. Control does not travel on this connection: a machine opens a separate control connection to the same listener, gated by a Control Credential.
 
 **Reporting Machine**: A machine with at least one live Open DeskOS Link. It is identified by its Open DeskOS Link, never by a network address or an SSH alias.
 
-**Reported Session**: A Pi session that Open DeskOS knows only through a Open DeskOS Link. It is inspected exactly like a scanned session, and visibility through a Open DeskOS Link never implies that it can be managed.
+**Reported Session**: An agent conversation known through Open DeskOS Link. Its reporting visibility grants no control. Configured control bindings retain separate authority.
 
 **Open DeskOS Link Service**: The Open DeskOS runtime service that accepts Open DeskOS Links. It listens on the local network only and authenticates every Open DeskOS Link with a per-link token; its channel to the runtime is a Unix socket authenticated by filesystem ownership instead.
 
@@ -109,7 +118,7 @@ Keep the Pi extension directory at `pi-packages/packages/open-deskos`.
 
 **Exited Session**: A session whose process ended. It remains available under Exited/All, not the Live default. A turn outcome is not session lifecycle.
 
-**Session Set**: The subset of Pi sessions the Session Filter currently selects. It is the shared candidate set for the Session Switcher and the Session Overview. The Pi status-bar count is a separate, always-running reading and never follows the filter.
+**Session Set**: The sessions selected by the Session Filter. Session Switcher and Session Overview share this set. The State Bar count remains independent.
 
 **Session Filter**: Transient Overview tabs: Live, Working, Idle, Exited, All. Defaults to Live. The Remote strip advances one named filter button; Detail has no tabs.
 

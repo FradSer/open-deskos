@@ -948,6 +948,92 @@ async function builtinApps(win) {
   }
 }
 
+async function dropdowns(win) {
+  const run = (script, gesture = false) => win.webContents.executeJavaScript(script, gesture)
+  const selector = '#futu-order'
+  const openPicker = async () => run(`(() => {
+    const field = document.querySelector('${selector}')
+    field.focus()
+    field.showPicker()
+  })()`, true)
+  const checkPopup = async label => {
+    const popup = await run(`(() => {
+      const field = document.querySelector('${selector}')
+      const picker = getComputedStyle(field, '::picker(select)')
+      const channels = value => value.match(/[\\d.]+/g).map(Number)
+      const blend = ([r, g, b, alpha = 1], base) => [r, g, b].map((value, index) => value * alpha + base[index] * (1 - alpha))
+      const luma = rgb => rgb.reduce((sum, channel, index) => {
+        const s = channel / 255
+        return sum + [.2126, .7152, .0722][index] * (s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4)
+      }, 0)
+      return { open: field.matches(':open'), fill: picker.backgroundColor,
+        checkmark: getComputedStyle(field.selectedOptions[0], '::checkmark').content,
+        options: [...field.options].map(option => {
+          const { color, backgroundColor } = getComputedStyle(option)
+          const fill = blend(channels(backgroundColor), channels(picker.backgroundColor))
+          const fg = luma(blend(channels(color), fill)), bg = luma(fill)
+          const rect = option.getBoundingClientRect()
+          return { ratio: (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05),
+            height: rect.height, contained: rect.left >= 0 && rect.right <= innerWidth }
+        }) }
+    })()`)
+    check(`${label}: open choices are opaque, legible and contained`, popup.open && popup.fill.startsWith('rgb(') &&
+      !['none', 'normal', '""'].includes(popup.checkmark) && popup.options.length === 3 &&
+      popup.options.every(option => option.ratio >= 4.5 && option.height >= 44 && option.contained), popup)
+  }
+  const themeBefore = await run('odkTheme.get()')
+  const debuggerAttached = win.webContents.debugger.isAttached()
+  if (!debuggerAttached) win.webContents.debugger.attach('1.3')
+  try {
+    for (const [width, height] of [[1280, 800], [320, 480]]) {
+      await resize(win, width, height)
+      await run(`odkAppPlatform.openApp({appId: 'futu'})`)
+      for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+        await run(`odkTheme.set('${theme}'); document.fonts.ready.then(() => new Promise(requestAnimationFrame))`)
+        const label = `${theme} ${width}×${height}`
+        const field = await run(`(() => {
+          const style = getComputedStyle(document.querySelector('${selector}'))
+          return { endInset: parseFloat(style.paddingInlineEnd), appearance: style.appearance }
+        })()`)
+        check(`${label}: dropdown reserves 16px after its arrow`, field.endInset >= 16, field)
+        check(`${label}: the picker follows the Shell appearance`, field.appearance === 'base-select', field)
+        if (field.appearance !== 'base-select') continue
+        await openPicker()
+        await checkPopup(label)
+        await pressKey(win, 'Escape')
+        check(`${label}: Escape closes only the picker and restores field focus`, await run(`(() => {
+          const field = document.querySelector('${selector}')
+          return !document.querySelector('#app-view').hidden && !!field && !field.matches(':open') && document.activeElement === field
+        })()`))
+      }
+      if (await run(`document.querySelector('${selector}').matches(':open')`)) throw new Error('Dropdown did not dismiss')
+      if (await run(`getComputedStyle(document.querySelector('${selector}')).appearance === 'base-select'`)) {
+        await openPicker()
+        await pressKey(win, 'Down')
+        await pressKey(win, 'Enter')
+        check(`${width}×${height}: keyboard selection sorts holdings`, await run(`
+          document.querySelector('${selector}').value === 'up-first' &&
+          document.querySelector('#futu-rows .futu-sym').textContent === 'TEM'
+        `))
+        await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] })
+        try {
+          assert.equal(await run(`matchMedia('(forced-colors: active)').matches`), true)
+          await openPicker()
+          await checkPopup(`${width}×${height} high contrast`)
+          await pressKey(win, 'Escape')
+        } finally {
+          await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] })
+        }
+      }
+      await run(`document.querySelector('#app-back').click()`)
+      await delay(50)
+    }
+  } finally {
+    if (!debuggerAttached) win.webContents.debugger.detach()
+    await run(`odkTheme.set(${JSON.stringify(themeBefore)})`)
+  }
+}
+
 async function main() {
   // Hidden on purpose: this harness must never activate a window on the desk it
   // measures. Layout, focus and hit testing still work offscreen, and
@@ -959,6 +1045,12 @@ async function main() {
   await win.loadFile(path.join(root, 'src/renderer/index.html'))
   await win.webContents.executeJavaScript('document.fonts.ready')
   PAGES = await resolvePages(win)
+  if (process.argv.includes('--dropdowns-only')) {
+    await dropdowns(win)
+    assert.equal(failures, 0, `${failures} dropdown checks failed`)
+    console.log('DROPDOWNS_PASS')
+    return
+  }
   if (process.argv.includes('--surface-frames')) {
     await surfaceAffordances(win)
     assert.equal(failures, 0, `${failures} frame checks failed`)
@@ -1026,6 +1118,7 @@ async function main() {
   await scannerRecovery(win)
   await pomodoroCentering(win)
   await surfaceAffordances(win)
+  await dropdowns(win)
   assert.equal(failures, 0, `${failures} interior checks failed`)
   console.log('WIDGET_APP_STYLES_PASS')
 }

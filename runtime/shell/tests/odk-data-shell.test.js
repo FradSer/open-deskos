@@ -7,11 +7,11 @@ test('Pi Overview declarations expose Agent goals and current activity without a
   const { createPiSessionReadings } = require('../src/plugins/readings/pi-sessions')
   const [source] = createPiSessionReadings({ scan: async () => ({ ok: true, sessions: [{ id: 'pi-1', status: 'waiting', latestGoal: 'Review the release', activity: 'Waiting for input' }] }) })
   assert.equal(source.home.mode, 'optional')
-  assert.ok(source.home.fields.includes('sessions'))
+  assert.ok(source.home.fields.includes('currentSessions'))
   const result = await source.read()
-  assert.equal(result.value.sessions[0].goal, 'Review the release')
-  assert.equal(result.value.sessions[0].state, 'waiting')
-  assert.equal(result.value.sessions[0].activity, 'Waiting for input')
+  assert.equal(result.value.currentSessions[0].goal, 'Review the release')
+  assert.equal(result.value.currentSessions[0].state, 'waiting')
+  assert.equal(result.value.currentSessions[0].activity, 'Waiting for input')
 })
 const { createShellOdkData } = require('../src/odk-data')
 const { createOdkDataControl } = require('../src/odk-data-control')
@@ -373,10 +373,16 @@ test('a ratio the tile would draw is a ratio the reading publishes, string or nu
 test('Pi home includes lifecycle counts and current Agent activity', async () => {
   const desk = shellOdkData({ piSessions: { scan: async () => ({ ok: true, sessions: [{ status: 'running', activity: 'streaming' }, { status: 'running' }, { status: 'settled' }] }) } })
   const policy = desk.registry.list().find(r => r.id === 'odk.app.pi-sessions').home
-  assert.deepEqual(policy.fields, ['total', 'counts', 'sessions', 'truncated'])
+  assert.deepEqual(policy.fields, ['activity', 'currentSessions'])
   assert.equal(policy.priority, 0)
   const { reading } = await desk.registry.read('odk.app.pi-sessions')
   assert.deepEqual(reading.value.counts, { running: 2, settled: 1 })
+  assert.deepEqual(reading.value.activity, { working: 2, idle: 1, unconfirmed: 0, coverage: 'complete' })
+  const archived = shellOdkData({ piSessions: { scan: async () => ({ ok: true, observation: { available: true, unboundProcesses: 1 },
+    sessions: [{ status: 'running' }, ...Array.from({ length: 40 }, () => ({ status: 'unknown', historyOnly: true }))] }) } })
+  const result = await archived.registry.read('odk.app.pi-sessions')
+  assert.deepEqual(result.reading.value.activity, { working: 1, idle: 0, unconfirmed: 1, coverage: 'partial' })
+  assert.equal(result.reading.value.currentSessions.length, 1)
 })
 
 test('Overview and the display agree when a portfolio mixes unconverted currencies', async () => {

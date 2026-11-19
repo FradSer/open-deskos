@@ -53,7 +53,7 @@ html[data-theme='liquid-glass'] #liquid-glass-backdrop {
    Integrated fields inherit the composer frame. Widget hit targets and page
    marks stay transparent. */
 html[data-theme='liquid-glass'] #personal-agent .agent-capsule,
-html[data-theme='liquid-glass'] body :is(button, input, textarea, select, summary, [role='button'], .agent-composer):not(:where(.widget-launch, .dot, .agent-session-open, .agent-composer textarea, .agent-composer button, .sb-devices, input[type='checkbox'], input[type='radio'], input[type='range'])) {
+html[data-theme='liquid-glass'] body :is(button, input, textarea, select, summary, [role='button'], .agent-composer):not(:where(.widget-launch, .dot, .agent-session-open, .agent-message-reference, .agent-composer textarea, .agent-composer button, .sb-devices, input[type='checkbox'], input[type='radio'], input[type='range'])) {
   border: 1px solid var(--odk-control-stroke, var(--odk-stroke));
   background-color: var(--odk-glass-control-fill);
   background-image: var(--odk-glass-control-material);
