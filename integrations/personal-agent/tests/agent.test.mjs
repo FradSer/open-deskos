@@ -1325,7 +1325,7 @@ test('coding tools list configuration only and route explicit project requests',
   }
 })
 
-test('a failed Jev reply route never enters the model or becomes a delivered reply',async t=>{
+test('an unavailable selected-session handler never enters the model or becomes a delivered reply',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'odk-reply-jev-'));t.after(()=>rm(dir,{recursive:true,force:true}))
  let modelTurns=0;const states=[]
  const bot=await createPersonalAgent({stateDir:join(dir,'state'),personal:{profile:'personal',memoryFile:join(dir,'memory.json'),skillPaths:[]},env:{}},{
@@ -1339,6 +1339,25 @@ test('a failed Jev reply route never enters the model or becomes a delivered rep
  assert.equal(service.sendText(reply.text,replyTo),true);await service.pending
  assert.equal(modelTurns,0);assert.equal(service.status.state,'error');assert.deepEqual(states,['failed'])
  await service.close()
+})
+
+test('Reply forwards exact owner text to its selected session without a model route',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'odk-selected-reply-'));t.after(()=>rm(dir,{recursive:true,force:true}))
+ let routes=0,modelTurns=0;const calls=[]
+ const bot=await createPersonalAgent({stateDir:join(dir,'state'),personal:{profile:'personal',memoryFile:join(dir,'memory.json'),skillPaths:[]},env:{}},{
+  createIntentRouter:()=>async()=>{routes++;return {intent:'clarify'}},
+  createRuntime:async()=>({getAvailable:async()=>[{provider:'fixture',id:'model'}]}),
+  createSession:async()=>({session:{isStreaming:false,bindExtensions:async()=>{},setActiveToolsByName:async()=>{},prompt:async()=>{modelTurns++},subscribe:()=>()=>{},abort:async()=>{},dispose:async()=>{}}}),
+ });t.after(()=>bot.close())
+ const text='只回复“按钮回复正常”，不要修改文件。',id='00000000-0000-4000-8000-000000000001',sessionId='00000000-0000-4000-8000-000000000002'
+ const reply={id,text,replyTo:{messageId:'a'.repeat(64),sourceKey:'source',sourceRevision:'b'.repeat(64)},threadId:'c'.repeat(64),source:{key:'source',revision:'b'.repeat(64),machine:'host',project:dir,sessionId,control:'report_only'}}
+ bot.attachRemoteContext(()=>'',undefined,async(params,_signal,bound,owner)=>{calls.push({params,bound,owner});return {ok:true,accepted:true,delivery:'ran',task:{taskId:sessionId,project:dir}}})
+ const owner={id,bind(){}}
+ assert.match(await bot.prompt(text,undefined,reply,owner),/已受理/)
+ assert.equal(routes,0);assert.equal(modelTurns,0);assert.equal(calls.length,1)
+ assert.deepEqual(calls[0].params,{sourceKey:'source',sourceRevision:'b'.repeat(64),prompt:text});assert.equal(calls[0].bound,reply);assert.equal(calls[0].owner,owner)
+ for(const [value,context] of [[text,{...owner,readOnly:true}],[text,{...owner,id:sessionId}],['Changed text',owner]])await assert.rejects(bot.prompt(value,undefined,reply,context),/reply|owner/i)
+ assert.equal(calls.length,1)
 })
 
 
@@ -1699,21 +1718,29 @@ test('confirmed Hosted continuation is admission while unknown or mismatched rec
   const project = join(dir, 'project')
   const helper = join(dir, 'helper.mjs')
   const outcome = join(dir, 'outcome.json')
-  await writeFile(helper, `#!/usr/bin/env node\nimport fs from 'node:fs';let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const r=JSON.parse(s),o=JSON.parse(fs.readFileSync(${JSON.stringify(outcome)}));console.log(JSON.stringify({version:1,requestId:r.requestId,ok:true,task:{taskId:r.taskId,project:r.project,...o.task},...o}))})`, { mode: 0o700 })
+  const received = join(dir, 'received.jsonl')
+  await writeFile(helper, `#!/usr/bin/env node\nimport fs from 'node:fs';let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const r=JSON.parse(s),o=JSON.parse(fs.readFileSync(${JSON.stringify(outcome)}));fs.appendFileSync(${JSON.stringify(received)},s);const identity=r.sessionId?{session:{sessionId:r.sessionId,cwd:r.project,nativeSessionId:'native',agent:'codex',state:'idle',revision:'a'.repeat(64)}}:{task:{taskId:r.taskId,project:r.project,...o.task}};console.log(JSON.stringify({version:1,requestId:r.requestId,ok:true,...identity,...o}))})`, { mode: 0o700 })
   const executable = await nodeExecutable(t, helper)
   const file = join(dir, 'targets.json')
   await writeFile(file, JSON.stringify({ targets: [{ id: 'cm5', name: 'Fixture', roots: [dir], executable }] }))
   const previous = process.env.ODK_TASK_TARGETS_FILE
   process.env.ODK_TASK_TARGETS_FILE = file
   t.after(() => { if (previous === undefined) delete process.env.ODK_TASK_TARGETS_FILE; else process.env.ODK_TASK_TARGETS_FILE = previous })
-  for (const [receipt, expected] of [
+  for (const [receipt, expected, gatewayValidationFailure = false, command = 'prompt'] of [
     [{ accepted: true }, /原任务已受理/],
     [{ accepted: true, delivery: 'queued' }, /已排入原任务/],
     [{ accepted: true, delivery: 'unknown' }, /暂不能确认/],
     [{ accepted: false }, /暂不能确认/],
     [{ accepted: true, task: { taskId: '22222222-2222-4222-8222-222222222222', project } }, /暂不能确认/],
+    [{ accepted: true, delivery: 'accepted' }, /原任务已受理/, true],
+    [{ accepted: true, delivery: 'starting' }, /原会话正在恢复/, true, 'resume'],
+    [{ accepted: true, pending: true, delivery: 'queued' }, /暂不能确认/],
   ]) {
+    const target = gatewayValidationFailure ? 'mac' : 'cm5'
+    await writeFile(file, JSON.stringify({ targets: [{ id: target, name: 'Fixture', roots: [dir], executable,
+      ...(gatewayValidationFailure ? { endpointKind: 'agent_gateway' } : {}) }] }))
     await writeFile(outcome, JSON.stringify(receipt))
+    await writeFile(received, '')
     let listener
     const bot = await createPersonalAgent({ stateDir: join(dir, 'state'), env: {}, personal: { profile: 'personal', memoryFile: join(dir, 'notes.json'), skillPaths: [] } }, {
       createIntentRouter: () => async () => ({ intent: 'session_continue' }),
@@ -1721,12 +1748,18 @@ test('confirmed Hosted continuation is admission while unknown or mismatched rec
       createSession: async options => ({ session: { isStreaming: false, bindExtensions: async () => {}, setActiveToolsByName() {},
         subscribe(callback) { listener = callback; return () => {} },
         async prompt() {
-          await options.customTools.find(tool => tool.name === 'coding_task_prompt').execute('continue', { target: 'cm5', project, taskId, prompt: 'Continue the original task.' })
+          const tool = options.customTools.find(tool => tool.name === `coding_task_${command}`)
+          const params = { target, project, taskId, prompt: 'Continue the original task.' }
+          if (gatewayValidationFailure) await assert.rejects(tool.execute('invalid', params), /current agent session revision/)
+          await tool.execute('continue', { ...params, ...(gatewayValidationFailure ? { expectedRevision: 'a'.repeat(64) } : {}) })
           listener({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '已完成所有工作。' }], stopReason: 'stop' } })
         }, abort: async () => {}, dispose() {},
       } }),
     })
-    try { assert.match(await bot.prompt('Continue the original task.'), expected) }
+    try {
+      assert.match(await bot.prompt('Continue the original task.'), expected)
+      assert.equal((await readFile(received, 'utf8')).trim().split('\n').length, 1, 'local validation cannot submit a native mutation')
+    }
     finally { await bot.close() }
   }
 })

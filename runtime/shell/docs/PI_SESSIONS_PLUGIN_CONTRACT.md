@@ -1,6 +1,7 @@
-# Pi Sessions plugin contract
+# Agent Sessions plugin contract
 
 This contract defines replacements for `odk.source.pi-sessions` on `electron-main`.
+The technical identity remains compatible. The shared source supports Pi, Codex, Claude, and configured ACP providers.
 Native plugins are trusted code with process authority; declared capabilities do not provide a sandbox.
 [Configuration](CONFIGURATION.md) owns development linking, signed selections, publisher policy, trust, and grants.
 
@@ -21,7 +22,7 @@ The factory receives `ctx.signal`, `ctx.onCleanup(callback)`, declared ports thr
 The `source.pi-sessions` capability supplies `configured()` alongside the existing default `create()` constructor.
 An independent factory uses `configured()` without invoking the default constructor.
 The returned reader supplies a `source` descriptor and asynchronous `read({ signal })` operation.
-It retains the existing configured local collector or SSH transport, validation, request bounds, and source labels.
+It retains the configured gateway client or read-only SSH collector, validation, request bounds, and source labels.
 It does not select Open DeskOS Link data, overlay Hosted Pi, deduplicate sessions, or project readings.
 The factory owns those operations and the reader's request lifecycle.
 After cancellation, the existing SSH reader waits for its child process to close before settling.
@@ -34,9 +35,10 @@ An empty machine list selects configured inspection.
 A failed selected snapshot remains unavailable; Hosted Pi cannot replace a failed source.
 Successful Hosted Pi results overlay successful selected snapshots.
 
-Session identity uses nonempty `uuid`, then `sessionId`.
+Session identity uses provider and native identity when present. Legacy rows use `uuid`, then `sessionId`, in the Pi namespace.
 Sessions without identity remain separate.
 Hosted Pi wins identity collisions with reported or local sessions.
+The gateway wins a matching native identity collision with an older reporter.
 Otherwise, the newer numeric `updatedAt`, or fallback `startedAt`, wins.
 Equal timestamps prefer a nonempty activity; an equal remaining candidate retains the first observation.
 The first identity occurrence determines output order.
@@ -48,8 +50,14 @@ Snapshots without duplicates or Hosted Pi overlays retain their original workspa
 
 The `ipc` capability supplies `handle(channel, handler)` and `removeHandler(channel)`.
 The factory owns `odk-pi-sessions` and returns the complete scan response through its handler.
-The reading has ID `odk.app.pi-sessions`, label `Pi sessions`, and kind `app`.
-Its home declaration has mode `optional`, priority `70`, icon `sessions`, and fields `['total', 'counts', 'truncated']`.
+The reading has ID `odk.app.pi-sessions`, label `Agent Sessions`, and kind `app`.
+Its home declaration has mode `optional`, priority `0`, icon `sessions`, and fields `['activity', 'currentSessions']`.
+Native rows retain `agent` and `nativeSessionId`. Unknown process state remains `unknown` and has a separate summary count.
+Saved records have `historyOnly: true`. They do not establish process activity or an exit event.
+The gateway verifies native process birth and writable file identity before it reads native turn state.
+The optional `observation` object reports inspection availability and the number of native processes without a session binding.
+An unconfirmed activity count excludes saved records. An incomplete working count has a `+` suffix, or `--` when no work is confirmed.
+The App retains saved records in its All filter. The Overview receives current sessions and activity coverage.
 Failed scans produce `{ state: 'unavailable', value: null }`.
 Successful scans produce a live reading with the snapshot's `updatedAt`.
 

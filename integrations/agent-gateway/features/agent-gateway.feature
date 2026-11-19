@@ -1,0 +1,119 @@
+Feature: One resident gateway for remote coding agents
+  Scenario: Observe native work without changing agent configuration
+    Given a native process holds its session history open for writing
+    When the gateway verifies the process birth and the file identity
+    Then native turn events distinguish working and idle sessions
+    And a completed turn does not mean that the native process exited
+    And read-only file handles never establish a live session
+    And saved histories remain readable without being counted as unconfirmed live work
+    And unavailable process inspection leaves current activity explicitly incomplete
+
+  Scenario: A partial native record preserves a verified turn
+    Given a verified native writer has reported a working turn
+    When it appends a record larger than the bounded history window
+    Then the same process and file binding retains that turn state
+    And a completed native turn still becomes idle
+    And a new process birth never inherits that retained state
+
+  Scenario: Every provider uses the same session interface
+    Given Pi, Codex, and Claude have native session histories on the Mac
+    When DeskOS requests the gateway session inventory and message history
+    Then all providers use the same bounded session and event contracts
+    And session identity includes the provider and native identity
+    And a readable history does not grant control of a running terminal
+
+  Scenario: An owner replies through a native agent connection
+    Given the gateway owns a live native session connection
+    When the owner submits a message for the displayed session revision
+    Then the provider receives one native turn request
+    And acceptance remains distinct from a completed response
+    And the response retains the original native session identity
+    When the owner cancels that turn
+    Then only that session's current native turn is interrupted
+
+  Scenario: A retry never repeats a native mutation
+    Given a reply has a stable mutation identity
+    When the same request arrives again or its receipt is lost
+    Then the gateway returns the known receipt or an unknown outcome
+    And it never submits the same mutation twice
+    And changed content, stale revisions, and ambiguous sessions are refused
+    When the owner starts a distinct turn after interrupted work
+    Then its completion identifies the new mutation without completing or replaying the earlier one
+
+  Scenario: A fresh owner turn does not inherit stale execution data
+    Given an earlier native prompt was refused or cancelled
+    When the owner sends another instruction to the idle native connection
+    Then its response identifies the new mutation
+    And an earlier partial draft does not appear after that new response
+
+  Scenario: Existing agent configuration remains unchanged
+    Given the gateway reads the existing agent roots
+    When it discovers history or starts and resumes a native agent
+    Then the gateway writes only its own state directory
+    And no agent configuration is installed, replaced, or edited
+    And native agents may append their own session records
+    And no provider plugin is installed in an agent root
+
+  Scenario: Claude uses an explicitly configured API without a terminal login
+    Given gateway settings select a Claude API endpoint and an existing credential reference
+    When the resident gateway opens a native Claude SDK connection
+    Then only that connection receives the selected API credential and endpoint
+    And a configured model applies without changing the original Claude settings
+    And inherited OAuth and cloud-provider selectors do not override the selected API
+    And credentials never enter gateway settings, task records, or diagnostic messages
+    And an unavailable credential refuses startup before the native process starts
+    And a private environment source exposes only its selected credential variable
+
+  Scenario: The gateway survives a DeskOS disconnection
+    Given a native agent turn is running on the Mac
+    When a DeskOS client disconnects and reconnects
+    Then the Mac session remains alive
+    And the client resumes from the gateway's durable event position
+    And reconnecting does not resubmit the owner message
+
+  Scenario: Claude recovery preserves each completed answer
+    Given the gateway retains an earlier Claude answer
+    When it resumes that native session and receives another answer
+    Then the new answer has its own journal message identity
+    And both original answers remain in their original history order
+    And the latest answer remains after its matching owner instruction
+
+  Scenario: Another native protocol joins the same gateway
+    Given a configured ACP provider exposes its native protocol
+    When its adapter registers with the gateway
+    Then it uses the same session, message, cancellation, and event interfaces
+    And DeskOS requires no provider-specific reply path
+
+  Scenario: An ACP turn preserves its actual stop reason
+    Given an ACP agent stops at a limit or refuses the request
+    When the native prompt response arrives
+    Then the gateway retains the partial answer without claiming successful completion
+    And only an end_turn response completes the turn successfully
+    And a cancellation request does not replace a different native stop reason
+
+  Scenario: An additional provider keeps its configuration read-only
+    Given a provider declares its original configuration paths
+    When the gateway starts that native agent
+    Then the operating system refuses writes to those paths
+    And the gateway refuses a private state directory inside any declared agent path
+
+  Scenario: Native ACP storage remains private to the gateway
+    Given a configured ACP provider needs a writable database, data, state, or cache path
+    When the gateway starts the native process
+    Then those declared storage paths resolve below its private native directory
+    And the agent's home, configuration path, model, and permissions are not overridden
+
+  Scenario: ACP recovery preserves completed history
+    Given the gateway already retains completed answers for an interrupted native session
+    When the native agent replays history while loading that same session
+    Then replayed chunks do not replace completed journal messages with partial drafts
+    And the next owner reply streams and completes under its own message identity
+
+  Scenario: One Mac gateway reports all providers to each desk
+    Given the gateway reads the existing desk connection settings
+    And an older Pi reporter still reports one native session
+    When the gateway publishes that session and a streaming message snapshot
+    Then DeskOS keeps one session for that provider and native identity
+    And later snapshots update the message instead of repeating it
+    And unknown process state remains unknown
+    And the report channel grants no control authority

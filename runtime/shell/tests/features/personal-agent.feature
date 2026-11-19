@@ -474,6 +474,17 @@ Feature: Independent resident Personal Agent
     And its session action and selected thread use the canonical thread
     And a durable reply in that thread remains visible without a Shell restart
 
+  Scenario: Updates in the same session share a title and a reply reference
+    Given the conversation has retained updates for two independent session threads
+    When the next snapshot updates the title and adds a result for one thread
+    Then all retained updates for that thread show the same title
+    And the new result shows a one line excerpt of the previous update above its bubble
+    And activating the excerpt focuses the previous update in the conversation
+    And matching text or titles do not associate different sessions
+    When the host supplies an answer to a specific owner reply
+    Then the answer quotes that owner message above its bubble
+    And long excerpts fit the existing message width
+
   Scenario: Leaving a session thread restores existing coverage notices
     Given the current remote snapshot has a stale or omitted update notice
     When the owner opens a session thread and returns to All messages or cancels a reply

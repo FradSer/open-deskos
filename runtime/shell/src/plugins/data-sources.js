@@ -65,7 +65,7 @@ function createDataSourcePlugins() {
       construct: (config, ctx) => config.create({ ...config.options, signal: ctx.signal }),
       stop: source => source.stop?.() }),
     sourcePlugin({
-      id: 'pi-sessions', createReadings: scan => createPiSessionReadings({ scan }), name: 'Pi sessions', port: DATA_PORTS.piSessions, requires: [DATA_PORTS.odkLink],
+      id: 'pi-sessions', createReadings: scan => createPiSessionReadings({ scan }), name: 'Agent Sessions', port: DATA_PORTS.piSessions, requires: [DATA_PORTS.odkLink],
       construct: (config, ctx) => config.create({ odkLink: ctx.get(DATA_PORTS.odkLink), signal: ctx.signal }),
       stop: source => source.stop?.(),
       channels: { 'odk-pi-sessions': scan => scan() },

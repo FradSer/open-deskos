@@ -10,6 +10,8 @@ function conclusionPage(machines, { cursor = null, limit = 16 } = {}) {
   if ((cursor !== null && (typeof cursor !== 'string' || !/^[a-f0-9]{64}$/.test(cursor))) || !Number.isInteger(limit) || limit < 1 || limit > 16) throw Error('Invalid conclusion page')
   const records = []
   for (const [machine, source] of machines) for (const [sessionId, entry] of source.sessions) {
+    const native = entry.session.nativeSessionId || sessionId, agent = entry.session.agent || 'pi'
+    if (entry.session.gateway !== true && [...source.sessions.values()].some(candidate => candidate.session.gateway === true && (candidate.session.agent || 'pi') === agent && (candidate.session.nativeSessionId || candidate.session.sessionId) === native)) continue
     const event = latestAssistantConclusion(entry.events)
     const conclusion = event?.text?.slice(0, 2048) ?? ''
     const key = hash([machine, sessionId])
@@ -17,6 +19,7 @@ function conclusionPage(machines, { cursor = null, limit = 16 } = {}) {
       updatedAt: entry.session.updatedAt ?? 0, conclusion, control: 'report_only',
       historyTruncated: true, truncated: event?.truncated === true || (event?.text?.length ?? 0) > 2048,
       execution: 'reported_unverified', conclusionOutcome:event?.stopReason==='stop'?'reported_finished':'unknown',eventId:event?.eventId??null,conclusionIsLatestAssistant:event===entry.events.findLast(item=>item.kind==='assistant'), latestEventIsAssistant: entry.events.at(-1)?.kind === 'assistant' }
+    if (entry.session.agent) { record.agent = entry.session.agent; record.nativeSessionId = entry.session.nativeSessionId; record.gateway = entry.session.gateway === true }
     records.push({ ...record, revision: hash({...record,updatedAt:undefined}) })
   }
   records.sort((a,b) => a.key.localeCompare(b.key))

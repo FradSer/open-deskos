@@ -1476,7 +1476,8 @@ Material deliverables and evidence boundaries take precedence over brevity.
 Each update supplies a nonblank, single-line `taskName` with at most 40 UTF-16 code units.
 The name describes work from the assigned sources; it grants no authority.
 Source references retain this name across restart.
-Later updates reuse suitable stored names or supply reviewed replacements when the work changes.
+Later updates reuse the first descriptive name for the exact session thread.
+A generic provider label can get its first descriptive name.
 The current name applies across messages with the same exact session thread.
 Startup also names retained tasks in batches of at most seven through separate tool-free generation and review.
 This pass changes labels only; it preserves messages, source revisions, replies, and completion watermarks.
@@ -1484,6 +1485,9 @@ Transient naming failures permit at most three attempts per unchanged input.
 Rejected names remain held; interrupted read-only naming can resume after restart.
 Until naming succeeds, older references use a project label.
 Task labels below messages open the exact thread and retain explicit reply selection.
+Later updates show a reference to the previous retained update in that thread.
+An answer to an exact owner reply shows the owner message above the bubble.
+Activate the reference to focus the previous message in the conversation.
 
 The conversation shows messages without Sources, Conversation details, or Earlier messages disclosures.
 Upward scrolling loads retained history and preserves the reading position.

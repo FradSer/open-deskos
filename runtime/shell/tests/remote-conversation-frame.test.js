@@ -2,6 +2,17 @@ const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const {parseRemoteConversation}=require('../src/remote-conversation-frame')
 const frame=()=>({state:'partial',messages:[{id:'a'.repeat(64),text:'A remote Pi reports a result.',verification:'reported_unverified',synthesisVerification:'passed',sources:[{key:'b'.repeat(64),revision:'c'.repeat(64),machine:'synthetic-Mac',sessionId:'synthetic-session',project:'/synthetic/project',control:'report_only',availability:'unavailable'}]}],omitted:8,hasMore:true,heldCount:0,total:1})
+test('exact native answers retain their provenance and only a bound reply reference',()=>{
+ const input=frame(),item=input.messages[0],id='12345678-1234-4123-8123-123456789abc'
+ Object.assign(item,{presentation:'assistant_update',synthesisVerification:'source_exact',text:'原会话继续'})
+ Object.assign(item.sources[0],{control:'configured',target:'mac',sessionId:id,taskId:id,availability:'live'})
+ const parsed=parseRemoteConversation(input)
+ assert.equal(parsed.messages[0]?.text,item.text);assert.equal(parsed.messages[0].synthesisVerification,'source_exact')
+ assert.equal(parseRemoteConversation(parsed).messages[0].synthesisVerification,'source_exact')
+ for(const mutate of [x=>x.messages[0].sources[0].control='report_only',x=>x.messages[0].sources[0].taskId='other',x=>x.messages[0].sources.push(x.messages[0].sources[0]),x=>delete x.messages[0].presentation]){
+  const invalid=structuredClone(input);mutate(invalid);assert.equal(parseRemoteConversation(invalid).state,'unavailable')
+ }
+})
 test('remote frames retain provenance and honest partial state without copying actions',()=>{
  const input=frame();input.messages[0].sources[0].action={tool:'coding_task_prompt'}
  const result=parseRemoteConversation(input)

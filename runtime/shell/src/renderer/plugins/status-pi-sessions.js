@@ -17,20 +17,21 @@
   }
 
   function briefingParts(summary) {
-    if (!summary) return [{ text: 'Pi session status is unavailable.' }]
+    if (!summary) return [{ text: 'Agent session status is unavailable.' }]
     const running = summary.running ?? 0
     const settled = summary.settled ?? 0
+    if (summary.partial) return [{ text: `${running} sessions are confirmed working. Other activity is unconfirmed.` }]
     if (running === 0) {
-      if (settled === 0) return [{ text: 'No Pi sessions are working today.' }]
+      if (settled === 0) return [{ text: 'No agent sessions are working today.' }]
       return [
-        { text: 'No Pi sessions are working today; ' },
+        { text: 'No agent sessions are working today; ' },
         { icon: SESSION_ICON, text: settledPhrase(settled), emphasis: true },
         { text: '.' },
       ]
     }
     return [
       { text: 'You have ' },
-      { icon: SESSION_ICON, text: plural(running, 'Pi session'), emphasis: true },
+      { icon: SESSION_ICON, text: plural(running, 'agent session'), emphasis: true },
       { text: ' working across ' },
       { icon: WORKSPACE_ICON, text: plural(summary.workspacesCount ?? 0, 'workspace'), emphasis: true },
       { text: ', today.' },
@@ -44,9 +45,9 @@
     slot: 'left',
     mount(el, ctx) {
       el.innerHTML = `
-        <button type="button" class="sb-pi-status flex items-center" id="sb-pi-status" aria-label="Show Pi Sessions widget" title="Show Pi Sessions widget">
+        <button type="button" class="sb-pi-status flex items-center" id="sb-pi-status" aria-label="Show Agent Sessions widget" title="Show Agent Sessions widget">
           <span class="sb-pi-dot"></span>
-          <span class="sb-pi-label">PI</span>
+          <span class="sb-pi-label">AGENTS</span>
           <span class="sb-pi-count" id="sb-pi-count">Unknown</span>
         </button>`
 
@@ -55,7 +56,7 @@
       const count = el.querySelector('#sb-pi-count')
 
       let tickCount = 0
-      let sourceLabel = 'Pi sessions'
+      let sourceLabel = 'agent sessions'
       let released = false
       const active = () => !released && !ctx.signal?.aborted
       const publishBriefing = (summary) => {
@@ -66,8 +67,8 @@
         count.textContent = 'Unavailable'
         dot.className = 'sb-pi-dot'
         btn.classList.remove('has-running')
-        btn.setAttribute('aria-label', `Show Pi Sessions widget · ${sourceLabel} unavailable`)
-        btn.setAttribute('title', 'Show Pi Sessions widget')
+        btn.setAttribute('aria-label', `Show Agent Sessions widget · ${sourceLabel} unavailable`)
+        btn.setAttribute('title', 'Show Agent Sessions widget')
         publishBriefing(null)
       }
 
@@ -80,24 +81,28 @@
         try {
           const res = await root.odkPlatform.getPiSessions()
           if (!active()) return
-          sourceLabel = res?.source?.label || 'Pi sessions'
+          sourceLabel = res?.source?.label || 'agent sessions'
           if (!res || res.ok === false || !Number.isSafeInteger(res.summary?.running) || res.summary.running < 0) {
             unavailable()
             return
           }
-          btn.setAttribute('title', 'Show Pi Sessions widget')
+          btn.setAttribute('title', 'Show Agent Sessions widget')
           const running = res?.summary?.running ?? 0
-          count.textContent = String(running)
-          publishBriefing(res.summary)
+          const saved = res.sessions?.filter(session => session.status === 'unknown' && session.historyOnly === true).length || 0
+          const unknown = Math.max(0, (res.summary.unknown || 0) - saved) + (res.observation?.unboundProcesses || 0)
+          const partial = unknown > 0 || res.observation?.available === false
+          count.textContent = partial ? running > 0 ? `${running}+` : '--' : String(running)
+          publishBriefing({ ...res.summary, partial })
           if (running > 0) {
             dot.className = 'sb-pi-dot active'
             btn.classList.add('has-running')
-            btn.setAttribute('aria-label', `Show Pi Sessions widget · ${sourceLabel} · ${running} active Pi session${running > 1 ? 's' : ''}`)
+            btn.setAttribute('aria-label', `Show Agent Sessions widget · ${sourceLabel} · ${running} active agent session${running > 1 ? 's' : ''}`)
           } else {
             dot.className = 'sb-pi-dot'
             btn.classList.remove('has-running')
-            btn.setAttribute('aria-label', `Show Pi Sessions widget · ${sourceLabel} · No active Pi sessions`)
+            btn.setAttribute('aria-label', `Show Agent Sessions widget · ${sourceLabel} · No active agent sessions`)
           }
+          if (partial) btn.setAttribute('aria-label', `Show Agent Sessions widget · ${sourceLabel} · ${running} confirmed working · Other activity unconfirmed`)
         } catch {
           unavailable()
         }

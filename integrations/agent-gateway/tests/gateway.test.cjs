@@ -1,0 +1,152 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+const { createSessionGateway } = require('../src/gateway.cjs')
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(check) { const deadline = Date.now() + 2000; while (!check()) { if (Date.now() > deadline) throw Error('Gateway state timeout'); await delay(5) } }
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-session-gateway-'))
+  const gateways = []
+  t.after(async () => { for (const value of gateways.reverse()) await value.close(); fs.rmSync(root, { recursive: true, force: true }) })
+  const calls = [], runtimes = []
+  const openNativeSession = async (agent, options) => {
+    let state = 'idle', nativeTurnId = null
+    const nativeSessionId = options.nativeSessionId || randomUUID()
+    const value = {
+      snapshot: () => ({ agent, nativeSessionId, nativeTurnId, state, requests: [] }),
+      prompt: async (text, { messageId }) => { calls.push({ agent, text, nativeSessionId }); state = 'running'; nativeTurnId = messageId; return { accepted: true, delivery: 'accepted', nativeSessionId, nativeTurnId } },
+      cancel: async expected => { assert.equal(expected, nativeTurnId); state = 'idle'; nativeTurnId = null; options.onEvent({ type: 'turn-ended', outcome: 'cancelled' }); return { accepted: true } },
+      close: async () => { state = 'ended' },
+      emit: event => options.onEvent(event),
+      complete(text) { options.onEvent({ type: 'message', event: { kind: 'assistant', text, eventId: 'answer-' + nativeTurnId, stopReason: 'stop' } }); state = 'idle'; nativeTurnId = null; options.onEvent({ type: 'turn-ended', outcome: 'finished' }) },
+    }
+    runtimes.push(value); options.onEvent({ type: 'ready', nativeSessionId }); return value
+  }
+  const inventory = { scan: async () => ({ ok: true, sessions: [], providers: [] }), history: async () => { throw Error('Unknown history') } }
+  const settings = { stateDirectory: path.join(root, 'state'), inventory, openNativeSession }
+  const gateway = createSessionGateway(settings)
+  gateways.push(gateway)
+  const request = data => gateway.handle({ version: 1, requestId: randomUUID(), ...data })
+  return { root, settings, gateway, request, calls, runtimes, register: value => gateways.push(value) }
+}
+
+test('all providers share durable reply, revision, cancellation, and event interfaces', async t => {
+  const f = fixture(t)
+  for (const agent of ['pi', 'codex', 'claude']) {
+    const start = await f.request({ command: 'start', agent, project: f.root, mutationId: randomUUID() })
+    assert.equal(start.ok, true)
+    const id = start.session.sessionId
+    await until(() => f.gateway.snapshot(id)?.state === 'idle')
+    const session = f.gateway.snapshot(id), mutationId = randomUUID()
+    const message = { command: 'prompt', sessionId: id, text: 'owner message', expectedRevision: session.revision, mutationId }
+    assert.equal((await f.request(message)).accepted, true)
+    assert.equal((await f.request(message)).accepted, true, 'a lost receipt returns the same admission')
+    assert.equal(f.calls.filter(call => call.agent === agent).length, 1)
+    assert.equal((await f.request({ ...message, text: 'changed content' })).ok, false)
+    assert.equal((await f.request({ ...message, mutationId: randomUUID() })).ok, false, 'a stale revision cannot send again')
+    const runtime = f.runtimes.at(-1)
+    runtime.complete('native completion')
+    const history = await f.request({ command: 'history', sessionId: id })
+    assert.deepEqual(history.events.map(event => event.kind), ['user', 'assistant'])
+    assert.equal(history.events[1].text, 'native completion')
+    const oldPosition = history.position
+    const next = f.gateway.snapshot(id)
+    await f.request({ command: 'prompt', sessionId: id, text: 'second turn', mutationId: randomUUID(), expectedRevision: next.revision })
+    const active = f.gateway.snapshot(id)
+    f.runtimes.at(-1).emit({type:'message',event:{kind:'assistant',text:'An unfinished cancelled draft',eventId:'cancelled-draft-'+id,partial:true}})
+    assert.equal((await f.request({ command: 'cancel', sessionId: id, nativeTurnId: 'another turn', mutationId: randomUUID(), expectedRevision: active.revision })).ok, false)
+    assert.equal((await f.request({ command: 'cancel', sessionId: id, nativeTurnId: active.nativeTurnId, mutationId: randomUUID(), expectedRevision: active.revision })).accepted, true)
+    const events = await f.request({ command: 'events', sessionId: id, after: oldPosition })
+    assert.ok(events.records.every(record => record.position > oldPosition))
+    assert.equal(f.calls.filter(call => call.agent === agent).length, 2)
+    const nextMutation=randomUUID()
+    await f.request({command:'prompt',sessionId:id,text:'A fresh completed owner turn',mutationId:nextMutation,expectedRevision:f.gateway.snapshot(id).revision})
+    f.runtimes.at(-1).complete('Fresh completed answer')
+    const resumedHistory=await f.request({command:'history',sessionId:id})
+    assert.equal(resumedHistory.events.filter(event=>event.kind==='assistant').at(-1).text,'Fresh completed answer')
+    assert.equal(resumedHistory.events.some(event=>event.eventId==='cancelled-draft-'+id),false)
+    assert.equal(f.gateway.snapshot(id).lastTurnId,nextMutation)
+  }
+})
+
+test('a known native refusal cannot claim a later owner response', async t=>{
+  const f=fixture(t),start=await f.request({command:'start',agent:'pi',project:f.root,mutationId:randomUUID()})
+  const id=start.session.sessionId
+  await until(()=>f.gateway.snapshot(id)?.state==='idle')
+  const native=f.runtimes[0],prompt=native.prompt
+  native.prompt=async()=>{throw Object.assign(Error('Known native refusal'),{code:'native_request_refused'})}
+  const refused={command:'prompt',sessionId:id,text:'Refused owner instruction',mutationId:randomUUID(),expectedRevision:f.gateway.snapshot(id).revision}
+  assert.equal((await f.request(refused)).accepted,false)
+  native.prompt=prompt
+  const mutationId=randomUUID()
+  assert.equal((await f.request({command:'prompt',sessionId:id,text:'A new valid owner instruction',mutationId,expectedRevision:f.gateway.snapshot(id).revision})).accepted,true)
+  native.complete('A new completed answer')
+  assert.equal(f.gateway.snapshot(id).lastTurnId,mutationId)
+  assert.equal((await f.request(refused)).accepted,false,'the earlier refusal stays refused')
+  assert.equal(f.calls.length,1)
+})
+
+test('a gateway restart preserves receipts and never replays an owner prompt', async t => {
+  const f = fixture(t), start = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
+  const id = start.session.sessionId
+  await until(() => f.gateway.snapshot(id)?.state === 'idle')
+  const message = { command: 'prompt', sessionId: id, text: 'once', mutationId: randomUUID(), expectedRevision: f.gateway.snapshot(id).revision }
+  assert.equal((await f.request(message)).accepted, true)
+  await f.gateway.close()
+  const restored = createSessionGateway(f.settings)
+  f.register(restored)
+  const reply = await restored.handle({ version: 1, requestId: randomUUID(), ...message })
+  assert.equal(reply.accepted, true)
+  assert.equal(f.calls.length, 1)
+  assert.equal(restored.snapshot(id).lifecycle, 'interrupted')
+  const nativeId=restored.snapshot(id).nativeSessionId,mutationId=randomUUID()
+  const resumed=await restored.handle({version:1,requestId:randomUUID(),command:'resume',sessionId:id,project:restored.snapshot(id).cwd,text:'A distinct owner turn',mutationId,expectedRevision:restored.snapshot(id).revision})
+  assert.equal(resumed.accepted,true)
+  await until(()=>f.calls.length===2)
+  f.runtimes.at(-1).complete('The new owner result')
+  assert.equal(restored.snapshot(id).lastTurnId,mutationId,'a resumed answer belongs to its own admitted mutation')
+  assert.equal(restored.snapshot(id).nativeSessionId,nativeId)
+  assert.equal((await restored.handle({version:1,requestId:randomUUID(),...message})).accepted,true,'the old admission receipt remains unchanged')
+  assert.equal(f.calls.length,2,'recovery never replays the old instruction')
+})
+
+test('event paging advances only through delivered records', async t => {
+  const f = fixture(t), start = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
+  const id = start.session.sessionId
+  await until(() => f.gateway.snapshot(id)?.state === 'idle')
+  const before = (await f.request({ command: 'history', sessionId: id })).position
+  for (let index = 0; index < 5; index++) f.runtimes[0].emit({ type: 'message', event: { kind: 'assistant', text: String(index), eventId: 'message-' + index } })
+  const received = []; let after = before
+  do {
+    const page = await f.request({ command: 'events', sessionId: id, after, limit: 2 })
+    assert.equal(page.ok, true)
+    received.push(...page.records)
+    assert.equal(page.position, page.records.at(-1)?.position || after)
+    after = page.position
+    if (!page.hasMore) break
+  } while (received.length < 10)
+  assert.equal(received.length, 5)
+  assert.equal(new Set(received.map(record => record.position)).size, 5)
+})
+
+test('continuing an imported history retains that native conversation before the new owner message', async t => {
+  const f = fixture(t), sessionId = randomUUID(), nativeSessionId = randomUUID()
+  const session = { sessionId, agent: 'codex', nativeSessionId, cwd: f.root, isAlive: false, status: 'unknown', revision: 'a'.repeat(64) }
+  f.settings.inventory.scan = async () => ({ sessions: [session], providers: [] })
+  f.settings.inventory.source = () => ({ file: f.root + '/native.jsonl' })
+  f.settings.inventory.history = async () => ({ events: [{ kind: 'assistant', text: 'Earlier native answer', eventId: 'earlier-native-answer' }] })
+  const response = await f.request({ command: 'resume', sessionId, mutationId: randomUUID(), expectedRevision: session.revision, text: 'Continue the original work' })
+  assert.equal(response.ok, true)
+  await until(() => f.calls.length === 1)
+  f.runtimes[0].complete('New native answer')
+  const history = await f.request({ command: 'history', sessionId })
+  assert.deepEqual(history.events.map(event => event.text), ['Earlier native answer', 'Continue the original work', 'New native answer'])
+  assert.equal(f.gateway.snapshot(sessionId).nativeSessionId, nativeSessionId)
+})

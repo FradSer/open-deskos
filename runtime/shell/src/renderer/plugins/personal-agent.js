@@ -7,6 +7,7 @@
     compass: '<svg data-tabler="compass" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M8 16l2 -6l6 -2l-2 6l-6 2" /><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" /><path d="M12 3l0 2" /><path d="M12 19l0 2" /><path d="M3 12l2 0" /><path d="M19 12l2 0" /></svg>',
     spark: '<svg data-tabler="sparkles" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6" /></svg>',
   }
+  const REFERENCE_GLYPH = '<svg data-tabler="corner-down-right" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M6 6v6a3 3 0 0 0 3 3h10l-4 -4m0 8l4 -4"/></svg>'
   const COMMANDS = [
     { id: 'login', label: '/login', detail: 'Sign in to Pi' },
     { id: 'model', label: '/model', detail: 'Choose a model' },
@@ -251,16 +252,26 @@
             if (row.answer) removeMessage(row.answer.closest('article'))
           }
         }
+        const titles = new Map()
         for (const item of [...(status.remote?.messages || [])].reverse()) {
           const key = remoteKey(item)
           if (!remoteObservedAt.has(key)) remoteObservedAt.set(key, item.at ?? Date.now())
           remoteArchive.set(key, item)
+          for (const source of item.sources) if (source.threadId && source.taskName) titles.set(source.threadId, source.taskName)
         }
         while (remoteArchive.size > 64) {
           const key = remoteArchive.keys().next().value
           const article = remoteMessages.get(key)
           if (article) { timeline.delete(article);article.remove();remoteMessages.delete(key) }
           remoteArchive.delete(key);remoteObservedAt.delete(key);remoteRecords.delete(key)
+        }
+        // New snapshots cover only recent updates. Apply their titles to the retained conversation too.
+        for (const [key, item] of remoteArchive) {
+          const sources = item.sources.map(source => {
+            const name = titles.get(source.threadId)
+            return name && name !== source.taskName ? { ...source, taskName: name } : source
+          })
+          if (sources.some((source, index) => source !== item.sources[index])) remoteArchive.set(key, { ...item, sources })
         }
         const entries = new Map()
         for (const [key, item] of remoteArchive) entries.set(`remote:${key}`, {key:`remote:${key}`,at:remoteObservedAt.get(key),threads:(item.sources || []).map(source=>source.threadId)})
@@ -431,6 +442,52 @@
         else delete article.dataset.threadId
         if (Number.isFinite(at)) timeline.set(article, at)
       }
+      function focusReferencedMessage(article) {
+        if (!article?.isConnected || article.hidden) return
+        article.tabIndex = -1
+        article.focus({ preventScroll: true })
+        article.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant', container: 'nearest' })
+      }
+      function setMessageReference(article, text, label, activate) {
+        let reference = article.querySelector('.agent-message-reference')
+        const characters = [...(text || '').replace(/\s+/g, ' ').trim()]
+        if (!characters.length) { reference?.remove();return }
+        const excerpt = characters.length > 120 ? characters.slice(0, 119).join('') + '…' : characters.join('')
+        if (!reference) {
+          reference = document.createElement('button')
+          reference.className = 'agent-message-reference'
+          reference.type = 'button'
+          reference.innerHTML = `${REFERENCE_GLYPH}<span></span>`
+          article.insertBefore(reference, article.firstChild)
+          root.odkIcons?.apply?.(reference)
+        }
+        const content = reference.querySelector('span')
+        if (content.textContent !== excerpt) {
+          content.textContent = excerpt
+          reference.title = excerpt
+          reference.setAttribute('aria-label', `${label}: ${excerpt}`)
+        }
+        reference.onclick = activate
+      }
+      function renderRemoteReferences() {
+        const previous = new Map()
+        const ordered = [...remoteArchive].sort(([a], [b]) => remoteObservedAt.get(a) - remoteObservedAt.get(b))
+        for (const [key, item] of ordered) {
+          const reported = item.sources[0]?.threadId
+          const thread = item.threadId || (!item.omittedSources && reported && item.sources.every(source => source.threadId === reported) ? reported : undefined)
+          const origin = previous.get(thread)
+          if (thread) previous.set(thread, { key, text: item.text })
+          const article = remoteMessages.get(key)
+          if (!article) continue
+          setMessageReference(article, origin?.text, 'Previous update', () => {
+            if (!remoteMessages.has(origin.key) && remoteArchive.has(origin.key)) {
+              allowedHistory.add(`remote:${origin.key}`)
+              render(lastSnapshot, false)
+            }
+            focusReferencedMessage(remoteMessages.get(origin.key))
+          })
+        }
+      }
       function renderHistory(frame) {
         for (const item of ownerArchive.values()) {
           if (!allowedHistory.has(`owner:${item.id}`) && !ownerTurns.has(item.id)) continue
@@ -497,6 +554,7 @@
             promptsByReply.set(answer, row.article)
             timelineEntry(answer, reply.at + 0.5, [threadId])
             renderReplyBody(row.answer, reply.answer)
+            setMessageReference(answer, reply.text, 'Original message', () => focusReferencedMessage(row.article))
           }
         }
         while (durableReplies.size > 128) {
@@ -573,6 +631,7 @@
         }
         updateReplyChoices()
         renderReplies()
+        renderRemoteReferences()
         orderTimeline()
         showThread(selectedThread)
       }

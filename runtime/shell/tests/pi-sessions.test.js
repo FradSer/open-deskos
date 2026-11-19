@@ -595,7 +595,7 @@ test('scanPiSessions parses sessions, deduplicates, and evaluates process livene
   fs.rmSync(tmpAgentDir, { recursive: true, force: true })
 })
 
-test('Pi Sessions widget reports scanner failure without fabricating zero sessions', async () => {
+test('Agent Sessions widget reports scanner failure without fabricating zero sessions', async () => {
   const pluginSrc = fs.readFileSync(path.join(__dirname, '../src/renderer/plugins/pi-sessions.js'), 'utf8')
   const registered = []
   const root = {
@@ -630,7 +630,7 @@ test('Pi Sessions widget reports scanner failure without fabricating zero sessio
 
   assert.equal(nodes['.pi-widget-count'].textContent, '--')
   assert.equal(nodes['.pi-widget-tag-label'].textContent, 'Unavailable')
-  assert.equal(nodes['.pi-widget-summary'].textContent, 'Pi Sessions')
+  assert.equal(nodes['.pi-widget-summary'].textContent, 'Agent Sessions')
   assert.doesNotMatch(fakeEl.innerHTML, /pi-widget-activity|class="w-state"/)
 })
 
@@ -685,7 +685,7 @@ test('status-pi-sessions plugin satisfies Open DeskOS status contract and mounts
 
   plugin.mount(fakeEl, ctx)
   assert.ok(fakeEl.innerHTML.includes('sb-pi-status'))
-  assert.ok(fakeEl.innerHTML.includes('PI'))
+  assert.ok(fakeEl.innerHTML.includes('AGENTS'))
   assert.equal(typeof btnListeners.click, 'function')
   btnListeners.click()
   assert.equal(navigated, 'home')
@@ -695,7 +695,7 @@ test('status-pi-sessions plugin satisfies Open DeskOS status contract and mounts
     assert.equal(statement.id, 'odk.briefing.pi-sessions')
     assert.equal(statement.order, 20)
     assert.equal(statement.parts[0].text, 'You have ')
-    assert.equal(statement.parts[1].text, '2 Pi sessions')
+    assert.equal(statement.parts[1].text, '2 agent sessions')
     assert.equal(statement.parts[1].emphasis, true)
     assert.match(statement.parts[1].icon, /^<svg data-tabler="terminal-2"/)
     resolve()

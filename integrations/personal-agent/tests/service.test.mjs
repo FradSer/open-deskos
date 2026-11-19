@@ -781,6 +781,15 @@ test('typed and voice acknowledgements use only their current host receipt',asyn
   service.attachRemoteUpdates({snapshot:()=>({state:'live',messages:[]}),poll:async()=>{},replyOutcome:()=>({id:'other-turn',status:'delivered',receipt:{accepted:true,delivery:'ran'}}),completeReply:()=>{}})
   service.sendText('继续');await service.pending;assert.equal(service.status.message,'暂不能确认原会话是否收到指令。');await service.close()
  })
+ await t.test('an explicit Reply without dispatch cannot become answered',async()=>{
+  const reference={messageId:'a'.repeat(64),sourceKey:'retained-source',sourceRevision:'b'.repeat(64)},updates=[];let currentId
+  const {service}=fixture({prompt:async()=> '请指出任务或会话名称。'})
+  service.attachRemoteUpdates({snapshot:()=>({state:'live',messages:[]}),poll:async()=>{},
+   beginReply:(_reference,text)=>{currentId='00000000-0000-4000-8000-000000000001';return {id:currentId,text,replyTo:reference,threadId:'c'.repeat(64),source:{}}},
+   replyOutcome:id=>({id,status:'queued'}),completeReply:(id,patch)=>updates.push({id,...patch})})
+  assert.equal(service.sendText('只回复正常',reference),true);await service.pending
+  assert.equal(service.status.message,'这条指令未发送到原会话。');assert.deepEqual(updates,[{id:currentId,status:'failed',answer:service.status.message}]);await service.close()
+ })
  await t.test('a bound read-only answer keeps its text and streaming without a continuation workflow',async()=>{
   const reference={messageId:'a'.repeat(64),sourceKey:'retained-source',sourceRevision:'b'.repeat(64)},frames=[],writes=[]
   const {service}=fixture({prompt:async(text,snapshot,_reply,owner)=>{owner.bind({id:owner.id,text,replyTo:reference,threadId:'c'.repeat(64),source:{}});snapshot('原报告的结论');await new Promise(resolve=>setTimeout(resolve,120));return '原报告的结论是仍需试装。'}})

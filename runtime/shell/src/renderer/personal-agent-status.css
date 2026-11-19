@@ -204,9 +204,8 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 .personal-agent-preview-fields label,
 .personal-agent-ride-route label { display: grid; gap: 4px; font-size: var(--agent-text-label); color: var(--odk-secondary-strong); }
 .personal-agent-preview-fields select,
-.personal-agent-ride-route select { min-height: 44px; width: 100%; min-width: 0; max-width: 100%; font: inherit; font-size: var(--agent-text-control); color: var(--odk-primary); background: var(--odk-surface); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-inset); padding: 6px 10px; }
+.personal-agent-ride-route select { width: 100%; font-size: var(--agent-text-control); border-radius: var(--agent-radius-inset); }
 .personal-agent-preview-fields select:focus-visible,
-.personal-agent-ride-route select:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; }
 
 .personal-agent-proposal-advice { min-width: 0; overflow-wrap: anywhere; font-size: var(--agent-text-body); line-height: var(--agent-line-body); color: var(--odk-primary); }
 .personal-agent-proposal-advice[data-long='true'] { max-block-size: min(12rem, 30vh, 60cqh); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-inline-end: var(--odk-space-2); }

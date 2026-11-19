@@ -104,11 +104,13 @@ export class PersonalAgentService {
     this.remoteRefreshQueued = Boolean(remote)
     this.publishRemote(remote?.snapshot() ?? { state: 'disabled', messages: [] })
     this.remoteUnsubscribe = remote?.subscribe?.(() => this.refreshRemote())
-    this.drainRemote()
+    this.refreshRemote()
   }
 
   refreshRemote() {
     if(this.closed || !this.remote)return
+    const remote=this.remote
+    void Promise.resolve().then(()=>remote.refreshReplies?.()).catch(()=>{})
     this.remoteRefreshQueued=true
     return this.drainRemote()
   }
@@ -466,9 +468,14 @@ export class PersonalAgentService {
   }
 
   async submitText(text, reply = undefined, ownerTurnId = randomUUID(), applications = undefined) {
+    const selectedReply = Boolean(reply)
     try {
       const response = await this.promptResponse(text,reply,this.ownerContext(ownerTurnId,bound=>{reply=bound},applications))
-      if(reply)this.remote?.completeReply(reply.id,{status:'answered',answer:boundedText(response,4000,'Response')})
+      if(reply) {
+        const outcome = selectedReply ? this.remote?.replyOutcome?.(reply.id) : undefined
+        const status = outcome?.status === 'queued' && outcome.receipt === undefined ? 'failed' : 'answered'
+        this.remote?.completeReply(reply.id,{status,answer:boundedText(response,4000,'Response')})
+      }
       await this.publishReply(response, reply)
     } catch {
       let failure=reply?'Reply did not complete. Check its delivery receipt before sending again.':this.dependencies.failureMessage || 'Personal Agent request failed; try again'
@@ -498,7 +505,7 @@ export class PersonalAgentService {
     const stop = () => { active = false; clearTimeout(timer); timer = undefined }
     this.cancelStreaming = stop
     let bound=reply
-    let acknowledge=false
+    let acknowledge=Boolean(reply)
     const clearDraft=()=>{
       clearTimeout(timer);timer=undefined;latest=''
       if(this.status.message)this.setState('thinking','')

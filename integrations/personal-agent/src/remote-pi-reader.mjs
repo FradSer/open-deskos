@@ -5,9 +5,10 @@ import { createHash } from 'node:crypto'
 import { loadShellModule } from './plugin-composition.mjs'
 import { loadTargets, taskRequest, carriedProject, watchTaskCompletions } from './task-client.mjs'
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const uuid=value=>typeof value==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
 /** @param {{env?: NodeJS.ProcessEnv, link?: any, targets?: any[], request?: typeof taskRequest, backfill?: (source: any, options?: {signal?: AbortSignal}) => Promise<any>}} [options]
  * Shared Link reports and separately configured control targets never infer authority from each other. */
-export async function createRemotePiReader({env=process.env,link,targets,request=taskRequest,backfill}={}) {
+export async function createRemoteAgentReader({env=process.env,link,targets,request=taskRequest,backfill}={}) {
   const client=link??loadShellModule('odk-link-client.js').createOdkLinkClient({env})
   const fill=backfill??loadShellModule('pi-session-backfill.js').createPiBackfill({env})
   const configured=targets??await loadTargets(env.ODK_TASK_TARGETS_FILE)
@@ -15,6 +16,7 @@ export async function createRemotePiReader({env=process.env,link,targets,request
   const subscriptions=[],subscriptionStates=new Map()
   let inventory=[],unavailable=0,incomplete=0
   let active=lifetime.signal
+  const reported=new Map()
   async function loadInventory() {
     inventory=[];unavailable=0;incomplete=configured.reduce((count,target)=>count+Math.max(0,target.roots.length-32),0);const seen=new Set()
     for(const target of configured)for(const project of target.roots.slice(0,32)) {
@@ -26,23 +28,88 @@ export async function createRemotePiReader({env=process.env,link,targets,request
           if(!task || typeof task.taskId!=='string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(task.taskId) || !carriedProject(task.project,Boolean(target.host)) || task.project.length>4096){incomplete++;continue}
           const key=hash([target.id,task.project,task.taskId])
           if(seen.has(key))continue
-          seen.add(key);inventory.push({target,task,key,endpointKind:reply.endpointKind==='hosted'?'hosted':'current_session_or_unknown'})
+          seen.add(key);inventory.push({target,task,key,endpointKind:reply.endpointKind==='agent_gateway'?'agent_gateway':reply.endpointKind==='hosted'?'hosted':'current_session_or_unknown'})
         }
       }catch{unavailable++}
     }
   }
+  async function configuredRecord({target,task,key=hash([target.id,task.project,task.taskId]),endpointKind},signal,status) {
+    let current=task,available=true,history
+    try {
+      const reply=status??await request(target,{command:'status',project:task.project,taskId:task.taskId},signal)
+      if(!reply.task || reply.task.taskId!==task.taskId || reply.task.project!==task.project || endpointKind==='agent_gateway' && reply.endpointKind!=='agent_gateway')throw Error('Session identity changed')
+      current=reply.task
+      if(endpointKind==='agent_gateway' && uuid(current.lastTurnId)) {
+        const reply=await request(target,{command:'history',project:task.project,taskId:task.taskId},signal)
+        if(reply.endpointKind!=='agent_gateway' || !Array.isArray(reply.history?.events))throw Error('Native history unavailable')
+        history={events:reply.history.events.flatMap(batch=>Array.isArray(batch.events)?batch.events:[]),truncated:reply.history.truncated===true}
+      }
+    }catch{available=false}
+    let conclusion=available&&typeof current.response==='string'?current.response:''
+    let event
+    if(endpointKind==='agent_gateway') {
+      conclusion=''
+      const index=history?.events.findLastIndex(event=>event?.kind==='user')??-1
+      if(index>=0 && history.events[index].eventId===current.lastTurnId && ['accepted','queued'].includes(history.events[index].delivery) && !current.currentTurnId) {
+        const answers=history.events.slice(index+1).filter(event=>event?.kind==='assistant' && !event.partial && typeof event.text==='string' && event.text.trim())
+        event=answers.at(-1)
+        if(event && (current.turnOutcome!=='finished' || event.stopReason==='stop'))conclusion=answers.map(event=>event.text).join('\n\n')
+      }
+    }
+    const record={key,machine:target.id,sessionId:task.taskId,taskId:task.taskId,target:target.id,project:task.project,
+      ...(endpointKind==='agent_gateway' && /^[a-z][a-z0-9-]{0,47}$/.test(current.agent??'')?{agent:current.agent}:{}),
+      updatedAt:Number.isFinite(Date.parse(current.updatedAt))?Date.parse(current.updatedAt):0,state:current.state??'unknown',
+      currentTurnId:current.currentTurnId??null,lastTurnId:current.lastTurnId??null,...(current.turnOutcome?{turnOutcome:current.turnOutcome}:{}),taskRevision:current.revision??hash(current),endpointKind,control:'configured',conclusion:conclusion.slice(0,2048),
+      truncated:conclusion.length>2048,historyTruncated:history?history.truncated:true,execution:'reported_unverified',conclusionOutcome:current.turnOutcome==='finished'?'reported_finished':['failed','cancelled'].includes(current.turnOutcome)?current.turnOutcome:'unknown',availability:available?'live':'unavailable',
+      ...(endpointKind==='agent_gateway'?{eventId:event?.eventId??null,conclusionIsLatestAssistant:Boolean(event && event===history?.events.findLast(item=>item?.kind==='assistant')),latestEventIsAssistant:history?.events.at(-1)?.kind==='assistant'}:{})}
+    return {...record,revision:hash(record)}
+  }
   async function reportRecord(source,signal) {
-        const fetched=await fill(source,{signal:signal})
+        let fetched=null
+        if(source.gateway===true) {
+          const bindings=configured.filter(target=>target.endpointKind==='agent_gateway' && target.reportMachines?.includes(source.machine))
+          if(bindings.length===1)try {
+            const status=await request(bindings[0],{command:'status',project:source.project,taskId:source.sessionId},signal)
+            if(status.endpointKind==='agent_gateway' && status.task?.taskId===source.sessionId && status.task.project===source.project && uuid(status.task.lastTurnId)) {
+              const record=await configuredRecord({target:bindings[0],task:status.task,endpointKind:'agent_gateway'},signal,status)
+              if(record.availability==='live')return {...record,...(record.eventId && record.eventId===source.eventId?{reportKey:source.key}:{})}
+            }
+            const reply=await request(bindings[0],{command:'history',project:source.project,taskId:source.sessionId},signal)
+            if(reply.endpointKind==='agent_gateway' && Array.isArray(reply.history?.events))fetched={events:reply.history.events.flatMap(batch=>Array.isArray(batch.events)?batch.events:[]),truncated:reply.history.truncated===true}
+          }catch{ /* A failed history read retains the bounded report without submitting a mutation. */ }
+        } else fetched=await fill(source,{signal:signal})
         signal.throwIfAborted()
         const event=fetched ? loadShellModule('pi-conclusions.js').latestAssistantConclusion(fetched.events) : undefined
-        const record={...source,...(event?{conclusion:event.text.slice(0,2048),conclusionOutcome:event.stopReason==='stop'?'reported_finished':'unknown',eventId:event.eventId??null,conclusionIsLatestAssistant:event===fetched.events.findLast(item=>item?.kind==='assistant'),latestEventIsAssistant:fetched.events.at(-1)?.kind==='assistant',truncated:event.truncated===true || event.text.length>2048,historyTruncated:fetched.truncated===true,backend:'configured_log_tail'}:{backend:'reported_tail'}),availability:event || source.conclusion?'live':'unavailable'}
+        const record={...source,...(event?{conclusion:event.text.slice(0,2048),conclusionOutcome:event.stopReason==='stop'?'reported_finished':'unknown',eventId:event.eventId??null,conclusionIsLatestAssistant:event===fetched.events.findLast(item=>item?.kind==='assistant'),latestEventIsAssistant:fetched.events.at(-1)?.kind==='assistant',truncated:event.truncated===true || event.text.length>2048,historyTruncated:fetched.truncated===true,backend:source.gateway===true?'configured_gateway_tail':'configured_log_tail'}:{backend:'reported_tail'}),availability:event || source.conclusion?'live':'unavailable'}
         record.revision=hash({...record,revision:undefined,updatedAt:undefined,threadId:undefined});return record
   }
   return {thread(source){return sessionThread(source,configured.filter(target=>target.reportMachines?.includes(source.machine)).length===1?configured.find(target=>target.reportMachines?.includes(source.machine)).id:undefined)},subscribe(onCompletion,onUnavailable=(_count)=>{}){
     if(subscriptions.length || lifetime.signal.aborted)return ()=>{}
     for(const target of configured)subscriptions.push(watchTaskCompletions(target,{signal:lifetime.signal,onCompletion,onState:state=>{subscriptionStates.set(target.id,state);onUnavailable([...subscriptionStates.values()].filter(value=>value==='unavailable').length)}}))
     return ()=>{for(const subscription of subscriptions)void subscription.close().catch(()=>{})}
-  },async close(){lifetime.abort();await Promise.all(subscriptions.map(subscription=>subscription.close()));await client.stop?.()},async followup(source,params,signal,{explicitReply=false,beforeSend=()=>{}}={}) {
+  },async close(){lifetime.abort();await Promise.all(subscriptions.map(subscription=>subscription.close()));await client.stop?.()},async replyResult(source,receipt,signal) {
+    if(receipt?.accepted!==true || !['ran','queued'].includes(receipt.delivery) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(receipt.mutationId??''))return
+    const candidates=configured.filter(target=>target.endpointKind==='agent_gateway' && (source.control==='configured'
+      ? target.id===source.target && source.taskId===source.sessionId && source.key===hash([source.target,source.project,source.taskId])
+      : target.reportMachines?.includes(source.machine)))
+    if(candidates.length!==1)return
+    const active=AbortSignal.any([lifetime.signal,...(signal?[signal]:[]),AbortSignal.timeout(10000)])
+    const target=candidates[0],status=await request(target,{command:'status',project:source.project,taskId:source.sessionId},active)
+    const task=status.task
+    if(status.endpointKind!=='agent_gateway' || !task || task.taskId!==source.sessionId || task.project!==source.project
+      || !['settled','finished','ended'].includes(task.state) || task.currentTurnId || task.lastTurnId!==receipt.mutationId || task.turnOutcome!=='finished')return
+    const history=await request(target,{command:'history',project:source.project,taskId:source.sessionId},active)
+    if(history.endpointKind!=='agent_gateway' || !Array.isArray(history.history?.events))return
+    const events=history.history.events.flatMap(batch=>Array.isArray(batch.events)?batch.events:[])
+    const userIndex=events.findLastIndex(event=>event?.kind==='user')
+    if(userIndex<0 || events[userIndex].eventId!==receipt.mutationId || !['accepted','queued'].includes(events[userIndex].delivery))return
+    const answers=events.slice(userIndex+1).filter(event=>event?.kind==='assistant' && !event.partial && event.stopReason==='stop' && typeof event.text==='string' && event.text.trim())
+    if(!answers.length)return
+    const answer=answers.map(event=>event.text).join('\n\n')
+    if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(answer))return
+    active.throwIfAborted()
+    return {sessionId:source.sessionId,mutationId:receipt.mutationId,answer:answer.length>4000?answer.slice(0,3988)+'\n\n（内容已截断）':answer}
+  },async followup(source,params,signal,{explicitReply=false,beforeSend=()=>{}}={}) {
     if(!source || source.revision!==params.sourceRevision)throw Error('Remote source revision changed')
     const active=AbortSignal.any([lifetime.signal,...(signal?[signal]:[]),AbortSignal.timeout(30000)])
     let bound=source
@@ -54,8 +121,8 @@ export async function createRemotePiReader({env=process.env,link,targets,request
       for(const target of candidates) {
         const page=await request(target,{command:'list',project:source.project},active)
         if(target.endpointKind==='current_session' && page.endpointKind!==undefined && page.endpointKind!=='current_session')throw Error('Configured native endpoint conflicts with the protocol')
-        if(!Array.isArray(page.tasks) || page.incomplete || page.truncated || page.tasks.length>100)throw Error('Incomplete reply inventory; clarify before sending')
-        for(const task of page.tasks)if(task?.taskId===source.sessionId && task.project===source.project)matches.push({target,task,nativeEndpoint:page.endpointKind==='current_session' || target.endpointKind==='current_session',endpointKind:page.endpointKind==='hosted'?'hosted':'current_session_or_unknown'})
+        if(!Array.isArray(page.tasks) || page.endpointKind!=='agent_gateway' && (page.incomplete || page.truncated) || page.tasks.length>100)throw Error('Incomplete reply inventory; clarify before sending')
+        for(const task of page.tasks)if(task?.taskId===source.sessionId && task.project===source.project)matches.push({target,task,nativeEndpoint:page.endpointKind==='current_session' || target.endpointKind==='current_session',endpointKind:page.endpointKind==='agent_gateway'?'agent_gateway':page.endpointKind==='hosted'?'hosted':'current_session_or_unknown'})
       }
       if(matches.length!==1)throw Error('Reply session is absent or ambiguous; no prompt sent')
       const match=matches[0]
@@ -67,9 +134,16 @@ export async function createRemotePiReader({env=process.env,link,targets,request
     if(bound.nativeEndpoint && status.endpointKind!==undefined && status.endpointKind!=='current_session')throw Error('Native endpoint conflicts with the status protocol')
     const fresh=status.task
     // Explicit replies use list only for identity; Hosted status supplies the admission CAS.
-    const requiresSnapshotRevision=!explicitReply || !bound.nativeEndpoint && bound.endpointKind!=='hosted'
+    const requiresSnapshotRevision=!explicitReply || !bound.nativeEndpoint && !['hosted','agent_gateway'].includes(bound.endpointKind)
     if(!fresh || fresh.taskId!==bound.taskId || fresh.project!==source.project || requiresSnapshotRevision && (fresh.revision??hash(fresh))!==bound.taskRevision)throw Error('Remote task revision changed; read and clarify before sending')
     if(explicitReply) {
+      if(bound.endpointKind==='agent_gateway') {
+        if(!fresh.capabilities?.reply && !fresh.capabilities?.resume)throw Error('Original native session is read-only or busy; no prompt sent')
+        if(typeof fresh.revision!=='string' || !/^[a-f0-9]{64}$/.test(fresh.revision))throw Error('Native session revision unavailable')
+        beforeSend()
+        return request(target,{command:fresh.capabilities.reply?'prompt':'resume',project:source.project,taskId:bound.taskId,prompt:params.prompt,expectedRevision:fresh.revision,
+          ...(params.streamingBehavior?{streamingBehavior:params.streamingBehavior}:{})},active)
+      }
       const live=fresh.lifecycle==='live' && ['settled','running','finished','failed','cancelled'].includes(fresh.state)
       const restorable=bound.endpointKind==='hosted' && ['finished','failed','cancelled','interrupted'].includes(fresh.state) && ['ended','interrupted'].includes(fresh.lifecycle) && ['idle_expired','evicted','host_restart'].includes(fresh.endedReason) && typeof fresh.sessionFile==='string'
       if(!live && !restorable)throw Error('Original session is not live or safely recoverable; no prompt sent')
@@ -88,12 +162,18 @@ export async function createRemotePiReader({env=process.env,link,targets,request
     active=AbortSignal.any([lifetime.signal,AbortSignal.timeout(30000)])
     active.throwIfAborted()
     if(cursor!==null && typeof cursor!=='string')return {ok:false,reason:'cursor_expired'}
+    if(cursor===null)reported.clear()
     if(cursor===null || cursor.startsWith('report:')) {
       const page=await client.conclusions({cursor:cursor?.slice(7)??null,limit:4,signal:active})
       if(!page.ok && page.reason==='cursor_expired')return page
       const records=[]
       for(const source of page.records??[]) {
-        records.push(await reportRecord(source,active))
+        const record=await reportRecord(source,active)
+        if(record.control==='configured') {
+          if(reported.get(record.key)===record.lastTurnId)continue
+          reported.set(record.key,record.lastTurnId)
+        }
+        records.push(record)
       }
       return {ok:true,records,total:page.total??0,omitted:page.omitted??0,nextCursor:page.nextCursor?`report:${page.nextCursor}`:'hosted:0',unavailableSources:page.ok?0:1}
     }
@@ -101,21 +181,20 @@ export async function createRemotePiReader({env=process.env,link,targets,request
     const offset=Number(cursor.slice(7));if(offset===0)await loadInventory()
     if(offset>inventory.length)return {ok:false,reason:'cursor_expired'}
     const records=[]
-    for(const source of inventory.slice(offset,offset+4)) {
-      const {target,task,key,endpointKind}=source
-      let current=task,available=true
-      try{const candidate=(await request(target,{command:'status',project:task.project,taskId:task.taskId},active)).task;if(!candidate || candidate.taskId!==task.taskId || candidate.project!==task.project)throw Error();current=candidate}catch{available=false}
-      const record={key,machine:target.id,sessionId:task.taskId,taskId:task.taskId,target:target.id,project:task.project,
-        updatedAt:Number.isFinite(Date.parse(current.updatedAt))?Date.parse(current.updatedAt):0,state:current.state??'unknown',
-        currentTurnId:current.currentTurnId??null,lastTurnId:current.lastTurnId??null,...(current.turnOutcome?{turnOutcome:current.turnOutcome}:{}),taskRevision:current.revision??hash(current),endpointKind,control:'configured',conclusion:available&&typeof current.response==='string'?current.response.slice(0,2048):'',
-        truncated:(current.response?.length??0)>2048,historyTruncated:true,execution:'reported_unverified',conclusionOutcome:current.turnOutcome==='finished'?'reported_finished':['failed','cancelled'].includes(current.turnOutcome)?current.turnOutcome:'unknown',availability:available?'live':'unavailable'}
-      records.push({...record,revision:hash(record)})
+    const page=inventory.slice(offset,offset+4)
+    for(const source of page) {
+      const record=await configuredRecord(source,active)
+      if(record.endpointKind==='agent_gateway' && reported.has(record.key) && reported.get(record.key)===record.lastTurnId)continue
+      records.push(record)
     }
     active.throwIfAborted()
-    const next=offset+records.length
+    const next=offset+page.length
     return {ok:true,records,total:inventory.length,omitted:Math.max(0,inventory.length-next)+incomplete,nextCursor:next<inventory.length?`hosted:${next}`:null,unavailableSources:unavailable}
   }}
 }
+
+// Stored tool and integration identifiers remain valid during the migration.
+export const createRemotePiReader = createRemoteAgentReader
 
 /** Acquire remote resources only after an Agent exists, and unwind every failed startup. */
 export async function attachRemoteConversation({agent,env,stateDir,publish=(_frame)=>{},createReader=createRemotePiReader}) {
@@ -124,6 +203,9 @@ export async function attachRemoteConversation({agent,env,stateDir,publish=(_fra
   try {
     reader=await createReader({env})
     const remote=new RemoteConversation({file:join(stateDir,'personal-agent','remote-conversation.json'),read:cursor=>reader.read(cursor),synthesize:input=>agent.summarizeRemote(input),nameTasks:agent.nameRemoteTasks?input=>agent.nameRemoteTasks(input):undefined,
+      readReplyResult:reader.replyResult?(source,receipt,signal)=>reader.replyResult(source,receipt,signal):undefined,
+      onReplyDiagnostic:event=>console.warn(JSON.stringify({event:'remote_reply_result',...event})),
+      onSynthesisDiagnostic:event=>console.warn(JSON.stringify({event:'remote_synthesis',...event})),
       projectPresentation:agent.projectReply?(original,context)=>agent.projectReply(original,undefined,{reviewedRemote:true,taskName:context?.taskName}):undefined,
       onPresentationDiagnostic:event=>console.info(JSON.stringify({event:'remote_openui_projection',...event})),
       publish,thread:source=>reader.thread?.(source)??sessionThread(source)})

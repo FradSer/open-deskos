@@ -75,8 +75,8 @@ app.whenReady().then(async () => {
   }
   win.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: /^https?:/.test(details.url) }))
   await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'))
-  const run = async script => {
-    try { return await win.webContents.executeJavaScript(script) }
+  const run = async (script, gesture = false) => {
+    try { return await win.webContents.executeJavaScript(script, gesture) }
     catch (error) { console.error('Proactive fixture evaluation:', script); throw error }
   }
   win.webContents.debugger.attach('1.3')
@@ -350,13 +350,30 @@ app.whenReady().then(async () => {
     await run(`odkTheme.set(${JSON.stringify(theme)}); document.fonts.ready.then(() => true)`)
     for (const [width, height] of [[320, 480], [480, 854], [1920, 1280]]) {
       await viewport(width, height)
-      const scenarioRide = { ...ride, id: `7311a280-c0b9-4411-96cd-${String(++rideScenario).padStart(12, '0')}`, ridePreview: { ...ride.ridePreview, handle: `matrix-preview-${rideScenario}` } }
+      const scenarioRide = { ...ride, id: `7311a280-c0b9-4411-96cd-${String(++rideScenario).padStart(12, '0')}`, ridePreview: {
+        ...ride.ridePreview, handle: `matrix-preview-${rideScenario}`,
+        from: [ride.ridePreview.from[0], { ...ride.ridePreview.from[1], name: '测试路线科技园中心访客通道北门上车点'.repeat(6) }],
+      } }
       await send({ state: 'idle', proposals: [scenarioRide], proposalPopup: true })
       const beforeSelection = ownerTurns.length
       await run(`(() => { const route = document.querySelector('.personal-agent-ride-route'); if (route.hidden) document.querySelector('.personal-agent-ride-actions .personal-agent-proposal-primary').click(); return document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) })()`)
       assert.equal(ownerTurns.length, beforeSelection, 'Each fresh ambiguous route requires an explicit place selection')
       const rideGeometry = await run(`(() => { const node = document.querySelector('.agent-conversation'); return { routeHidden: document.querySelector('.personal-agent-ride-route').hidden, overflow: node.scrollWidth > node.clientWidth + 1, heights: [...document.querySelectorAll('.personal-agent-ride-route select, .personal-agent-ride-route button, .personal-agent-ride-actions button')].map(n => n.getBoundingClientRect().height) } })()`)
       assert.equal(rideGeometry.routeHidden, false, JSON.stringify({ theme, width, height, ...rideGeometry })); assert.equal(rideGeometry.overflow, false); assert.ok(rideGeometry.heights.length >= 3); assert.ok(rideGeometry.heights.every(h => h >= 44), JSON.stringify({ theme, width, height, ...rideGeometry }))
+      if (theme === 'liquid-glass' && width === 320) {
+        const option = await run(`(() => {
+          const select = document.querySelector('.personal-agent-ride-route select')
+          select.scrollIntoView({ block: 'center' })
+          select.focus()
+          select.showPicker()
+          const longest = select.options[2], bounds = longest.getBoundingClientRect()
+          return { open: select.matches(':open'), wrapped: bounds.height > 88,
+            inside: bounds.left >= 0 && bounds.right <= innerWidth && longest.scrollWidth <= longest.clientWidth }
+        })()`, true)
+        assert.deepEqual(option, { open: true, wrapped: true, inside: true }, 'The compact picker wraps the full place label')
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
+      }
       for (const status of ['pending', 'expired', 'ignored', 'completed', 'unknown']) {
         await send({ state: 'idle', proposals: [{ ...p, status, advice: 'Long CJK 长句测试 '.repeat(40), result: status === 'unknown' ? 'Outcome unknown; do not retry.' : '' }], proposalPopup: true })
         await showComposer()

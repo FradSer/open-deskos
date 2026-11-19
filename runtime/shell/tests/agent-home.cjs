@@ -779,6 +779,63 @@ async function assertThreadProjectionUpdate() {
   await evaluate(`document.querySelector('.agent-thread-all').click()`)
 }
 
+async function assertThreadReferences() {
+  const at=Date.now()
+  const source={key:'14'.repeat(32),revision:'24'.repeat(32),threadId:'34'.repeat(32),sessionId:'synthetic-reference',machine:'Fixture',project:'/synthetic/panel',taskName:'Codex 会话',control:'report_only',availability:'live'}
+  const name='面板同步检查'
+  const first={id:'44'.repeat(32),at,text:'主界面已显示任务状态，接下来检查另一台设备的显示。',sources:[source]}
+  const other={...first,id:'54'.repeat(32),at:at+100,text:'另一台设备也上线了。',sources:[{...source,key:'64'.repeat(32),threadId:'74'.repeat(32),sessionId:'synthetic-unrelated',taskName:name}]}
+  const next={...first,id:'84'.repeat(32),at:at+200,text:'两台设备的状态已同步。空白状态仍需单独验证。',sources:[{...source,revision:'94'.repeat(32),taskName:name}]}
+  const owner={id:'acbd1234-1234-4123-8123-123456789abc',at:at+300,threadId:source.threadId,sessionId:source.sessionId,
+    text:'请检查一段较长的引用 '.repeat(12).trim(),replyTo:{messageId:next.id,sourceKey:source.key,sourceRevision:next.sources[0].revision},status:'answered',answer:'引用现在随消息气泡一起显示。'}
+  const selector=item=>`[data-remote-id="${item.id}"]`
+  const read=async (messages,replies=[])=>{publishStatus({state:'idle',jev:{status:'verified'},remote:{state:'live',messages,replies,total:3}});await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')}
+  await read([other,first])
+  await evaluate(`window.__referenceOrigin=document.querySelector('${selector(first)}')`)
+  await read([next])
+  const result=await evaluate(`(() => {
+    const get={first:document.querySelector('${selector(first)}'),next:document.querySelector('${selector(next)}'),other:document.querySelector('${selector(other)}')}
+    return {retained:get.first===window.__referenceOrigin,
+      names:[get.first,get.next].map(row=>row.querySelector('.agent-session-name').textContent),
+      related:get.next.querySelector('.agent-message-reference span')?.textContent,
+      unrelated:get.other.querySelectorAll('.agent-message-reference').length,
+      root:get.first.querySelectorAll('.agent-message-reference').length}
+  })()`)
+  assert.deepEqual(result,{retained:true,names:[name,name],related:first.text,unrelated:0,root:0})
+  await evaluate(`document.querySelector('${selector(next)} .agent-message-reference').focus()`)
+  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
+  for (const type of ['keyDown','char','keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='char'?{text:'\r'}:{})})
+  assert.equal(await evaluate('document.activeElement===window.__referenceOrigin'),true,'The reference focuses its exact earlier update')
+  if (process.argv.includes('--thread-references-only')) {
+    await evaluate(`odkTheme.set('instrument');document.fonts.ready`)
+    await resize(1280,800)
+    await evaluate(`document.querySelector('${selector(first)} .agent-session-open').click();document.querySelector('.agent-conversation').scrollTop=0;
+      new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`)
+    fs.writeFileSync(path.join(os.tmpdir(),'odk-thread-reference-preview.png'),(await capturePaintedPage(win)).toPNG())
+    await evaluate(`document.querySelector('.agent-thread-all').click()`)
+  }
+  await read([next],[owner]);await read([next],[owner])
+  assert.equal(await evaluate(`[...document.querySelectorAll('.agent-message-reference span')].filter(node=>node.textContent.startsWith(${JSON.stringify(owner.text.slice(0,30))})).length`),1,'A replayed native answer quotes its exact owner message once')
+  for (const theme of ['instrument','pixel','border-beam','liquid-glass']) {
+    await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
+    for (const [width,height] of [[1280,800],[320,480]]) {
+      await resize(width,height)
+      const geometry=await evaluate(`(() => {
+        const line=document.querySelector('${selector(next)} .agent-message-reference')
+        const quoted=line.querySelector('span'),body=line.nextElementSibling
+        const list=document.querySelector('.agent-conversation')
+        return {placement:body.matches('.agent-message-bubble')&&line.getBoundingClientRect().bottom<=body.getBoundingClientRect().top,
+          contained:body.getBoundingClientRect().right<=list.getBoundingClientRect().right+1&&list.scrollWidth<=list.clientWidth+1,
+          overflow:list.scrollWidth-list.clientWidth,
+          target:line.getBoundingClientRect().height,ellipsized:getComputedStyle(quoted).textOverflow==='ellipsis',
+          body:parseFloat(getComputedStyle(body).fontSize)}
+      })()`)
+      assert.ok(geometry.placement&&geometry.contained&&geometry.target>=44&&geometry.ellipsized&&geometry.body===24,JSON.stringify({theme,width,...geometry}))
+    }
+  }
+  await resize(1920,1280)
+}
+
 async function assertDuplicateRemoteIds() {
   const id='9'.repeat(64)
   const source={key:'8'.repeat(64),revision:'7'.repeat(64),threadId:'6'.repeat(64),machine:'Synthetic Mac',sessionId:'synthetic-legacy-session',project:'/synthetic/legacy',control:'report_only',availability:'live'}
@@ -1610,6 +1667,9 @@ app.whenReady().then(async () => {
   if (process.argv.includes('--session-reply-projection-only')) {
     await assertThreadProjectionUpdate();console.log('PASS canonical thread projection updates in place');finish(0);return
   }
+  if (process.argv.includes('--thread-references-only')) {
+    await assertThreadReferences();console.log('PASS stable session title, exact reply references and compact layouts');finish(0);return
+  }
   if (process.argv.includes('--session-reply-duplicate-only')) {
     await assertDuplicateRemoteIds();console.log('PASS legacy duplicate message identities and ambiguous references');finish(0);return
   }
@@ -2247,6 +2307,7 @@ app.whenReady().then(async () => {
   await assertSessionReplies()
   await assertDuplicateRemoteIds()
   await assertThreadProjectionUpdate()
+  await assertThreadReferences()
   await assertThreadCoverageRestore()
   console.log('PASS resident Agent identity, typed input, streaming, retained draft, fixed Overview and independent Agent')
   console.log('PASS keyboard and pointer paging remain usable; fixture capture saved')

@@ -1,4 +1,4 @@
-# Pi Session Events plugin contract
+# Agent Session Events plugin contract
 
 This contract defines replacements for `odk.source.pi-events` on `electron-main`.
 The replacement retains kind `service`, required port `odk:source/link/v1`, and provided port `odk:source/pi-events/v1`.
@@ -13,7 +13,8 @@ The factory receives `ctx.signal`, declared ports through `ctx.get(name)`, and c
 
 The `source.pi-events` capability supplies `readLocal(request)` alongside the existing default `create(options)` operation.
 An independent implementation uses `readLocal` without invoking `create` or importing Shell modules.
-Main supplies the existing `readSessionEvents` operation for local log inspection.
+Main supplies the shared gateway history reader. The technical `readLocal` capability name remains compatible.
+The reader checks the session identity and exact project before returning bounded native events.
 The default constructor remains available for existing factories.
 
 The Open DeskOS Link port supplies `sessionEvents(sessionId, { hostedPi, signal })`.

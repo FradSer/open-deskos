@@ -1,7 +1,7 @@
-const { readSessionEvents } = require('./pi-sessions')
+const { readAgentSessionEvents } = require('./agent-sessions-client')
 const { createPiReadSource } = require('./pi-read-source')
 
-function createPiSessionEventsSource({ odkLink, readLocal = readSessionEvents, signal }) {
+function createPiSessionEventsSource({ odkLink, readLocal = readAgentSessionEvents, signal }) {
   const unavailable = () => ({ ok: false, reason: 'pi-source-stopped' })
   return createPiReadSource({ signal, unavailable, read: async (active, _own, request) => {
     const reported = await odkLink.sessionEvents(request.sessionId, { hostedPi: request.hostedPi === true, signal: active })
@@ -14,4 +14,4 @@ function createPiSessionEventsSource({ odkLink, readLocal = readSessionEvents, s
   } })
 }
 
-module.exports = { createPiSessionEventsSource }
+module.exports = { createAgentSessionEventsSource: createPiSessionEventsSource, createPiSessionEventsSource }

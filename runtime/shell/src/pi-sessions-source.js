@@ -1,5 +1,5 @@
 const { execFile } = require('node:child_process')
-const { scanPiSessions } = require('./pi-sessions')
+const { scanAgentSessions } = require('./agent-sessions-client')
 const { createPiReadSource } = require('./pi-read-source')
 
 function quote(value) {
@@ -8,7 +8,7 @@ function quote(value) {
 
 function validSession(session) {
   return session && typeof session === 'object' && typeof session.isAlive === 'boolean'
-    && ['running', 'settled', 'exited'].includes(session.status)
+    && ['running', 'settled', 'exited', 'unknown'].includes(session.status)
     && (session.pid === null || (Number.isSafeInteger(session.pid) && session.pid > 0))
     && ['cwd', 'workspaceName', 'latestGoal', 'uuid', 'sessionId', 'command', 'activity', 'recap'].every((key) => session[key] === undefined || typeof session[key] === 'string')
     && (session.hostedLifecycle === undefined || ['launching', 'live', 'ended', 'interrupted'].includes(session.hostedLifecycle))
@@ -26,7 +26,8 @@ function validSnapshot(data) {
     && counts.every((key) => Number.isSafeInteger(data.summary?.[key]) && data.summary[key] >= 0)
     && data.summary.total === data.sessions.length
     && data.summary.workspacesCount === data.workspaces.length
-    && data.summary.total === data.summary.running + data.summary.settled + data.summary.exited
+    && (data.summary.unknown === undefined || Number.isSafeInteger(data.summary.unknown) && data.summary.unknown >= 0)
+    && data.summary.total === data.summary.running + data.summary.settled + data.summary.exited + (data.summary.unknown || 0)
     && data.sessions.every(validSession)
     && data.workspaces.every((workspace) => workspace && Array.isArray(workspace.sessions) && workspace.sessions.every(validSession))
 }
@@ -52,7 +53,8 @@ function dedupeSessions(sessions) {
   for (const session of sessions) {
     // A session with no identity cannot collide with another, so it is kept as
     // it is rather than being dropped for lacking one.
-    const id = session && typeof session === 'object' ? String(session.uuid || session.sessionId || '') : ''
+    const rawId = session && typeof session === 'object' ? String(session.nativeSessionId || session.uuid || session.sessionId || '') : ''
+    const id = rawId ? `${session.agent || 'pi'}:${rawId}` : ''
     if (id.length === 0) {
       order.push({ session })
       continue
@@ -73,6 +75,7 @@ function prefersOver(candidate, current) {
   // collision regardless of which source carries the newer observation.
   if (candidate.hostedPi === true && current.hostedPi !== true) return true
   if (current.hostedPi === true && candidate.hostedPi !== true) return false
+  if ((candidate.gateway === true) !== (current.gateway === true)) return candidate.gateway === true
   const candidateAt = Number(candidate.updatedAt) || Number(candidate.startedAt) || 0
   const currentAt = Number(current.updatedAt) || Number(current.startedAt) || 0
   if (candidateAt !== currentAt) return candidateAt > currentAt
@@ -89,6 +92,7 @@ function summaryFor(sessions, workspacesCount) {
     running: sessions.filter((session) => session.status === 'running').length,
     settled: sessions.filter((session) => session.status === 'settled').length,
     exited: sessions.filter((session) => session.status === 'exited').length,
+    ...(sessions.some(session => session.status === 'unknown') ? { unknown: sessions.filter(session => session.status === 'unknown').length } : {}),
     workspacesCount,
   }
 }
@@ -174,7 +178,7 @@ function failureDetail(stderr, error) {
   return said ? `${guidance} It said: ${said.slice(-300)}` : guidance
 }
 
-function createConfiguredPiSessionReader({ env = process.env, scanLocal = scanPiSessions, execute = execFile } = {}) {
+function createConfiguredPiSessionReader({ env = process.env, scanLocal = () => scanAgentSessions({ env }), execute = execFile } = {}) {
   const config = { host: env.ODK_PI_SSH_HOST, node: env.ODK_PI_SSH_NODE, collector: env.ODK_PI_SSH_COLLECTOR }
   const remote = Object.values(config).some((value) => value !== undefined)
   const source = remote
@@ -186,7 +190,7 @@ function createConfiguredPiSessionReader({ env = process.env, scanLocal = scanPi
     : Promise.resolve().then(() => active.aborted ? stopped() : scanLocal()).then((data) => ({ ...data, source }))) }
 }
 
-function createPiSessionsSource({ env = process.env, scanLocal = scanPiSessions, execute = execFile, odkLink = null, signal } = {}) {
+function createPiSessionsSource({ env = process.env, scanLocal = () => scanAgentSessions({ env, signal }), execute = execFile, odkLink = null, signal } = {}) {
   const configured = createConfiguredPiSessionReader({ env, scanLocal, execute })
   const source = configured.source
   const stopped = () => unavailable(source, 'Pi source stopped.')
@@ -222,4 +226,5 @@ function createPiSessionsSource({ env = process.env, scanLocal = scanPiSessions,
     read: (active, own) => scan(active, own).catch(() => unavailable(source, 'Pi scan unavailable.')) })
 }
 
-module.exports = { createPiSessionsSource, createConfiguredPiSessionReader, dedupeSessions, dedupeSnapshot }
+module.exports = { createAgentSessionsSource: createPiSessionsSource, createConfiguredAgentSessionReader: createConfiguredPiSessionReader,
+  createPiSessionsSource, createConfiguredPiSessionReader, dedupeSessions, dedupeSnapshot }

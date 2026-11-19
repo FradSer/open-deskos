@@ -41,17 +41,24 @@ export function guardReplyTools(tools,getReply,getOwner=()=>undefined) {
  }}))
 }
 
-/** A correlated transport receipt proves admission to this exact Hosted task, never completion.
+/** A correlated transport receipt proves session admission, never completion.
  * @param {unknown} payload
  * @param {unknown} params
+ * @param {'prompt' | 'resume'} [command]
  * @returns {string | undefined}
  */
-export function hostedPromptAcknowledgement(payload, params) {
+export function hostedPromptAcknowledgement(payload, params, command = 'prompt') {
   /** @param {unknown} value @returns {Record<string, unknown> | undefined} */
   const object = value => value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : undefined
   const receipt = object(payload), request = object(params), task = object(receipt?.task)
+  const recovering = command === 'resume' && receipt?.endpointKind === 'agent_gateway'
+    && receipt.pending === true && receipt.delivery === 'queued'
   if (!receipt || !request || !task || receipt.ok !== true || receipt.accepted !== true
-    || receipt.delivery === 'unknown' || receipt.pending === true || !uuid(request.taskId)
+    || receipt.delivery === 'unknown' || receipt.pending === true && !recovering || !uuid(request.taskId)
     || typeof request.project !== 'string' || !request.project || task.taskId !== request.taskId || task.project !== request.project) return undefined
+  if (command === 'resume') return recovering
+    ? typeof request.prompt === 'string' && request.prompt.trim()
+      ? '原会话正在恢复，新指令已受理，执行结果仍需确认。' : '原会话正在恢复。'
+    : undefined
   return receipt.delivery === 'queued' ? '这条指令已排入原任务，执行结果仍需确认。' : '原任务已受理这条指令，执行结果仍需确认。'
 }

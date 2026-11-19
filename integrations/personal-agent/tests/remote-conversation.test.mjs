@@ -7,6 +7,237 @@ import { protectProactivePath } from '../src/proactive-private.mjs'
 import { RemoteConversation, validateRemoteSummary, validateRemoteReview } from '../src/remote-conversation.mjs'
 const row = (key,revision='a'.repeat(64)) => ({ key, machine:'synthetic-mac',sessionId:key,project:'/synthetic/project',revision,updatedAt:1,state:'settled',availability:'live',conclusionOutcome:'reported_finished',eventId:revision,latestEventIsAssistant:true,conclusionIsLatestAssistant:true,conclusion:'Computed total: 6',truncated:false,control:'report_only' })
 const updates = (value, records) => [{text:value,taskName:'Task result',sourceKeys:records.map(record=>record.key)}]
+const nativeLiteral = () => ({...row('native-source'),agent:'claude',control:'configured',target:'mac',taskId:'12345678-1234-4123-8123-123456789abc',sessionId:'12345678-1234-4123-8123-123456789abc',taskRevision:'b'.repeat(64),endpointKind:'agent_gateway',currentTurnId:null,lastTurnId:'abcdefab-1234-4123-8123-123456789abc',turnOutcome:'finished',historyTruncated:false,conclusion:'原会话继续'})
+test('a short confirmed native answer remains exact without summary, projection, or restart replay',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-native-literal-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ let calls=0,projections=0
+ const source=nativeLiteral(),options={file:join(directory,'state.json'),read:async()=>({ok:true,records:[source],total:1,nextCursor:null}),synthesize:async()=>{calls++;throw Error('Unavailable secondary model')},projectPresentation:async()=>{projections++;throw Error('No projection needed')},publish:()=>{}}
+ const remote=new RemoteConversation(options);await remote.drain()
+ const message=remote.snapshot().messages[0]
+ assert.equal(message?.text,source.conclusion);assert.equal(message.synthesisVerification,'source_exact');assert.equal(message.verification,'reported_unverified')
+ assert.equal(message.sources[0].sessionId,source.sessionId);assert.equal(message.sources[0].taskName,'Claude 会话')
+ const restored=new RemoteConversation(options);await restored.drain()
+ assert.equal(restored.snapshot().messages.length,1);assert.equal(calls,0);assert.equal(projections,0)
+ const heldFile=join(directory,'held.json')
+ await writeFile(heldFile,JSON.stringify({version:1,seen:[],attempted:[{key:source.key,revision:source.revision,updatedAt:source.updatedAt}],messages:[],cursor:null,sweep:[],present:[]}),{mode:0o600})
+ const held=new RemoteConversation({...options,file:heldFile});await held.drain()
+ assert.equal(held.snapshot().messages.length,0,'previously held turns are not replayed after the policy update')
+ assert.equal(calls,0)
+})
+test('native literal display requires a complete current result from a configured provider',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-native-literal-boundary-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const patches=[{agent:undefined},{control:'report_only'},{state:'running',currentTurnId:'abcdefab-1234-4123-8123-123456789abc'},{turnOutcome:'failed'},{availability:'unavailable'},{truncated:true},{historyTruncated:true},{conclusionIsLatestAssistant:false},{conclusion:'x'.repeat(601)}]
+ for(const [index,patch] of patches.entries()){
+  const source={...nativeLiteral(),...patch}
+  const remote=new RemoteConversation({file:join(directory,index+'.json'),read:async()=>({ok:true,records:[source],total:1,nextCursor:null}),synthesize:async()=>{throw Error('Review unavailable')},publish:()=>{}})
+  await remote.poll();assert.equal(remote.snapshot().messages.length,0,JSON.stringify(patch))
+ }
+})
+test('an unrelated summary failure cannot hide a short native result',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-native-literal-mixed-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const source=nativeLiteral(),other=row('other'),diagnostics=[];let calls=0
+ const options={file:join(directory,'state.json'),read:async()=>({ok:true,records:[source,other],total:2,nextCursor:null}),synthesize:async input=>{calls++;assert.deepEqual(input.records.map(r=>r.key),['other']);throw Error('Unrelated review failure')},onSynthesisDiagnostic:event=>diagnostics.push(event),publish:()=>{}}
+ const remote=new RemoteConversation(options);await remote.poll()
+ assert.equal(remote.snapshot().messages[0]?.text,source.conclusion);assert.equal(remote.snapshot().heldCount,1)
+ await remote.poll();assert.equal(calls,1);assert.equal(diagnostics.length,1)
+ assert.deepEqual(diagnostics[0],{phase:'failed',category:'generation_or_review',sources:1,nativeAnswers:1})
+})
+test('a known gateway reply reads only its exact completed native turn', async t=>{
+ const {createRemoteAgentReader}=await import('../src/remote-pi-reader.mjs')
+ const id='12345678-1234-4123-8123-123456789abc',mutationId='abcdefab-1234-4123-8123-123456789abc'
+ const source={...row('source'),sessionId:id},receipt={accepted:true,delivery:'ran',mutationId}
+ const target={id:'mac',endpointKind:'agent_gateway',roots:['/synthetic'],reportMachines:['synthetic-mac']}
+ let status={endpointKind:'agent_gateway',task:{taskId:id,project:source.project,state:'settled',lastTurnId:mutationId,currentTurnId:null,turnOutcome:'finished'}}
+ let events=[{kind:'assistant',text:'An old answer',stopReason:'stop'}, {kind:'user',eventId:mutationId,delivery:'accepted'}, {kind:'assistant',text:'原会话的结果',stopReason:'stop'}]
+ const calls=[]
+ const reader=await createRemoteAgentReader({env:{},targets:[target],link:{},backfill:async()=>null,request:async(_target,request)=>{
+  calls.push(request.command);return request.command==='status'?status:{endpointKind:'agent_gateway',history:{events:[{events}],truncated:false}}
+ }})
+ t.after(()=>reader.close())
+ assert.deepEqual(await reader.replyResult(source,receipt),{sessionId:id,mutationId,answer:'原会话的结果'})
+ const goodStatus=structuredClone(status),goodEvents=structuredClone(events)
+ for(const patch of [{lastTurnId:id},{currentTurnId:id},{state:'running'},{turnOutcome:'failed'},{taskId:mutationId},{project:'/other'}]) {
+  status={...goodStatus,task:{...goodStatus.task,...patch}};assert.equal(await reader.replyResult(source,receipt),undefined)
+ }
+ status={...goodStatus,endpointKind:'hosted'};assert.equal(await reader.replyResult(source,receipt),undefined)
+ status=goodStatus
+ for(const changed of [goodEvents.slice(0,1),goodEvents.slice(0,2),[...goodEvents,{kind:'user',eventId:id}],
+  [...goodEvents.slice(0,2),{...goodEvents[2],partial:true}], [...goodEvents.slice(0,2),{...goodEvents[2],stopReason:'length'}]]) {
+  events=changed;assert.equal(await reader.replyResult(source,receipt),undefined)
+ }
+ events=goodEvents
+ const before=calls.length
+ for(const bad of [{...receipt,accepted:false},{...receipt,delivery:'unknown'},{...receipt,mutationId:undefined}])assert.equal(await reader.replyResult(source,bad),undefined)
+ assert.equal(await reader.replyResult({...source,machine:'unbound'},receipt),undefined)
+ assert.equal(calls.length,before,'unconfirmed or unbound replies do not probe a session')
+ assert(calls.every(command=>['status','history'].includes(command)),'reconciliation cannot replay a mutation')
+})
+test('a saved delivered reply recovers its native answer without synthesis or another send', async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-reply-result-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const source={...row('reply-source'),sessionId:'12345678-1234-4123-8123-123456789abc'}
+ const options={file:join(directory,'remote.json'),read:async()=>({ok:true,records:[source],total:1,nextCursor:null}),synthesize:async input=>({updates:updates('任务已完成。',input.records),citations:input.records.map(r=>({key:r.key,revision:r.revision,quote:'total: 6'}))}),publish:()=>{}}
+ const remote=new RemoteConversation(options);await remote.poll()
+ const message=remote.snapshot().messages[0],reply=remote.beginReply({messageId:message.id,sourceKey:source.key,sourceRevision:source.revision},'Read the result')
+ const receipt={accepted:true,delivery:'ran',mutationId:'abcdefab-1234-4123-8123-123456789abc'}
+ await remote.dispatchReply(reply,async beforeSend=>{beforeSend();return receipt})
+ remote.completeReply(reply.id,{status:'answered',answer:'Model prose cannot certify a native result'})
+ assert.equal(remote.replyOutcome(reply.id).status,'delivered')
+ await remote.close()
+ let finish,reads=0
+ const restored=new RemoteConversation({...options,synthesize:async()=>{throw Error('No synthesis allowed')},readReplyResult:async(origin,known)=>{
+  reads++;assert.equal(origin.sessionId,source.sessionId);assert.deepEqual(known,receipt)
+  return new Promise(resolve=>{finish=resolve})
+ }})
+ const pending=restored.refreshReplies();const concurrent=restored.refreshReplies()
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,1)
+ restored.completeReply(reply.id,{status:'answered',answer:'A late coordinator acknowledgement'})
+ finish({sessionId:source.sessionId,mutationId:receipt.mutationId,answer:'原生会话的真实答复'})
+ await Promise.all([pending,concurrent])
+ assert.equal(restored.snapshot().replies[0].status,'answered');assert.equal(restored.snapshot().replies[0].answer,'原生会话的真实答复')
+ restored.completeReply(reply.id,{status:'answered',answer:'An acknowledgement after the native result'})
+ assert.equal(restored.snapshot().replies[0].answer,'原生会话的真实答复','a late coordinator answer cannot overwrite the native result')
+ await restored.refreshReplies();assert.equal(reads,1)
+ const recovered=new RemoteConversation(options);assert.equal(recovered.snapshot().replies[0].answer,'原生会话的真实答复')
+ await restored.close();await recovered.close()
+})
+test('native reply result checks run while a summary and the coordinator are busy', async t=>{
+ const {PersonalAgentService}=await import('../src/service.mjs');let finish,reads=0
+ const service=new PersonalAgentService({record:async()=>{throw Error('unused')},transcribe:async()=>'',prompt:async()=>''});t.after(()=>service.close())
+ service.attachRemoteUpdates({snapshot:()=>({state:'live',messages:[]}),poll:()=>new Promise(resolve=>{finish=resolve}),refreshReplies:async()=>{reads++}})
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,1)
+ service.setState('thinking');service.refreshRemote()
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2)
+ finish();service.setState('idle')
+ await new Promise(resolve=>setImmediate(resolve));finish()
+})
+test('a completion hint during an in-flight result read is retained and transient reads retry without sending', async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-reply-completion-hint-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ for(const mode of ['completion-hint','read-failure']) {
+  const source={...row(mode),sessionId:'12345678-1234-4123-8123-123456789abc'}
+  let finish,reads=0,sends=0
+  const receipt={accepted:true,delivery:'ran',mutationId:'abcdefab-1234-4123-8123-123456789abc'}
+  const remote=new RemoteConversation({file:join(directory,mode+'.json'),read:async()=>({ok:true,records:[source],total:1,nextCursor:null}),
+   synthesize:async input=>({updates:updates('A source result.',input.records),citations:input.records.map(r=>({key:r.key,revision:r.revision,quote:'total: 6'}))}),publish:()=>{},
+   readReplyResult:async()=>{reads++;if(reads===1)return new Promise((resolve,reject)=>{finish=mode==='read-failure'?()=>reject(Error('Transient read timeout')):()=>resolve(undefined)});return {sessionId:source.sessionId,mutationId:receipt.mutationId,answer:'The exact native result'}}})
+  await remote.poll();const message=remote.snapshot().messages[0]
+  const reply=remote.beginReply({messageId:message.id,sourceKey:source.key,sourceRevision:source.revision},'One owner instruction')
+  await remote.dispatchReply(reply,async beforeSend=>{sends++;beforeSend();return receipt})
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,1)
+  const pending=mode==='completion-hint'?remote.refreshReplies():remote.replyRefreshing
+  finish();await pending
+  assert.equal(remote.snapshot().replies[0].status,'answered',mode)
+  assert.equal(remote.snapshot().replies[0].answer,'The exact native result');assert.equal(sends,1);assert.equal(reads,2)
+  await remote.close()
+ }
+})
+test('native result reads preserve unknown delivery and reject mismatched or late answers', async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-reply-result-boundary-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ for(const mode of ['unknown','wrong-turn','wrong-session','closed']) {
+  const source={...row(mode),sessionId:'12345678-1234-4123-8123-123456789abc'}
+  let finish,reads=0
+  const remote=new RemoteConversation({file:join(directory,mode+'.json'),read:async()=>({ok:true,records:[source],total:1,nextCursor:null}),
+   synthesize:async input=>({updates:updates('A source result.',input.records),citations:input.records.map(r=>({key:r.key,revision:r.revision,quote:'total: 6'}))}),publish:()=>{},
+   readReplyResult:async()=>{reads++;return new Promise(resolve=>{finish=resolve})}})
+  await remote.poll();const message=remote.snapshot().messages[0]
+  const reply=remote.beginReply({messageId:message.id,sourceKey:source.key,sourceRevision:source.revision},'Owner instruction')
+  const receipt={accepted:mode!=='unknown',delivery:mode==='unknown'?'unknown':'ran',mutationId:'abcdefab-1234-4123-8123-123456789abc'}
+  await remote.dispatchReply(reply,async beforeSend=>{beforeSend();return receipt})
+  const pending=remote.replyRefreshing;await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(reads,mode==='unknown'?0:1)
+  const closing=mode==='closed'?remote.close():undefined
+  finish?.({sessionId:mode==='wrong-session'?'another-session':source.sessionId,mutationId:mode==='wrong-turn'?'another-turn':receipt.mutationId,answer:'A matching text is not identity evidence'})
+  await pending;await closing
+  assert.equal(remote.snapshot().replies[0].status,mode==='unknown'?'unknown':'delivered')
+  assert.equal(remote.snapshot().replies[0].answer,undefined)
+  await remote.close()
+ }
+})
+test('a gateway report reads native history through the same configured shared client', async()=>{
+ const {createRemoteAgentReader}=await import('../src/remote-pi-reader.mjs')
+ const source={...row('source'),sessionId:'12345678-1234-4123-8123-123456789abc',agent:'codex',gateway:true}
+ const calls=[]
+ const reader=await createRemoteAgentReader({env:{},targets:[{id:'mac',endpointKind:'agent_gateway',roots:['/synthetic'],reportMachines:['synthetic-mac']}],
+  link:{conclusions:async()=>({ok:true,records:[source],total:1})},backfill:async()=>{throw Error('Legacy Pi collector must not run')},
+  request:async(_target,request)=>{calls.push(request);return{endpointKind:'agent_gateway',history:{events:[{position:1,events:[{kind:'assistant',text:'Shared native conclusion',eventId:'native-conclusion',stopReason:'stop'}]}],truncated:false}}}})
+ try{const result=await reader.read();assert.equal(result.records[0].conclusion,'Shared native conclusion');assert.equal(result.records[0].backend,'configured_gateway_tail');assert.deepEqual(calls,['status','history'].map(command=>({command,project:source.project,taskId:source.sessionId})))}finally{await reader.close()}
+})
+test('gateway reports and inventory share one exact native completion without stale responses', async t=>{
+ const {createHash}=await import('node:crypto'),{createRemoteAgentReader}=await import('../src/remote-pi-reader.mjs')
+ const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-gateway-single-completion-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ const id='12345678-1234-4123-8123-123456789abc',turn='abcdefab-1234-4123-8123-123456789abc'
+ const source={...row('reported-source'),sessionId:id,gateway:true,agent:'opencode',eventId:'native-result'}
+ const target={id:'mac',endpointKind:'agent_gateway',roots:['/synthetic'],reportMachines:['synthetic-mac']}
+ const targets=[target]
+ const task={taskId:id,project:source.project,state:'settled',currentTurnId:null,lastTurnId:turn,turnOutcome:'finished',revision:'a'.repeat(64),response:source.conclusion,updatedAt:new Date().toISOString()}
+ let events=[{kind:'user',eventId:turn,delivery:'accepted'},{kind:'assistant',eventId:source.eventId,text:source.conclusion,stopReason:'stop'}],mode='valid',calls=0
+ const reader=await createRemoteAgentReader({env:{},targets,link:{conclusions:async()=>({ok:true,records:[source],total:1})},backfill:async()=>{throw Error('Legacy reader is not used')},request:async(_target,p)=>{
+  assert(['list','status','history'].includes(p.command),'read paths never send mutations')
+  if(mode==='unavailable'&&p.command==='status')throw Error('offline')
+  return {endpointKind:mode==='wrong-endpoint'?'hosted':'agent_gateway',...(p.command==='list'?{tasks:[task]}:p.command==='status'?{task}:{history:{events:[{events}],truncated:false}})}
+ }})
+ t.after(()=>reader.close())
+ const remote=new RemoteConversation({file:join(directory,'remote.json'),read:cursor=>reader.read(cursor),thread:source=>reader.thread(source),synthesize:async({records})=>{
+  calls++;return {updates:updates('原生任务结果。',records),citations:records.map(r=>({key:r.key,revision:r.revision,quote:r.conclusion}))}
+ },publish:()=>{}});t.after(()=>remote.close())
+ const page=await reader.read();assert.equal(page.records[0].key,hash(['mac',task.project,id]));assert.equal(page.records[0].lastTurnId,turn)
+ assert.deepEqual((await reader.read(page.nextCursor)).records,[],'the inventory omits the same reported native turn')
+ await remote.drain();assert.equal(calls,1);assert.equal(remote.snapshot().total,1)
+ await remote.drain();assert.equal(calls,1)
+ task.lastTurnId='abcdefab-1234-4123-8123-123456789abd';task.revision='b'.repeat(64);task.updatedAt=new Date(Date.now()+1).toISOString()
+ source.eventId='native-result-2';events=[{kind:'user',eventId:task.lastTurnId,delivery:'accepted'},{kind:'assistant',eventId:source.eventId,text:source.conclusion,stopReason:'stop'}]
+ await remote.drain();assert.equal(calls,2,'identical text on a different native turn remains reportable')
+ task.lastTurnId='abcdefab-1234-4123-8123-123456789abe';task.revision='c'.repeat(64);task.updatedAt=new Date(Date.now()+2).toISOString()
+ events.push({kind:'user',eventId:task.lastTurnId,delivery:'accepted'})
+ await remote.drain();assert.equal(calls,2,'an older response cannot stand in for the latest turn')
+ for(const failure of ['unavailable','wrong-endpoint']){mode=failure;assert.equal((await reader.read()).records[0].control,'report_only',failure)}
+ mode='valid';targets.push({...target,id:'cm5'});assert.equal((await reader.read()).records[0].control,'report_only','an ambiguous binding grants no configured identity')
+})
+test('gateway identity migration preserves retained and held report evidence without replay', async t=>{
+ const {createHash}=await import('node:crypto'),{sessionThread}=await import('../src/session-replies.mjs')
+ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-gateway-identity-migration-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ for(const mode of ['seen','held','retained','different-event'])await t.test(mode,async()=>{
+  const id='12345678-1234-4123-8123-123456789abc',turn='abcdefab-1234-4123-8123-123456789abc'
+  const report={...row('reported'),sessionId:id,eventId:'native-answer'}
+  const record={...report,key:digest(['mac',report.project,id]),machine:'mac',control:'configured',target:'mac',taskId:id,taskRevision:'b'.repeat(64),lastTurnId:turn,turnOutcome:'finished',endpointKind:'agent_gateway',reportKey:report.key}
+  const watermark={key:report.key,revision:report.revision,updatedAt:report.updatedAt,completion:digest([report.key,mode==='different-event'?'other-answer':report.eventId,report.conclusionOutcome])}
+  const messages=mode==='retained'?[{id:'c'.repeat(64),at:1,text:'原有消息。',sources:[report],presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:'passed',omitted:0}]:[]
+  const prior={version:1,seen:mode==='seen'||mode==='different-event'?[watermark]:[],attempted:mode==='held'?[watermark]:[],messages,cursor:null}
+  const file=join(directory,mode+'.json');await writeFile(file,JSON.stringify(prior),{mode:0o600});protectProactivePath(file);let calls=0
+  const options={file,read:async()=>({ok:true,records:[record],total:1,nextCursor:null}),thread:source=>sessionThread(source,'mac'),synthesize:async({records})=>{calls++;return {updates:updates('新增消息。',records),citations:records.map(r=>({key:r.key,revision:r.revision,quote:r.conclusion}))}},publish:()=>{}}
+  const remote=new RemoteConversation(options);await remote.poll();assert.equal(calls,mode==='different-event'?1:0)
+  assert.deepEqual(remote.data.messages.slice(0,messages.length),messages);assert.deepEqual(remote.data.attempted,prior.attempted)
+  if(mode==='held')assert.equal(remote.snapshot().heldCount,1)
+  await remote.close();const restored=new RemoteConversation(options);await restored.poll();assert.equal(calls,mode==='different-event'?1:0);await restored.close()
+ })
+})
+test('known native replies suppress only their exact completion, including an in-flight summary', async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-gateway-one-reply-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ for(const mode of ['delivered','answered','in-flight','in-flight-mixed','unknown','other-turn'])await t.test(mode,async()=>{
+  const id='12345678-1234-4123-8123-123456789abc',turn='abcdefab-1234-4123-8123-123456789abc',nextTurn='abcdefab-1234-4123-8123-123456789abd'
+  let source={...row('configured-source'),control:'configured',target:'mac',taskId:id,sessionId:id,taskRevision:'a'.repeat(64),lastTurnId:turn,turnOutcome:'finished',endpointKind:'agent_gateway'},calls=0,finish
+  const other=row('independent-source')
+  const remote=new RemoteConversation({file:join(directory,mode+'.json'),read:async()=>{const records=mode==='in-flight-mixed'&&source.updatedAt===2?[source,other]:[source];return {ok:true,records,total:records.length,nextCursor:null}},synthesize:async({records})=>{
+   calls++;if(mode.startsWith('in-flight')&&calls===2)await new Promise(resolve=>{finish=resolve})
+   return {updates:updates('原生任务结果。',records),citations:records.map(r=>({key:r.key,revision:r.revision,quote:r.conclusion}))}
+  },publish:()=>{}})
+  await remote.poll();const message=remote.snapshot().messages[0]
+  const reply=remote.beginReply({messageId:message.id,sourceKey:source.key,sourceRevision:source.revision},'One owner instruction')
+  source={...source,lastTurnId:nextTurn,revision:'b'.repeat(64),updatedAt:2}
+  const pending=mode.startsWith('in-flight')?remote.poll():undefined
+  if(pending)await new Promise(resolve=>setImmediate(resolve))
+  const receipt={accepted:mode!=='unknown',delivery:mode==='unknown'?'unknown':'queued',mutationId:mode==='other-turn'?turn:nextTurn}
+  await remote.dispatchReply(reply,async beforeSend=>{beforeSend();return receipt})
+  if(mode==='answered')remote.save({...remote.data,replies:remote.data.replies.map(item=>({...item,status:'answered',answer:'原生任务结果。'}))})
+  finish?.();await pending;await remote.poll()
+  const independent=['unknown','other-turn'].includes(mode)
+  assert.equal(remote.snapshot().total,independent||mode==='in-flight-mixed'?2:1,'a native answer is not also an unsolicited summary')
+  if(mode==='in-flight-mixed'){assert.equal(calls,3);assert.deepEqual(remote.snapshot().messages[0].sources.map(source=>source.key),[other.key],'independent work remains visible after the mixed summary is regenerated')}
+  if(mode==='unknown')assert.equal(remote.snapshot().replies[0].status,'unknown')
+  await remote.close()
+ })
+})
 test('routing context indexes distinct named sessions before repeated recent summaries', async t=>{
  const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-remote-index-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
  const remote=new RemoteConversation({file:join(directory,'remote.json'),read:async()=>({ok:true,records:[],total:0,nextCursor:null}),synthesize:async()=>({}),publish:()=>{}})
@@ -1205,7 +1436,7 @@ test('retained task naming drains bounded batches without replaying summaries or
  assert.equal(recovered.snapshot().messages.every(message=>message.sources.every(source=>source.taskName)),true)
 })
 
-test('retained-task naming failures have a bounded retry count and reviewed replacements update all task labels',async t=>{
+test('retained naming has bounded retries and subsequent results keep the established session title',async t=>{
  const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-name-replacement-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
  const file=join(directory,'remote.json');let current=row('android'),name='Android connection',nameCalls=0
  const options={file,read:async()=>({ok:true,records:[current],total:1,nextCursor:null}),synthesize:async({records})=>({updates:[{text:'Result received.',taskName:name,sourceKeys:records.map(r=>r.key)}],citations:records.map(r=>({key:r.key,revision:r.revision,quote:'total: 6'}))}),publish:()=>{}}
@@ -1215,7 +1446,36 @@ test('retained-task naming failures have a bounded retry count and reviewed repl
  const remote=new RemoteConversation(named);await remote.poll();await remote.poll();await new RemoteConversation(named).poll();await new RemoteConversation(named).poll();assert.equal(nameCalls,3)
  current=row('android','b'.repeat(64));name='Android microphone acceptance'
  await remote.poll();assert.equal(remote.data.messages.length,2)
- assert.deepEqual(remote.data.messages.flatMap(message=>message.sources.map(source=>source.taskName)),[name,name],'reviewed replacement is not overwritten by the old title')
+ const established=name
+ current=row('android','c'.repeat(64));name='Android audio follow-up'
+ await remote.poll()
+ const recovered=new RemoteConversation(options)
+ assert.deepEqual(recovered.snapshot().messages.map(message=>message.sources[0].taskName),Array(3).fill(established))
+ assert.equal(recovered.reference(current.key).source.taskName,established)
+ assert.match(recovered.context(),new RegExp(established))
+ assert.doesNotMatch(recovered.context(),new RegExp(name))
+})
+
+test('a provider placeholder gets its first descriptive title without combining independent sessions',async t=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-provider-title-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
+ let current=nativeLiteral()
+ const name='设备面板同步'
+ const remote=new RemoteConversation({file:join(directory,'remote.json'),read:async()=>({ok:true,records:[current],total:1,nextCursor:null}),synthesize:async({records})=>({
+  updates:[{text:'面板状态待核对。',taskName:name,sourceKeys:[records[0].key]}],
+  citations:[{key:records[0].key,revision:records[0].revision,quote:'面板状态'}],
+ }),publish:()=>{}})
+ await remote.poll()
+ const first=remote.snapshot().messages[0]
+ assert.equal(first.sources[0].taskName,'Claude 会话')
+ current={...current,revision:'c'.repeat(64),lastTurnId:'abcdefac-1234-4123-8123-123456789abc',historyTruncated:true,conclusion:'面板状态待核对。'}
+ await remote.poll()
+ assert.deepEqual(remote.snapshot().messages.map(message=>message.sources[0].taskName),[name,name])
+ assert.equal(remote.snapshot().messages.at(-1).id,first.id)
+ current={...current,key:'another',sessionId:'another',taskId:'another',agent:'codex',target:undefined,taskRevision:undefined,control:'report_only',eventId:'d'.repeat(64),revision:'d'.repeat(64)}
+ await remote.poll()
+ const latest=remote.snapshot().messages[0]
+ assert.equal(latest.sources[0].taskName,name)
+ assert.notEqual(latest.sources[0].threadId,first.sources[0].threadId)
 })
 
 test('pending retained names preserve concurrent reply receipts and cannot publish after close',async t=>{

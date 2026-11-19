@@ -327,3 +327,19 @@ Scenario: A macOS process snapshot resolves Pi work directories in one bounded l
     Then the search remains active
     When I refresh the source or clear the search
     Then the board applies the current search to the latest sessions
+
+  Scenario: Shared agent sessions retain the existing display composition
+    Given the Mac gateway reports Pi, Codex, Claude, and an unknown process state
+    When I inspect Agent Sessions through its existing Home Widget and App
+    Then provider names distinguish sessions in the same workspace
+    And unknown sessions appear in All without being classified as Exited
+    And the Widget marks unconfirmed activity without claiming that readable history is still loading
+    And saved histories remain available in All without increasing the live unknown count
+    And source availability, filter selection, focus, scroll, and theme styling remain intact
+    And the existing plugin identities, Cell geometry, typography, and App entry remain intact
+
+  Scenario: Additional session states stay readable in a narrow App
+    Given All includes working, idle, exited, saved, and unconfirmed sessions
+    When Agent Sessions opens beside Personal Agent on a narrow desktop
+    Then lane headings remain on one line at the existing font size
+    And horizontal scrolling and keyboard focus can reach every lane

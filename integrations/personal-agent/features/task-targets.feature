@@ -96,3 +96,33 @@ Feature: Managed independent coding tasks
     When the host rejects a busy project or missing task
     Then the coordinator receives the safe known reason
     And unknown error text is replaced with a generic rejection
+
+  Scenario: A shared Mac gateway uses native agent identities
+    Given one configured Mac gateway for Pi, Codex, Claude, and additional native providers
+    When the owner starts a task or replies to a displayed session
+    Then one shared client carries the provider and exact session identity
+    And existing-session control requires its current revision
+    And unknown delivery retains the original mutation identity without replay
+
+  Scenario: Local validation does not invalidate a later confirmed admission
+    Given a gateway continuation fails local validation before transport
+    When the owner turn supplies the current revision and receives a correlated admission
+    Then the coordinator reports that admission without claiming completion
+    And only the valid request reaches the native session
+    And an untrusted error property cannot prove that transport did not occur
+
+  Scenario: Native recovery acknowledges durable admission
+    Given the owner asks to resume an exact gateway session
+    When the gateway admits recovery while the native connection starts
+    Then the coordinator reports recovery and acceptance separately from execution
+    And a pending legacy receipt remains unconfirmed
+
+  Scenario: A selected reply returns its exact native answer
+    Given a delivered reply with a confirmed gateway mutation receipt
+    When that exact native turn finishes with a complete assistant message
+    Then the original conversation shows the native answer without another model request
+    And restart can recover the answer without sending the instruction again
+    And unrelated turns, partial messages, and unknown receipts cannot complete the reply
+    And a pending summary or busy coordinator cannot delay this read-only result check
+    And a completion hint received during a pending check triggers another read
+    And a failed read retries once without sending another instruction

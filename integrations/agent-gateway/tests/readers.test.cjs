@@ -1,0 +1,197 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { createSessionInventory } = require('../src/readers.cjs')
+const { inspectNativeProcesses, processTable, writableFiles, nativeTurnState } = require('../src/native-status.cjs')
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-agent-readers-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const roots = { pi: path.join(root, 'pi'), codex: path.join(root, 'codex'), claude: path.join(root, 'claude') }
+  const write = (file, records) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, records.map(row => JSON.stringify(row)).join('\n') + '\n')
+  }
+  for (const dir of Object.values(roots)) {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'settings.json'), '{"unchanged":true}\n')
+  }
+  return { root, roots, write }
+}
+
+test('one inventory reads three native histories without changing source configuration', async t => {
+  const f = fixture(t), cwd = '/workspace/example'
+  const id = '12345678-1234-4123-8123-123456789abc'
+  f.write(path.join(f.roots.pi, 'sessions', '--workspace-example--', 'one.jsonl'), [
+    { type: 'session', id, cwd, timestamp: '2026-11-17T01:00:00Z' },
+    { type: 'message', id: 'pi-user', message: { role: 'user', content: [{ type: 'text', text: 'Pi question' }] } },
+    { type: 'message', id: 'pi-answer', message: { role: 'assistant', content: [{ type: 'text', text: 'Pi answer' }], stopReason: 'stop' } },
+  ])
+  f.write(path.join(f.roots.codex, 'sessions', '2026', '11', '17', 'one.jsonl'), [
+    { type: 'session_meta', payload: { id, cwd, timestamp: '2026-11-17T01:00:00Z' } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Codex question' }] } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex answer' }] } },
+    { type: 'event_msg', payload: { type: 'agent_message', message: 'Codex answer' } },
+  ])
+  f.write(path.join(f.roots.claude, 'projects', '-workspace-example', id + '.jsonl'), [
+    { type: 'user', sessionId: id, cwd, uuid: 'claude-user', message: { role: 'user', content: 'Claude question' } },
+    { type: 'assistant', sessionId: id, cwd, uuid: 'claude-answer', message: { role: 'assistant', content: [{ type: 'text', text: 'Claude answer' }], stop_reason: 'end_turn' } },
+  ])
+  const inventory = createSessionInventory({ roots: f.roots })
+  const snapshot = await inventory.scan()
+  assert.deepEqual(snapshot.sessions.map(s => s.agent).sort(), ['claude', 'codex', 'pi'])
+  assert.equal(new Set(snapshot.sessions.map(s => s.sessionId)).size, 3, 'native IDs are namespaced by provider')
+  for (const session of snapshot.sessions) {
+    assert.equal(session.nativeSessionId, id)
+    assert.equal(session.cwd, cwd)
+    assert.equal(session.capabilities.reply, false, 'a file never grants live process control')
+    const result = await inventory.history(session.sessionId)
+    assert.deepEqual(result.events.map(e => e.kind), ['user', 'assistant'])
+    assert.match(result.events[1].text, /answer$/)
+    assert.ok(result.events.every(e => typeof e.eventId === 'string'))
+  }
+  for (const dir of Object.values(f.roots)) assert.equal(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'), '{"unchanged":true}\n')
+})
+
+test('a symlink cannot make an agent history reader escape its approved root', async t => {
+  const f = fixture(t), secret = path.join(f.root, 'outside.jsonl')
+  f.write(secret, [{ type: 'session', id: 'outside', cwd: '/private' }])
+  const dir = path.join(f.roots.pi, 'sessions', 'project')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.symlinkSync(secret, path.join(dir, 'escape.jsonl'))
+  const inventory = createSessionInventory({ roots: f.roots })
+  assert.equal((await inventory.scan()).sessions.length, 0)
+  await assert.rejects(inventory.history('../outside.jsonl'), /session|identity/i)
+})
+
+test('bounded native history keeps a completed line and drops an incomplete trailing record', async t => {
+  const f = fixture(t), file = path.join(f.roots.pi, 'sessions', 'project', 'one.jsonl')
+  f.write(file, [{ type: 'session', id: 'pi-native', cwd: '/workspace' },
+    { type: 'message', id: 'answer', message: { role: 'assistant', content: [{ type: 'text', text: 'Complete answer' }], stopReason: 'stop' } }])
+  fs.appendFileSync(file, '{"type":"message","message":')
+  const inventory = createSessionInventory({ roots: f.roots })
+  const first = await inventory.scan()
+  assert.equal(first.sessions.length, 1)
+  assert.deepEqual((await inventory.history(first.sessions[0].sessionId)).events.map(e => e.text), ['Complete answer'])
+  const second = await inventory.scan()
+  assert.equal(first.sessions[0].revision, second.sessions[0].revision)
+})
+
+test('native metadata needs a matching provider process and a PID birth before the session', async t => {
+  const f = fixture(t), id = '12345678-1234-4123-8123-123456789abc', cwd = '/workspace'
+  f.write(path.join(f.roots.pi, 'sessions', 'project', id + '.jsonl'), [{ type: 'session', id, cwd }])
+  f.write(path.join(f.roots.pi, 'directory-sessions', 'project', id + '.json'), [
+    { sessionId: id, pid: 123, cwd, startedAt: 5000, status: 'running' },
+  ])
+  let processes = [{ agent: 'pi', pid: 123, startedAt: 4000 }]
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => processes })
+  assert.equal((await inventory.scan()).sessions[0].status, 'running')
+  processes = [{ agent: 'pi', pid: 123, startedAt: 10000 }]
+  assert.equal((await inventory.scan()).sessions[0].isAlive, false, 'a reused PID cannot revive old metadata')
+  processes = [{ agent: 'claude', pid: 123, startedAt: 4000 }]
+  assert.equal((await inventory.scan()).sessions[0].isAlive, false, 'a different native provider cannot own this session')
+})
+
+test('verified native writers distinguish ongoing turns, idle connections, and saved history', async t => {
+  const f = fixture(t), cwd = '/workspace', file = path.join(f.roots.codex, 'sessions', 'active.jsonl')
+  const head = { type: 'session_meta', payload: { id: 'native-active', cwd } }
+  f.write(file, [head, { type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-one' } }])
+  const stat = fs.statSync(file)
+  let processes = [{ agent: 'codex', pid: 123, startedAt: 4000, files: [{ path: fs.realpathSync(file), dev: stat.dev, ino: stat.ino }] }]
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => ({ available: true, processes }) })
+  let result = await inventory.scan()
+  assert.equal(result.sessions[0].status, 'running')
+  assert.equal(result.sessions[0].historyOnly, false)
+  assert.equal(result.sessions[0].capabilities.reply, false)
+  f.write(file, [head, { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-one' } }])
+  result = await inventory.scan()
+  assert.equal(result.sessions[0].status, 'settled')
+  assert.equal(result.sessions[0].isAlive, true, 'a completed turn keeps its native connection alive')
+  processes = []
+  result = await inventory.scan()
+  assert.equal(result.sessions[0].status, 'unknown', 'absence does not invent an exit event')
+  assert.equal(result.sessions[0].historyOnly, true)
+  assert.deepEqual(result.observation, { available: true, unboundProcesses: 0 })
+})
+
+test('native observation rejects mismatched file identity and prioritizes verified writers above the history quota', async t => {
+  const f = fixture(t), file = path.join(f.roots.codex, 'sessions', 'older.jsonl')
+  f.write(file, [{ type: 'session_meta', payload: { id: 'older-live', cwd: '/workspace' } },
+    { type: 'response_item', payload: { type: 'function_call', name: 'a_tool', arguments: '{}' } }])
+  fs.utimesSync(file, 1, 1)
+  f.write(path.join(f.roots.codex, 'sessions', 'newer.jsonl'), [{ type: 'session_meta', payload: { id: 'newer-saved', cwd: '/workspace' } }])
+  const stat = fs.statSync(file), writer = { path: fs.realpathSync(file), dev: stat.dev, ino: stat.ino }
+  const processInfo = { agent: 'codex', pid: 123, startedAt: 1000, files: [writer] }
+  const inventory = createSessionInventory({ roots: f.roots, perProvider: 1, inspectProcesses: () => ({ available: true, processes: [processInfo] }) })
+  assert.equal((await inventory.scan()).sessions[0].nativeSessionId, 'older-live')
+  writer.ino++
+  const result = await inventory.scan()
+  assert.equal(result.sessions[0].nativeSessionId, 'newer-saved')
+  assert.equal(result.sessions[0].historyOnly, true)
+  assert.equal(result.observation.unboundProcesses, 1)
+})
+
+test('failed observation preserves saved history and reports incomplete current activity', async t => {
+  const f = fixture(t)
+  f.write(path.join(f.roots.pi, 'sessions', 'one.jsonl'), [{ type: 'session', id: 'saved', cwd: '/workspace' }])
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => { throw Error('inspection refused') } })
+  const result = await inventory.scan()
+  assert.equal(result.sessions[0].historyOnly, true)
+  assert.equal(result.sessions[0].status, 'unknown')
+  assert.deepEqual(result.observation, { available: false, unboundProcesses: 0 })
+})
+
+test('OS observation requires writable native handles and revalidates the PID birth', () => {
+  const before = ' 123 1 Tue Nov 17 23:14:39 2026 /Applications/Codex.app/Contents/Resources/codex app-server\n'
+  const output = 'p123\nf5\nau\ntREG\nD1000010\ni42\nn/native/session.jsonl\nf6\nar\ntREG\nD1000010\ni43\nn/native/readonly.jsonl\n'
+  assert.deepEqual(writableFiles(output).get(123), [{ path: '/native/session.jsonl', dev: 0x1000010, ino: 42 }])
+  assert.equal(processTable(before)[0].agent, 'codex')
+  assert.equal(processTable(' 124 1 Tue Nov 17 23:14:39 2026 /bin/sh -c echo codex app-server\n')[0].agent, null)
+  let psCalls = 0, reused = false
+  const execute = file => file.endsWith('/lsof') ? output : ++psCalls % 2 === 0 && reused ? before.replace('23:14:39', '23:15:39') : before
+  const inspect = () => inspectNativeProcesses({ execute, platform: 'darwin', ownerPid: 999 })
+  assert.equal(inspect().processes[0].files.length, 1)
+  reused = true
+  assert.deepEqual(inspect().processes, [])
+  assert.equal(inspectNativeProcesses({ execute: () => { throw Error('denied') }, platform: 'darwin' }).available, false)
+  assert.equal(inspectNativeProcesses({ execute, platform: 'win32' }).available, false)
+})
+
+test('native lifecycle ignores usage counters and keeps cancellation idle rather than exited', () => {
+  const rows = (...types) => types.map(type => ({ row: { type: 'event_msg', payload: { type } } }))
+  assert.equal(nativeTurnState('codex', rows('task_started', 'token_count')), 'running')
+  assert.equal(nativeTurnState('codex', rows('task_started', 'turn_aborted', 'token_count')), 'settled')
+  assert.equal(nativeTurnState('codex', rows('task_complete', 'task_started')), 'running')
+  assert.equal(nativeTurnState('codex', rows('token_count')), 'unknown')
+  const progress = { row: { type: 'event_msg', payload: { type: 'item_completed', turn_id: 'native-turn', item: { type: 'ImageView' } } } }
+  assert.equal(nativeTurnState('codex', [progress]), 'running')
+  const complete = { row: { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'native-turn' } } }
+  assert.equal(nativeTurnState('codex', [complete, progress]), 'settled', 'late item cleanup does not reopen a completed turn')
+  for (const agent of ['pi', 'claude']) {
+    const message = { role: 'assistant', stopReason: 'toolUse', stop_reason: 'tool_use' }
+    const row = { type: agent === 'pi' ? 'message' : 'assistant', message }
+    assert.equal(nativeTurnState(agent, [{ row }]), 'running')
+    message.stopReason = 'stop'; message.stop_reason = 'end_turn'
+    assert.equal(nativeTurnState(agent, [{ row }]), 'settled')
+  }
+})
+
+test('a large partial native record retains state only for the same verified writer and file', async t => {
+  const f = fixture(t), file = path.join(f.roots.codex, 'sessions', 'partial.jsonl')
+  f.write(file, [{ type: 'session_meta', payload: { id: 'partial-active', cwd: '/workspace' } },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-partial' } }])
+  const stat = fs.statSync(file), writer = { agent: 'codex', pid: 123, startedAt: 1000,
+    files: [{ path: fs.realpathSync(file), dev: stat.dev, ino: stat.ino }] }
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => ({ available: true, processes: [writer] }) })
+  assert.equal((await inventory.scan()).sessions[0].status, 'running')
+  fs.appendFileSync(file, '{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"' + 'x'.repeat(1024 * 1024 + 100))
+  assert.equal((await inventory.scan()).sessions[0].status, 'running', 'an incomplete long record is not a state change')
+  writer.startedAt = 2000
+  assert.equal((await inventory.scan()).sessions[0].status, 'unknown', 'a new process birth cannot inherit a previous observation')
+  fs.appendFileSync(file, '"}}\n' + JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-partial' } }) + '\n')
+  assert.equal((await inventory.scan()).sessions[0].status, 'settled')
+})

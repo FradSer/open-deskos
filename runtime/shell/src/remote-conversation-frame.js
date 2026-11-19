@@ -13,7 +13,8 @@ function parseRemoteConversation(value) {
   const messages=[]
   for(const item of value.messages) {
     if(!item || (item.presentation !== undefined && item.presentation !== 'assistant_update') || (item.presentation === 'assistant_update' && (!text(item.text,600) || !item.text.trim())) || !text(item.id,64) || !text(item.text,4000) || !Array.isArray(item.sources) || item.sources.length>7
-      || item.verification!=='reported_unverified' || item.synthesisVerification!=='passed')return unavailable()
+      || item.verification!=='reported_unverified' || !['passed','source_exact'].includes(item.synthesisVerification))return unavailable()
+    if(item.synthesisVerification==='source_exact' && (item.presentation!=='assistant_update' || item.sources.length!==1 || item.sources.some(source=>!source || source.control!=='configured' || !['mac','cm5'].includes(source.target) || !uuid(source.taskId) || source.sessionId!==source.taskId || source.availability!=='live')))return unavailable()
     const sources=[]
     for(const source of item.sources) {
       if(!source || !text(source.key,256) || !text(source.revision,64) || !text(source.machine,256) || !text(source.sessionId,256) || !text(source.project,4096)
@@ -28,7 +29,7 @@ function parseRemoteConversation(value) {
     const replyPresentation=item.presentation==='assistant_update'
       ?parseReplyPresentation({state:'idle',message:item.text,replyPresentation:item.replyPresentation})
       :undefined
-    messages.push({...(item.at!==undefined?{at:item.at}:{}),...(item.threadId?{threadId:item.threadId}:{}),id:item.id,text:item.text,sources,...(item.presentation === 'assistant_update' ? {presentation:'assistant_update'} : {}),...(replyPresentation?{replyPresentation}:{}),omittedSources:Number.isSafeInteger(item.omittedSources)?item.omittedSources:0,verification:'reported_unverified',synthesisVerification:'passed'})
+    messages.push({...(item.at!==undefined?{at:item.at}:{}),...(item.threadId?{threadId:item.threadId}:{}),id:item.id,text:item.text,sources,...(item.presentation === 'assistant_update' ? {presentation:'assistant_update'} : {}),...(replyPresentation?{replyPresentation}:{}),omittedSources:Number.isSafeInteger(item.omittedSources)?item.omittedSources:0,verification:'reported_unverified',synthesisVerification:item.synthesisVerification})
   }
   const replies=[]
   if(value.replies!==undefined && (!Array.isArray(value.replies) || value.replies.length>32))return unavailable()

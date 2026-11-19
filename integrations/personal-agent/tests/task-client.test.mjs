@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { carriedProject, loadTargets, taskCommand, taskCompletionCommand, taskRequest } from '../src/task-client.mjs'
+import { carriedProject, loadTargets, taskCommand, taskCompletionCommand, taskRequest, taskWasNotSent } from '../src/task-client.mjs'
 import { sshEnvironment } from '../src/ssh-environment.mjs'
 
 const local = value => process.platform === 'win32' ? value.replaceAll('/', '\\') : value
@@ -94,6 +94,24 @@ test('Chinese requests retain Unicode and one generated task UUID', async t => {
   assert.equal((await taskRequest(configured, { command: 'start', project: local('/working'), prompt: 'no' })).task.project, local('/working'))
 })
 
+test('all native providers share a gateway envelope and current revision before control', async t => {
+  const configured = { ...await fixture(t, `let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const r=JSON.parse(s);console.log(JSON.stringify({version:1,requestId:r.requestId,ok:true,accepted:true,delivery:'accepted',session:{sessionId:r.sessionId,nativeSessionId:'native',agent:r.agent||'codex',cwd:r.project,state:'idle',isAlive:true,revision:'a'.repeat(64)},echo:r}))})`), endpointKind: 'agent_gateway' }
+  for (const agent of ['pi', 'codex', 'claude', 'additional-agent']) {
+    const response = await taskRequest(configured, { command: 'start', project: local('/work'), agent, prompt: '原生回复', taskId: TASK_ID })
+    assert.equal(response.endpointKind, 'agent_gateway')
+    assert.equal(response.task.taskId, TASK_ID)
+    assert.equal(response.task.agent, agent)
+    assert.equal(response.delivery, 'ran')
+  }
+  await assert.rejects(taskRequest(configured, { command: 'prompt', project: local('/work'), taskId: TASK_ID, prompt: 'continue' }), error => {
+    assert.match(error.message, /revision/)
+    assert.equal(taskWasNotSent(error), true)
+    return true
+  })
+  assert.equal(taskWasNotSent(Object.assign(Error('Read the current agent session revision before control'), { delivery: 'not_sent' })), false)
+  assert.equal((await taskRequest(configured, { command: 'prompt', project: local('/work'), taskId: TASK_ID, prompt: 'continue', expectedRevision: 'a'.repeat(64) })).task.taskId, TASK_ID)
+})
+
 test('local control helpers retain their application environment', async t => {
   const previous = process.env.ODK_FIXTURE_CLIENT_ONLY
   process.env.ODK_FIXTURE_CLIENT_ONLY = 'local-helper-fixture'
@@ -105,6 +123,7 @@ test('local control helpers retain their application environment', async t => {
 test('unknown mutation outcomes expose original target and task ID, never retry', async t => {
   const configured = await fixture(t, 'process.stdin.resume();setTimeout(()=>{},60000)')
   await assert.rejects(taskRequest(configured, { command: 'start', project: local('/work'), prompt: '测试' }, undefined, 30), error => {
+    assert.equal(taskWasNotSent(error), false)
     assert.match(error.message, /outcome unknown.*do not retry/i)
     assert.match(error.message, /mac/)
     assert.match(error.message, /[0-9a-f]{8}-[0-9a-f-]{27}/)

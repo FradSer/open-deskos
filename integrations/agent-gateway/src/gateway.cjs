@@ -1,0 +1,290 @@
+'use strict'
+
+const path = require('node:path')
+const fs = require('node:fs')
+const { randomUUID, createHash } = require('node:crypto')
+const { createStateStore } = require('./state-store.cjs')
+const { createSessionInventory } = require('./readers.cjs')
+const { openNativeSession: defaultOpenNativeSession } = require('./native-session.cjs')
+
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const MUTATIONS = new Set(['start', 'resume', 'prompt', 'cancel', 'respond', 'end'])
+const READS = new Set(['list', 'status', 'history', 'events', 'health'])
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const failure = code => Object.assign(Error(code), { code })
+
+function createSessionGateway({ stateDirectory, inventory = createSessionInventory(), openNativeSession = defaultOpenNativeSession,
+  providers = { pi: {}, codex: {}, claude: {} }, now = Date.now, maxRunning = 8, authorizeProject = () => true, onDiagnostic = () => {} } = {}) {
+  const store = createStateStore(stateDirectory), records = new Map(), runtimes = new Map(), locks = new Map(), drafts = new Map(), listeners = new Set(), opening = new Set(), controllers = new Map()
+  let closed = false
+  const save = record => { record.updatedAt = now(); store.write('sessions', record.sessionId, record) }
+  for (const record of store.list('sessions')) {
+    if (!record || !UUID.test(record.sessionId) || typeof record.agent !== 'string') throw failure('invalid_gateway_recovery_state')
+    const tail = store.events(record.sessionId)
+    record.position = Math.max(record.position || 0, tail.at(-1)?.position || 0)
+    if (record.lifecycle !== 'ended') { record.lifecycle = 'interrupted'; record.state = 'interrupted'; record.controlEpoch++; save(record) }
+    records.set(record.sessionId, record)
+  }
+  const snapshot = id => {
+    const record = records.get(id)
+    if (!record) return null
+    const native = runtimes.get(id)?.snapshot()
+    const state = native?.state || record.state
+    const live = Boolean(native && state !== 'ended')
+    const nativeTurnId = native?.nativeTurnId || null
+    const { nativeSessionFile, initialPrompt, ...publicRecord } = record
+    return { ...publicRecord, state, nativeTurnId, uuid: id, pid: null, isAlive: live,
+      status: state === 'running' || state === 'waiting' ? 'running' : state === 'idle' ? 'settled' : state === 'ended' || state === 'interrupted' ? 'exited' : 'unknown',
+      workspaceName: path.basename(record.cwd) || record.cwd,
+      revision: hash([id, record.agent, record.nativeSessionId, record.controlEpoch, record.lifecycle, nativeTurnId]),
+      capabilities: { read: true, reply: live && ['idle', 'error'].includes(state), cancel: live && Boolean(nativeTurnId), respond: live && Boolean(native?.requests?.length), resume: !live && Boolean(record.nativeSessionId) && record.explicitEnded !== true },
+      gateway: true, requests: native?.requests || [] }
+  }
+  const publish = record => { for (const listener of listeners) { try { listener(snapshot(record.sessionId)) } catch {} } }
+  const diagnose = (record, code) => { try { onDiagnostic({ agent: record.agent, sessionId: record.sessionId, nativeSessionId: record.nativeSessionId || null, code }) } catch {} }
+  const append = (record, event) => {
+    record.position++
+    store.append(record.sessionId, { position: record.position, event })
+    save(record); publish(record)
+  }
+  function nativeEvent(record, event) {
+    if (closed) return
+    if (event.type === 'message') {
+      if (event.event.kind === 'user') return // The admission journal owns submitted user messages.
+      if (event.event.partial) {
+        if (!drafts.has(record.sessionId)) drafts.set(record.sessionId, new Map())
+        drafts.get(record.sessionId).set(event.event.eventId, event.event); publish(record)
+      } else {
+        drafts.get(record.sessionId)?.delete(event.event.eventId)
+        if (event.event.kind === 'assistant') record.activity = event.event.text.slice(0, 4096)
+        append(record, event)
+      }
+    } else {
+      if (event.type === 'ready') { record.nativeSessionId = event.nativeSessionId; record.lifecycle = 'live'; record.state = 'idle'; record.controlEpoch++; delete record.errorCode }
+      if (event.type === 'turn-ended') { record.state = event.outcome === 'failed' ? 'error' : 'idle'; record.lastTurnOutcome = event.outcome; record.lastTurnId = record.currentTurnId || event.nativeTurnId; record.currentTurnId = null; record.controlEpoch++; if (event.outcome === 'failed') diagnose(record, record.errorCode || 'native_turn_failed') }
+      if (event.type === 'closed') { record.state = 'ended'; record.lifecycle = 'ended'; record.controlEpoch++; runtimes.delete(record.sessionId) }
+      if (event.type === 'error') { record.errorCode = event.code; diagnose(record, event.code) }
+      append(record, event)
+    }
+  }
+  function open(record, source) {
+    if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
+    opening.add(record.sessionId)
+    const controller = new AbortController(); controllers.set(record.sessionId, controller)
+    const job = Promise.resolve().then(() => openNativeSession(record.agent, {
+      ...providers[record.agent], cwd: record.cwd, nativeSessionId: record.nativeSessionId || undefined,
+      sessionFile: source?.file || record.nativeSessionFile, stateDirectory: store.root,
+      sessionDirectory: path.join(store.root, 'native', record.agent, 'sessions'),
+      signal: controller.signal,
+      onEvent: event => nativeEvent(record, event),
+    })).then(async runtime => {
+      if (closed) { await runtime.close(); return }
+      runtimes.set(record.sessionId, runtime)
+      record.nativeSessionId = runtime.snapshot().nativeSessionId
+      if (runtime.snapshot().sessionFile) record.nativeSessionFile = runtime.snapshot().sessionFile
+      record.state = runtime.snapshot().state; record.lifecycle = 'live'; save(record); publish(record)
+      if (record.initialPrompt?.state === 'pending') {
+        const initial = record.initialPrompt
+        initial.state = 'attempted'; save(record)
+        try { await deliver(record, runtime, initial.text, initial.mutationId) }
+        catch (error) { record.errorCode = error.code || 'native_delivery_unknown'; save(record); publish(record) }
+      }
+    }).catch(error => {
+      record.state = 'error'; record.lifecycle = 'interrupted'; record.errorCode = error.code || 'native_open_failed'; record.controlEpoch++
+      diagnose(record, record.errorCode)
+      if (!closed) { save(record); publish(record) }
+    }).finally(() => { opening.delete(record.sessionId) })
+    recordJobs.set(record.sessionId, job)
+    void job.finally(() => recordJobs.delete(record.sessionId))
+  }
+  const recordJobs = new Map()
+  async function list(project, refresh = true) {
+    const retained = inventory.snapshot?.()
+    const observed = refresh || !retained?.sessions ? await inventory.scan() : retained
+    const owned = [...records.keys()].map(snapshot)
+    const identities = new Set(owned.filter(s => s.nativeSessionId).map(s => s.agent + ':' + s.nativeSessionId))
+    const combined = [...owned, ...observed.sessions.filter(s => !identities.has(s.agent + ':' + s.nativeSessionId))]
+      .filter(s => !project || s.cwd === project || s.cwd.startsWith(project.replace(/\/$/, '') + path.sep))
+      .sort((a, b) => Number(b.isAlive) - Number(a.isAlive) || (b.updatedAt || 0) - (a.updatedAt || 0))
+    const sessions = combined.slice(0, 64)
+    return { sessions, scannedAt: now(), providers: observed.providers, observation: observed.observation,
+      omittedSessions: (observed.omittedSessions || 0) + combined.length - sessions.length }
+  }
+  async function existing(id) {
+    if (records.has(id)) return snapshot(id)
+    return (await inventory.scan()).sessions.find(s => s.sessionId === id) || null
+  }
+  async function history(id) {
+    if (!records.has(id)) {
+      try { inventory.source(id) } catch { await inventory.scan() }
+      return inventory.history(id)
+    }
+    const rows = store.events(id), events = new Map()
+    for (const row of rows) if (row.event.type === 'message') events.set(row.event.event.eventId, row.event.event)
+    for (const draft of drafts.get(id)?.values() || []) events.set(draft.eventId, draft)
+    const retained = []; let bytes = 0
+    for (const event of [...events.values()].reverse()) {
+      const size = Buffer.byteLength(JSON.stringify(event))
+      if (retained.length >= 300 || bytes + size > 900 * 1024) break
+      bytes += size; retained.unshift(event)
+    }
+    return { events: retained, position: rows.at(-1)?.position || 0, sessionId: id, truncated: events.size > retained.length || rows.length >= 300 }
+  }
+  const validText = text => typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 16384
+  async function deliver(record, runtime, text, messageId, behavior) {
+    record.controlEpoch++
+    record.latestGoal = text.slice(0, 8192)
+    const idle = ['idle', 'error'].includes(runtime.snapshot().state)
+    if (!record.currentTurnId || idle) record.currentTurnId = messageId
+    if (idle) drafts.delete(record.sessionId)
+    const event = { kind: 'user', text, eventId: messageId, delivery: 'pending' }
+    append(record, { type: 'message', event })
+    try {
+      const receipt = await runtime.prompt(text, { messageId, behavior })
+      append(record, { type: 'message', event: { ...event, delivery: receipt.delivery } })
+      return { ...receipt, session: snapshot(record.sessionId) }
+    } catch (error) {
+      append(record, { type: 'message', event: { ...event, delivery: ['native_request_refused', 'native_turn_busy', 'native_queued_delivery_unavailable'].includes(error.code) ? 'refused' : 'unconfirmed' } })
+      throw error
+    }
+  }
+  async function perform(request) {
+    if (request.command === 'start') {
+      if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
+      if (!Object.hasOwn(providers, request.agent)) throw failure('native_provider_unavailable')
+      if (request.sessionId !== undefined && (!UUID.test(request.sessionId) || records.has(request.sessionId))) throw failure('session_identity_reused')
+      if (typeof request.project !== 'string' || !path.isAbsolute(request.project) || !fs.statSync(request.project).isDirectory()) throw failure('native_project_unavailable')
+      if (!authorizeProject(fs.realpathSync(request.project))) throw failure('native_project_not_allowed')
+      if (request.text !== undefined && !validText(request.text)) throw failure('invalid_native_prompt')
+      const record = { sessionId: request.sessionId || randomUUID(), agent: request.agent, nativeSessionId: '', cwd: fs.realpathSync(request.project),
+        state: 'starting', lifecycle: 'starting', controlEpoch: 1, position: 0, createdAt: now(), updatedAt: now(),
+        ...(request.text ? { initialPrompt: { state: 'pending', text: request.text, mutationId: request.mutationId } } : {}) }
+      save(record); records.set(record.sessionId, record); open(record)
+      return { accepted: true, delivery: 'starting', session: snapshot(record.sessionId) }
+    }
+    const id = request.sessionId, current = await existing(id)
+    if (!current) throw failure('unknown_session_identity')
+    if (!authorizeProject(current.cwd) || request.project !== undefined && request.project !== current.cwd) throw failure('native_project_not_allowed')
+    if (request.expectedRevision !== current.revision) throw failure('session_revision_changed')
+    if (request.command === 'resume') {
+      if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
+      if (current.isAlive || runtimes.has(id) || opening.has(id)) throw failure('external_session_busy')
+      const source = records.has(id) ? null : inventory.source(id)
+      const previousHistory = source ? await inventory.history(id) : null
+      if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
+      const record = records.get(id) || { sessionId: id, agent: current.agent, nativeSessionId: current.nativeSessionId, cwd: current.cwd, latestGoal: current.latestGoal || '', activity: current.activity || '', controlEpoch: 0, position: 0, createdAt: now() }
+      if (record.explicitEnded) throw failure('native_session_explicitly_ended')
+      if (!Object.hasOwn(providers, record.agent)) throw failure('native_provider_unavailable')
+      if (request.text !== undefined && !validText(request.text)) throw failure('invalid_native_prompt')
+      if (request.text) record.initialPrompt = { state: 'pending', text: request.text, mutationId: request.mutationId }
+      // A new connection cannot continue the interrupted execution's mutation.
+      // Its original admission journal remains unchanged and is never replayed.
+      record.currentTurnId = null
+      record.state = 'starting'; record.lifecycle = 'starting'; record.controlEpoch++
+      const seed = (previousHistory?.events || []).map(event => ({ position: ++record.position, event: { type: 'message', event } }))
+      store.appendBatch(id, seed)
+      records.set(id, record); save(record); open(record, source)
+      return { accepted: true, delivery: 'starting', session: snapshot(id) }
+    }
+    const record = records.get(id), runtime = runtimes.get(id)
+    if (request.command === 'end' && record) {
+      if (record.explicitEnded) return { accepted: true, session: snapshot(id) }
+      await runtime?.close(); runtimes.delete(id)
+      record.explicitEnded = true; record.lifecycle = 'ended'; record.state = 'ended'; record.controlEpoch++; save(record)
+      return { accepted: true, session: snapshot(id) }
+    }
+    if (!record || !runtime) throw failure('session_is_read_only')
+    if (request.command === 'prompt') {
+      if (!validText(request.text)) throw failure('invalid_native_prompt')
+      if (request.streamingBehavior !== undefined && !['steer', 'followUp'].includes(request.streamingBehavior)) throw failure('invalid_native_behavior')
+      return deliver(record, runtime, request.text, request.mutationId, request.streamingBehavior)
+    }
+    if (request.command === 'cancel') {
+      if (request.nativeTurnId !== current.nativeTurnId) throw failure('native_turn_identity_changed')
+      const result = await runtime.cancel(request.nativeTurnId)
+      record.controlEpoch++; save(record)
+      return { ...result, session: snapshot(id) }
+    }
+    if (request.command === 'respond') {
+      const result = await runtime.respond(request.nativeRequestId, request.response)
+      record.controlEpoch++; save(record)
+      return { ...result, session: snapshot(id) }
+    }
+    throw failure('unknown_gateway_command')
+  }
+  async function mutate(request) {
+    if (!UUID.test(request.mutationId || '')) throw failure('invalid_mutation_identity')
+    const { requestId, ...content } = request
+    const digest = hash(content), previous = store.read('mutations', request.mutationId)
+    if (previous) {
+      if (previous.digest !== digest) throw failure('mutation_identity_reused')
+      if (previous.state === 'finished') { if (previous.result.errorCode) throw failure(previous.result.errorCode); return previous.result }
+      return { accepted: false, delivery: 'unconfirmed', mutationId: request.mutationId }
+    }
+    store.write('mutations', request.mutationId, { digest, state: 'started', at: now() })
+    try {
+      const result = await perform(request)
+      store.write('mutations', request.mutationId, { digest, state: 'finished', result, at: now() })
+      return result
+    } catch (error) {
+      const unknown = ['native_receipt_unknown', 'native_process_exited', 'native_connection_closed', 'native_stream_failed', 'native_delivery_unknown'].includes(error.code)
+      store.write('mutations', request.mutationId, { digest, state: unknown ? 'unknown' : 'finished',
+        result: { accepted: false, ...(unknown ? { delivery: 'unconfirmed' } : {}), errorCode: error.code || 'gateway_request_failed' }, at: now() })
+      throw error
+    }
+  }
+  return {
+    snapshot,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+    async handle(request) {
+      const requestId = request?.requestId
+      try {
+        if (closed) throw failure('gateway_closed')
+        if (!request || request.version !== 1 || !UUID.test(requestId || '') || ![...READS, ...MUTATIONS].includes(request.command)) throw failure('invalid_gateway_request')
+        if (request.command !== 'start' && !['list', 'health'].includes(request.command) && !UUID.test(request.sessionId || '')) throw failure('invalid_session_identity')
+        if (READS.has(request.command)) {
+          let result
+          if (request.command === 'health') result = { gateway: 'agent-sessions', protocol: 1, providers: Object.keys(providers), processId: process.pid,
+            ...( /^[a-f0-9]{64}$/.test(path.basename(path.resolve(__dirname, '..'))) ? { releaseDigest: path.basename(path.resolve(__dirname, '..')) } : {}) }
+          else if (request.command === 'list') result = await list(request.project, request.refresh !== false)
+          else if (request.command === 'status') { const session = await existing(request.sessionId); if (!session) throw failure('unknown_session_identity'); result = { session } }
+          else if (request.command === 'history') {
+            if (request.project !== undefined) { const session = await existing(request.sessionId); if (!session || session.cwd !== request.project) throw failure('native_project_not_allowed') }
+            result = await history(request.sessionId)
+          }
+          else {
+            const limit = request.limit ?? 100
+            if (!Number.isSafeInteger(request.after) || request.after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 300 || !records.has(request.sessionId)) throw failure('invalid_event_position')
+            const rows = store.events(request.sessionId), remaining = rows.filter(row => row.position > request.after)
+            const gap = request.after > 0 && rows.length > 0 && rows[0].position > request.after + 1
+            const selected = gap ? [] : remaining.slice(0, limit)
+            result = { records: selected, position: selected.at(-1)?.position || request.after, hasMore: !gap && remaining.length > selected.length, requiresSnapshot: gap }
+          }
+          return { version: 1, requestId, ok: true, ...result }
+        }
+        const key = request.sessionId || request.mutationId
+        const previous = locks.get(key) || Promise.resolve()
+        const operation = previous.then(() => mutate(request))
+        const boundary = operation.catch(() => {})
+        locks.set(key, boundary)
+        try { return { version: 1, requestId, ok: true, ...await operation } }
+        finally { if (locks.get(key) === boundary) locks.delete(key) }
+      } catch (error) { return { version: 1, requestId, ok: false, errorCode: error.code || 'gateway_request_failed', accepted: false,
+        ...(['native_receipt_unknown', 'native_process_exited', 'native_connection_closed', 'native_stream_failed', 'native_delivery_unknown'].includes(error.code) ? { delivery: 'unconfirmed' } : {}) } }
+    },
+    async close() {
+      if (closed) return
+      closed = true
+      for (const controller of controllers.values()) controller.abort()
+      await Promise.allSettled([...locks.values(), ...recordJobs.values()])
+      for (const [id, runtime] of runtimes) {
+        await runtime.close()
+        const record = records.get(id)
+        if (record.lifecycle !== 'ended') { record.lifecycle = 'interrupted'; record.state = 'interrupted'; record.controlEpoch++; save(record) }
+      }
+      runtimes.clear(); listeners.clear()
+    },
+  }
+}
+
+module.exports = { createSessionGateway }

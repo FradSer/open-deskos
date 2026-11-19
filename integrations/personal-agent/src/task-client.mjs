@@ -9,6 +9,19 @@ import { sshEnvironment } from './ssh-environment.mjs'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** @type {WeakMap<object, {command: string, target: string, project: string, taskId: string, mutationId: string}>} */
 const unknownMutationReceipts = new WeakMap()
+const unsentTaskFailures = new WeakSet()
+
+/** Mark a local refusal before transport. Provider text cannot grant this proof. */
+export function taskNotSentError(message) {
+  const error = Error(message)
+  unsentTaskFailures.add(error)
+  return error
+}
+
+/** @param {unknown} error */
+export function taskWasNotSent(error) {
+  return error !== null && typeof error === 'object' && unsentTaskFailures.has(error)
+}
 
 /** Read transport-owned identities without trusting properties or error text.
  * @param {unknown} error
@@ -16,6 +29,12 @@ const unknownMutationReceipts = new WeakMap()
 export function taskFailureReceipt(error) {
   const receipt = error !== null && typeof error === 'object' ? unknownMutationReceipts.get(error) : undefined
   return receipt ? { ...receipt } : undefined
+}
+
+export function taskMutationFailure(identity) {
+  const error = Error(`Task ${identity.command} outcome unknown; do not retry automatically. target=${identity.target} taskId=${identity.taskId} project=${identity.project} mutationId=${identity.mutationId}; use coding_task_status to reconcile`)
+  if (UUID.test(identity.taskId ?? '') && UUID.test(identity.mutationId ?? '')) unknownMutationReceipts.set(error, { ...identity })
+  return error
 }
 
 const cleanPath = value => typeof value === 'string' && isAbsolute(value) && !/[\x00-\x1f\x7f]/.test(value)
@@ -54,7 +73,7 @@ export async function loadTargets(path = process.env.ODK_TASK_TARGETS_FILE) {
       || typeof target.name !== 'string' || !target.name.trim() || !Array.isArray(target.roots) || !target.roots.length
       || !target.roots.every(developmentPath) || new Set(target.roots).size !== target.roots.length) throw Error('Invalid task target configuration')
     if(target.reportMachines!==undefined && (!Array.isArray(target.reportMachines) || target.reportMachines.length>16 || !target.reportMachines.every(machine=>typeof machine==='string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/.test(machine)) || new Set(target.reportMachines).size!==target.reportMachines.length))throw Error('Invalid report machine binding')
-    if(target.endpointKind!==undefined && target.endpointKind!=='current_session')throw Error('Invalid task endpoint kind')
+    if(target.endpointKind!==undefined && !['current_session','agent_gateway'].includes(target.endpointKind))throw Error('Invalid task endpoint kind')
     taskCommand(target.executable, target.host)
     if (ids.has(target.id)) throw Error('Duplicate task target ID')
     ids.add(target.id)
@@ -99,6 +118,8 @@ function validateRequest(request, remote = false) {
 }
 
 export async function taskRequest(target, request, signal = undefined, timeout = 10_000) {
+  if (target.endpointKind === 'agent_gateway') return (await import('./agent-session-client.mjs')).agentSessionTaskRequest(target, request, signal, timeout)
+  if (request.agent !== undefined && request.agent !== 'pi') throw Error('Configured target supports Pi only')
   // Whether the project is carried on this host or on the target's decides how it is judged.
   validateRequest(request, target.host !== undefined)
   const command = taskCommand(target.executable, target.host)
@@ -146,7 +167,7 @@ export async function taskRequest(target, request, signal = undefined, timeout =
  * would report a request that is already answered as a timeout. One file handoff
  * and one answered frame work the same on every host.
  */
-function exchange(command, input, signal, timeout, failure, remote) {
+export function taskTransportExchange(command, input, signal, timeout, failure, remote, maxBytes = 262_144) {
   return new Promise((resolve, reject) => {
     let settled = false
     let output = ''
@@ -182,7 +203,7 @@ function exchange(command, input, signal, timeout, failure, remote) {
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', chunk => {
       output += chunk
-      if (Buffer.byteLength(output) > 262_144) return finish(failure('Task response too large'))
+      if (Buffer.byteLength(output) > maxBytes) return finish(failure('Task response too large'))
       respond()
     })
     child.on('error', () => finish(failure('Task control failed')))
@@ -195,6 +216,8 @@ function exchange(command, input, signal, timeout, failure, remote) {
     })
   })
 }
+
+const exchange = taskTransportExchange
 
 
 /** Internal completion-only subscription. It never issues inventory queries or mutations. */

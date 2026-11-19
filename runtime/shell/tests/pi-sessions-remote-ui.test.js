@@ -48,15 +48,42 @@ test('status bar identifies Mac and reports unavailable after a successful scan'
   await view.show(live)
   assert.match(view.node('#sb-pi-status').attrs['aria-label'], /Mac \/ SSH/)
   assert.equal(view.contributions.at(-1).id, 'odk.briefing.pi-sessions')
-  assert.match(view.statementText(), /You have 2 Pi sessions working across 1 workspace, today\./)
+  assert.match(view.statementText(), /You have 2 agent sessions working across 1 workspace, today\./)
   await view.show(failed)
   assert.equal(view.node('#sb-pi-count').textContent, 'Unavailable')
   assert.match(view.node('#sb-pi-status').attrs['aria-label'], /unavailable/i)
   assert.match(view.node('#sb-pi-status').attrs['aria-label'], /Mac \/ SSH/)
-  assert.deepEqual(view.statementText(), 'Pi session status is unavailable.')
+  assert.deepEqual(view.statementText(), 'Agent session status is unavailable.')
+  await view.show({ ...live, summary: { running: 1, unknown: 40 }, observation: { available: true, unboundProcesses: 0 },
+    sessions: Array.from({ length: 40 }, () => ({ status: 'unknown', historyOnly: true })) })
+  assert.equal(view.node('#sb-pi-count').textContent, '1')
+  assert.doesNotMatch(view.statementText(), /unknown|unconfirmed/)
+  await view.show({ ...live, observation: { available: false, unboundProcesses: 0 } })
+  assert.equal(view.node('#sb-pi-count').textContent, '2+')
+  assert.match(view.statementText(), /Other activity is unconfirmed/)
 })
 
 for (const independent of [false, true]) {
+test(`${independent ? 'independent' : 'default'} shared Widget states unknown process counts instead of claiming all sessions are idle`, async () => {
+  const view = mount('pi-sessions.js', 'odk.tile.pi-sessions', independent)
+  await view.show({ ok: true, summary: { running: 0, unknown: 3 }, sessions: ['pi', 'codex', 'claude'].map(agent => ({ agent, status: 'unknown' })) })
+  assert.equal(view.node('.pi-widget-summary').textContent, '0 idle · 3 unconfirmed')
+  assert.equal(view.node('.pi-widget-tag-label').textContent, 'Unconfirmed')
+  assert.equal(view.node('.pi-widget-count').textContent, '--')
+})
+
+test(`${independent ? 'independent' : 'default'} saved histories do not inflate current activity or remain loading`, async () => {
+  const view = mount('pi-sessions.js', 'odk.tile.pi-sessions', independent)
+  await view.show({ ok: true, summary: { running: 1, unknown: 40 }, observation: { available: true, unboundProcesses: 0 },
+    sessions: [{ status: 'running' }, ...Array.from({ length: 40 }, () => ({ status: 'unknown', historyOnly: true }))] })
+  assert.equal(view.node('.pi-widget-count').textContent, '1')
+  assert.equal(view.node('.pi-widget-summary').textContent, '0 idle')
+  assert.equal(view.node('.pi-widget-tag-label').textContent, 'Working...')
+  await view.show({ ok: true, summary: { running: 1 }, observation: { available: false, unboundProcesses: 0 }, sessions: [{ status: 'running' }] })
+  assert.equal(view.node('.pi-widget-count').textContent, '1+')
+  assert.equal(view.node('.pi-widget-summary').textContent, '0 idle · Partial')
+})
+
 test(`${independent ? 'independent' : 'default'} widget keeps connection failures distinct from an idle count`, async () => {
   const view = mount('pi-sessions.js', 'odk.tile.pi-sessions', independent)
   await view.show(live)
@@ -64,7 +91,7 @@ test(`${independent ? 'independent' : 'default'} widget keeps connection failure
   await view.show(failed)
   assert.equal(view.node('.pi-widget-count').textContent, '--')
   assert.equal(view.node('.pi-widget-tag-label').textContent, 'Unavailable')
-  assert.equal(view.node('.pi-widget-summary').textContent, 'Pi Sessions')
+  assert.equal(view.node('.pi-widget-summary').textContent, 'Agent Sessions')
 })
 
 test(`${independent ? 'independent' : 'default'} tile shows working and idle counts without task details`, async () => {

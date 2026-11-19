@@ -2,6 +2,7 @@
 
 function preferred(candidate, current) {
   if ((candidate.hostedPi === true) !== (current.hostedPi === true)) return candidate.hostedPi === true
+  if ((candidate.gateway === true) !== (current.gateway === true)) return candidate.gateway === true
   const at = session => Number(session.updatedAt) || Number(session.startedAt) || 0
   if (at(candidate) !== at(current)) return at(candidate) > at(current)
   const hasActivity = session => typeof session.activity === 'string' && session.activity.length > 0
@@ -12,7 +13,8 @@ function uniqueSessions(sessions) {
   const result = []
   const positions = new Map()
   for (const session of sessions) {
-    const id = session && typeof session === 'object' ? String(session.uuid || session.sessionId || '') : ''
+    const native = session && typeof session === 'object' ? String(session.nativeSessionId || session.uuid || session.sessionId || '') : ''
+    const id = native ? `${session.agent || 'pi'}:${native}` : ''
     if (!id || !positions.has(id)) {
       if (id) positions.set(id, result.length)
       result.push(session)
@@ -36,6 +38,7 @@ function rebuild(data, sessions) {
     running: sessions.filter(session => session.status === 'running').length,
     settled: sessions.filter(session => session.status === 'settled').length,
     exited: sessions.filter(session => session.status === 'exited').length,
+    ...(sessions.some(session => session.status === 'unknown') ? { unknown: sessions.filter(session => session.status === 'unknown').length } : {}),
     workspacesCount: groups.size,
   } }
 }
@@ -57,13 +60,22 @@ const text = value => typeof value !== 'string' ? value === undefined ? null : v
 function project(data) {
   const sessions = Array.isArray(data.sessions) ? data.sessions : []
   const states = [...new Set(sessions.map(session => session.status || 'unknown'))].sort()
+  const current = sessions.filter(session => session.historyOnly !== true)
+  const unconfirmed = current.filter(session => session.status === 'unknown').length + (data.observation?.unboundProcesses || 0)
+  const projectSession = session => Object.fromEntries(Object.entries({
+    id: session.sessionId ?? session.id, reportingMachine: text(session.reportedBy), control: 'report_only',
+    project: session.workspaceName, workingDirectory: session.cwd,
+    state: session.status, goal: text(session.latestGoal), activity: text(session.activity), updatedAt: iso(session.updatedAt),
+    ...(session.historyOnly === true ? { observation: 'saved_history' } : {}),
+    ...(session.agent ? { agent: session.agent, nativeSessionId: session.nativeSessionId } : {}),
+  }).filter(([, value]) => value !== undefined))
   return { asOf: iso(data.updatedAt) ?? undefined, total: sessions.length,
     counts: Object.fromEntries(states.map(state => [state, sessions.filter(session => (session.status || 'unknown') === state).length])),
-    sessions: sessions.slice(0, 20).map(session => Object.fromEntries(Object.entries({
-      id: session.sessionId ?? session.id, reportingMachine: text(session.reportedBy), control: 'report_only',
-      project: session.workspaceName, workingDirectory: session.cwd,
-      state: session.status, goal: text(session.latestGoal), activity: text(session.activity), updatedAt: iso(session.updatedAt),
-    }).filter(([, value]) => value !== undefined))), truncated: sessions.length > 20 }
+    activity: { working: current.filter(session => session.status === 'running').length,
+      idle: current.filter(session => session.status === 'settled').length, unconfirmed,
+      coverage: unconfirmed > 0 || data.observation?.available === false ? 'partial' : 'complete' },
+    currentSessions: current.filter(session => session.status !== 'exited').slice(0, 20).map(projectSession),
+    sessions: sessions.slice(0, 20).map(projectSession), truncated: sessions.length > 20 }
 }
 
 // Aggregation, projection, and request ownership use no Shell implementation imports.
@@ -121,8 +133,8 @@ exports.create = context => {
   context.onCleanup(() => ipc.removeHandler('odk-pi-sessions'))
   return { ports: {
     'odk:source/pi-sessions/v1': scan,
-    'odk:desk-reading/pi-sessions/v1': [{ id: 'odk.app.pi-sessions', label: 'Pi sessions', kind: 'app',
-      home: { mode: 'optional', priority: 70, icon: 'sessions', fields: ['total', 'counts', 'truncated'] },
+    'odk:desk-reading/pi-sessions/v1': [{ id: 'odk.app.pi-sessions', label: 'Agent Sessions', kind: 'app',
+      home: { mode: 'optional', priority: 0, icon: 'sessions', fields: ['activity', 'currentSessions'] },
       read: async () => {
         const data = await scan()
         return data?.ok === true ? { state: 'live', value: project(data), updatedAt: data.updatedAt } : { state: 'unavailable', value: null }

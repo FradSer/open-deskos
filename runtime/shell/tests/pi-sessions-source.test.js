@@ -4,7 +4,8 @@ const { createPiSessionsSource, dedupeSnapshot } = require('../src/pi-sessions-s
 const { scanPiSessions } = require('../src/pi-sessions')
 const fs = require('node:fs')
 const os = require('node:os')
-const { execFileSync, spawnSync } = require('node:child_process')
+const { execFile, spawnSync } = require('node:child_process')
+const { promisify } = require('node:util')
 const path = require('node:path')
 const { posixOnlyReason } = require('./not-ported')
 
@@ -47,6 +48,16 @@ test('a snapshot that arrives before the ssh client exits is the result', async 
 
 // The generic reason told an operator nothing, which cost a diagnosis on a real
 // host; what the CLI said is part of the report.
+test('a shared source keeps an unknown native process state without calling it alive', async () => {
+  const data = snapshot()
+  data.sessions[0] = { ...data.sessions[0], status: 'unknown', isAlive: false, agent: 'codex', nativeSessionId: 'native-thread' }
+  data.summary = { ...data.summary, running: 0, unknown: 1 }
+  const result = await remote({ execute(_file, _args, _options, callback) { callback(null, JSON.stringify(data)) } })()
+  assert.equal(result.ok, true)
+  assert.equal(result.sessions[0].isAlive, false)
+  assert.equal(result.summary.unknown, 1)
+})
+
 test('a failed ssh call reports what the CLI said', async () => {
   const execute = (command, args, options, callback) => callback(
     Object.assign(new Error('Command failed: ssh ...'), { code: 255 }),
@@ -60,15 +71,18 @@ test('a failed ssh call reports what the CLI said', async () => {
   assert.match(data.error, /SSH scan unavailable/)
   assert.match(data.error, /Permission denied/)
 })
-test('deployed snapshot entry point emits a snapshot accepted by SSH provider', async () => {
-  // Process inspection can be slow when the full Node suite is running on a
-  // loaded development host. Keep a finite bound without making parallel test
-  // scheduling look like a collector failure.
-  const output = execFileSync(process.execPath, [path.join(__dirname, '../scripts/pi-sessions-snapshot.js')], { encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 * 1024 })
+test('deployed snapshot entry point reads the shared gateway and emits a snapshot accepted by SSH provider', { skip: posixOnlyReason('unix-socket') }, async t => {
+  const { startGatewayServer } = require('../../../integrations/agent-gateway/src/server.cjs')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-'))
+  const sessions = ['pi', 'codex', 'claude'].map((agent, index) => ({ agent, sessionId: `provider-${index}`, nativeSessionId: 'native', pid: null, isAlive: false, status: 'unknown', cwd: '/workspace', workspaceName: 'workspace' }))
+  const server = await startGatewayServer({ stateDirectory: dir, gateway: { handle: async request => ({ version: 1, requestId: request.requestId, ok: true, sessions, scannedAt: Date.now() }), subscribe: () => () => {}, close: async () => {} } })
+  t.after(async () => { await server.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  const { stdout: output } = await promisify(execFile)(process.execPath, [path.join(__dirname, '../scripts/pi-sessions-snapshot.js')], { env: { ...process.env, ODK_AGENT_GATEWAY_STATE: dir }, encoding: 'utf8', timeout: 10000, maxBuffer: 2 * 1024 * 1024 })
   const data = JSON.parse(output)
   assert.equal(data.ok, true)
   assert.ok(Array.isArray(data.sessions))
   assert.equal(data.summary.total, data.sessions.length)
+  assert.deepEqual(data.sessions.map(session => session.agent), ['pi', 'codex', 'claude'])
   const result = await remote({ execute(_f, _a, _o, callback) { callback(null, output) } })()
   assert.equal(result.ok, true)
 })
@@ -88,8 +102,8 @@ test('collector counts dead completed metadata as exited', async () => {
   }
 })
 
-test('snapshot CLI fails truthfully when process inspection is unavailable', { skip: posixOnlyReason('process-inspection') }, () => {
-  const result = spawnSync(process.execPath, [path.join(__dirname, '../scripts/pi-sessions-snapshot.js')], { env: { ...process.env, PATH: '/nonexistent' }, encoding: 'utf8', timeout: 10000 })
+test('snapshot CLI fails truthfully when the gateway is unavailable', () => {
+  const result = spawnSync(process.execPath, [path.join(__dirname, '../scripts/pi-sessions-snapshot.js')], { env: { ...process.env, ODK_AGENT_GATEWAY_STATE: path.join(os.tmpdir(), 'odk-gateway-absent') }, encoding: 'utf8', timeout: 10000 })
   assert.notEqual(result.status, 0)
   assert.equal(result.stdout, '')
 })

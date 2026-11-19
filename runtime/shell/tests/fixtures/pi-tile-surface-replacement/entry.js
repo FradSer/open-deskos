@@ -2,7 +2,7 @@
   'use strict'
   root.odkRendererDevelopment.define({
     id: 'odk.tile.pi-sessions', manifest: { schemaVersion: 1, version: '2.0.0', minCell: 186 },
-    kind: 'tile', app: 'Pi Sessions', state: 'Live', interaction: 'display-only', opensApp: 'pi-sessions',
+    kind: 'tile', app: 'Agent Sessions', state: 'Live', interaction: 'display-only', opensApp: 'pi-sessions',
     mount(el, ctx) {
       el.innerHTML = `
         <div class="pi-widget-body w-full">
@@ -19,9 +19,12 @@
         const live = scan && scan.ok !== false
         const sessions = Array.isArray(scan?.sessions) ? scan.sessions : []
         const running = scan?.summary?.running ?? sessions.filter(session => session.status === 'running').length
-        count.textContent = live ? String(running) : '--'
-        label.textContent = live ? (running > 0 ? 'Working...' : 'Idle') : 'Unavailable'
-        summary.textContent = live ? `${sessions.filter(session => session.status === 'settled').length} idle` : 'Pi Sessions'
+        const saved = sessions.filter(session => session.status === 'unknown' && session.historyOnly === true).length
+        const unknown = Math.max(0, (scan?.summary?.unknown ?? sessions.filter(session => session.status === 'unknown').length) - saved) + (scan?.observation?.unboundProcesses || 0)
+        const partial = unknown > 0 || scan?.observation?.available === false
+        count.textContent = live ? (partial ? running > 0 ? `${running}+` : '--' : String(running)) : '--'
+        label.textContent = live ? (running > 0 ? 'Working...' : partial ? 'Unconfirmed' : 'Idle') : 'Unavailable'
+        summary.textContent = live ? `${sessions.filter(session => session.status === 'settled').length} idle${unknown ? ` · ${unknown} unconfirmed` : partial ? ' · Partial' : ''}` : 'Agent Sessions'
         el.classList.toggle('pi-widget-working', live && running > 0)
         el.classList.toggle('pi-widget-wide-count', live && count.textContent.length > 2)
       }

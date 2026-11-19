@@ -121,6 +121,32 @@ Scenario: Native acceptance uses the configured endpoint directory
     And busy turns retain one pending refresh and paginated completions drain without another event
     And restart retains old history, seen watermarks, and held revisions
 
+  Scenario: Gateway reports and inventory describe one native completion
+    Given a gateway report and a separately configured control target for the same native session
+    When status and history confirm its exact completed turn
+    Then both read paths use one configured source identity
+    And the completed turn produces one assistant update
+    And a later turn with identical text remains a distinct update
+    And an unavailable or ambiguous binding retains the report without control authority
+    And a stale response from an earlier turn produces no completion
+    And retained or held report identities migrate without replay or data loss
+
+  Scenario: A selected native reply has one answer in the conversation
+    Given a selected reply with a confirmed native admission receipt
+    When that exact native turn completes
+    Then its reply result remains the only answer for that turn
+    And a concurrent summary cannot publish a duplicate answer
+    And an unknown receipt remains unknown and does not suppress an independent completion
+
+  Scenario: A short native answer does not require another model generation
+    Given a configured gateway confirms the latest completed native answer
+    When its complete original text fits the conversation limit
+    Then the conversation shows that exact text with its existing reply reference
+    And its verification identifies an exact source rather than a reviewed summary
+    And summary failure for another source does not hide this native answer
+    And report-only, failed, active, stale, or truncated results cannot use this path
+    And restart does not repeat the answer or resend the instruction
+
   Scenario: Task admission stays understandable without losing exact control references
     Given a durable launch, queued prompt, or unknown mutation outcome
     When the coordinator replies to the owner
@@ -192,6 +218,15 @@ Scenario: Native acceptance uses the configured endpoint directory
     And a continuation without a bound receipt cannot display a model delivery claim in either profile
     And ordinary answers and clarification selected before continuation retain their existing behavior
 
+  Scenario: Reply targets the session the owner selected
+    Given the owner selects Reply on a retained session message
+    When the owner submits a short message
+    Then the host forwards its exact text through that session's configured gateway
+    And intent classification cannot request another task name or rewrite the message
+    And only its current delivery receipt can acknowledge admission
+    And a reply that never reached its send boundary is failed, not answered
+    And read-only owner turns cannot submit a reply
+
   Scenario: The central service persists only public owner conversation turns
     Given public status frames carry an owner turn identity
     When a display observes repeated streaming and terminal frames
@@ -256,4 +291,11 @@ Scenario: Native acceptance uses the configured endpoint directory
     And the host preserves every message ID, text, source revision, reply, and watermark
     And transient naming failures stop after three attempts per unchanged input
     And rejected names remain held while interrupted naming can resume after restart
-    And a later reviewed task name replaces the old label across that task history
+    And the first reviewed task name applies across that session history
+
+  Scenario: Later completions reuse the session title
+    Given a completed result has a reviewed title for its canonical session thread
+    When another result in that thread receives a different generated task name
+    Then the host keeps the established title across the retained updates and task index
+    And restart preserves the original messages and their reply references
+    And a provider placeholder can receive its first descriptive title

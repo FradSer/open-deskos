@@ -10,7 +10,9 @@
       "id": "mac",
       "name": "Mac",
       "host": "user@mac-host",
-      "executable": "/Users/REPLACE_ME/.local/bin/odk-pi-task-control",
+      "executable": "/Users/REPLACE_ME/.local/bin/odk-agent-gateway",
+      "endpointKind": "agent_gateway",
+      "reportMachines": ["mac-host"],
       "roots": ["/Users/REPLACE_ME/Developer/open-deskos"]
     }
   ]

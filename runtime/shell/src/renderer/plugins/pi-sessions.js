@@ -106,13 +106,13 @@
   }
 
   function isLive(session) {
-    return LIVE_STATUSES.has(session.status)
+    return LIVE_STATUSES.has(session.status) || session.status === 'unknown' && session.isAlive === true && session.historyOnly === false
   }
 
   function matchesFilter(session, filter) {
     if (filter === 'all') return true
     if (filter === 'live') return isLive(session)
-    if (filter === 'exited') return !isLive(session)
+    if (filter === 'exited') return session.status === 'exited'
     return session.status === (filter === 'working' ? 'running' : filter === 'idle' ? 'settled' : filter)
   }
 
@@ -132,7 +132,12 @@
   function statusLabel(status) {
     if (status === 'running') return 'Working...'
     if (status === 'settled') return 'Idle'
+    if (status === 'unknown') return 'Unconfirmed'
     return String(status || '').charAt(0).toUpperCase() + String(status || '').slice(1)
+  }
+
+  function displayStatus(session) {
+    return session.status === 'unknown' && session.historyOnly === true ? 'saved' : session.status
   }
 
   function sessionPath(session) {
@@ -145,13 +150,17 @@
     const spinner = working
       ? `<span class="pi-spinner" data-pi-spinner aria-hidden="true">${SPINNER_FRAMES[0]}</span>`
       : ''
-    return `${spinner}<span class="pi-state-text">${escapeHtml(statusLabel(session.status))}</span>`
+    return `${spinner}<span class="pi-state-text">${escapeHtml(session.agent ? `${agentLabel(session.agent)} · ${statusLabel(displayStatus(session))}` : statusLabel(displayStatus(session)))}</span>`
+  }
+
+  function agentLabel(agent) {
+    return ({ pi: 'Pi', codex: 'Codex', claude: 'Claude' })[agent] || String(agent || 'Agent')
   }
 
   function validScan(response) {
     return response && typeof response === 'object' && response.ok !== false &&
       Array.isArray(response.sessions) && response.sessions.every((session) =>
-        session && typeof session === 'object' && ['running', 'settled', 'exited'].includes(session.status))
+        session && typeof session === 'object' && ['running', 'settled', 'exited', 'unknown'].includes(session.status))
   }
 
   const EVENT_NOTE = {
@@ -190,7 +199,7 @@
     id: PI_TILE_ID,
     manifest: { schemaVersion: 1, minCell: 186 },
     kind: 'tile',
-    app: 'Pi Sessions',
+    app: 'Agent Sessions',
     state: 'Live',
     interaction: 'display-only',
     opensApp: 'pi-sessions',
@@ -211,7 +220,7 @@
       const unavailable = () => {
         count.textContent = '--'
         label.textContent = 'Unavailable'
-        summary.textContent = 'Pi Sessions'
+        summary.textContent = 'Agent Sessions'
         el.classList.remove('pi-widget-wide-count')
         el.classList.remove('pi-widget-working')
       }
@@ -226,9 +235,13 @@
           const sessions = sessionSet(scan, 'live')
           const working = scan.summary?.running ?? sessions.filter(session => session.status === 'running').length
           const idle = sessions.filter(session => session.status === 'settled').length
-          count.textContent = String(working)
-          label.textContent = working > 0 ? 'Working...' : 'Idle'
-          summary.textContent = `${idle} idle`
+          const saved = scan.sessions?.filter(session => session.status === 'unknown' && session.historyOnly === true).length || 0
+          const unknown = Math.max(0, (scan.summary?.unknown ?? scan.sessions?.filter(session => session.status === 'unknown').length ?? 0) - saved)
+            + (scan.observation?.unboundProcesses || 0)
+          const partial = unknown > 0 || scan.observation?.available === false
+          count.textContent = partial ? working > 0 ? `${working}+` : '--' : String(working)
+          label.textContent = working > 0 ? 'Working...' : partial ? 'Unconfirmed' : 'Idle'
+          summary.textContent = `${idle} idle${unknown ? ` · ${unknown} unconfirmed` : partial ? ' · Partial' : ''}`
           el.classList.toggle('pi-widget-working', working > 0)
           el.classList.toggle('pi-widget-wide-count', count.textContent.length > 2)
         } catch {
@@ -252,7 +265,7 @@
         <header class="app-surface-header pi-app-header">
           <div class="app-surface-heading">
             <div class="pi-title-row">
-              <h1 id="pi-title"><span class="pi-spinner" data-pi-spinner aria-hidden="true" hidden>${SPINNER_FRAMES[0]}</span><span id="pi-title-text">Pi Sessions</span></h1>
+              <h1 id="pi-title"><span class="pi-spinner" data-pi-spinner aria-hidden="true" hidden>${SPINNER_FRAMES[0]}</span><span id="pi-title-text">Agent Sessions</span></h1>
               <div class="pi-overview-filters" id="pi-overview-filters" role="group" aria-label="Session status filter">
                 ${FILTERS.map((value) => `<button type="button" class="pi-filter-btn" data-filter="${value}"><span>${FILTER_LABELS[value]}</span><span class="pi-filter-count" aria-hidden="true">--</span></button>`).join('')}
               </div>
@@ -547,10 +560,10 @@
     return PAGE_INPUT[listIsOpen ? 'list' : 'detail'][input] || 'ignore'
   }
 
-  // The Pi Sessions page's own copy for the states it can be in.
+  // The Agent Sessions page's own copy for the states it can be in.
   function emptyCopy({ scan, filter, query, setSize, sourceLabel }) {
-    if (scan === null) return 'Loading Pi sessions...'
-    if (scan.ok === false) return `${sourceLabel || 'Pi sessions'} unavailable. Retrying automatically.`
+    if (scan === null) return 'Loading agent sessions...'
+    if (scan.ok === false) return `${sourceLabel || 'agent sessions'} unavailable. Retrying automatically.`
     if (setSize === 0) return query ? 'No sessions match your search.' : `No session matches ${filterTitle(filter)}.`
     return 'No session selected.'
   }
@@ -681,8 +694,9 @@
   function boardLanes(set, filter = DEFAULT_FILTER) {
     const lanes = new Map()
     for (const session of set) {
-      if (!lanes.has(session.status)) lanes.set(session.status, [])
-      lanes.get(session.status).push(session)
+      const state = displayStatus(session)
+      if (!lanes.has(state)) lanes.set(state, [])
+      lanes.get(state).push(session)
     }
     const selected = BOARD_STATE_ORDER.filter((state) => matchesFilter({ status: state }, filter))
     // A state the order does not know, but the set reports, still gets its own lane.
@@ -878,7 +892,7 @@
     const orderSessions = createSessionOrder()
 
     const currentSet = () => sessionSet(scan, filter).filter((session) => !query || [
-      session.latestGoal, session.cwd, session.workspaceName, session.sessionId, session.uuid, session.id,
+      session.latestGoal, session.cwd, session.workspaceName, session.sessionId, session.uuid, session.id, session.agent, session.nativeSessionId,
     ].some((value) => String(value ?? '').toLowerCase().includes(query)))
     const selected = () => currentSet().find((session) => sessionKey(session) === selectedKey) || null
     const sourceLabel = () => scan?.source?.label || ''
@@ -939,23 +953,23 @@
       filtersEl.hidden = !showing
       searchEl.hidden = !showing
       if (showing) {
-        titleTextEl.textContent = 'Pi Sessions'
+        titleTextEl.textContent = 'Agent Sessions'
         titleSpinnerEl.hidden = true
         subtitleEl.textContent = scan === null
-          ? 'Loading Pi sessions...'
+          ? 'Loading agent sessions...'
           : scan.ok === false
-            ? `${sourceLabel() || 'Pi sessions'} unavailable. Retrying automatically.`
+            ? `${sourceLabel() || 'agent sessions'} unavailable. Retrying automatically.`
             : ''
         return
       }
       if (!session) {
-        titleTextEl.textContent = 'Pi Sessions'
+        titleTextEl.textContent = 'Agent Sessions'
         titleSpinnerEl.hidden = true
         subtitleEl.textContent = pageCopy()
         return
       }
       const working = session.status === 'running'
-      titleTextEl.textContent = statusLabel(session.status)
+      titleTextEl.textContent = session.agent ? `${agentLabel(session.agent)} · ${statusLabel(displayStatus(session))}` : statusLabel(displayStatus(session))
       titleSpinnerEl.hidden = !working
       subtitleEl.textContent = sessionPath(session)
       factsEl.textContent = formatElapsed(session.startedAt)
@@ -1241,8 +1255,8 @@
     manifest: { schemaVersion: 1 },
     kind: 'app',
     appId: 'pi-sessions',
-    app: 'Pi Sessions',
-    name: 'Pi Sessions',
+    app: 'Agent Sessions',
+    name: 'Agent Sessions',
     appKind: 'ui',
     source: 'builtin',
     capabilities: [],
