@@ -37,6 +37,16 @@
   color: var(--odk-secondary-strong);
 }
 
+/* Align a quoted opening line with the rest of the reply. */
+.personal-agent-status-markdown > blockquote:first-child {
+  padding-inline-start: 0;
+  border-inline-start: 0;
+  color: inherit;
+}
+
+.personal-agent-status-markdown > blockquote:first-child > :first-child { margin-block-start: 0; }
+.personal-agent-status-markdown > blockquote:first-child > :last-child { margin-block-end: 0; }
+
 .personal-agent-status-markdown :is(code, pre) {
   /* Code uses a monospace face and a CJK fallback in every theme. */
   font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", "Noto Sans SC", monospace !important;

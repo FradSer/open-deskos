@@ -828,6 +828,13 @@ async function assertThreadReferences() {
   await read([next], [owner])
   assert.equal(await evaluate('document.querySelector(' + JSON.stringify(notice) + ')'), null)
   await evaluate("document.querySelector('.agent-thread-all').click()")
+  const opening = '> **开头总结**与正文对齐。'
+  const rest = '原值保留 `>`。\n\n> 原文摘录保持引用样式。'
+  const plainQuote = { ...next, id: 'a7'.repeat(32), at: at + 600, text: opening + '\n\n' + rest }
+  const structuredQuote = { ...plainQuote, id: 'a8'.repeat(32), at: at + 700,
+    replyPresentation: { text: opening, ui: { type: 'Suggestion', props: {},
+      children: [{ type: 'Text', props: { value: rest }, children: [] }] } } }
+  await read([structuredQuote, plainQuote, next], [owner])
   for (const theme of ['instrument','pixel','border-beam','liquid-glass']) {
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
     for (const [width,height] of [[1280,800],[320,480]]) {
@@ -843,6 +850,19 @@ async function assertThreadReferences() {
           body:parseFloat(getComputedStyle(body).fontSize)}
       })()`)
       assert.ok(geometry.placement&&geometry.contained&&geometry.target>=44&&geometry.ellipsized&&geometry.body===24,JSON.stringify({theme,width,...geometry}))
+      const quotes = await evaluate(`(() => [${JSON.stringify(selector(plainQuote))}, ${JSON.stringify(selector(structuredQuote))}].map(selector => {
+        const message = document.querySelector(selector)
+        const lead = message.querySelector('.agent-message-body > .openui-reply-text > blockquote:first-child')
+        const later = [...message.querySelectorAll('blockquote')].at(-1)
+        const style = getComputedStyle(lead)
+        return { border: style.borderInlineStartWidth, inset: style.paddingInlineStart,
+          sameColor: style.color === getComputedStyle(lead.parentElement).color,
+          paragraphGap: getComputedStyle(lead.firstElementChild).marginBlockStart,
+          bodySize: getComputedStyle(lead.firstElementChild).fontSize, distinctQuote: later !== lead && parseFloat(getComputedStyle(later).borderInlineStartWidth) > 0,
+          code: message.querySelector('code').textContent }
+      }))()`)
+      for (const quote of quotes) assert.deepEqual(quote, { border: '0px', inset: '0px', sameColor: true, paragraphGap: '0px',
+        bodySize: '24px', distinctQuote: true, code: '>' }, JSON.stringify({ theme, width, quote }))
     }
   }
   await resize(1920,1280)

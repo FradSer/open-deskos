@@ -436,6 +436,14 @@ Feature: Independent resident Personal Agent
     And Instrument, Pixel, and Border Beam retain meaningful emphasis without synthesizing Pixel weights or styles
     And long English, CJK, code, and tables remain readable and bounded at native and compact sizes
 
+  Scenario: Quoted opening text aligns with the message body
+    Given a plain reply or an OpenUI lead starts with a Markdown quote
+    When the Personal Agent displays the message
+    Then the opening text uses the body inset, color, and font size
+    And the opening text keeps its semantic quote without a leading rule
+    And a later quote keeps its normal treatment
+    And a greater-than sign inside code remains visible
+
   Scenario: A saved-memory confirmation keeps its list close to the introduction
     Given the Personal Agent conversation shows a Markdown confirmation with an introduction and a list
     Then the space above the list and between its items fits within the theme's paragraph spacing
