@@ -3,7 +3,7 @@ import {hy4OptionsWithoutReasoning, withOpenDeskOSClient} from './model-client-i
 import {DEFAULT_OVERVIEW_PREFERENCES} from './overview-preferences.mjs'
 import {createJudgmentClient, judgmentInstructions, validateOrdinaryJudgmentAnswers} from './judgment-client.mjs'
 import { guardReplyTools, hostedPromptAcknowledgement } from './session-replies.mjs'
-import { remoteTaskNamesInstructions, remoteTaskNamesReviewInstructions, validateRemoteTaskNames, remoteSummaryInstructions, remotePresentationInstructions, validateRemoteSummary, remoteReviewInstructions, validateRemoteReview } from './remote-conversation.mjs'
+import { remoteTaskNamesInstructions, remoteTaskNamesReviewInstructions, validateRemoteTaskNames, remoteSummaryInstructions, remotePresentationInstructions, remoteLayoutInstructions, validateRemoteSummary, remoteReviewInstructions, validateRemoteReview } from './remote-conversation.mjs'
 import { createIntentStore, createIntentRuntime, ROUTINE_FILENAME, visibleUiText } from './recommendations/index.mjs'
 import { createIntentJudge } from './intent-jev.mjs'
 import { createIntentTools } from './intent-tools.mjs'
@@ -655,7 +655,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         const rideInstructions = ridePresentation ? '\nFor this ride reply, OpenUI is required even for a short status or unavailable result: never return ui:null. Use concise shared Readings, Text, and Badge primitives. Keep the result, route, product, current price, validity, exact confirmation phrase, and material uncertainty where present. Every requiredText span must appear unchanged. Text, Badge, Heading, Option labels, and any nonempty text lead must each copy one exact source span; Reading labels may briefly name the source fact. Show at most one source-supported next step, and none when the source has none. Do not add follow-up advice. Omit coordinates, historical account snapshots, and implementation details unless they explain an actual unresolved result. Keep fees unknown when the source does; do not infer free cancellation. This read-only presentation never confirms or performs an order or cancellation. Use an empty text when the UI already states the result.' : ''
         const instructions = (preserveText ? `${replyProjectionInstructions}\nFor this retained reviewed update, set "text" to "" and copy the entire supplied reply exactly into one Text node. Preserve all wording, whitespace, Markdown, and limitations. Do not summarize or rephrase. This exact copy can exceed the per-string limit within the whole-tree byte limit.`
           : quotePresentation ? boundReplyProjectionInstructions : replyProjectionInstructions
-        ) + (quotePresentation ? '' : rideInstructions)
+        ) + (quotePresentation ? '' : rideInstructions) + (reviewedRemote ? '\n' + remoteLayoutInstructions : '')
         const validate = value => {
           const projection = validateReplyProjection(value, original, { requireUi: preserveText || Boolean(quotePresentation) || ridePresentation, requiredText, copyOnly: ridePresentation })
           if (preserveText && (projection.text !== '' || projection.ui.children.length !== 1

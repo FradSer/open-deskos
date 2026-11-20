@@ -1,8 +1,10 @@
 import { AudioLimitError } from './errors.mjs'
 import { randomUUID } from 'node:crypto'
 import { rideEstimateReply } from './didi/preview.mjs'
+import { isScheduledRideProposal } from './recommendations/index.mjs'
 
 const replyPersistenceFailure = 'Reply status could not be saved. Check its delivery receipt before sending again.'
+const rideRouteKey = value => typeof value === 'string' ? value.normalize('NFKC').replace(/\s+/g, '').toLowerCase() : ''
 
 function replyAcknowledgement(outcome, id) {
   if(outcome?.id===id && ['queued','failed'].includes(outcome.status) && outcome.receipt===undefined)return '这条指令未发送到原会话。'
@@ -21,7 +23,7 @@ function boundedText(text, limit, label) {
 
 /** @typedef {{stop: () => Promise<string>, cleanup: () => Promise<void>, done: Promise<void>}} Recording */
 /** @typedef {{text: string, ui?: object}} ReplyPresentation */
-/** @typedef {{id: string, label: string, text: string, context: string, expiresAt?: number, perform?: () => Promise<{message: string, presentation: ReplyPresentation}>}} ReplyAction */
+/** @typedef {{id: string, label: string, text: string, context: string, rideRoute?: string, expiresAt?: number, perform?: () => Promise<{message: string, presentation: ReplyPresentation}>}} ReplyAction */
 /** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getReplyActions?: () => ReplyAction[], failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
 
 export class PersonalAgentService {
@@ -43,6 +45,7 @@ export class PersonalAgentService {
     this.cancelStreaming = () => {}
     /** @type {{ proposals: any[], proposalPopup: boolean, proposalHiddenCount?: number, proposalError?: string, proposalPartialFailure?: true }} */
     this.proposalFrame = { proposals: [], proposalPopup: false }
+    this.replyRideRoutes = new Set()
     /** @type {{ownerTurnId?: string, ownerOnly?: boolean, proposalReply?: {id: string, expiresAt?: number, validUntil?: string}, replyTo?: import('./session-replies.mjs').ReplyTo, threadId?: string}} */
     this.replyFrame = {}
     this.watch = undefined
@@ -168,10 +171,21 @@ export class PersonalAgentService {
     if (!this.closed) return this.watch?.consumerReady?.()
   }
 
+  visibleProposals() {
+    if (!this.replyRideRoutes.size) return this.proposalFrame.proposals
+    return this.proposalFrame.proposals.map(proposal => {
+      if ((!proposal.rideStartAvailable && !proposal.rideEstimateAvailable) || !isScheduledRideProposal(proposal)) return proposal
+      const route = proposal.evidence?.find(row => row.field === 'route' && row.state === 'live')?.value
+      return this.replyRideRoutes.has(rideRouteKey(route))
+        ? { ...proposal, rideStartAvailable: false, rideEstimateAvailable: false, rideContinued: true }
+        : proposal
+    })
+  }
+
   propose({ proposals, popup, interaction, recovery, hiddenCount, error, partialFailure }) {
     this.proposalFrame = { proposals, proposalPopup: false, proposalHiddenCount: hiddenCount ?? 0,
       ...(error ? { proposalError: error, ...(partialFailure === true ? { proposalPartialFailure: true } : {}) } : {}) }
-    const frame = { ...this.status, ...this.proposalFrame, message: boundedText(this.status.message, proposals.length ? 8192 : 16384, 'Response'), proposalPopup: popup, proposalInteraction: interaction === true, proposalRecovery: recovery === true, ...(error ? { proposalError: error } : {}) }
+    const frame = { ...this.status, ...this.proposalFrame, proposals: this.visibleProposals(), message: boundedText(this.status.message, proposals.length ? 8192 : 16384, 'Response'), proposalPopup: popup, proposalInteraction: interaction === true, proposalRecovery: recovery === true, ...(error ? { proposalError: error } : {}) }
     if (!error) delete frame.proposalError
     if (!this.proposalFrame.proposalPartialFailure) delete frame.proposalPartialFailure
     this.status = { ...frame, proposalPopup: false, proposalInteraction: false, proposalRecovery: false }
@@ -183,6 +197,8 @@ export class PersonalAgentService {
     if (command.type === 'proposal_presented') { await this.watch.presented(command.ids); return }
     if (command.type === 'proposal_list') { this.watch.interact(true); return }
     if (this.starting || !['idle', 'error'].includes(this.status.state)) throw Error('Personal Agent turn is in progress')
+    if (['ride_start', 'ride_estimate'].includes(command.decision)
+        && this.status.proposals?.some(proposal => proposal.id === command.id && proposal.rideContinued)) throw Error('Use the current ride action')
     if (command.decision === 'ride_start') {
       const ownerTurnId = randomUUID()
       const watch = this.watch
@@ -300,7 +316,13 @@ export class PersonalAgentService {
       transcript: boundedText(transcript, 4096, 'Transcript'),
     }
     if (this.dependencies.getReplyActions) {
-      this.status.replyActions = this.replyActions().map(({text,perform,...action}) => action)
+      const actions = this.replyActions()
+      this.status.replyActions = actions.map(({text,perform,rideRoute,...action}) => action)
+      const showActions = !this.status.replyTo && (!this.status.ownerOnly || this.status.proposalReply)
+      this.replyRideRoutes = new Set(showActions ? actions
+        .filter(action => action.expiresAt === undefined || action.expiresAt > Date.now())
+        .map(action => rideRouteKey(action.rideRoute)).filter(Boolean) : [])
+      this.status.proposals = this.visibleProposals()
       const deadline = Math.min(...this.status.replyActions.map(action => action.expiresAt).filter(value => Number.isFinite(value) && value > Date.now()))
       if (Number.isFinite(deadline)) {
         this.replyActionTimer = setTimeout(() => {

@@ -6,7 +6,7 @@ export { validateFeedbackLearning, validateFeedbackState, feedbackRuleKey, feedb
 export { projectPrivateFeedback, privateFeedbackJobSafe, privateFeedbackSignalsSafe, projectPrivateRuleFeedback, privateFeedbackRuleContext } from './private-feedback-projection.mjs'
 export { proposalStateStore } from './proactive-state.mjs'
 export { DEFAULT_PROACTIVE_POLL_MS, defaultProactiveConfig, resolveProactiveConfig } from './proactive-startup.mjs'
-export { isIntentRuleId, isDeskIntentProposal, INTENT_OUTCOMES, ROUTINE_FILENAME, createIntentStore, createIntentRuntime } from './intents.mjs'
+export { isIntentRuleId, isDeskIntentProposal, isScheduledRideProposal, INTENT_OUTCOMES, ROUTINE_FILENAME, createIntentStore, createIntentRuntime } from './intents.mjs'
 export { createIntervalClock, validInterval } from './routine-schedule.mjs'
 export { validPrivateSourceSnapshot, privateEventReceiptKey, privateRule, createPrivateProposalSources } from './private-proposal-sources.mjs'
 export { isScheduleProposal, validScheduleState, validScheduleProposal, createScheduleConflict } from './schedule-conflict.mjs'

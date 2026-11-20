@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createProactiveDirectory, checkProactivePath, readProactiveFile, openProactiveTemporary } from './proactive-private.mjs'
 import { parseReplyProjection, replyProjectionNodeRules, validateReplyProjection } from './reply-projection.mjs'
-import { visibleUiText } from './recommendations/index.mjs'
+import { visibleUiPairs, visibleUiText } from './recommendations/index.mjs'
 const LIMIT = 2 * 1024 * 1024
 const DECISION_POLL_MS = 5000
 const DECISION_RECEIPT_LIMIT = 1024
@@ -19,8 +19,9 @@ const providerTaskName = record => `${Object.hasOwn(providerNames,record.agent)?
 const placeholderNames = new Set([...Object.values(providerNames),'Agent'].map(name=>`${name} 会话`))
 const remoteCitationInstructions = 'Return exactly records.length citations: cite each unique source key exactly once. Never duplicate a key, even across different fields. Preserve each original key and revision. Each quote must be nonblank and contain 1 to 512 UTF-16 code units.'
 const remoteUpdateInstructions = 'Write 1 to records.length updates, at most 7. Each update has text, taskName, sourceKeys, and replyPresentation. taskName is a required nonblank single-line task label of at most 40 UTF-16 code units. Text must be nonblank, at most 600 UTF-16 code units, and all update texts together at most 2000. Aim for 80 to 180 Chinese characters per useful update, without padding. Use one task and one topic per update; related report-only and configured records for the same task may share one update. sourceKeys must partition all supplied source keys exactly once, without omission, repetition, or invented keys. Each text may describe only the records named by its own sourceKeys.'
-export const remotePresentationInstructions = `Compose a read-only OpenUI replyPresentation only when grouping facts, readings, or alternatives makes the update easier to use. For a simple update or when ordinary text is clearer, set replyPresentation to null and keep the complete update in text. For grouped updates, name the concrete result in a lead of at most 72 UTF-16 code units. Use concise readings for distinct supporting facts and at most 96 UTF-16 code units of supporting prose across Heading, Text, and Badge. When named items have distinct results, pair each item with its own result in one Reading. Keep those associations explicit. Preserve Markdown code and copy its contents exactly when needed. State each fact and limitation once across the lead and card. Combine related verification wording in one Text node instead of repeating that the same check is pending or unconfirmed. Do not add actions. Build the update's full text by joining the nonempty lead and every visible card string in reading order with single newlines. Write a Reading or Metric label and value on separate lines in the full text. Retain exact material wording and limitations.
-Example update: {"replyPresentation":{"text":"文档已更新，内容检查通过。","ui":{"type":"Suggestion","props":{},"children":[{"type":"Readings","props":{},"children":[{"type":"Reading","props":{"label":"SPEC.md","value":"验收边界"},"children":[]},{"type":"Reading","props":{"label":"PLAN.md","value":"执行步骤"},"children":[]}]},{"type":"Text","props":{"value":"独立验收待确认。"},"children":[]}]}},"text":"文档已更新，内容检查通过。\\nSPEC.md\\n验收边界\\nPLAN.md\\n执行步骤\\n独立验收待确认。","taskName":"文档更新","sourceKeys":["example"]}. Never borrow facts from this example.
+export const remoteLayoutInstructions = 'Use OpenUI only if it makes distinct results, states, or alternatives easier to compare. Use compact reading values of at most 64 UTF-16 code units on one line. Do not repeat a label at the start of its value. Keep a material quoted passage contiguous in prose. Omit routine audit metadata such as SHA-256 checksums from the card. Keep the concrete result within a 72 UTF-16 code unit lead. Use at most 96 UTF-16 code units of supporting prose, except for material quotations. State each limitation once. Choose plain text when it reads more naturally.'
+export const remotePresentationInstructions = `Compose a read-only OpenUI replyPresentation only when its structure helps. ${remoteLayoutInstructions} Write the update text as complete, natural prose so it remains useful if the card is declined. For a simple update set replyPresentation to null. When named items have distinct results, keep each item and its result together in one Reading. Preserve material wording, limitations, and Markdown code. Do not add actions.
+Example update: {"replyPresentation":{"text":"文档已更新，内容检查通过。","ui":{"type":"Suggestion","props":{},"children":[{"type":"Readings","props":{},"children":[{"type":"Reading","props":{"label":"SPEC.md","value":"验收边界"},"children":[]},{"type":"Reading","props":{"label":"PLAN.md","value":"执行步骤"},"children":[]}]},{"type":"Text","props":{"value":"独立验收待确认。"},"children":[]}]}},"text":"文档已更新，内容检查通过。SPEC.md 说明验收边界，PLAN.md 记录执行步骤。独立验收待确认。","taskName":"文档更新","sourceKeys":["example"]}. Never borrow facts from this example.
 ${replyProjectionNodeRules}`
 const remotePresentationReviewInstructions = 'When an update has the host-provided layout value openui, its text is the exact content of a lead and a read-only card. Evaluate adjacent reading labels and values as one visible row. Assess usefulness and concision by fact, independent of the newlines between component strings. Reject repeated or unsupported facts and missing limitations as in a plain update.'
 const remoteScopeInstructions = 'Preserve source tense and conditional scope: conditions, acceptance criteria, and plans are not completed work. The labels settled and reported_finished mean only that the Pi turn ended, not that a described condition was fulfilled. For example, "if comparison matches, acceptance passes" must not become "comparison matched; acceptance passed". Do not upgrade a condition or plan into a completed result. A missing-evidence statement must explicitly retain the source\'s session or read access boundary, or state only what that evidence cannot establish. Current or currently alone does not identify that boundary. If a source has not obtained external records, do not imply those records or actions do not exist globally. For example, "本会话目前只做了 task.json 的只读报告，尚无实际执行与比对证据" must not become "当前只有 task.json 的只读结果，尚无实际执行与比对证据". A natural task-specific alternative is "仅凭这次配置读取，还不能确认验收通过。" when supported. Keep this boundary within the relevant task fact; do not append a generic audit disclaimer.'
@@ -33,6 +34,23 @@ export const remoteSummaryInstructions = `Summarize supplied connected Pi report
 const exactReplyCopy = (presentation, text) => presentation?.text === '' && presentation.ui?.children?.length === 1
   && presentation.ui.children[0].type === 'Text' && presentation.ui.children[0].props?.value === text
 
+// Match the Shell's withheld fields so choosing prose cannot expose a value that
+// the saved card concealed.
+const technicalField = /sha[-_\s]?256|\b[a-f0-9]{32,}\b/i
+function displayUpdatePresentation(presentation, original) {
+  if (!presentation?.ui) return undefined
+  const pairs = visibleUiPairs(presentation.ui)
+  const compact = presentation.text.length <= 72 && pairs.every(([label, value]) => {
+    const prefix = label.normalize('NFKC').trim().toLowerCase()
+    const reading = value.normalize('NFKC').trim().toLowerCase()
+    return value.length <= 64 && !/[\r\n]/.test(value) && !reading.startsWith(prefix + ' ') && !reading.startsWith(prefix + ':')
+  })
+  if (compact) return presentation
+  if (technicalField.test(original)) return presentation
+  const flattened = [presentation.text, ...visibleUiText(presentation.ui)].filter(Boolean).join('\n')
+  return original === flattened ? presentation : undefined
+}
+
 function withUpdatePresentation({ replyPresentation, ...update }, composeText = false) {
   if (replyPresentation?.ui) {
     try {
@@ -42,7 +60,7 @@ function withUpdatePresentation({ replyPresentation, ...update }, composeText = 
       const reviewed = !composeText && update.replyPresentationReview === 'passed' && update.synthesisVerification === 'passed'
       if (text(visibleText,600) && (composeText || reviewed || visibleText === update.text)) {
         const valid = validateReplyProjection(candidate, reviewed ? update.text : visibleText, { requireUi: reviewed })
-        return { ...update, text: reviewed ? update.text : visibleText, replyPresentation: valid }
+        if (displayUpdatePresentation(valid, update.text)) return { ...update, text: reviewed ? update.text : visibleText, replyPresentation: valid }
       }
     } catch { /* The reviewed text remains readable if the optional card fails. */ }
   }
@@ -595,7 +613,7 @@ export class RemoteConversation {
         const current=this.data.messages.find(item=>item.id===message.id && item.text===message.text)
         if(!current || !needsProjection(current))continue
         const projection=validateReplyProjection(generated,message.text)
-        this.save({...this.data,messages:this.data.messages.map(item=>item===current?{...item,replyPresentation:projection.ui?projection:undefined,replyPresentationReview:'passed'}:item)})
+        this.save({...this.data,messages:this.data.messages.map(item=>item===current?{...item,replyPresentation:displayUpdatePresentation(projection,message.text),replyPresentationReview:'passed'}:item)})
         this.publish(this.snapshot())
         this.onPresentationDiagnostic?.({phase:'published',messageId:message.id,attempt})
       } catch(error) {
@@ -667,7 +685,7 @@ export class RemoteConversation {
       const references=new Map(records.map(record=>[record.key,Object.fromEntries(['key','revision','machine','sessionId','agent','project','state','updatedAt','control','target','taskId','currentTurnId','lastTurnId','turnOutcome','taskRevision','endpointKind','availability','historyTruncated','truncated','execution','conclusionOutcome','eventId','conclusionIsLatestAssistant','threadId'].filter(key=>Object.hasOwn(record,key)).map(key=>[key,record[key]]))]))
       const batch=digest(records.map(r=>[r.key,r.revision]))
       const messages=result.updates.map((update,ordinal)=>({id:digest({batch,ordinal}),at:this.checkedAt,text:update.text,sources:update.sourceKeys.map(key=>({...references.get(key),taskName:update.taskName})),presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:update.sourceKeys.every(key=>exactKeys.has(key))?'source_exact':'passed',omitted,
-        ...(update.replyPresentation?{replyPresentation:update.replyPresentation}:{})}))
+        ...(update.replyPresentation?{replyPresentation:update.replyPresentation}:{replyPresentationReview:'passed'})}))
       const retained=[...this.data.messages,...messages], names=this.taskNames(retained)
       this.save({...this.data,attempted:this.data.attempted.filter(attempt=>!records.some(row=>row.key===attempt.key && (row.revision===attempt.revision || Number.isFinite(attempt.updatedAt) && attempt.updatedAt<row.updatedAt))),seen:[...seen.values()],cursor:complete?null:cursor,sweep:complete?[]:[...sweep],present:complete && !uncertain?[...sweep]:this.data.present,inventoryComplete:complete?!uncertain:this.data.inventoryComplete,sweepUncertain:uncertain,messages:retained.map(message=>({...message,sources:message.sources.map(source=>{
         const name=names.get(this.thread(source))

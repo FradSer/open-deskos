@@ -104,11 +104,15 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
   // Host-owned controls are separate from generated prose and cannot restore authority.
   const replyActions = () => {
     if (closed) return [];
+    const ride = state.quote?.route;
+    const rideRoute = state.phase !== 'terminal' && ride?.from_name && ride?.to_name
+      ? `${ride.from_name} → ${ride.to_name}` : undefined;
     const action = (label, command, context, expiresAt = undefined, execute = undefined, operation = '') => {
-      /** @type {{id:string,label:string,text:string,context:string,expiresAt?:number,perform?:()=>Promise<ReturnType<typeof actionReply>>}} */
+      /** @type {{id:string,label:string,text:string,context:string,rideRoute?:string,expiresAt?:number,perform?:()=>Promise<ReturnType<typeof actionReply>>}} */
       const value = {
       id: createHash('sha256').update(JSON.stringify([actionSession,state.phase,state.quote?.id,state.order?.orderId,state.proposal?.confirmationPhrase,label,command,expiresAt])).digest('hex'),
       label, text: command, context: `${environment} · ${context}`,
+      ...(rideRoute ? {rideRoute} : {}),
       ...(expiresAt === undefined ? {} : {expiresAt}),
       };
       if (execute) value.perform = async () => {
