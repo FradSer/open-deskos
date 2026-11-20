@@ -444,6 +444,12 @@ Feature: Independent resident Personal Agent
     And a later quote keeps its normal treatment
     And a greater-than sign inside code remains visible
 
+  Scenario: An OpenUI heading aligns with the reply text
+    Given an OpenUI reply has a heading and a warning
+    When the Personal Agent displays the reply
+    Then the heading shares the body inset without a leading rule
+    And the warning keeps its visual indicator
+
   Scenario: A saved-memory confirmation keeps its list close to the introduction
     Given the Personal Agent conversation shows a Markdown confirmation with an introduction and a list
     Then the space above the list and between its items fits within the theme's paragraph spacing

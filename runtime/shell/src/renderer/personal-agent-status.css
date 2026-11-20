@@ -272,6 +272,11 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
   white-space: normal;
 }
 
+.agent-message-bubble .openui-heading {
+  padding-inline-start: 0;
+  border-inline-start: 0;
+}
+
 .openui-text {
   margin: 0;
   color: var(--odk-secondary-strong);

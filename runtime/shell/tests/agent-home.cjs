@@ -834,7 +834,12 @@ async function assertThreadReferences() {
   const structuredQuote = { ...plainQuote, id: 'a8'.repeat(32), at: at + 700,
     replyPresentation: { text: opening, ui: { type: 'Suggestion', props: {},
       children: [{ type: 'Text', props: { value: rest }, children: [] }] } } }
-  await read([structuredQuote, plainQuote, next], [owner])
+  const structuredHeading = { ...plainQuote, id: 'a9'.repeat(32), at: at + 800, text: '审阅完成。\n待核验的项保持提示。',
+    replyPresentation: { text: '', ui: { type: 'Suggestion', props: {}, children: [{ type: 'Stack', props: {}, children: [
+      { type: 'Heading', props: { value: '审阅完成。' }, children: [] },
+      { type: 'Text', props: { value: '待核验的项保持提示。', tone: 'warn' }, children: [] },
+    ] }] } } }
+  await read([structuredHeading, structuredQuote, plainQuote, next], [owner])
   for (const theme of ['instrument','pixel','border-beam','liquid-glass']) {
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
     for (const [width,height] of [[1280,800],[320,480]]) {
@@ -863,6 +868,15 @@ async function assertThreadReferences() {
       }))()`)
       for (const quote of quotes) assert.deepEqual(quote, { border: '0px', inset: '0px', sameColor: true, paragraphGap: '0px',
         bodySize: '24px', distinctQuote: true, code: '>' }, JSON.stringify({ theme, width, quote }))
+      const heading = await evaluate(`(() => {
+        const body = document.querySelector('${selector(structuredHeading)} .agent-message-body')
+        const title = body.querySelector('.openui-heading')
+        const warning = body.querySelector('.openui-text[data-tone="warn"]')
+        const style = getComputedStyle(title)
+        return { border: style.borderInlineStartWidth, inset: style.paddingInlineStart, font: style.fontSize,
+          warningRetained: parseFloat(getComputedStyle(warning).borderInlineStartWidth) > 0 }
+      })()`)
+      assert.deepEqual(heading, { border: '0px', inset: '0px', font: '24px', warningRetained: true }, JSON.stringify({ theme, width, heading }))
     }
   }
   await resize(1920,1280)
