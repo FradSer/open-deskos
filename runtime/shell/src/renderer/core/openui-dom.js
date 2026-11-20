@@ -140,15 +140,21 @@
     if (!chip) return null
     chip.className = 'personal-agent-preview-chip'
     applyTone(chip, props)
+    const labelText = textOf(props, ['label', 'name', 'productName', 'key'])
+    const valueText = textOf(props, ['value', 'priceText', 'text', 'reading', 'metric'])
+    const prefix = labelText.normalize('NFKC').toLowerCase()
+    const reading = valueText.normalize('NFKC').toLowerCase()
+    const repeatsLabel = reading === prefix || reading.startsWith(prefix + ' ') || reading.startsWith(prefix + ':')
+    if (labelText === WITHHELD_TEXT && valueText === WITHHELD_TEXT) chip.dataset.withheld = 'true'
     const label = createElement('span', context), value = createElement('span', context)
-    if (label) {
+    if (label && labelText && labelText !== WITHHELD_TEXT && !repeatsLabel) {
       label.className = 'personal-agent-preview-label'
-      label.textContent = textOf(props, ['label', 'name', 'productName', 'key'])
+      label.textContent = labelText
       append(chip, label)
     }
     if (value) {
       value.className = 'personal-agent-preview-value'
-      value.textContent = textOf(props, ['value', 'priceText', 'text', 'reading', 'metric'])
+      value.textContent = valueText || (labelText === WITHHELD_TEXT ? WITHHELD_TEXT : '')
       if (!label?.textContent && !value.textContent) value.textContent = describeProps(props, kind)
       append(chip, value)
     }

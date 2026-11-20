@@ -355,6 +355,10 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
   font-weight: 600;
 }
 
+.personal-agent-preview-card:has(:is(.openui-reading, .openui-metric):not([data-withheld])) [data-withheld='true'] {
+  display: none;
+}
+
 .openui-badge {
   display: inline-flex;
   align-items: center;

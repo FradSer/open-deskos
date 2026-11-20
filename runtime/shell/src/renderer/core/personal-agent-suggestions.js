@@ -550,7 +550,8 @@
             && Number.isFinite(proposal.snoozedUntil))) intentResponses.delete(id)
         }
         const visible = status.proposals.filter(p => p && typeof p.id === 'string' && typeof p.advice === 'string' &&
-          !(isReadOnlyIntent(p) && (p.status === 'ignored' || (p.status === 'expired' && p.rideEstimateAvailable !== true && p.rideStartAvailable !== true))) &&
+          !(isReadOnlyIntent(p) && (p.status === 'ignored' || (p.status === 'expired'
+            && p.rideContinued !== true && p.rideEstimateAvailable !== true && p.rideStartAvailable !== true))) &&
           (p.status !== 'pending' || (p.offered === true && !(p.snoozedUntil > Date.now()))))
         const visibleIds = new Set(visible.map(p => p.id))
         for (const id of messages.keys()) if (!visibleIds.has(id)) removeEntry(id)
@@ -568,7 +569,8 @@
         }
         proposalCommandError = uncertainExecution ? uncertainActionWarning : ''
         for (const p of visible) {
-            const current = p.status === 'pending'
+            const rideContinued = p.rideContinued === true && isScheduledRide(p) && isReadOnlyIntent(p)
+            const current = p.status === 'pending' && !rideContinued
             const sources = proposalSources(p)
             let entry = messages.get(p.id)
             if (!entry) {
@@ -621,7 +623,7 @@
               })
             }
             article.append(advice)
-            if (estimateAvailable) {
+            if (estimateAvailable || rideContinued) {
               article.dataset.compact = 'true'
               if (p.ui || p.preview || p.ridePreview) renderProposalUI(article, p)
             }
@@ -642,7 +644,7 @@
               actions.className = 'personal-agent-proposal-actions'
               actions.append(estimate)
               article.append(actions)
-            } else if ((readOnlyStep || (executableAction && !current)) && nextStep && !technicalAdvice) {
+            } else if (!rideContinued && (readOnlyStep || (executableAction && !current)) && nextStep && !technicalAdvice) {
               const next = document.createElement('div')
               next.className = 'personal-agent-proposal-next'
               const step = document.createElement('p')
@@ -651,8 +653,8 @@
               next.append(step)
               article.append(next)
             }
-            if (!estimateAvailable && (p.ui || p.preview || p.ridePreview)) renderProposalUI(article, p)
-            if (estimateAvailable) appendProposalReply(article, reply, expiredReply)
+            if (!estimateAvailable && !rideContinued && (p.ui || p.preview || p.ridePreview)) renderProposalUI(article, p)
+            if (estimateAvailable || rideContinued) appendProposalReply(article, reply, expiredReply)
             if (current && suggestionCapabilities.respond) {
               const actions = document.createElement('div')
               actions.className = 'personal-agent-proposal-actions'
