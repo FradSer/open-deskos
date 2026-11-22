@@ -51,6 +51,17 @@ Keep counts, status capsules, and their summaries together.
 Check their gaps and containment across Cell sizes before increasing display numerals.
 Stack metric labels above the value and unit.
 
+## Spacing between groups
+
+Keep related items close. Use more space between groups than between items in a group.
+Keep a label with its reading or control. Give the primary reading a clear gap before the supporting rows.
+On an App with a table, keep search with the results. Separate the search field and table header.
+Use the project spacing scale. Adjust the gap in the container that owns the group.
+Use more space at reference sizes when the content fits. At compact sizes, reduce gaps or reflow content first.
+Keep the required insets, type sizes, control targets, and reading order.
+
+Use [spacing verification](verification.md#spacing-verification) to check the result.
+
 ## Typography, color, and copy
 
 Use the current project fonts, semantic tokens, and theme rules.
