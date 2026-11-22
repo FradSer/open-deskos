@@ -117,11 +117,15 @@ export function createMemoryStore({ scope, legacyFile = undefined, stateDir }) {
   async function relevant(query, limit, pinned = [], signal = undefined) {
     await ready()
     const names = [...new Set([...pinned, ...(isMemoryCategory(query.trim()) ? [query.trim()] : [])])]
-    const [matches, selected] = await Promise.all([
+    const [search, selected] = await Promise.allSettled([
       query.trim() ? scope.search(query, { limit, signal }) : [],
       names.length ? scope.list({ odk_key: { in: names } }, names.length, signal) : [],
     ])
-    return project([...new Map([...selected, ...matches].map(item => [item.id, item])).values()]).slice(0, limit)
+    signal?.throwIfAborted()
+    if (selected.status === 'rejected') throw selected.reason
+    if (search.status === 'rejected' && !selected.value.length) throw search.reason
+    const matches = search.status === 'fulfilled' ? search.value : []
+    return project([...new Map([...selected.value, ...matches].map(item => [item.id, item])).values()]).slice(0, limit)
   }
 
   function authorize(operation, category, value = undefined) {
@@ -166,7 +170,7 @@ export function createMemoryStore({ scope, legacyFile = undefined, stateDir }) {
     beginTurn(text) {
       turnRevision++
       grant = undefined
-      const remember = /^(?:remember|记住)\s*(?:([\p{L}\p{N}_-]{1,40})\s*)?[:：]\s*([^\r\n]+)$/iu.exec(text.trim())
+      const remember = /^(?:remember(?=\s|[:：])|记住)\s*(?:([\p{L}\p{N}_-]{1,40})\s*)?[:：]\s*([^\r\n]+)$/iu.exec(text.trim())
       if (remember) grant = { operation: 'update', category: remember[1] ?? 'note', value: remember[2].trim(), unnamed: remember[1] === undefined }
       const forget = /^(?:forget\s+|忘记\s*)([\p{L}\p{N}_-]{1,40})$/iu.exec(text.trim())
       if (forget) grant = { operation: 'forget', category: forget[1] }

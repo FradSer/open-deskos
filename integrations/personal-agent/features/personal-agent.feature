@@ -75,6 +75,16 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     Then the next eligible turn receives the edited version
     And the owner still writes and forgets named notes through Mem0
 
+  Scenario: Named notes remain available when semantic search fails
+    Given the owner has a pinned note and a local Markdown preference
+    When Mem0 can read the named note but semantic search fails
+    Then the current request can use both the named note and the Markdown preference
+
+  Scenario: An English note name starts after a space
+    Given a message starts with a word that begins with "remember"
+    When that word is followed by a colon and note text
+    Then the message does not grant a memory write
+
   Scenario: The two memory sources can fail independently
     Given the owner Markdown is unavailable or larger than 4096 bytes
     When the owner sends an ordinary request

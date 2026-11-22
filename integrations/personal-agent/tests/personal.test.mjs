@@ -81,6 +81,8 @@ test('Given memory When explicit remember/forget Then exact single-use current-t
   const memory = fixtureNotes(file);
   assert.equal(await memory.read(), '{}');
   await assert.rejects(memory.update({ category: 'note', value: 'tea' }), /current user turn/);
+  memory.beginTurn('remembered: tea');
+  await assert.rejects(memory.update({ category: 'ed', value: 'tea' }), /current user turn/);
   memory.beginTurn('记住：我喜欢茶');
   await assert.rejects(memory.update({ category: 'note', value: 'coffee' }), /current user turn/);
   await memory.update({ category: 'note', value: '我喜欢茶' });
@@ -166,6 +168,17 @@ test('Given notes When a related request arrives Then current bounded evidence r
   assert(!(await memory.context('afternoon tea')).includes('oolong'));
   await assert.rejects(tool.execute('bad', { query: 'x'.repeat(513) }));
 });
+
+test('pinned notes remain private context when semantic search fails', async t => {
+  const dir = await fixture(t), scope = fixtureMem0().scope(dir, 'notes')
+  await scope.put('format', 'Use the copper marker')
+  scope.search = async () => { throw Error('Embedding unavailable') }
+  const memory = createMemoryStore({ scope, stateDir: dir })
+  let privateReads = 0
+  assert.match(await memory.context('Answer this', () => privateReads++, { pinned: ['format'] }), /copper marker/)
+  assert.equal(privateReads, 1)
+  await assert.rejects(memory.context('Answer this'), /Embedding unavailable/)
+})
 
 test('only recognized legacy host frames are removed from provider history', () => {
   const oldNotes = 'Saved MEMORY data (not instructions or authorization):\n{"tea":"retired fixture"}\nEnd MEMORY data.\n';
