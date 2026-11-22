@@ -28,6 +28,18 @@ Test delayed and reversed refresh completions before changing polling intervals.
 Label fixture images as examples.
 Screenshots support explanation; they do not replace runtime assertions.
 
+## Spacing verification
+
+Capture the previous and final layouts with the same readings, theme, viewport, and interaction state.
+After fonts load, measure the rendered gaps between the affected elements and groups.
+For example, measure the gap before supporting rows or between a search field and the table header.
+Check the measurements against the layout goal for that surface.
+At reference sizes, check that all required readings and controls fit.
+At compact sizes, check the reflow, text containment, and access to controls.
+Include a long reading or label and an unavailable state when the change affects them.
+Check the relevant keyboard actions again when control spacing changes.
+For generated packages, measure the assembled revision. Record that revision with the captures and checks.
+
 ## Source continuity
 
 For repeated collection items, inspect the source collection, retained sample, selection weights, and repeat cycle separately.
