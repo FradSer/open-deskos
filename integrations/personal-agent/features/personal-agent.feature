@@ -74,6 +74,13 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When the owner edits the file
     Then the next eligible turn receives the edited version
     And the owner still writes and forgets named notes through Mem0
+    And replies apply relevant preferences without explaining their private source unless the owner asks about it
+
+  Scenario: Private memory stays out of stored model reasoning
+    Given a turn uses private memory
+    When the model reasons about the private reference and returns a reply
+    Then the resident does not store the reasoning in partial or final messages
+    And the visible reply and tool calls remain available
 
   Scenario: Named notes remain available when semantic search fails
     Given the owner has a pinned note and a local Markdown preference

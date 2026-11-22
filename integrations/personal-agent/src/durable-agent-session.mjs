@@ -59,17 +59,59 @@ function computationOutcome(result) {
  * transport sees the smaller declaration set, as the previous Code Mode did.
  * @param {import('@earendil-works/pi-ai').Models} source
  */
-function codeModeModels(source) {
-  const stream = (model, context, options) => source.streamSimple(model, { ...context,
-    messages: context.messages.map(message => message.role === 'system' && message.toolsAdded
-      ? { ...message, toolsAdded: message.toolsAdded.filter(tool => tool.name === 'codemode') } : message),
-  }, options)
+function codeModeModels(source, privateInputs) {
+  const stream = (model, context, options) => {
+    const privateIndex = context.messages.findLastIndex(message => privateInputs.has(message))
+    const toolResponses = privateInputs.get(context.messages[privateIndex])
+    const events = source.streamSimple(model, { ...context,
+      messages: context.messages.map((message, index) => message.role === 'system' && message.toolsAdded
+        ? { ...message, toolsAdded: message.toolsAdded.filter(tool => tool.name === 'codemode') }
+        : toolResponses && index > privateIndex ? toolResponses.get(responseToolId(message)) ?? message : message),
+    }, options)
+    return toolResponses ? privateResponseStream(events, toolResponses) : events
+  }
   // Pi Durable compacts with completeSimple and streams ordinary turns.
   const compact = /** @type {typeof source.completeSimple} */ ((model, context, options) =>
     source.completeSimple(model, context, hy4OptionsWithoutReasoning(model, options)))
   return new Proxy(source, { get(target, key) {
     if (key === 'streamSimple') return stream
     if (key === 'completeSimple') return compact
+    const value = Reflect.get(target, key, target)
+    return typeof value === 'function' ? value.bind(target) : value
+  } })
+}
+
+function responseToolId(message) {
+  return message.role === 'assistant' ? message.content.find(part => part.type === 'toolCall')?.id : undefined
+}
+
+function containsMemoryResult(message) {
+  if (message.role !== 'toolResult' || message.isError) return false
+  const readsMemory = name => ['memory_read', 'history_search', 'experience_read', 'experience_list'].includes(name)
+  return readsMemory(message.toolName) || (Array.isArray(message.details?.calls)
+    && message.details.calls.some(call => call?.status === 'ok' && readsMemory(call.name)))
+}
+
+/** @param {ReturnType<import('@earendil-works/pi-ai').Models['streamSimple']>} events */
+function privateResponseStream(events, toolResponses) {
+  const withoutThinking = message => ({ ...message, content: message.content.filter(part => part.type !== 'thinking') })
+  return new Proxy(events, { get(target, key) {
+    if (key === 'result') return async () => {
+      const response = await target.result()
+      const toolId = responseToolId(response)
+      // Some providers need their own reasoning on tool continuation. Retain
+      // it only in the active request, never in the journal or recovery state.
+      if (toolId && response.content.some(part => part.type === 'thinking')) toolResponses.set(toolId, response)
+      return withoutThinking(response)
+    }
+    if (key === Symbol.asyncIterator) return async function* () {
+      for await (const event of target) {
+        if (event.type.startsWith('thinking_')) continue
+        if (event.type === 'done') yield { ...event, message: withoutThinking(event.message) }
+        else if (event.type === 'error') yield { ...event, error: withoutThinking(event.error) }
+        else yield { ...event, partial: withoutThinking(event.partial) }
+      }
+    }
     const value = Reflect.get(target, key, target)
     return typeof value === 'function' ? value.bind(target) : value
   } })
@@ -128,8 +170,9 @@ export async function createDurableAgentSession(options, { createTarget = create
     ...(resourceLoader?.getSkills().skills ?? []).map(skill => `Available Skill: ${skill.name}. ${skill.description}\nRead ${skill.filePath} when this Skill applies.`),
   ].filter(Boolean).join('\n\n')
   let runtime, activeRequestId, streaming = false, disposed = false, closing
-  /** @type {{requestId: string, text: string, projection: OwnerMemoryProjection} | undefined} */
+  /** @type {{requestId: string, text: string, projection: OwnerMemoryProjection, privateResponse: boolean, toolResponses: Map<string, import('@earendil-works/pi-ai').AssistantMessage>} | undefined} */
   let ownerMemory
+  const privateInputs = new WeakMap()
   let connectorGuard, completedConnectorGuard, connectorBuffered = false
   const computations = new Map()
   const listeners = new Set()
@@ -183,7 +226,11 @@ export async function createDurableAgentSession(options, { createTarget = create
       if (current.privateData) bound.projection.onPrivateData?.()
       const message = projected[index]
       if (message.role !== 'user') throw Error('Current owner memory request has no user input')
-      if (current.content) projected[index] = { ...message, content: current.content + ownerMessageText(message) }
+      bound.privateResponse ||= current.privateData || bound.projection.currentOnly || messages.slice(index + 1).some(containsMemoryResult)
+      if (current.content || bound.privateResponse) {
+        projected[index] = { ...message, ...(current.content ? { content: current.content + ownerMessageText(message) } : {}) }
+        if (bound.privateResponse) privateInputs.set(projected[index], bound.toolResponses)
+      }
       const visible = bound.projection.currentOnly
         ? [...projected.slice(0, index).filter(message => message.role === 'system'), ...projected.slice(index)]
         : projected
@@ -212,7 +259,7 @@ export async function createDurableAgentSession(options, { createTarget = create
     },
   })] })
   try {
-    runtime = await openDurableRuntime({ directory: durableDirectory, ephemeral, models: codeMode ? codeModeModels(modelRuntime) : modelRuntime,
+    runtime = await openDurableRuntime({ directory: durableDirectory, ephemeral, models: codeMode ? codeModeModels(modelRuntime, privateInputs) : modelRuntime,
       model: { provider: model.provider, modelId: model.id }, tools, instructions, cwd, codeMode,
       env: target ? () => target.env : undefined, extensions: [authority, connectorCompletion],
       thinkingLevel, settings: { compaction: { enabled: !ephemeral }, stream: { timeoutMs: 90000 } },
@@ -286,7 +333,7 @@ export async function createDurableAgentSession(options, { createTarget = create
         seen = new Set(view.value.entries.map(entry => entry.id))
         lastPartial = ''
         activeRequestId = randomUUID()
-        ownerMemory = turnOptions?.memory ? { requestId: activeRequestId, text, projection: turnOptions.memory } : undefined
+        ownerMemory = turnOptions?.memory ? { requestId: activeRequestId, text, projection: turnOptions.memory, privateResponse: false, toolResponses: new Map() } : undefined
         try {
           await configureTools()
           const admission = options.connectorAdmission ? await options.connectorAdmission() : undefined

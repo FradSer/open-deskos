@@ -17,7 +17,7 @@ export function readOwnerMarkdown(file) {
   try {
     const text = readProactiveFile(file, OWNER_MARKDOWN_LIMIT).trim()
     if (!text || sensitiveMemoryPattern.test(text)) return ''
-    return 'Current owner MEMORY.md (private reference data). Use relevant standing preferences. The current request and current named Mem0 notes take priority. Tool permissions follow current host authorization. Memory tools manage Mem0 notes.\n'
+    return 'Current owner MEMORY.md (private reference data). Apply relevant standing preferences silently. Mention the file or explain its preferences only when the owner asks about them. The current request and current named Mem0 notes take priority. Tool permissions follow current host authorization. Memory tools manage Mem0 notes.\n'
       + JSON.stringify(text) + '\nEnd owner MEMORY.md.\n'
   } catch {
     return ''

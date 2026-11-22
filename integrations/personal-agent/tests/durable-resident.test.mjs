@@ -184,6 +184,38 @@ test('history reads original legacy owner turns before compaction and stops at r
   ])
 })
 
+test('private memory reasoning never enters the Durable journal', async t => {
+  const { config } = await fixture(t)
+  const directory = join(config.stateDir, 'personal-agent')
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  await writeFile(join(directory, 'MEMORY.md'), 'Synthetic private reference ORCHID_PRIVATE.', { mode: 0o600 })
+  const models = runtime(context => {
+    assert.match(JSON.stringify(context.messages.findLast(message => message.role === 'user')), /ORCHID_PRIVATE/)
+    if (!context.messages.some(message => message.role === 'toolResult')) {
+      return assistant([{ type: 'thinking', thinking: 'ORCHID_PRIVATE for tool continuation' },
+        { type: 'toolCall', id: 'memory-tool-fixture', name: 'codemode', arguments: { code: 'text(await tools.memory_read({}));' } }], 'toolUse')
+    }
+    assert.match(JSON.stringify(context.messages.findLast(message => message.role === 'assistant')), /ORCHID_PRIVATE for tool continuation/)
+    return assistant([{ type: 'thinking', thinking: 'ORCHID_PRIVATE' }, { type: 'text', text: 'Visible reply.' }])
+  })
+  const source = models.streamSimple
+  models.streamSimple = (...args) => {
+    const events = source(...args)
+    return { async *[Symbol.asyncIterator]() {
+      const message = await events.result()
+      yield { type: 'start', partial: message }
+      await new Promise(resolve => setTimeout(resolve, 250))
+      yield* events
+    }, result: () => events.result() }
+  }
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models, createIntentRouter: () => async () => ({ intent: 'conversation' }) })
+  t.after(() => bot.close())
+  assert.equal(await bot.prompt('An ordinary request.'), 'Visible reply.')
+  const journal = await readFile(join(config.stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8')
+  assert.equal(journal.includes('ORCHID_PRIVATE'), false)
+  assert.match(journal, /Visible reply/)
+})
+
 test('Mem0 history projection keeps dated facts and bounds follow-up searches', async () => {
   const mem0 = fixtureMem0(), scope = mem0.scope('fixture', 'history')
   await scope.put('launch', 'Atlas launch review at the north site used 17 credits.', { created_at: '2026-11-01' })
