@@ -4,7 +4,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 const { randomUUID, createHash } = require('node:crypto')
 const { createStateStore } = require('./state-store.cjs')
-const { createSessionInventory } = require('./readers.cjs')
+const { createSessionInventory, createOwnedPiNameReader, sessionIdentity, linkPersistedPiReplies } = require('./readers.cjs')
 const { openNativeSession: defaultOpenNativeSession } = require('./native-session.cjs')
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -16,6 +16,9 @@ const failure = code => Object.assign(Error(code), { code })
 function createSessionGateway({ stateDirectory, inventory = createSessionInventory(), openNativeSession = defaultOpenNativeSession,
   providers = { pi: {}, codex: {}, claude: {} }, now = Date.now, maxRunning = 8, authorizeProject = () => true, onDiagnostic = () => {} } = {}) {
   const store = createStateStore(stateDirectory), records = new Map(), runtimes = new Map(), locks = new Map(), drafts = new Map(), listeners = new Set(), opening = new Set(), controllers = new Map()
+  const piSessionRoot = path.join(store.root, 'native', 'pi', 'sessions')
+  const ownedPiName = createOwnedPiNameReader(piSessionRoot)
+  let observedNames = new Map()
   let closed = false
   const save = record => { record.updatedAt = now(); store.write('sessions', record.sessionId, record) }
   for (const record of store.list('sessions')) {
@@ -32,8 +35,10 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
     const state = native?.state || record.state
     const live = Boolean(native && state !== 'ended')
     const nativeTurnId = native?.nativeTurnId || null
+    const privateName = record.agent === 'pi' ? ownedPiName(record) : undefined
+    const name = privateName ?? observedNames.get(record.agent + ':' + record.nativeSessionId) ?? record.name
     const { nativeSessionFile, initialPrompt, ...publicRecord } = record
-    return { ...publicRecord, state, nativeTurnId, uuid: id, pid: null, isAlive: live,
+    return { ...publicRecord, ...(typeof name === 'string' ? { name } : {}), state, nativeTurnId, uuid: id, pid: null, isAlive: live,
       status: state === 'running' || state === 'waiting' ? 'running' : state === 'idle' ? 'settled' : state === 'ended' || state === 'interrupted' ? 'exited' : 'unknown',
       workspaceName: path.basename(record.cwd) || record.cwd,
       revision: hash([id, record.agent, record.nativeSessionId, record.controlEpoch, record.lifecycle, nativeTurnId]),
@@ -101,6 +106,8 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
   async function list(project, refresh = true) {
     const retained = inventory.snapshot?.()
     const observed = refresh || !retained?.sessions ? await inventory.scan() : retained
+    observedNames = new Map(observed.sessions.filter(session => typeof session.name === 'string')
+      .map(session => [session.agent + ':' + session.nativeSessionId, session.name]))
     const owned = [...records.keys()].map(snapshot)
     const identities = new Set(owned.filter(s => s.nativeSessionId).map(s => s.agent + ':' + s.nativeSessionId))
     const combined = [...owned, ...observed.sessions.filter(s => !identities.has(s.agent + ':' + s.nativeSessionId))]
@@ -128,7 +135,22 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
       if (retained.length >= 300 || bytes + size > 900 * 1024) break
       bytes += size; retained.unshift(event)
     }
-    return { events: retained, position: rows.at(-1)?.position || 0, sessionId: id, truncated: events.size > retained.length || rows.length >= 300 }
+    const record = records.get(id)
+    const completeJournal = rows[0]?.position === 1 && events.size === retained.length
+    let replies = retained
+    if (record.agent === 'pi' && record.nativeSessionFile) {
+      try {
+        const file = record.nativeSessionFile
+        let root = piSessionRoot
+        if (!file.startsWith(piSessionRoot + path.sep)) {
+          const source = inventory.source(sessionIdentity('pi', record.nativeSessionId))
+          if (source.file !== file || source.cwd !== record.cwd) throw Error('Native Pi source changed')
+          root = path.dirname(source.file)
+        }
+        replies = linkPersistedPiReplies(root, record, retained, completeJournal)
+      } catch { /* The journal remains readable if the original path is unavailable. */ }
+    }
+    return { events: replies, position: rows.at(-1)?.position || 0, sessionId: id, truncated: events.size > retained.length || rows.length >= 300 }
   }
   const validText = text => typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 16384
   async function deliver(record, runtime, text, messageId, behavior) {
@@ -173,6 +195,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
       const previousHistory = source ? await inventory.history(id) : null
       if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
       const record = records.get(id) || { sessionId: id, agent: current.agent, nativeSessionId: current.nativeSessionId, cwd: current.cwd, latestGoal: current.latestGoal || '', activity: current.activity || '', controlEpoch: 0, position: 0, createdAt: now() }
+      if (typeof current.name === 'string') record.name = current.name
       if (record.explicitEnded) throw failure('native_session_explicitly_ended')
       if (!Object.hasOwn(providers, record.agent)) throw failure('native_provider_unavailable')
       if (request.text !== undefined && !validText(request.text)) throw failure('invalid_native_prompt')

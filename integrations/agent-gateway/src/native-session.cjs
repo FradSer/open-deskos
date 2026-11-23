@@ -83,7 +83,8 @@ async function openNativeSession(agent, options = {}) {
     for (const event of normalizeEvents(agent, { nativeSessionId }, [{ row, offset: ++sequence }])) {
       if (event.kind === 'user') continue // The gateway journal owns admission and user-message identity.
       emitMessage(agent === 'claude' ? { ...event, eventId: digest([runtimeId, nativeTurnId, row.uuid || sequence, event.kind, event.toolCallId || null]) }
-        : agent === 'pi' && event.kind === 'assistant' ? { ...event, eventId: piMessageId || digest([runtimeId, nativeTurnId, sequence]), partial: false } : event)
+        : agent === 'pi' && event.kind === 'assistant' ? { ...event, eventId: piMessageId || digest([runtimeId, nativeTurnId, sequence]), partial: false,
+          ...(Number.isSafeInteger(row.message?.timestamp) ? { nativeMessageAt: row.message.timestamp } : {}) } : event)
     }
   }
   const endProcess = () => {

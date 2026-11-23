@@ -54,9 +54,10 @@ for (const name of ['Heading', 'Text', 'Badge', 'Reading', 'Metric', 'Readings',
 export const presentationRules = Object.freeze([
   'Compose the card freely from shared primitives. Choose text, headings, badges, readings, metrics, stacks, rows, dividers, or option lists to suit the content. Different topics deserve different compositions. Do not reuse a fixed shape.',
   'Use the smallest useful composition. Simple content can stay as Text. There is no required reading count or component quota.',
-  'Use Reading and Metric for source values with concise display labels. Labels describe the value; they add no factual claim. Group related readings with Readings; use Stack or Row for mixed components.',
+  'Use Readings for short, comparable source values with specific labels. Reserve Metric for an important measured value. A sentence, explanation, or qualification belongs in Text next to the fact it qualifies. Use Stack for mixed content and Row for short items that can sit together.',
   'Use OptionSet as a read-only list of supported alternatives, including different workflows. Options help the owner compare; they never execute, authorize, select, or promise an action. Each Option has a visible label and an internal value identifier.',
-  'Keep one concise conclusion and show each supporting fact once. Avoid repeated prose, decorative headings, filler, and inventories that obscure the useful result.',
+  'Start with the useful result or reason. Use a heading only to name a distinct section. Treat a reading label and its value as one fact. Do not show that fact again in a heading, badge, or paragraph.',
+  'Use neutral tone for ordinary detail and sentences. Use warn or good on a short status or value only when it distinguishes an important result.',
   'When comparing alternatives, keep their differences and qualifications together. OptionSet can hold complete concise option labels; do not repeat the same choices in the conclusion, a reading inventory, and a paragraph.',
   'Brevity must preserve material alternatives, conditions, limitations, and code identifiers. Do not omit them to satisfy a short copy target. Never invent a comparison or choice that the source does not support.',
 ])
@@ -113,42 +114,29 @@ const HOST_RULES = [
 // Generic compositions cite host-issued evidence and show either an approved
 // action or a read-only owner step.
 export const OPENUI_EXAMPLE = `root = Suggestions([s1])
-s1 = Suggestion([a1, badge1, d1, stack1, b1],"commute-anomaly","k-commute",["e0","e1","e2"])
-a1 = Advice("通勤用时不等于平时用时。")
-badge1 = Badge("偏离常态","warn")
-d1 = Divider()
-stack1 = Stack([h1, row1],"vertical")
-h1 = Heading("本轮观察")
-row1 = Row([m1, m2])
-m1 = Metric("通勤用时","52分钟","warn")
-m2 = Metric("平时用时","24分钟")
+s1 = Suggestion([a1, r1, b1],"commute-anomaly","k-commute",["e0","e1","e2"])
+a1 = Advice("今天通勤比平时慢。")
+r1 = Readings([c1, c2])
+c1 = Reading("今天","52分钟","warn")
+c2 = Reading("平时","24分钟")
 b1 = ApprovedAction("open")`
 
 export const OPENUI_EXAMPLES = [
   OPENUI_EXAMPLE,
   `root = Suggestions([s1])
-s1 = Suggestion([a1, t1, readings1, options1, b1],"commitment-guard","k-guard",["e0","e1","e2"])
+s1 = Suggestion([a1, readings1, options1, b1],"commitment-guard","k-guard",["e0","e1","e2"])
 a1 = Advice("下一场评审的缓冲时间不足。")
-t1 = Text("以下读数来自本轮引用观察。","neutral")
-readings1 = Readings([c1, c2, c3])
+readings1 = Readings([c1, c2])
 c1 = Reading("开始时间","14:00")
-c2 = Reading("剩余缓冲","12","warn")
-c3 = Reading("路上用时","34")
+c2 = Reading("剩余缓冲","12分钟","warn")
 options1 = OptionSet([o1, o2])
-o1 = Option("搭公交到场，需核对班次","bus")
+o1 = Option("搭公交约34分钟，班次待核对","bus")
 o2 = Option("线上参加，会议链接待确认","online")
 b1 = ApprovedAction("open")`,
   `root = Suggestions([s1])
-s1 = Suggestion([a1, badge1, stack1, b1],"release-pipeline","k-release",["e0","e1"])
-a1 = Advice("主线验证已全部通过。")
-badge1 = Badge("验证通过","good")
-stack1 = Stack([h1, r1, d1, t1],"vertical")
-h1 = Heading("检查结果")
-r1 = Readings([c1, c2])
-c1 = Reading("通过用例","116","good")
-c2 = Reading("失败用例","0","good")
-d1 = Divider()
-t1 = Text("读数来自持续集成的当前报告。")
+s1 = Suggestion([a1, t1, b1],"release-pipeline","k-release",["e0","e1"])
+a1 = Advice("主线测试已通过，设备验收还需确认。")
+t1 = Text("目前只有桌面环境的验证结果。")
 b1 = ApprovedAction("open")`,
   `root = Suggestions([s1])
 s1 = Suggestion([a1, r1, n1],"intent-review","k-review",["e0"])

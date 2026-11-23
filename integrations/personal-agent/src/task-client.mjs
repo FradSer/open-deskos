@@ -221,7 +221,7 @@ const exchange = taskTransportExchange
 
 
 /** Internal completion-only subscription. It never issues inventory queries or mutations. */
-export function watchTaskCompletions(target, {signal = undefined, onCompletion = () => {}, onState = (_state) => {}} = {}) {
+export function watchTaskCompletions(target, {signal = undefined, onCompletion = (_completion = undefined) => {}, onState = (_state) => {}} = {}) {
   if(!Array.isArray(target.roots) || !target.roots.length || target.roots.length>32 || !target.roots.every(root=>carriedProject(root,Boolean(target.host))))throw Error('Invalid completion roots')
   const command=taskCompletionCommand(target.executable,target.host),lifetime=new AbortController()
   const abort=()=>lifetime.abort()
@@ -257,7 +257,8 @@ export function watchTaskCompletions(target, {signal = undefined, onCompletion =
               }else{
                 if(record.type==='heartbeat'){if(Object.keys(record).length!==3 || Object.keys(record).some(key=>!['version','requestId','type'].includes(key)))throw Error();continue}
                 if(Object.keys(record).some(key=>!['version','requestId','type','taskId','project','lastTurnId','outcome'].includes(key)) || record.type!=='completion' || !UUID.test(record.taskId) || !UUID.test(record.lastTurnId) || !carriedProject(record.project,Boolean(target.host)) || !['finished','failed','cancelled'].includes(record.outcome))throw Error()
-                onCompletion()
+                const {taskId,project,lastTurnId,outcome}=record
+                onCompletion({taskId,project,lastTurnId,outcome})
               }
             }catch{unsupported=true;stop();return}
           })

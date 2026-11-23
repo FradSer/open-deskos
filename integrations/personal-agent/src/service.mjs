@@ -23,8 +23,9 @@ function boundedText(text, limit, label) {
 
 /** @typedef {{stop: () => Promise<string>, cleanup: () => Promise<void>, done: Promise<void>}} Recording */
 /** @typedef {{text: string, ui?: object}} ReplyPresentation */
-/** @typedef {{id: string, label: string, text: string, context: string, rideRoute?: string, expiresAt?: number, perform?: () => Promise<{message: string, presentation: ReplyPresentation}>}} ReplyAction */
-/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getReplyActions?: () => ReplyAction[], failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
+/** @typedef {(reply: {transcript: string, message: string}) => boolean} ReplyMatcher */
+/** @typedef {{id: string, label: string, text: string, context?: string, rideRoute?: string, expiresAt?: number, matchesReply?: ReplyMatcher, perform?: () => Promise<{message: string, presentation: ReplyPresentation}>}} ReplyAction */
+/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getReplyActions?: () => ReplyAction[], findReplyId?: (matches: ReplyMatcher) => string | undefined, failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
 
 export class PersonalAgentService {
   /** @param {Dependencies} dependencies */
@@ -317,7 +318,12 @@ export class PersonalAgentService {
     }
     if (this.dependencies.getReplyActions) {
       const actions = this.replyActions()
-      this.status.replyActions = actions.map(({text,perform,rideRoute,...action}) => action)
+      this.status.replyActions = actions.flatMap(({text,perform,rideRoute,matchesReply,...action}) => {
+        if (!matchesReply) return [action]
+        const currentReply = state === 'idle' && this.status.ownerTurnId && !this.status.ownerOnly && !this.status.replyTo && matchesReply(this.status)
+        const targetTurnId = currentReply ? this.status.ownerTurnId : this.dependencies.findReplyId?.(matchesReply)
+        return targetTurnId ? [{...action,targetTurnId}] : []
+      })
       const showActions = !this.status.replyTo && (!this.status.ownerOnly || this.status.proposalReply)
       this.replyRideRoutes = new Set(showActions ? actions
         .filter(action => action.expiresAt === undefined || action.expiresAt > Date.now())

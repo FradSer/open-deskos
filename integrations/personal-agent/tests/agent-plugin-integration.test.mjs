@@ -448,6 +448,94 @@ test('remote summary and faithfulness correction require one citation per actual
  })
 })
 
+test('remote model references restore original citations through synthesis and review', async t => {
+  const { config } = await fixture(t)
+  config.personal.agentPlugins = { enabled: ['completion', 'remote_conversation'], autoLearn: false }
+  const records = [
+    { key: 'a'.repeat(64), revision: 'b'.repeat(64), conclusion: '导出完成。\n目录：`SPEC.md`。' },
+    { key: 'c'.repeat(64), revision: 'd'.repeat(64), conclusion: '', availability: 'unavailable' },
+  ]
+  let requests = 0
+  const runtime = offline(context => {
+    assert.deepEqual(visibleTools(context), [])
+    const all = JSON.stringify(context.messages)
+    const input = JSON.parse(context.messages.findLast(message => message.role === 'user').content.slice('Personal Agent request:\n'.length))
+    assert.deepEqual(input.sourceRefs, { s1: records[0].key, s2: records[1].key })
+    requests++
+    if (all.includes('Review only the faithfulness')) {
+      assert.deepEqual(input.updates.map(update => update.sourceKeys), records.map(record => [record.key]))
+      return assistant(JSON.stringify({ status: 'passed', reason: 'The updates preserve each source scope.', citations: ['s1', 's2'] }))
+    }
+    return assistant(JSON.stringify({ updates: [
+      { text: '导出完成，目录为 `SPEC.md`。', taskName: '文档导出', sourceKeys: [records[0].key] },
+      { text: '无法读取验收结果。', taskName: '设备验收', sourceKeys: ['s2'] },
+    ], citations: requests === 1 ? ['s1', 's3'] : ['s1', 's2'] }))
+  })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => runtime })
+  try {
+    const result = await bot.summarizeRemote({ records, omitted: 0, incomplete: true })
+    assert.deepEqual(result.citations, [
+      { key: records[0].key, revision: records[0].revision, field: 'conclusion', quote: records[0].conclusion },
+      { key: records[1].key, revision: records[1].revision, field: 'availability', quote: 'unavailable' },
+    ])
+    assert.equal(requests, 3)
+  } finally { await bot.close() }
+})
+
+test('a remote summary review can finish after the generation deadline expires', async t => {
+  const { config } = await fixture(t)
+  config.personal.agentPlugins = { enabled: ['completion', 'remote_conversation'], autoLearn: false }
+  config.env.ODK_AGENT_PLUGIN_TIMEOUT_MS = '1000'
+  const source = { key: 'a'.repeat(64), revision: 'b'.repeat(64), conclusion: '导出完成。' }
+  const runtime = offline(context => {
+    if (JSON.stringify(context.messages).includes('Review only the faithfulness')) {
+      deadlines[0].abort()
+      return assistant(JSON.stringify({ status: 'passed', reason: 'The summary preserves the result.', citations: ['s1'] }))
+    }
+    return assistant(JSON.stringify({ updates: [{ text: source.conclusion, taskName: '文件导出', sourceKeys: ['s1'] }], citations: ['s1'] }))
+  })
+  const deadlines = []
+  const bot = await createPersonalAgent(config, { createRuntime: async () => runtime })
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    if (ms !== 1000) return timeout(ms)
+    const deadline = new AbortController()
+    deadlines.push(deadline)
+    return deadline.signal
+  })
+  try {
+    const result = await bot.summarizeRemote({ records: [source], omitted: 0, incomplete: false })
+    assert.equal(result.updates[0].text, source.conclusion)
+    assert.equal(deadlines.length, 2)
+    assert.equal(deadlines[1].signal.aborted, false)
+  } finally { await bot.close() }
+})
+
+test('native layout groups a long answer without another content review', async t => {
+  const { config } = await fixture(t)
+  const outcome = '两份配置清单的依赖版本一致。'.repeat(13)
+  const evidence = '配置文件记录了版本。是否完成安装需要读取设备上的依赖。'.repeat(20)
+  const original = [outcome, '## 核对范围', evidence].join('\n\n')
+  let calls = 0
+  const runtime = offline(context => {
+    assert.deepEqual(visibleTools(context), [])
+    assert.match(JSON.stringify(context.messages), /Arrange the immutable source components/)
+    assert.match(JSON.stringify(context.messages), /核对范围/)
+    return assistant(JSON.stringify({openui: ++calls === 1
+      ? 'root = Suggestion([source_2, source_0, source_1])'
+      : 'root = Suggestion([source_0, section])\nsection = Stack([source_1, source_2])'}))
+  })
+  const bot = await createPersonalAgent(config, {createRuntime: async () => runtime})
+  try {
+    const layout = await bot.projectReply(original, undefined, {reviewedRemote:true,nativeSource:true})
+    assert.equal(calls, 2, 'a reordered layout receives a format correction')
+    assert.deepEqual(layout.ui.children, [
+      {type:'Text',props:{value:outcome},children:[]},
+      {type:'Stack',props:{},children:[{type:'Heading',props:{value:'核对范围'},children:[]},{type:'Text',props:{value:evidence},children:[]}]},
+    ])
+  } finally { await bot.close() }
+})
+
 test('remote faithfulness review holds unsupported numeric, execution, and evidence-gap claims',async t=>{
  for(const badSummary of ['The supplied total is independently verified as 6.','The remote task passed all tests and completed delivery.','Pi reported a total of 7.','All connected task conclusions are complete and current.'])await t.test(badSummary,async t=>{
   const {config}=await fixture(t);config.personal.agentPlugins={enabled:['completion','remote_conversation'],autoLearn:false}
@@ -493,6 +581,24 @@ test('explicit Intent plugin persists through actual Durable Code Mode only afte
   } finally { await bot.close() }
 })
 
+test('ordinary Personal Agent replies receive result-first writing instructions', async t => {
+  const { config } = await fixture(t)
+  const answer = '发布仍缺少签名凭据。构建文件已经生成。'
+  const runtime = offline(context => {
+    const instructions = JSON.stringify(context.messages)
+    assert.match(instructions, /The first visible sentence gives the answer, result, or blocker/)
+    assert.match(instructions, /Put material limitations beside the result/)
+    assert.match(instructions, /Keep exact requested wording, commands, and other literal deliverables intact and show them once/)
+    return assistant(answer)
+  })
+  const bot = await createPersonalAgent(config, {
+    createRuntime: async () => runtime,
+    createIntentRouter: () => async () => ({ intent: 'conversation' }),
+  })
+  try { assert.equal(await bot.prompt('现在能发布吗？'), answer) }
+  finally { await bot.close() }
+})
+
 test('remote providers create short Chinese task updates and review their own source assignments',async t=>{
  const {config}=await fixture(t);config.personal.agentPlugins={enabled:['completion','remote_conversation'],autoLearn:false}
  const records=[{key:'ui',revision:'a'.repeat(64),conclusion:'已修复窗口缩放后的文字遮挡，相关布局检查通过。'},{key:'build',revision:'b'.repeat(64),conclusion:'构建仍在等待签名凭据，尚未生成发布文件。'}]
@@ -503,10 +609,14 @@ test('remote providers create short Chinese task updates and review their own so
   const all=JSON.stringify(context.messages),user=context.messages.findLast(m=>m.role==='user'),input=JSON.parse(user.content.slice('Personal Agent request:\n'.length))
   assert.deepEqual(input.records,records);assert.match(all,/Simplified Chinese/);assert.match(all,/sourceKeys/);assert.match(all,/taskName/);assert.match(all,/not a miniature handoff document/)
   assert.match(all,/Technical provenance remains available through remote_pi_updates/)
+  assert.match(all,/The first visible sentence gives the answer, result, or blocker/)
+  assert.doesNotMatch(all,/Aim for 80 to 180 Chinese characters/)
   assert.match(all,/Do not append blanket reported or unverified disclaimers/)
   assert.match(all,/Address the owner's task directly/);assert.match(all,/do not narrate receiving, reading, or summarizing a report/);assert.match(all,/An arranged next step requires source evidence of that arrangement/)
   if(all.includes('Summarize supplied connected Pi reports')){summaries++;return assistant(JSON.stringify({updates,citations}))}
   assert.match(all,/Review only the faithfulness/);assert.match(all,/readability/);assert.match(all,/own sourceKeys/)
+  assert.match(all,/Use needs_review when supporting detail comes before the result or its material limitation/)
+  assert.match(all,/a value contains an unrelated second field/)
   reviews++;assert.deepEqual(input.updates,updates);assert.equal(input.summary,undefined)
   return assistant(JSON.stringify({status:'passed',reason:'两条简短更新分别说明了各自任务的结果与阻塞，没有扩大核验范围。',citations}))
  })
@@ -673,7 +783,7 @@ test('actual zero-tool remote providers preserve material literal deliverables',
    assert.match(all,/Copy required literals character for character, including punctuation, capitalization, spaces, and command flags/);assert.match(all,/English labels do not replace supplied Chinese explanations/);assert.match(all,/Use simple quotation marks/);assert.match(all,/Markdown formatting is not required/);assert.match(all,/retain both material parts/)
    if(all.includes('Summarize supplied connected Pi reports')){assert.ok(!all.includes('First check material deliverables before general faithfulness'));summaries++;return assistant(JSON.stringify({updates,citations}))}
    assert.match(all,/First check material deliverables before general faithfulness or readability/);assert.match(all,/Compare the actual source character sequence directly with the update text/);assert.match(all,/Citation quotes do not supply text missing from an update/);assert.match(all,/Check supplied Chinese explanations separately/)
-   assert.ok(all.indexOf('First check material deliverables')<all.indexOf('Return exactly records.length citations'));assert.ok(all.indexOf('First check material deliverables')<all.indexOf('Speak as a personal assistant'))
+   assert.ok(all.indexOf('First check material deliverables')<all.indexOf('Return one citation per record'));assert.ok(all.indexOf('First check material deliverables')<all.indexOf('Speak as a personal assistant'))
    assert.match(all,/use needs_review when an update omits or alters a material literal result/);assert.match(all,/Treat changed literal punctuation or missing material explanations as alterations or omissions/);assert.match(all,/Do not mentally restore the original punctuation or translate English labels/);assert.deepEqual(input.updates,updates);reviews++
    return assistant(JSON.stringify({status,reason:status==='passed'?'保留必要的字面结果与本次只读边界，没有执行或承诺。':'翻译或改写省略了理解与使用所需的字面交付结果。',citations}))
   })

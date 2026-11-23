@@ -156,6 +156,7 @@ function reportedSession(session, machine) {
     updatedAt: Number.isFinite(session.updatedAt) ? session.updatedAt : 0,
     latestGoal: typeof session.latestGoal === 'string' ? session.latestGoal : '',
     activity: typeof session.activity === 'string' ? session.activity : '',
+    ...(typeof session.name === 'string' ? { name: session.name } : {}),
     modifiedFiles: [],
     source: 'odk-link',
     reportedBy: machine,
@@ -339,7 +340,7 @@ function normalizedReport(session, id, machine) {
     latestGoal: boundedJsonText(session.latestGoal, 8 * 1024),
     activity: boundedJsonText(session.activity, 4 * 1024),
     ...(session.discovered === true ? { discovered: true } : {}),
-    ...(typeof session.name === 'string' ? { name: boundedJsonText(session.name, 512) } : {}),
+    ...(typeof session.name === 'string' ? { name: session.name.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ').trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, '').trimEnd() } : {}),
     ...agentFields(session),
   }
   for (const limit of [4096, 2048, 1024, 512, 256, 0]) {

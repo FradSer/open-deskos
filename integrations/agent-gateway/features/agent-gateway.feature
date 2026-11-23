@@ -22,6 +22,15 @@ Feature: One resident gateway for remote coding agents
     And session identity includes the provider and native identity
     And a readable history does not grant control of a running terminal
 
+  Scenario: A session keeps its native display name
+    Given Codex, Pi, and Claude have saved session names
+    When the gateway reads their sessions and their native metadata
+    Then each session exposes its owner's native display name
+    And a Claude custom title takes precedence over an automatic title
+    And later renames follow the same session identity
+    And Pi sessions created by the gateway also expose their native names
+    And all native files remain read-only to the gateway
+
   Scenario: An owner replies through a native agent connection
     Given the gateway owns a live native session connection
     When the owner submits a message for the displayed session revision
@@ -117,6 +126,13 @@ Feature: One resident gateway for remote coding agents
     And later snapshots update the message instead of repeating it
     And unknown process state remains unknown
     And the report channel grants no control authority
+
+  Scenario: A completed Pi reply carries its persisted message identity
+    Given the Gateway reads the original Pi session and its own journal
+    When both histories identify the same completed reply
+    Then the journal reply retains its event ID and also identifies the persisted Pi message
+    And repeated reply text does not identify a match on its own
+
   Scenario: A cancelled native approval is absent from current requests
     Given a live native turn is waiting for a tool approval
     When the provider withdraws that approval before the turn ends

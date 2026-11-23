@@ -20,7 +20,7 @@ function conclusionPage(machines, { cursor = null, limit = 16 } = {}) {
       historyTruncated: true, truncated: event?.truncated === true || (event?.text?.length ?? 0) > 2048,
       execution: 'reported_unverified', conclusionOutcome:event?.stopReason==='stop'?'reported_finished':'unknown',eventId:event?.eventId??null,conclusionIsLatestAssistant:event===entry.events.findLast(item=>item.kind==='assistant'), latestEventIsAssistant: entry.events.at(-1)?.kind === 'assistant' }
     if (entry.session.agent) { record.agent = entry.session.agent; record.nativeSessionId = entry.session.nativeSessionId; record.gateway = entry.session.gateway === true }
-    records.push({ ...record, revision: hash({...record,updatedAt:undefined}) })
+    records.push({ ...record, ...(typeof entry.session.name === 'string' ? { sessionName: entry.session.name } : {}), revision: hash({...record,updatedAt:undefined}) })
   }
   records.sort((a,b) => a.key.localeCompare(b.key))
   const start = cursor === null ? 0 : records.findIndex(record => record.key === cursor) + 1

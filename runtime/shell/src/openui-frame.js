@@ -72,12 +72,14 @@ function parseReplyActions(status, {allowOwnerOnly = false} = {}) {
   const ids = new Set(), actions = []
   for (const value of values) {
     if (!value || !/^[a-f0-9]{64}$/.test(value.id) || ids.has(value.id)
-      || !clean(value.label,80) || !clean(value.context,2400)
+      || !clean(value.label,80) || value.context !== undefined && !clean(value.context,2400)
+      || value.targetTurnId !== undefined && (typeof value.targetTurnId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.targetTurnId))
       || value.expiresAt !== undefined && (!Number.isSafeInteger(value.expiresAt) || value.expiresAt <= Date.now())) return []
     ids.add(value.id)
-    actions.push({id:value.id,label:value.label,context:value.context,...(value.expiresAt === undefined ? {} : {expiresAt:value.expiresAt})})
+    actions.push({id:value.id,label:value.label,...(value.context === undefined ? {} : {context:value.context}),
+      ...(value.expiresAt === undefined ? {} : {expiresAt:value.expiresAt}),...(value.targetTurnId === undefined ? {} : {targetTurnId:value.targetTurnId})})
   }
-  return actions
+  return actions.every(action=>action.targetTurnId===actions[0]?.targetTurnId) ? actions : []
 }
 
 module.exports = { validOpenUITree, parseReplyPresentation, parseReplyActions }

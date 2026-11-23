@@ -343,3 +343,9 @@ Scenario: A macOS process snapshot resolves Pi work directories in one bounded l
     When Agent Sessions opens beside Personal Agent on a narrow desktop
     Then lane headings remain on one line at the existing font size
     And horizontal scrolling and keyboard focus can reach every lane
+
+  Scenario: The Session page identifies a named session by its native title
+    Given a native agent reports a session name and a latest request
+    When the owner reads the board or opens the session
+    Then the session label uses its native name
+    And the latest request remains the label for unnamed sessions

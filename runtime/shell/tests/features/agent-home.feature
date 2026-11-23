@@ -911,8 +911,9 @@ Scenario: Hidden previews capture the current native viewport
     And the name capsule has a visible fill and outline in the active theme
     And scrolling messages remain visible and fade beside the capsule
     And the header allows scrolling through the overlay
-    And the first message starts below the measured header and any visible task navigation
-    And selected task navigation retains a readable and interactive return button
+    And the first message starts below the measured header
+    And a selected session adds an icon-only return control inside the existing header
+    And session navigation adds no header height or repeated title
     And the name and visible status group stay centered in the capsule
     And the capsule has no arrow, editing action, or keyboard stop
     And the composer retains keyboard and pointer access
@@ -1076,3 +1077,8 @@ Scenario: Hidden previews capture the current native viewport
     When an idle caption restores the reading anchor after a busy caption
     Then layout compensation does not count as an upward owner scroll
     And earlier history waits for the next owner navigation
+  Scenario: A superseded Pi report leaves the displayed conversation
+    Given the Shell already displays a Pi report and the confirmed original reply
+    When the resident identifies the report as a duplicate
+    Then the Shell removes the duplicate and keeps the original reply
+    And a later native title update keeps the original reply in place

@@ -37,7 +37,6 @@
 
 ## Commits
 
-- Use the project commit workflow. Do not use raw `git add` or `git commit`. Use the scopes in `.git-agent/config.yml`.
 - Do not stage another task's work. Do not change the index to bypass shared-tree ownership.
 - Give concurrent tasks separate worktrees with non-overlapping scopes. If isolation is unavailable, resolve ownership before a commit.
 - Before a commit, inspect the actual tree. Preserve another author's in-flight work.

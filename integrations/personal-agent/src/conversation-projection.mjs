@@ -161,6 +161,9 @@ export async function createConversationProjection({file}) {
     data=next;schedule()
    } catch {}
   },
+  findReplyId(matches) {
+   return data.turns.findLast(turn => turn.state === 'idle' && !turn.replyTo && matches(turn))?.id
+  },
   snapshot() {
    const saved=clone(data.turns.slice(-DISPLAY_TURN_LIMIT))
    const turns=saved.map(turn=>({...withoutReplyPresentation(turn),transcript:clipped(turn.transcript,12000),message:clipped(turn.message,44000)}))

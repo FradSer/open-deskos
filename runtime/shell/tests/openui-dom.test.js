@@ -197,6 +197,17 @@ test('message alternatives render all labels as an inert list', () => {
   assert.ok(!doc.setAttributes.some(attribute => ['tabindex', 'value'].includes(attribute.name)))
 })
 
+test('a masked label and value form one withheld reading, and repeated labels are shown once', () => {
+  const ctx = contextFor(makeDocument())
+  const masked = api.renderOpenUI(leaf('Reading', { label: 'SHA-256', value: 'a'.repeat(64) }), ctx)
+  assert.equal(masked.textContent, 'Value withheld.')
+  const repeat = api.renderOpenUI(leaf('Metric', { label: 'typecheck', value: 'typecheck passed' }), ctx)
+  assert.equal(repeat.textContent, 'typecheck passed')
+  const pair = api.renderOpenUI(leaf('Reading', { label: 'Typecheck', value: 'passed' }), ctx)
+  assert.equal(pair.children[0].textContent, 'Typecheck')
+  assert.equal(pair.children[1].textContent, 'passed')
+})
+
 test('unknown primitives render as plain text and are never dropped', () => {
   const doc = makeDocument()
   const ctx = contextFor(doc)

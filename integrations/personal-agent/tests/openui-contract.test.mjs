@@ -77,9 +77,8 @@ test('the generated prompt distinguishes read-only Intent steps from approved ac
   assert.equal(uiTypes(readOnly.ui).includes('ApprovedAction'), false)
 })
 
-test('OPENUI_EXAMPLE is valid and uses at least six distinct primitives', () => {
+test('the commute example compares the two values without a repeated status or heading', () => {
   const names = componentNames(OPENUI_EXAMPLE)
-  assert.ok(names.length >= 6, `example uses ${names.length} primitives: ${names.join(', ')}`)
   assert.ok(names.every(name => REGISTERED_PRIMITIVES.includes(name)))
   const { suggestions } = parseSuggestionDocument(OPENUI_EXAMPLE)
   assert.equal(suggestions.length, 1)
@@ -88,7 +87,7 @@ test('OPENUI_EXAMPLE is valid and uses at least six distinct primitives', () => 
   assert.ok(Array.isArray(s.evidenceIds) && s.evidenceIds.length > 0)
   assert.ok(s.actionId || s.nextStep)
   assert.equal(s.ui.type, 'Suggestion')
-  assert.ok(new Set(uiTypes(s.ui)).size >= 6, 'the parsed example keeps a composable UI tree')
+  assert.deepEqual(uiTypes(s.ui), ['Suggestion', 'Advice', 'Readings', 'Reading', 'Reading', 'ApprovedAction'])
   assert.deepEqual(JSON.parse(JSON.stringify(s.ui)), s.ui, 'the UI tree is plain JSON')
   assert.equal(Object.hasOwn(s, 'preview'), false)
 })

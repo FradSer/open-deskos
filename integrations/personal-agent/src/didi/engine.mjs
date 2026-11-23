@@ -10,6 +10,77 @@ const blocked = phase => ['submitting','unknown','active','cancelling','cancel_u
 const statusCode = value => (typeof value === 'number' && Number.isInteger(value)) || typeof value === 'string' ? (['0','1','2','4','5','7'].includes(String(value)) ? String(value) : null) : null;
 const interval = status => ['0','1'].includes(statusCode(status)) ? 30000 : ['2','4'].includes(statusCode(status)) ? 60000 : null;
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 1024;
+const statusTitle = '订单状态';
+const simulatedRide = '沙箱测试，不代表真实车辆或真实行程';
+const liveRide = '真实叫车';
+const unconfirmed = '订单状态未确认，请查询状态，勿重复叫车或取消。';
+const orderLabels = {0:'正在匹配司机',1:'司机已接单',2:'司机已到达',4:'行程中',5:'行程已完成',7:'订单已取消'};
+const receiptActions = new Set(['确认叫车','取消订单','确认取消','查看订单状态']);
+
+function renderActionReply(title, readings, notice, querySandbox = undefined) {
+  const heading = querySandbox === undefined ? 'Badge' : 'Heading';
+  return {
+    message:[title,...readings.map(node=>`${node.props.label} ${node.props.value}`),notice,...(querySandbox ? [simulatedRide] : [])].join('\n'),
+    presentation:{text:'',ui:{type:'Suggestion',props:{},children:[
+      {type:heading,props:{value:title},children:[]},
+      ...(querySandbox ? [{type:'Badge',props:{value:simulatedRide},children:[]}] : []),
+      ...(readings.length ? [{type:'Readings',props:{},children:readings}] : []),
+      {type:'Text',props:{value:notice},children:[]},
+    ]}},
+  };
+}
+
+const reading = (label,value) => ({type:'Reading',props:{label,value:String(value)},children:[]});
+
+function orderStatusReply({order, phase, sandbox, reconciliation}) {
+  const readings = order ? [reading('订单',order.orderId)] : [];
+  const code = statusCode(order?.statusCode);
+  const known = order && !order.statusUnavailable && ['active','terminal'].includes(phase) && orderLabels[code];
+  const empty = phase === 'idle' || !order && !blocked(phase) && reconciliation?.currentOrder?.noActiveOrder === true;
+  const notice = known || (empty
+    ? '当前没有确认的进行中订单。' : unconfirmed);
+  if (order?.statusText && order.statusText.trim().replace(/[。.!！]+$/u,'') !== notice) {
+    readings.push(reading(order.statusUnavailable ? '滴滴说明（未核实）' : '状态说明',order.statusText));
+  }
+  return renderActionReply(statusTitle,readings,notice,sandbox);
+}
+
+export function rideActionReply(state, operation = '') {
+  if (operation === 'status') return orderStatusReply(state);
+  const readings = [];
+  const add = (label, value) => readings.push(reading(label,value));
+  let notice;
+  if (state.phase === 'proposed' && state.proposal?.kind === 'create') {
+    add('路线',`${state.quote.route.from_name} → ${state.quote.route.to_name}`);
+    add('车型',state.proposal.product.productName);
+    add('预估价',`${state.proposal.product.priceText}（预估，非最终车费）`);
+    add('有效期',new Date(state.quote.expiresAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'}));
+    notice = '请核对行程，点击“确认叫车”后才会下单。';
+  } else {
+    if (state.order) add('订单',state.order.orderId);
+    notice = state.phase === 'active' && state.proposal?.kind === 'cancel'
+      ? '取消费用尚未确认。点击“确认取消”后才会取消订单。'
+      : state.phase === 'active' ? '订单已创建。请以滴滴返回的后续订单状态为准。'
+        : state.phase === 'terminal' ? operation === 'cancel' || statusCode(state.order?.statusCode) === '7' ? '订单已取消。' : '订单已结束。'
+          : state.phase === 'idle' ? '当前没有确认的进行中订单。'
+            : unconfirmed;
+    if (state.order?.statusText) add('状态说明',state.order.statusText);
+  }
+  return renderActionReply(state.sandbox ? simulatedRide : liveRide,readings,notice);
+}
+
+function matchOrderReply({sandbox, order, quote}) {
+  const environment = sandbox ? simulatedRide : liveRide;
+  return ({transcript,message}) => {
+    const lines = message.split('\n');
+    const status = lines[0] === statusTitle && lines.includes(simulatedRide) === sandbox;
+    // Receipts saved by older releases still use the ride environment as their heading.
+    const legacy = lines[0] === environment && (receiptActions.has(transcript) || /^(?:确认叫车|确认取消订单)[\s　]/u.test(transcript));
+    if (!status && !legacy) return false;
+    return order ? lines[1] === `订单 ${order.orderId}`
+      : Boolean(quote && !lines[1]?.startsWith('订单 ') && lines.includes(unconfirmed));
+  };
+}
 
 /** A single resident controller owns each state file. No automatic mutation retries. */
 export async function createRideEngine({stateFile, call, sandbox = true, now = Date.now, quoteTtlMs = 120000, onUpdate = (_snapshot) => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = timer => clearTimeout(timer)}) {
@@ -70,61 +141,35 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
     queue = task.catch(() => {}); return task;
   };
   const disarm = () => { userText=''; proposalTurn=-1; proposalDeadline=0; };
-  const environment = sandbox ? '沙箱测试，不代表真实车辆或真实行程' : '真实叫车';
+  const environment = sandbox ? simulatedRide : liveRide;
   let performingAction = false;
-  const actionReply = operation => {
-    const readings = [];
-    const add = (label, value) => readings.push({type:'Reading',props:{label,value:String(value)},children:[]});
-    let notice;
-    if (state.phase === 'proposed' && state.proposal?.kind === 'create') {
-      add('路线',`${state.quote.route.from_name} → ${state.quote.route.to_name}`);
-      add('车型',state.proposal.product.productName);
-      add('预估价',`${state.proposal.product.priceText}（预估，非最终车费）`);
-      add('有效期',new Date(state.quote.expiresAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'}));
-      notice = '请核对行程，点击“确认叫车”后才会下单。';
-    } else {
-      if (state.order) add('订单',state.order.orderId);
-      notice = state.phase === 'active' && state.proposal?.kind === 'cancel'
-        ? '取消费用尚未确认。点击“确认取消”后才会取消订单。'
-        : state.phase === 'active' ? '订单已创建。请以滴滴返回的后续订单状态为准。'
-          : state.phase === 'terminal' ? operation === 'cancel' || statusCode(state.order?.statusCode) === '7' ? '订单已取消。' : '订单已结束。'
-            : state.phase === 'idle' ? '当前没有确认的进行中订单。'
-              : '订单状态未确认，请查询状态，勿重复叫车或取消。';
-      if (state.order?.statusText) add('状态说明',state.order.statusText);
-    }
-    return {
-      message:[environment,...readings.map(node=>`${node.props.label} ${node.props.value}`),notice].join('\n'),
-      presentation:{text:'',ui:{type:'Suggestion',props:{},children:[
-        {type:'Badge',props:{value:environment},children:[]},
-        ...(readings.length ? [{type:'Readings',props:{},children:readings}] : []),
-        {type:'Text',props:{value:notice},children:[]},
-      ]}},
-    };
-  };
   // Host-owned controls are separate from generated prose and cannot restore authority.
   const replyActions = () => {
     if (closed) return [];
     const ride = state.quote?.route;
     const rideRoute = state.phase !== 'terminal' && ride?.from_name && ride?.to_name
       ? `${ride.from_name} → ${ride.to_name}` : undefined;
-    const action = (label, command, context, expiresAt = undefined, execute = undefined, operation = '') => {
-      /** @type {{id:string,label:string,text:string,context:string,rideRoute?:string,expiresAt?:number,perform?:()=>Promise<ReturnType<typeof actionReply>>}} */
+    const action = (label, command, context, expiresAt = undefined, execute = undefined, operation = '', matchesReply = undefined) => {
+      /** @type {{id:string,label:string,text:string,context?:string,rideRoute?:string,expiresAt?:number,matchesReply?:(reply:{transcript:string,message:string})=>boolean,perform?:()=>Promise<ReturnType<typeof rideActionReply>>}} */
       const value = {
       id: createHash('sha256').update(JSON.stringify([actionSession,state.phase,state.quote?.id,state.order?.orderId,state.proposal?.confirmationPhrase,label,command,expiresAt])).digest('hex'),
-      label, text: command, context: `${environment} · ${context}`,
+      label, text: command,
+      ...(context ? {context:`${environment} · ${context}`} : {}),
       ...(rideRoute ? {rideRoute} : {}),
       ...(expiresAt === undefined ? {} : {expiresAt}),
+      ...(matchesReply ? {matchesReply} : {}),
       };
       if (execute) value.perform = async () => {
         if (performingAction || !replyActions().some(current=>current.id===value.id)
           || expiresAt !== undefined && now() >= expiresAt) throw new DidiError('当前操作已失效，请查看最新状态。');
         performingAction = true;
-        try { api.beginTurn(command);await execute();return actionReply(operation); }
+        try { api.beginTurn(command);await execute();return rideActionReply(state,operation); }
         finally { performingAction = false; }
       };
       return value;
     };
-    const status = () => action('查看订单状态','查询当前滴滴订单状态',state.order ? `订单 ${state.order.orderId}` : '结果尚未确认，请先查询，勿重复下单或取消。',undefined,()=>api.status());
+    const matchesReply = matchOrderReply(state);
+    const status = () => action('查看订单状态','查询当前滴滴订单状态',undefined,undefined,()=>api.status(),'status',matchesReply);
     if (['unknown','cancel_unknown','submitting','cancelling','terminal'].includes(state.phase)) return [status()];
     if (state.phase === 'active') {
       if (state.proposal?.kind === 'cancel' && proposalTurn >= 0 && now() < proposalDeadline
@@ -132,7 +177,7 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
         return [action('确认取消',state.proposal.confirmationPhrase,`订单 ${state.order.orderId} · 取消费用尚未确认，请以滴滴结果为准。`,proposalDeadline,()=>api.cancel(),'cancel')];
       }
       return [status(), ...(['0','1','2'].includes(statusCode(state.order?.statusCode))
-        ? [action('取消订单','请准备取消当前滴滴订单，先展示取消费用情况并等待我另行确认。',`订单 ${state.order.orderId}`,undefined,()=>api.proposeCancel())] : [])];
+        ? [action('取消订单','请准备取消当前滴滴订单，先展示取消费用情况并等待我另行确认。',`订单 ${state.order.orderId}`,undefined,()=>api.proposeCancel(),'',matchesReply)] : [])];
     }
     const quote = state.quote;
     if (!quote || !['quoted','proposed'].includes(state.phase)) return [];

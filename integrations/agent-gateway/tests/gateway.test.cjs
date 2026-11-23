@@ -11,7 +11,7 @@ const { createSessionGateway } = require('../src/gateway.cjs')
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function until(check) { const deadline = Date.now() + 2000; while (!check()) { if (Date.now() > deadline) throw Error('Gateway state timeout'); await delay(5) } }
 
-function fixture(t) {
+function fixture(t, { piHistory = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-session-gateway-'))
   const gateways = []
   t.after(async () => { for (const value of gateways.reverse()) await value.close(); fs.rmSync(root, { recursive: true, force: true }) })
@@ -19,13 +19,14 @@ function fixture(t) {
   const openNativeSession = async (agent, options) => {
     let state = 'idle', nativeTurnId = null
     const nativeSessionId = options.nativeSessionId || randomUUID()
+    const sessionFile = piHistory && agent === 'pi' ? path.join(options.sessionDirectory, nativeSessionId + '.jsonl') : undefined
     const value = {
-      snapshot: () => ({ agent, nativeSessionId, nativeTurnId, state, requests: [] }),
+      snapshot: () => ({ agent, nativeSessionId, nativeTurnId, state, requests: [], sessionFile }),
       prompt: async (text, { messageId }) => { calls.push({ agent, text, nativeSessionId }); state = 'running'; nativeTurnId = messageId; return { accepted: true, delivery: 'accepted', nativeSessionId, nativeTurnId } },
       cancel: async expected => { assert.equal(expected, nativeTurnId); state = 'idle'; nativeTurnId = null; options.onEvent({ type: 'turn-ended', outcome: 'cancelled' }); return { accepted: true } },
       close: async () => { state = 'ended' },
       emit: event => options.onEvent(event),
-      complete(text) { options.onEvent({ type: 'message', event: { kind: 'assistant', text, eventId: 'answer-' + nativeTurnId, stopReason: 'stop' } }); state = 'idle'; nativeTurnId = null; options.onEvent({ type: 'turn-ended', outcome: 'finished' }) },
+      complete(text, nativeMessageAt) { options.onEvent({ type: 'message', event: { kind: 'assistant', text, eventId: 'answer-' + nativeTurnId, stopReason: 'stop', ...(nativeMessageAt ? { nativeMessageAt } : {}) } }); state = 'idle'; nativeTurnId = null; options.onEvent({ type: 'turn-ended', outcome: 'finished' }) },
     }
     runtimes.push(value); options.onEvent({ type: 'ready', nativeSessionId }); return value
   }
@@ -36,6 +37,39 @@ function fixture(t) {
   const request = data => gateway.handle({ version: 1, requestId: randomUUID(), ...data })
   return { root, settings, gateway, request, calls, runtimes, register: value => gateways.push(value) }
 }
+
+test('Pi history binds a completed journal event to its persisted message ID', async t => {
+  const f = fixture(t, { piHistory: true })
+  const start = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
+  const id = start.session.sessionId
+  await until(() => f.gateway.snapshot(id)?.state === 'idle')
+  const runtime = f.runtimes[0]
+  const { sessionFile, nativeSessionId } = runtime.snapshot()
+  const entries = [{ type: 'session', id: nativeSessionId, cwd: fs.realpathSync(f.root) }]
+  let parentId = null
+  for (const [index, prompt, nativeMessageAt] of [[1, 'Original prompt', undefined], [2, 'Same prompt', 20], [3, 'Same prompt', 30], [4, 'Same prompt', undefined]]) {
+    const mutationId = randomUUID()
+    await f.request({ command: 'prompt', sessionId: id, text: prompt, mutationId, expectedRevision: f.gateway.snapshot(id).revision })
+    runtime.complete('Repeated answer', nativeMessageAt)
+    const user = 'prompt-' + index, answer = 'persisted-' + index
+    entries.push({ type: 'message', id: user, parentId, message: { role: 'user', content: prompt } },
+      { type: 'message', id: answer, parentId: user, message: { role: 'assistant', timestamp: index * 10, content: [{ type: 'text', text: 'Repeated answer' }], stopReason: 'stop' } })
+    parentId = answer
+  }
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true })
+  fs.writeFileSync(sessionFile, entries.map(entry => JSON.stringify(entry) + '\n').join(''))
+  const original = fs.readFileSync(sessionFile)
+  const events = (await f.request({ command: 'history', sessionId: id })).events.filter(event => event.kind === 'assistant')
+  assert.deepEqual(events.map(event => event.nativeEventId), ['persisted-1', 'persisted-2', 'persisted-3', 'persisted-4'])
+  assert.ok(events.every(event => event.eventId.startsWith('answer-')))
+  assert.deepEqual(fs.readFileSync(sessionFile), original)
+  fs.appendFileSync(sessionFile, [
+    { type: 'message', id: 'only-native-prompt', parentId, message: { role: 'user', content: 'Same prompt' } },
+    { type: 'message', id: 'only-native-answer', parentId: 'only-native-prompt', message: { role: 'assistant', content: [{ type: 'text', text: 'Repeated answer' }], stopReason: 'stop' } },
+  ].map(entry => JSON.stringify(entry) + '\n').join(''))
+  const unmatched = (await f.request({ command: 'history', sessionId: id })).events.filter(event => event.kind === 'assistant')
+  assert.deepEqual(unmatched.map(event => event.nativeEventId), ['persisted-1', 'persisted-2', 'persisted-3', undefined])
+})
 
 test('all providers share durable reply, revision, cancellation, and event interfaces', async t => {
   const f = fixture(t)
@@ -138,7 +172,7 @@ test('event paging advances only through delivered records', async t => {
 
 test('continuing an imported history retains that native conversation before the new owner message', async t => {
   const f = fixture(t), sessionId = randomUUID(), nativeSessionId = randomUUID()
-  const session = { sessionId, agent: 'codex', nativeSessionId, cwd: f.root, isAlive: false, status: 'unknown', revision: 'a'.repeat(64) }
+  const session = { sessionId, agent: 'codex', nativeSessionId, name: 'Original native title', cwd: f.root, isAlive: false, status: 'unknown', revision: 'a'.repeat(64) }
   f.settings.inventory.scan = async () => ({ sessions: [session], providers: [] })
   f.settings.inventory.source = () => ({ file: f.root + '/native.jsonl' })
   f.settings.inventory.history = async () => ({ events: [{ kind: 'assistant', text: 'Earlier native answer', eventId: 'earlier-native-answer' }] })
@@ -149,4 +183,34 @@ test('continuing an imported history retains that native conversation before the
   const history = await f.request({ command: 'history', sessionId })
   assert.deepEqual(history.events.map(event => event.text), ['Earlier native answer', 'Continue the original work', 'New native answer'])
   assert.equal(f.gateway.snapshot(sessionId).nativeSessionId, nativeSessionId)
+  assert.equal(f.gateway.snapshot(sessionId).name, session.name)
+  const revision = f.gateway.snapshot(sessionId).revision
+  session.name = 'Renamed from Codex'
+  const [owned] = (await f.request({ command: 'list' })).sessions
+  assert.equal(owned.name, session.name)
+  assert.equal(owned.revision, revision)
+})
+
+test('the gateway reads names from its own persisted Pi session without changing the revision', async t => {
+  const f = fixture(t), id = randomUUID(), nativeId = randomUUID()
+  const state = fs.realpathSync(f.settings.stateDirectory)
+  const pi = path.join(state, 'native', 'pi', 'sessions')
+  fs.mkdirSync(pi, { recursive: true })
+  const sessionFile = path.join(pi, 'owned.jsonl')
+  const append = row => fs.appendFileSync(sessionFile, JSON.stringify(row) + '\n')
+  append({ type: 'session', id: nativeId, cwd: f.root })
+  append({ type: 'session_info', name: 'Owned Pi name' })
+  fs.writeFileSync(path.join(state, 'sessions', id + '.json'), JSON.stringify({
+    sessionId: id, nativeSessionId: nativeId, agent: 'pi', cwd: f.root, nativeSessionFile: sessionFile,
+    state: 'ended', lifecycle: 'ended', controlEpoch: 1, position: 0,
+  }))
+  const recovered = createSessionGateway(f.settings)
+  f.register(recovered)
+  const first = recovered.snapshot(id)
+  assert.equal(first.name, 'Owned Pi name')
+  append({ type: 'session_info', name: 'Changed Pi name' })
+  const second = recovered.snapshot(id)
+  assert.equal(second.name, 'Changed Pi name')
+  assert.equal(second.revision, first.revision)
+  assert.equal(second.nativeSessionFile, undefined)
 })

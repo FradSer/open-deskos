@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
+const { pathToFileURL } = require('node:url')
 const { inspectNativeProcesses, nativeTurnState } = require('./native-status.cjs')
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -11,6 +12,8 @@ const AGENTS = ['pi', 'codex', 'claude']
 const BODY_LIMITS = { user: 8192, assistant: 16384, tool: 4096, result: 65536 }
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const inside = (root, file) => file === root || file.startsWith(root + path.sep)
+const cleanName = value => typeof value === 'string'
+  ? value.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ').trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, '').trimEnd() : ''
 
 function sessionIdentity(agent, nativeSessionId) {
   // Preserve existing Pi references during migration. Other drivers have their
@@ -69,14 +72,111 @@ function records(buffer, start = 0) {
   return rows
 }
 
-function readHistory(root, file, maxBytes) {
+function readHistory(root, file, maxBytes, readNames) {
   const { fd, stat } = openHistory(root, file)
   try {
     const head = records(readRange(fd, 0, Math.min(stat.size, 65536)))
     const start = Math.max(0, stat.size - maxBytes)
     const tail = records(readRange(fd, start, Math.min(stat.size, maxBytes)), start)
-    return { stat, head, tail, truncated: start > 0 }
+    return { stat, head, tail, truncated: start > 0, ...(readNames ? { names: readNames(fd, stat, head) } : {}) }
   } finally { fs.closeSync(fd) }
+}
+
+function historyNames(fd, stat, agent, identity, previous) {
+  // Most updates append records. Recheck the previous boundary because Pi may rewrite a session.
+  const anchor = position => readRange(fd, Math.max(0, position - 128), Math.min(position, 128))
+  const prior = previous?.dev === stat.dev && previous.ino === stat.ino && previous.size < stat.size
+    && previous.anchor.equals(anchor(previous.position)) ? previous : undefined
+  const state = { dev: stat.dev, ino: stat.ino, size: stat.size, position: prior?.position ?? 0,
+    name: prior?.name ?? '', custom: prior?.custom ?? '' }
+  const tag = agent === 'pi' ? /"session_info"/u : /"(?:custom-title|ai-title)"/u
+  const limit = 64 * 1024
+  let carried = Buffer.alloc(0)
+  let oversized = false
+  for (let offset = state.position; offset < stat.size;) {
+    const chunk = readRange(fd, offset, Math.min(128 * 1024, stat.size - offset))
+    if (!chunk.length) break
+    let start = 0
+    for (let end; (end = chunk.indexOf(10, start)) !== -1; start = end + 1) {
+      if (!oversized && carried.length + end - start <= limit) {
+        const part = chunk.subarray(start, end)
+        const line = (carried.length ? Buffer.concat([carried, part]) : part).toString('utf8')
+        if (tag.test(line)) {
+          try {
+            const row = JSON.parse(line)
+            if (agent === 'pi' && row?.type === 'session_info' && typeof row.name === 'string') state.name = cleanName(row.name)
+            if (agent === 'claude' && row?.sessionId === identity.nativeSessionId) {
+              if (row.type === 'custom-title' && typeof row.customTitle === 'string') state.custom = cleanName(row.customTitle)
+              if (row.type === 'ai-title' && typeof row.aiTitle === 'string') state.name = cleanName(row.aiTitle)
+            }
+          } catch { /* An invalid title record cannot discard the history. */ }
+        }
+      }
+      carried = Buffer.alloc(0)
+      oversized = false
+      state.position = offset + end + 1
+    }
+    if (carried.length + chunk.length - start > limit) oversized = true
+    if (!oversized && start < chunk.length) carried = Buffer.concat([carried, chunk.subarray(start)])
+    offset += chunk.length
+  }
+  return { ...state, anchor: anchor(state.position) }
+}
+
+function createOwnedPiNameReader(root) {
+  const cache = new Map()
+  return ({ nativeSessionFile: file, nativeSessionId, cwd }) => {
+    if (typeof file !== 'string' || !inside(root, file) || !file.endsWith('.jsonl')) return undefined
+    let opened
+    try {
+      opened = openHistory(root, file)
+      const { fd, stat } = opened
+      const key = [stat.dev, stat.ino, stat.size, stat.mtimeMs].join(':')
+      const previous = cache.get(file)
+      const same = previous && previous.nativeSessionId === nativeSessionId && previous.cwd === cwd
+      if (same && previous.key === key) return previous.names.name
+      const identity = sourceIdentity('pi', records(readRange(fd, 0, Math.min(stat.size, 65536))))
+      if (!identity || identity.nativeSessionId !== nativeSessionId || identity.cwd !== cwd) return undefined
+      const names = historyNames(fd, stat, 'pi', identity, same ? previous.names : undefined)
+      cache.set(file, { key, nativeSessionId, cwd, names })
+      if (cache.size > 128) cache.delete(cache.keys().next().value)
+      return names.name
+    } catch { return undefined } finally { if (opened) fs.closeSync(opened.fd) }
+  }
+}
+
+function codexNames(root) {
+  const indexed = new Map()
+  let opened
+  try {
+    opened = openHistory(root, path.join(root, 'session_index.jsonl'))
+    const start = Math.max(0, opened.stat.size - 1024 * 1024)
+    for (const { row } of records(readRange(opened.fd, start, opened.stat.size - start), start)) {
+      if (typeof row.id === 'string' && typeof row.thread_name === 'string') indexed.set(row.id, cleanName(row.thread_name))
+    }
+  } catch {} finally { if (opened) fs.closeSync(opened.fd) }
+  let db, lookup
+  return {
+    name(id) {
+      if (indexed.has(id)) return indexed.get(id)
+      if (lookup === undefined) {
+        lookup = null
+        try {
+          const states = fs.readdirSync(root).filter(name => /^state_\d+\.sqlite$/.test(name))
+            .sort((a, b) => Number(b.slice(6, -7)) - Number(a.slice(6, -7)))
+          const file = states.length && path.join(root, states[0])
+          if (file && fs.realpathSync(file) === file && fs.lstatSync(file).isFile()) {
+            const { DatabaseSync } = require('node:sqlite')
+            // Immutable mode also avoids writing WAL or shared-memory files.
+            db = new DatabaseSync(pathToFileURL(file).href + '?mode=ro&immutable=1', { readOnly: true, allowExtension: false })
+            lookup = db.prepare('SELECT name FROM threads WHERE id = ?')
+          }
+        } catch { /* Some Codex versions only provide a JSONL index. */ }
+      }
+      try { return cleanName(lookup?.get(id)?.name) } catch { return '' }
+    },
+    close() { db?.close() },
+  }
 }
 
 function sourceIdentity(agent, rows) {
@@ -96,6 +196,57 @@ function sourceIdentity(agent, rows) {
 function messageText(content) {
   if (typeof content === 'string') return content
   return Array.isArray(content) ? content.filter(part => ['text', 'input_text', 'output_text'].includes(part?.type) && typeof part.text === 'string').map(part => part.text).join('\n') : ''
+}
+
+function uniqueReplies(replies, keyFor) {
+  const entries = new Map()
+  for (const reply of replies) {
+    const key = keyFor(reply)
+    if (key !== undefined) entries.set(key, entries.has(key) ? null : reply)
+  }
+  return entries
+}
+
+function linkPersistedPiReplies(root, record, events, completeJournal) {
+  const native = readHistory(root, record.nativeSessionFile, 2 * 1024 * 1024)
+  const identity = sourceIdentity('pi', native.head)
+  if (identity?.nativeSessionId !== record.nativeSessionId || identity.cwd !== record.cwd) return events
+  const prompts = new Map(), persisted = [], journal = []
+  for (const { row } of native.tail) {
+    if (typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id)) continue
+    const message = row.type === 'message' ? row.message : undefined
+    const prompt = message?.role === 'user' ? messageText(message.content) : prompts.get(row.parentId)
+    if (prompt) prompts.set(row.id, prompt)
+    if (message?.role === 'assistant' && message.stopReason === 'stop') {
+      persisted.push({ id: row.id, text: messageText(message.content), prompt, nativeMessageAt: message.timestamp })
+    }
+  }
+  let prompt
+  for (const event of events) {
+    if (event.kind === 'user') prompt = ['accepted', 'queued'].includes(event.delivery) ? event.text : undefined
+    if (event.kind === 'assistant' && event.stopReason === 'stop' && !event.partial) journal.push({ event, ...event, prompt })
+  }
+  const byTime = answer => Number.isSafeInteger(answer.nativeMessageAt) ? JSON.stringify([answer.nativeMessageAt, answer.text]) : undefined
+  const byTurn = answer => answer.prompt ? JSON.stringify([answer.prompt, answer.text]) : undefined
+  const nativeTimes = uniqueReplies(persisted, byTime), journalTimes = uniqueReplies(journal, byTime)
+  // Older journals have no native timestamp. Use a unique complete turn from both full histories.
+  const comparable = completeJournal && !native.truncated
+  const nativeTurns = comparable ? uniqueReplies(persisted, byTurn) : new Map()
+  const journalTurns = comparable ? uniqueReplies(journal, byTurn) : new Map()
+  const aligned = comparable && persisted.length === journal.length && journal.every((answer,index) => {
+    const turn = byTurn(answer)
+    return turn && turn === byTurn(persisted[index]) && (byTime(answer) === undefined || byTime(answer) === byTime(persisted[index]))
+  })
+  const matches = []
+  for (const [index, answer] of journal.entries()) {
+    const time = byTime(answer), turn = byTurn(answer)
+    const match = time !== undefined ? journalTimes.get(time) && nativeTimes.get(time)
+      : aligned ? persisted[index] : journalTurns.get(turn) && nativeTurns.get(turn)
+    if (match) matches.push({ event: answer.event, id: match.id })
+  }
+  const unique = uniqueReplies(matches, match => match.id)
+  const aliases = new Map([...unique.values()].filter(Boolean).map(match => [match.event, match.id]))
+  return events.map(event => aliases.has(event) ? { ...event, nativeEventId: aliases.get(event) } : event)
 }
 
 function normalizeEvents(agent, identity, rows) {
@@ -234,6 +385,7 @@ function createSessionInventory({ roots, env = process.env, home = os.homedir(),
         let root
         try { root = fs.realpathSync(selected); if (!fs.statSync(root).isDirectory()) throw Error('Not a directory') } catch (error) { providers.push({ agent, state: error.code === 'ENOENT' ? 'unconfigured' : 'unavailable' }); continue }
         const budget = { remaining: 16384, truncated: false }
+        const codex = agent === 'codex' ? codexNames(root) : undefined
         const files = historyFiles(root, agent === 'claude' ? 'projects' : 'sessions', budget)
         const live = liveMetadata(agent, root, Array.isArray(processes) ? processes : [])
         const writerFor = file => {
@@ -252,7 +404,11 @@ function createSessionInventory({ roots, env = process.env, home = os.homedir(),
             const stat = fs.lstatSync(file), key = [stat.dev, stat.ino, stat.size, stat.mtimeMs].join(':')
             let entry = cache.get(file)
             if (!entry || entry.key !== key) {
-              const raw = readHistory(root, file, 65536), identity = sourceIdentity(agent, raw.head)
+              const raw = readHistory(root, file, 65536, agent === 'codex' ? undefined : (fd, info, head) => {
+                const identity = sourceIdentity(agent, head)
+                if (!identity) return undefined
+                return historyNames(fd, info, agent, identity, entry?.nativeSessionId === identity.nativeSessionId ? entry.names : undefined)
+              }), identity = sourceIdentity(agent, raw.head)
               if (!identity) { failed++; continue }
               const sessionId = sessionIdentity(agent, identity.nativeSessionId)
               const events = normalizeEvents(agent, identity, raw.tail)
@@ -264,7 +420,7 @@ function createSessionInventory({ roots, env = process.env, home = os.homedir(),
                 startedAt: identity.startedAt, updatedAt: stat.mtimeMs, latestGoal: bounded(goal?.text || '', 8192),
                 activity: bounded(answer?.text || '', 4096), revision: hash([agent, identity.nativeSessionId, key]),
                 capabilities: { read: true, reply: false, cancel: false }, historyTruncated: raw.truncated }
-              entry = { key, session, root, file, nativeSessionId: identity.nativeSessionId,
+              entry = { key, session, root, file, nativeSessionId: identity.nativeSessionId, names: raw.names,
                 nativeState: entry?.nativeSessionId === identity.nativeSessionId && entry.session.cwd === identity.cwd ? entry.nativeState : null }
               cache.set(file, entry)
             }
@@ -284,12 +440,14 @@ function createSessionInventory({ roots, env = process.env, home = os.homedir(),
               binding = { ...writer, processStartedAt: writer.startedAt, status }
             }
             else entry.nativeState = null
-            const session = binding ? { ...entry.session, status: binding.status, isAlive: true, lifecycle: 'live', pid: binding.pid, historyOnly: false,
+            const observed = binding ? { ...entry.session, status: binding.status, isAlive: true, lifecycle: 'live', pid: binding.pid, historyOnly: false,
               revision: hash([entry.key, binding.pid, binding.processStartedAt, binding.status]) } : entry.session
+            const session = { ...observed, name: codex?.name(entry.nativeSessionId) ?? (entry.names?.custom || entry.names?.name || '') }
             if (binding) matchedProcesses.add(binding.pid)
             sessions.push(session); nextKnown.set(session.sessionId, entry); read++
           } catch { failed++ }
         }
+        codex?.close()
         providers.push({ agent, state: failed && !read ? 'unavailable' : 'available', read, failed,
           omitted: Math.max(0, files.length - read), truncated: budget.truncated || files.length > perProvider })
       }
@@ -328,4 +486,4 @@ function createSessionInventory({ roots, env = process.env, home = os.homedir(),
   }
 }
 
-module.exports = { createSessionInventory, sessionIdentity, normalizeEvents, bounded }
+module.exports = { createSessionInventory, createOwnedPiNameReader, sessionIdentity, normalizeEvents, linkPersistedPiReplies, bounded }

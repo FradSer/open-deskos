@@ -1528,12 +1528,36 @@ test('a short reply is published once without a presentation model call', async 
   assert.equal(calls, 0)
 })
 
-test('a presentation model can choose ordinary text without changing the authoritative reply', async t => {
+test('ordinary prose skips layout generation regardless of length', async t => {
   const original = '保留原回复及其限制。'.repeat(30)
+  let calls = 0
   const bot = await generationFixture(t, {}, async emit => {
+    calls++
     emit({ type: 'message_end', message: assistant(JSON.stringify({ text: '', ui: null })) })
   })
   assert.deepEqual(await bot.projectReply(original), { text: original, ui: undefined })
+  assert.equal(calls, 0)
+})
+
+test('the same structured answer keeps OpenUI when the layout model declines', async t => {
+  const original = '核对完成。\n\n| 平台 | 依赖版本 |\n| --- | --- |\n| Windows | 43.8.1 |\n| CM5 | 43.8.1 |'
+  const layout = { text: '核对完成。', ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Readings', props: {}, children: [
+      { type: 'Reading', props: { label: 'Windows', value: '43.8.1' }, children: [] },
+      { type: 'Reading', props: { label: 'CM5', value: '43.8.1' }, children: [] },
+    ] },
+  ] } }
+  const prompts = []
+  let decline = false
+  const bot = await generationFixture(t, {}, async (emit, input) => {
+    prompts.push(input)
+    emit({ type: 'message_end', message: assistant(JSON.stringify(decline ? { text: '', ui: null } : layout)) })
+  })
+  assert.deepEqual(await bot.projectReply(original), layout)
+  decline = true
+  assert.deepEqual(await bot.projectReply(original), fallbackReplyProjection(original))
+  assert.equal(prompts.length, 3)
+  assert.match(prompts.at(-1), /requires a read-only OpenUI card/)
 })
 
 test('a retained inline-code update gets a composed layout and an independent faithful review', async t => {
@@ -1598,7 +1622,7 @@ test('retained reply projection generates an exact Text copy and rejects a chang
 })
 
 test('reply projection reports a redacted validation failure and preserves the original', async t => {
-  const original = 'Private sample reply with a result that needs a longer explanation. '.repeat(4)
+  const original = 'Private sample reply with a result that needs a longer explanation. \n\n- Windows: 4\n- CM5: 6'
   const diagnostics = []
   const bot = await generationFixture(t, {}, async emit => {
     const draft = { text: '已整理。', ui: { type: 'Suggestion', props: {}, children: [
@@ -1607,7 +1631,7 @@ test('reply projection reports a redacted validation failure and preserves the o
     emit({ type: 'message_end', message: assistant(JSON.stringify(draft)) })
   }, undefined, false, {}, { onReplyProjectionDiagnostic: record => diagnostics.push(record) })
   const fallback = await bot.projectReply(original)
-  assert.deepEqual(fallback, { text: original, ui: undefined })
+  assert.deepEqual(fallback, fallbackReplyProjection(original))
   assert.equal(diagnostics.length, 1)
   assert.equal(diagnostics[0].phase, 'validate')
   assert.equal(diagnostics[0].attempt, 2)

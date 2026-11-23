@@ -57,6 +57,50 @@ test('one inventory reads three native histories without changing source configu
   for (const dir of Object.values(f.roots)) assert.equal(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'), '{"unchanged":true}\n')
 })
 
+test('native title metadata survives long histories, renames, and provider collisions', async t => {
+  const f = fixture(t), cwd = '/workspace/example', id = '12345678-1234-4123-8123-123456789abc'
+  const pi = path.join(f.roots.pi, 'sessions', 'session.jsonl')
+  const claude = path.join(f.roots.claude, 'projects', '-workspace-example', id + '.jsonl')
+  const index = path.join(f.roots.codex, 'session_index.jsonl')
+  const append = (file, record) => fs.appendFileSync(file, JSON.stringify(record) + '\n')
+  const padding = { type: 'ignored', data: 'x'.repeat(150000) }
+  f.write(pi, [{ type: 'session', id, cwd }, padding, { type: 'session_info', name: 'Pi task name' }, padding])
+  f.write(claude, [{ type: 'user', sessionId: id, cwd }, padding, { type: 'custom-title', sessionId: id, customTitle: 'Claude renamed' },
+    { type: 'ai-title', sessionId: id, aiTitle: 'Automatic title' }, padding])
+  f.write(path.join(f.roots.codex, 'sessions', 'session.jsonl'), [{ type: 'session_meta', payload: { id, cwd } }])
+  f.write(index, [{ id, thread_name: 'Codex old name' }, { id, thread_name: 'Codex automatic name' }])
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => [] })
+  const names = page => Object.fromEntries(page.sessions.map(row => [row.agent, row.name]))
+  const first = await inventory.scan()
+  assert.deepEqual(names(first), { pi: 'Pi task name', codex: 'Codex automatic name', claude: 'Claude renamed' })
+  append(pi, { type: 'session_info', name: '' })
+  append(claude, { type: 'custom-title', sessionId: id, customTitle: 'Claude new name' })
+  append(index, { id, thread_name: 'Codex new name' })
+  const refreshed = await inventory.scan()
+  assert.deepEqual(names(refreshed), { pi: '', codex: 'Codex new name', claude: 'Claude new name' })
+  assert.deepEqual(refreshed.sessions.map(row => row.sessionId), first.sessions.map(row => row.sessionId))
+  f.write(pi, [{ type: 'session', id, cwd }, { type: 'session_info', name: 'Title after rewrite' }, padding, padding, padding])
+  assert.equal(names(await inventory.scan()).pi, 'Title after rewrite')
+})
+
+test('Codex reads names beyond its session index without creating SQLite sidecars', async t => {
+  let DatabaseSync
+  try { ({ DatabaseSync } = require('node:sqlite')) } catch { return t.skip('Node SQLite is unavailable') }
+  const f = fixture(t), id = '12345678-1234-4123-8123-123456789abc'
+  const file = path.join(f.roots.codex, 'state_5.sqlite')
+  const db = new DatabaseSync(file)
+  db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT)')
+  db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(id, 'Saved native name', 'Prompt preview')
+  db.close()
+  f.write(path.join(f.roots.codex, 'sessions', 'session.jsonl'), [{ type: 'session_meta', payload: { id, cwd: '/workspace' } }])
+  const before = fs.readFileSync(file)
+  const entries = fs.readdirSync(f.roots.codex)
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => [] })
+  assert.equal((await inventory.scan()).sessions[0].name, 'Saved native name')
+  assert.deepEqual(fs.readdirSync(f.roots.codex), entries)
+  assert.deepEqual(fs.readFileSync(file), before)
+})
+
 test('a symlink cannot make an agent history reader escape its approved root', async t => {
   const f = fixture(t), secret = path.join(f.root, 'outside.jsonl')
   f.write(secret, [{ type: 'session', id: 'outside', cwd: '/private' }])

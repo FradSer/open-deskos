@@ -93,7 +93,17 @@ test('cancel separately requires current user confirmation',async t=>{
   assert.equal(name,'taxi_query_order');assert.equal(args.order_id,'order');return {statusCode:7,statusText:'订单已取消'};
  }});
  try {
-  const count=f.timers.length;const state=await engine.status();
+  const action=engine.replyActions().find(action=>action.label==='查看订单状态');
+  const previous={transcript:'查看订单状态',message:'沙箱测试，不代表真实车辆或真实行程\n订单 order\n订单已取消。'};
+  assert.equal(action.matchesReply(previous),true);
+  assert.equal(action.matchesReply({...previous,message:previous.message.replace('订单 order','订单 other')}),false);
+  const count=f.timers.length;const reply=await action.perform();
+  assert.equal(reply.message.split('\n')[0],'订单状态');
+  assert.equal(reply.message.match(/订单已取消/g)?.length,1);
+  assert.equal(reply.presentation.ui.children[0].props.value,'订单状态');
+  assert.match(reply.message,/沙箱测试/);
+  assert.equal(action.matchesReply({...previous,message:reply.message}),true);
+  const state=engine.snapshot();
   assert.equal(state.phase,'terminal');assert.equal(state.order.orderId,'order');assert.equal(state.order.statusText,'订单已取消');assert.equal(state.order.status,undefined);assert.equal(f.timers.length,count);
   await assert.rejects(engine.cancel());
  } finally {await engine.close()}

@@ -111,6 +111,16 @@ Scenario: Native acceptance uses the configured endpoint directory
     And three attempts per unchanged message survive restart without an automatic retry loop
     And closing during generation prevents a late presentation write
 
+  Scenario: A review of prose cannot complete a missing OpenUI presentation
+    Given a recent synthesized update has passed its content review
+    And synthesis did not produce a usable OpenUI presentation
+    When the resident publishes and drains the update
+    Then the reviewed text appears immediately
+    And separate generation can add a useful read-only layout to the same message
+    And an older prose-only review marker permits the same repair after restart
+    And an explicit decision to use prose survives restart without another projection
+    And an incomplete or unreadable layout leaves the message eligible for the bounded retry
+
   Scenario: Remote assistants speak only for completed turns with a conclusion
     Given connected reported sessions and configured Hosted Pi tasks
     When a read-only completion event arrives or a subscription reconnects
@@ -131,6 +141,14 @@ Scenario: Native acceptance uses the configured endpoint directory
     And a stale response from an earlier turn produces no completion
     And retained or held report identities migrate without replay or data loss
 
+  Scenario: Pi and the Gateway report the same persisted reply
+    Given a configured Gateway binds the reporting machine and confirms the original Pi message ID
+    When an old Pi report and a Gateway reply identify that message
+    Then the conversation shows one reply with its canonical source
+    And restart preserves the hidden duplicate's original reference for existing replies
+    And a different persisted reply stays visible even if its text is identical
+    And a native rename updates the title of the retained reply without replay
+
   Scenario: A selected native reply has one answer in the conversation
     Given a selected reply with a confirmed native admission receipt
     When that exact native turn completes
@@ -146,6 +164,35 @@ Scenario: Native acceptance uses the configured endpoint directory
     And summary failure for another source does not hide this native answer
     And report-only, failed, active, stale, or truncated results cannot use this path
     And restart does not repeat the answer or resend the instruction
+
+  Scenario: Native completions reach both displays during a summary
+    Given a report is waiting for model review
+    When the Gateway reports two completed turns from one session
+    Then the resident reads the matching native status and history
+    And it publishes each complete short answer with the same session title
+    And a later inventory scan does not repeat either answer
+
+  Scenario: A truncated Gateway result can start review without a full inventory
+    Given the Gateway confirms a completed native result with a truncated answer
+    When the resident receives its completion event
+    Then it requests synthesis and review from that confirmed result
+    And a timeout allows one retry from fresh status and history for the same turn
+    And the inventory does not publish a duplicate
+
+  Scenario: A complete long Gateway result survives a layout failure
+    Given the Gateway confirms the complete current answer within the native history limit
+    When the resident receives its completion even if a previous summary was held
+    Then the full original answer appears in a read-only OpenUI message
+    And layout generation can group exact passages in their original order
+    And a failed layout keeps the original answer available after restart
+    And the same native turn does not publish twice
+
+  Scenario: A rejected summary does not invalidate a successful inventory read
+    Given the resident reads a remote inventory successfully
+    When the summary fails generation or review
+    Then the failed revision remains held
+    And the remote state is partial
+    And a later inventory read failure reports the retained messages as stale
 
   Scenario: Task admission stays understandable without losing exact control references
     Given a durable launch, queued prompt, or unknown mutation outcome
@@ -274,6 +321,21 @@ Scenario: Native acceptance uses the configured endpoint directory
     And stored source names survive restart and bounded display projection
     And old messages remain readable without another model call
 
+  Scenario: Replies put the usable result before supporting detail
+    Given a reply or synced report has a result, a material limitation, and internal checks
+    When the Personal Agent writes or projects the reply
+    Then its first visible sentence gives the answer, result, or blocker
+    And the limitation stays next to the result it qualifies
+    And supporting details appear only when they help the owner understand, compare, or act
+    And exact requested wording appears once with its original spelling and punctuation
+    And the same order applies to prose and OpenUI
+
+  Scenario: A reading and its label express one fact
+    Given a reply reports a result as a label and a value
+    When the model repeats the same pair in the lead, a heading, or a paragraph
+    Then the reply projection requests a correction for the repeated fact
+    And two distinct groups can still contain the same measured value
+
   Scenario: A reviewed task update displays a read-only OpenUI presentation
     Given a completed task reports document changes and a pending check
     When synthesis provides an OpenUI layout for the exact reviewed update text
@@ -282,6 +344,59 @@ Scenario: Native acceptance uses the configured endpoint directory
     And a correction for invalid citations still requests OpenUI for each update
     When review rejects the card and accepts the plain fallback
     Then one read-only Text component displays the exact reviewed fallback
+
+  Scenario: A synced reading contains one named field
+    Given a task reports separate results for Windows import and supported formats
+    When a generated Windows reading also contains a second field for export formats
+    Then the resident keeps the complete natural update text
+    And a presentation with a separate reading for each result remains usable
+
+  Scenario: Model citations resolve to the exact source on the host
+    Given the host supplies a short reference for each original source revision
+    When synthesis and review cite those references
+    Then the host restores the original keys, revisions, and source excerpts
+    And an unknown, duplicate, or missing reference prevents publication
+    And the reviewer still compares each update with its assigned sources
+
+  Scenario: A synced layout contains a complete Suggestion tree
+    Given the model supplies a complete read-only Suggestion directly as the presentation
+    When the resident prepares the update for review
+    Then it wraps the tree as a presentation with an empty lead
+    And only a valid reviewed tree reaches the conversation
+
+  Scenario: A provider timeout allows one later attempt for the same update
+    Given a complete source needs synthesis
+    When synthesis or review exceeds its deadline
+    Then the source stays held without staling the inventory
+    And one fresh read can retry that terminal identity after the delay
+    And a second timeout keeps the result held without replaying the source turn
+
+  Scenario: Review gets its own time after synthesis
+    Given a model returns a valid summary near its generation deadline
+    When review starts and the generation deadline expires
+    Then review can finish within its own deadline
+    And the resident displays only the reviewed result
+
+  Scenario: A structured native result receives its presentation after delivery
+    Given the Gateway confirms a complete current result with several lines
+    When the resident receives the completion event
+    Then the original result appears before model work finishes
+    And an approved OpenUI presentation updates the same message
+    And the original text, title, and source remain available after restart
+
+  Scenario: The host keeps one presentation type for an answer
+    Given the assistant completes a prose answer or a structured comparison
+    When the host selects how to display the answer
+    Then prose is displayed directly
+    And a structured comparison keeps its read-only OpenUI presentation if layout generation declines or fails
+    And the host displays the exact answer when generated layout is unavailable
+
+  Scenario: Long native results retain their sources when a page fills
+    Given several complete native results occupy more than one status frame
+    When the client reads the conversation
+    Then each complete result keeps its single source
+    And each displayed result keeps its saved OpenUI presentation
+    And the first result that does not fit appears on the next page
 
   Scenario: Retained tasks receive names without replaying their messages
     Given retained summaries have no generated task names
@@ -299,3 +414,17 @@ Scenario: Native acceptance uses the configured endpoint directory
     Then the host keeps the established title across the retained updates and task index
     And restart preserves the original messages and their reply references
     And a provider placeholder can receive its first descriptive title
+
+  Scenario: An idle session rename refreshes retained titles
+    Given the owner already sees messages from a named Gateway session
+    When the native agent changes the session name without starting another turn
+    Then the next idle Gateway inventory updates the retained message titles
+    And it publishes no duplicate message
+
+  Scenario: A new completion arrives while older references remain current
+    Given the conversation contains 64 messages with current source references
+    When the Gateway confirms two completions from the same session
+    Then the conversation adds each result once
+    And the latest result keeps the first result in the recent history
+    And restart preserves the earlier messages and their source references
+    And a rollback can still read the latest 64 messages

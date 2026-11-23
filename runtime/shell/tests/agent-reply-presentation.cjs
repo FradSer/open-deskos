@@ -110,6 +110,19 @@ app.whenReady().then(async () => {
   assert.equal(long.toggleText, 'Show more')
   assert.equal(long.ariaExpanded, 'false', 'the card starts collapsed')
   assert.equal(long.togglePosition, 'absolute', 'the button overlays the fade')
+  const originalTheme = await run('document.documentElement.dataset.theme')
+  for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
+    const toggle = await run(`(async () => {
+      await odkTheme.set('${theme}')
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const style = getComputedStyle(document.querySelector('.agent-remote-detail-expand'))
+      return { fill: style.backgroundColor, material: style.backgroundImage, blur: style.backdropFilter,
+        border: style.borderTopWidth, shadow: style.boxShadow }
+    })()`)
+    assert.deepEqual(toggle, { fill: 'rgba(0, 0, 0, 0)', material: 'none', blur: 'none', border: '0px', shadow: 'none' },
+      theme + ': only the text sits over the card fade')
+  }
+  await run(`odkTheme.set(${JSON.stringify(originalTheme)})`)
   console.log(`PASS very-long card: clipped card with bottom fade, Show more overlay, ${long.textLength} chars`)
 
   await run(`document.querySelector('.agent-remote-detail-expand')?.click()`)
@@ -201,6 +214,7 @@ app.whenReady().then(async () => {
       const bubbleBounds = bubble.getBoundingClientRect()
       const reply = bubble.querySelector('.agent-session-reply').getBoundingClientRect()
       const source = bubble.querySelector('.agent-session-name')
+      const sourceButton = source.closest('.agent-session-open').getBoundingClientRect()
       const lead = document.createRange()
       lead.selectNodeContents(body.firstChild)
       return { rows: rows.length, text: body?.textContent, lead: body?.firstChild?.textContent,
@@ -208,7 +222,8 @@ app.whenReady().then(async () => {
         task: source.textContent, reply: bubble.querySelectorAll('.agent-session-reply').length,
         replyInsets: [+(bubbleBounds.right - reply.right).toFixed(1), +(bubbleBounds.bottom - reply.bottom).toFixed(1)],
         leadInset: +(lead.getClientRects()[0].left - bubbleBounds.left).toFixed(1),
-        sourceTaller: source.getBoundingClientRect().height > reply.height }
+        sourceTaller: source.getBoundingClientRect().height > reply.height,
+        sourceReplyCenterDistance: Math.abs((sourceButton.top + sourceButton.bottom - reply.top - reply.bottom) / 2) }
     })()`)
   }
   const retainedTask = await showTask(task)
@@ -244,15 +259,17 @@ app.whenReady().then(async () => {
   assert.equal(wrappedTask.task, longTaskName)
   assert.equal(wrappedTask.sourceTaller, true, 'the source label wraps past the Reply height')
   assert.equal(wrappedTask.leadInset, 18, 'generated prose keeps the reading inset at 320px')
-  assert.deepEqual(wrappedTask.replyInsets, [12, 12], 'the wrapped source label leaves Reply at the bottom edge')
+  assert.equal(wrappedTask.replyInsets[0], 12, 'Reply keeps its right inset beside a wrapped title')
+  assert.ok(wrappedTask.sourceReplyCenterDistance <= 3, 'the wrapped source label and Reply align on the same row center')
   console.log('PASS task update: one read-only card with its retained source and Reply control')
 
   const alignmentTree = { type: 'Suggestion', props: {}, children: [
     { type: 'Heading', props: { value: '文档位置' }, children: [] },
     { type: 'Text', props: { value: '正文保留原有内容。\n\n| 名称 | 状态 |\n| :---: | ---: |\n| 文档 | 待确认 |' }, children: [] },
     { type: 'Readings', props: {}, children: [
-      { type: 'Reading', props: { label: '目录', value: 'INTENT.md、SPEC.md、PLAN.md、HANDOFF.md 作为当前任务唯一可编辑副本。'.repeat(2) }, children: [] },
+      { type: 'Reading', props: { label: '目录', tone: 'good', value: 'INTENT.md、SPEC.md、PLAN.md、HANDOFF.md 作为当前任务唯一可编辑副本。'.repeat(2) }, children: [] },
       { type: 'Reading', props: { label: '日志', value: 'events.jsonl' }, children: [] },
+      { type: 'Reading', props: { label: '独立验收', value: '待确认', tone: 'warn' }, children: [] },
     ] },
     { type: 'Metric', props: { label: '版本', value: '2.1' }, children: [] },
     { type: 'Badge', props: { value: '待确认' }, children: [] },
@@ -282,12 +299,19 @@ app.whenReady().then(async () => {
           const values=[...group.querySelectorAll('.openui-reading .personal-agent-preview-value')];
           const range=document.createRange();range.selectNodeContents(values[0]);
           const lines=[...range.getClientRects()].filter(r=>r.width>0);
+          const box=node=>node.getBoundingClientRect();
+          const long=values[0], longStyle=getComputedStyle(long), label=long.previousElementSibling;
+          const readingGroup=long.closest('.openui-readings');
           return {allLeft:text.length>=10&&text.every(left),
             noLeadingMargin:values.every(node=>parseFloat(getComputedStyle(node).marginInlineStart)===0),
-            wrapped:lines.length>1,alignedLines:lines.every(r=>Math.abs(r.left-lines[0].left)<1)};
+            wrapped:lines.length>1,alignedLines:lines.every(r=>Math.abs(r.left-lines[0].left)<1),
+            paragraph:box(long).top>=box(label).bottom-1 && Math.abs(box(long).left-box(readingGroup).left)<1 && Math.abs(box(long).right-box(readingGroup).right)<1,
+            regular:longStyle.fontWeight==='400' && longStyle.fontSize==='24px' && longStyle.color===getComputedStyle(bubble).color,
+            valueColumn:Math.abs(box(values[1]).left-box(values[2]).left)<1,
+            exact:long.textContent===${JSON.stringify(alignmentTree.children[2].children[0].props.value)} && values[2].textContent==='待确认'};
         })()`)
-        assert.ok(aligned.allLeft && aligned.noLeadingMargin && aligned.wrapped && aligned.alignedLines,
-          `${theme} ${width}px ${recommendation?'recommendation':'reply'}: generated text must align left: ${JSON.stringify(aligned)}`)
+        assert.ok(Object.values(aligned).every(Boolean),
+          `${theme} ${width}px ${recommendation?'recommendation':'reply'}: reading hierarchy and alignment: ${JSON.stringify(aligned)}`)
       }
     }
   }
@@ -355,13 +379,17 @@ app.whenReady().then(async () => {
     await engine.search({keywords:'起点',city:'深圳市'});await engine.search({keywords:'终点',city:'深圳市'})
     await engine.estimate({from_name:'起点',from_lng:'1',from_lat:'2',to_name:'终点',to_lng:'1',to_lat:'2'})
   }
-  const service = new PersonalAgentService({getReplyActions:()=>engine.replyActions(),record:async()=>{throw Error('No microphone')},transcribe:async()=>'',
-    prompt:async () => {throw Error('A current host action must not wait for model generation')},
-    projectReply:async () => {throw Error('A host action already has shared OpenUI')}})
+  const {createConversationProjection} = await import(integrationURL('personal-agent/src/conversation-projection.mjs'))
+  const conversation = await createConversationProjection({file:path.join(stateDir,'messages.json')})
+  const service = new PersonalAgentService({getReplyActions:()=>engine.replyActions(),
+    findReplyId:matches=>conversation.findReplyId(matches),record:async()=>{throw Error('No microphone')},transcribe:async()=>'',
+    prompt:async text => {assert.equal(text,'Unrelated request');return 'Unrelated response'},
+    projectReply:async text => {assert.equal(text,'Unrelated response');return {text}}})
+  const stopHistory = service.subscribe(status=>conversation.observe(status))
   const stopTurns = service.subscribe(status=>{if(status.state==='thinking'&&status.ownerTurnId&&!turns.includes(status.ownerTurnId))turns.push(status.ownerTurnId)})
   const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\odk-actions-${randomUUID()}` : path.join(stateDir,'a.sock')
   const token = randomUUID()
-  const server = await listen(endpoint,service,{token})
+  const server = await listen(endpoint,service,{token,conversation})
   let serverClosed = false
   const client = createPersonalAgentClient({socketPath:endpoint,token})
   const unsubscribe = client.subscribe(status=>win.webContents.send('odk-personal-agent-status',status))
@@ -413,6 +441,18 @@ app.whenReady().then(async () => {
     await click('确认取消','keyboard')
     assert.equal(calls.filter(name=>name==='taxi_cancel_order').length,1)
     assert.equal(new Set(turns).size,4,'every control created a separate owner turn')
+    const orderReceipt = await run(`document.querySelector('.agent-reply-actions').closest('article').querySelector('.agent-message-body').textContent`)
+    assert.match(orderReceipt,/fixture-order/)
+    assert.equal(service.sendText('Unrelated request'),true);await service.pending;await delay(150)
+    const orderButtons = () => run(`Array.from(document.querySelectorAll('.agent-reply-actions button')).filter(node=>node.textContent==='查看订单状态').map(node=>node.closest('article').querySelector('.agent-message-body').textContent)`)
+    assert.deepEqual(await orderButtons(),[orderReceipt],'an unrelated reply does not acquire the order button')
+    const beforeQuery=calls.length
+    await click('查看订单状态')
+    assert.deepEqual(calls.slice(beforeQuery),['taxi_query_order'],'query only reads the existing order')
+    const [statusReceipt,...otherReceipts]=await orderButtons()
+    assert.match(statusReceipt,/^订单状态/)
+    assert.equal(statusReceipt.match(/订单已取消/g)?.length,1)
+    assert.deepEqual(otherReceipts,[],'the button moves only to the refreshed order receipt')
     assert.equal(await run(`document.querySelector('.agent-composer textarea').value`),'保留我的草稿')
     assert.ok(await run(`Boolean(document.querySelector('.agent-message-body .openui-suggestion'))`),'result uses shared OpenUI')
     await quote();service.setState('idle','新报价','Fixture quote');await delay(150)
@@ -421,9 +461,9 @@ app.whenReady().then(async () => {
     assert.equal((await client.replyActionReceipt(stale)).accepted,false,'an expired quote is revalidated on the resident')
     await server.close();serverClosed = true;await delay(80)
     assert.equal(await run(`document.querySelectorAll('.agent-reply-actions button:not(:disabled)').length`),0,'disconnect removes controls')
-    console.log('PASS ride buttons: pointer selection, keyboard confirmation, one create/cancel, stale/replay/disconnect refusal, preserved draft, four themes x two widths')
+    console.log('PASS ride buttons: scoped read-only status, separate pointer selection and keyboard confirmation, one create/cancel, stale/replay/disconnect refusal, preserved draft, four themes x two widths')
   } finally {
-    unsubscribe();stopTurns();client.stop();await service.close();if (!serverClosed) await server.close();await engine.close();fs.rmSync(stateDir,{recursive:true,force:true})
+    unsubscribe();stopTurns();stopHistory();client.stop();await service.close();if (!serverClosed) await server.close();await conversation.close();await engine.close();fs.rmSync(stateDir,{recursive:true,force:true})
   }
 
   if (nativeGpu) await nativeGpu(win)

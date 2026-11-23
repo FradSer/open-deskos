@@ -5,7 +5,7 @@ import { parseSuggestionDocument, OPENUI_EXAMPLE, OPENUI_EXAMPLES, generationSys
 import { validateGeneratedBatch } from '../src/recommendations/index.mjs'
 import {
   FULL_TREE_DOCUMENT, FULL_TREE_TYPE_COUNTS, EXTRA_DOCUMENT,
-  componentNames, uiNodes, uiTypes, uiTypeCounts,
+  uiNodes, uiTypes, uiTypeCounts,
 } from './openui-fixtures.test.mjs'
 
 const stamp = '2026-11-03T09:40:00.000Z'
@@ -34,7 +34,6 @@ test('the generated contract declares the host authority boundary once', () => {
   assert.match(generationSystemPrompt, /Compose the card freely/i)
   assert.match(generationSystemPrompt, /Every number the owner can see/i)
   assert.doesNotMatch(generationSystemPrompt, /preview\.items|boundedPreview|generationInstructions/)
-  assert.ok(componentNames(OPENUI_EXAMPLE).length >= 6, 'OPENUI_EXAMPLE uses at least six primitive types')
 })
 
 test('a parsed OpenUI document still passes the host validator with its full UI tree', () => {
@@ -54,14 +53,11 @@ test('a parsed OpenUI document still passes the host validator with its full UI 
   }
 })
 
-test('OPENUI_EXAMPLE keeps at least six primitive types through host validation', () => {
+test('the commute example keeps both readings through host validation', () => {
   const { suggestions } = parseSuggestionDocument(OPENUI_EXAMPLE)
-  const before = new Set(uiTypes(suggestions[0].ui))
-  assert.ok(componentNames(OPENUI_EXAMPLE).length >= 6)
-  assert.ok(before.size >= 6, `parsed example has ${before.size} distinct node types`)
   const [result] = validateGeneratedBatch({ suggestions }, exampleTopics, 8)
   assert.deepEqual(result.ui, suggestions[0].ui)
-  assert.deepEqual([...new Set(uiTypes(result.ui))].sort(), [...before].sort())
+  assert.deepEqual(uiNodes(result.ui).filter(node => node.type === 'Reading').map(node => node.props.value), ['52分钟', '24分钟'])
   assert.equal(result.nextStep, 'host-approved control')
 })
 

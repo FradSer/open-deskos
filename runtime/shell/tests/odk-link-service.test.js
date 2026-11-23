@@ -77,7 +77,7 @@ test('a shared gateway preserves provider identity and replaces streamed history
     const nativeId = '12345678-1234-4123-8123-123456789abc', gatewayId = 'abcdefab-1234-4123-8123-123456789abc'
     await legacy.identify([{ v: 1, type: 'sessions', sessions: [{ sessionId: nativeId, status: 'running', cwd: '/workspace' }] }])
     await gateway.identify([{ v: 1, type: 'sessions', observation: { available: true, unboundProcesses: 2 }, sessions: [
-      { sessionId: gatewayId, agent: 'pi', nativeSessionId: nativeId, gateway: true, status: 'settled', revision: 'a'.repeat(64), capabilities: { read: true, reply: true }, cwd: '/workspace' },
+      { sessionId: gatewayId, agent: 'pi', nativeSessionId: nativeId, name: 'Native Pi name', gateway: true, status: 'settled', revision: 'a'.repeat(64), capabilities: { read: true, reply: true }, cwd: '/workspace' },
       { sessionId: 'codex-history', agent: 'codex', nativeSessionId: nativeId, gateway: true, status: 'unknown', historyOnly: true, capabilities: { read: true, reply: false }, cwd: '/workspace' },
     ] }])
     gateway.send({ v: 1, type: 'events', sessionId: gatewayId, replace: true, events: [{ kind: 'assistant', text: 'partial', eventId: 'message-1' }] })
@@ -87,6 +87,8 @@ test('a shared gateway preserves provider identity and replaces streamed history
     assert.equal(snapshot.sessions.length, 2)
     const pi = snapshot.sessions.find(session => session.agent === 'pi'), codex = snapshot.sessions.find(session => session.agent === 'codex')
     assert.equal(pi.sessionId, gatewayId)
+    assert.equal(pi.name, 'Native Pi name')
+    assert.equal((await client.conclusions()).records.find(record => record.sessionId === gatewayId).sessionName, pi.name)
     assert.equal(pi.capabilities.reply, true)
     assert.equal(codex.status, 'unknown')
     assert.equal(codex.isAlive, false)

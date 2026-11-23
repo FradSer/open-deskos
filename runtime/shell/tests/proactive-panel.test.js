@@ -1187,6 +1187,15 @@ test('an offered OpenUI ride reminder starts a ride through one primary button w
   assert.equal(flatten(f.content).some(node => ['DIALOG', 'DETAILS', 'SELECT'].includes(node.tagName)), false)
   f.render({ state: 'idle', proposals: [{ ...p, rideStartLabel: undefined }], proposalCapabilities: { read: true, respond: true, acknowledge: false } })
   assert.equal(f.content.querySelector('[data-proposal-action="ride-start"]').textContent, 'Ride')
+  const continued = { ...p, status: 'expired', rideStartAvailable: false, rideEstimateAvailable: false, rideContinued: true }
+  const other = { ...p, id: '22222222-2222-4222-8222-222222222222', advice: '另一条路线。' }
+  f.render({ state: 'idle', proposals: [continued, other], proposalCapabilities: { read: true, respond: true, acknowledge: false } })
+  const history = flatten(f.content).find(node => node.tagName === 'SECTION' && node.dataset.proposalId === p.id)
+  assert.ok(history)
+  const content = flatten(history)
+  assert.ok(content.some(node => node.textContent === '午间健身出行提醒。'))
+  assert.ok(content.every(node => node.tagName !== 'BUTTON' && node.textContent !== '查看预估价'))
+  assert.equal(f.content.querySelector('[data-proposal-action="ride-start"]').dataset.proposalId, other.id)
   f.render({ state: 'idle', proposals: [p], proposalCapabilities: { read: true, respond: false, acknowledge: false } })
   assert.equal(f.content.querySelector('[data-proposal-action="ride-start"]'), null)
 })

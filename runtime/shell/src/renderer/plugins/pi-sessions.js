@@ -293,7 +293,7 @@
 
   function renderIdentity(session) {
     const activity = normalizeInline(session.activity) || (session.status === 'running' ? 'Working...' : '')
-    return `<p class="pi-goal-text">${renderGoalHtml(session.latestGoal || 'No goal stated')}</p>
+    return `<p class="pi-goal-text">${session.name ? escapeHtml(session.name) : renderGoalHtml(session.latestGoal || 'No goal stated')}</p>
       ${activity ? `<p class="pi-activity-text">${renderActivityHtml(activity)}</p>` : ''}`
   }
 
@@ -766,7 +766,7 @@
             cell.classList.toggle('is-selected', isSelected)
             cell.setAttribute('aria-pressed', String(isSelected))
             cell.querySelector('.pi-overview-state').innerHTML = stateMarkup(session)
-            cell.querySelector('.pi-overview-goal').innerHTML = renderGoalLinesHtml(session.latestGoal || 'No goal stated')
+            cell.querySelector('.pi-overview-goal').innerHTML = session.name ? escapeHtml(session.name) : renderGoalLinesHtml(session.latestGoal || 'No goal stated')
             cell.querySelector('.pi-overview-path').textContent = session.hostedPi ? `Hosted Pi · ${sessionPath(session)}` : sessionPath(session)
             const activity = cell.querySelector('.pi-overview-activity')
             const activityText = normalizeInline(session.activity)
@@ -892,7 +892,7 @@
     const orderSessions = createSessionOrder()
 
     const currentSet = () => sessionSet(scan, filter).filter((session) => !query || [
-      session.latestGoal, session.cwd, session.workspaceName, session.sessionId, session.uuid, session.id, session.agent, session.nativeSessionId,
+      session.name, session.latestGoal, session.cwd, session.workspaceName, session.sessionId, session.uuid, session.id, session.agent, session.nativeSessionId,
     ].some((value) => String(value ?? '').toLowerCase().includes(query)))
     const selected = () => currentSet().find((session) => sessionKey(session) === selectedKey) || null
     const sourceLabel = () => scan?.source?.label || ''

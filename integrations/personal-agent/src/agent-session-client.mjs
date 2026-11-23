@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { taskCommand, taskTransportExchange, carriedProject, taskMutationFailure, taskNotSentError } from './task-client.mjs'
+import { validSessionName } from './session-replies.mjs'
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const DIGEST = /^[a-f0-9]{64}$/
@@ -7,6 +8,7 @@ const MUTATIONS = new Set(['start', 'resume', 'prompt', 'cancel', 'respond', 'en
 
 function task(session) {
   return { taskId: session.sessionId, project: session.cwd, agent: session.agent, nativeSessionId: session.nativeSessionId,
+    ...(validSessionName(session.name) ? { sessionName: session.name } : {}),
     state: session.state === 'idle' ? 'settled' : session.state === 'error' ? 'failed' : session.state === 'starting' ? 'pending' : session.state || session.status,
     lifecycle: session.state === 'starting' ? 'launching' : session.isAlive ? 'live' : session.lifecycle || 'unknown',
     revision: session.revision, currentTurnId: session.nativeTurnId || null, lastTurnId: session.lastTurnId || null,

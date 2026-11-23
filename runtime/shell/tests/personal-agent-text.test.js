@@ -30,6 +30,11 @@ test('host reply actions cross the channel as current controls and never accept 
   assert.equal(parseReplyActions({...frame,ownerOnly:true},{allowOwnerOnly:true}).length,1,'a local reminder quote can continue by button')
   assert.deepEqual(projectPersonalAgentFrame({...frame,ownerOnly:true}).replyActions,[],'private owner turns grant no remote controls')
   assert.equal(Object.hasOwn(parseReplyActions(frame)[0],'text'),false)
+  const targetTurnId='12345678-1234-1234-1234-123456789abc'
+  const statusAction={id:'c'.repeat(64),label:'查看订单状态',targetTurnId}
+  assert.deepEqual(projectPersonalAgentFrame({...frame,replyActions:[statusAction]}).replyActions,[statusAction])
+  assert.deepEqual(parseReplyActions({...frame,replyActions:[{...statusAction,targetTurnId:'unbound'}]}),[])
+  assert.deepEqual(parseReplyActions({...frame,replyActions:[action,statusAction]}),[])
   assert.equal((await client.replyActionReceipt('b'.repeat(64))).accepted,false)
   assert.equal((await client.replyActionReceipt(action.id)).accepted,true)
   await service.pending

@@ -232,6 +232,14 @@ async function main() {
     assert.equal(await js("return $('.pi-goal-text').textContent.trim()"), initial[0].latestGoal)
   })
 
+  await scenario('the board and detail use the native session name as plain text', async () => {
+    const title = 'Device sync <read-only>'
+    await reset([{ ...initial[0], agent: 'codex', name: title }, initial[1]])
+    assert.equal(await js("return $('.pi-goal-text').textContent.trim()"), title)
+    await showOverview()
+    assert.deepEqual(await js("return [...surface.querySelectorAll('.pi-overview-goal')].map(node => node.textContent.trim())"), [title, initial[1].latestGoal])
+  })
+
   await scenario('no attribution line is carried under the title', async () => {
     await reset([session('example-a', 'Example Hosted Pi goal', 'settled', {
       hostedPi: true,

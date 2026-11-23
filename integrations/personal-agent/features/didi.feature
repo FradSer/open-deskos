@@ -8,6 +8,12 @@ Feature: Confirmed personal DiDi rides
     Then cancellation is attempted once
     And expired, replaced, replayed, disconnected, or restarted confirmation controls cannot authorize an operation
     And uncertain results offer only a status query
+  Scenario: Checking the status of an old order is read-only
+    Given the resident has a known cancelled order
+    When the owner queries that order
+    Then the reply has the heading "订单状态"
+    And the reply shows "订单已取消" once
+    And the provider receives only a query for the known order
   Scenario: A model cannot authorize a purchase
     Given a fresh quote and selected product
     When the model submits without a subsequent exact host user confirmation

@@ -1,6 +1,6 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { createRideEngine, DidiError } from './engine.mjs';
+import { createRideEngine, DidiError, rideActionReply } from './engine.mjs';
 import { createDidiTransport } from './transport.mjs';
 import { rideQuoteReply } from './preview.mjs';
 
@@ -63,7 +63,7 @@ export function createDidiTools(controller, {onCall=(_event)=>{}} = {}) {
 
 /** Only model-callable wrappers establish current owner-turn evidence. */
 export function createDidiTurn(controller) {
-  const empty=active=>({active,calls:[],completedCalls:[],pending:new Set(),quote:undefined,quotes:new Map(),places:[],placeFacts:new Map(),retryAfterMs:undefined});
+  const empty=active=>({active,calls:[],completedCalls:[],pending:new Set(),quote:undefined,quotes:new Map(),places:[],placeFacts:new Map(),retryAfterMs:undefined,orderReply:undefined});
   let current=empty(false);
   const tools=createDidiTools(controller,{onCall:event=>{
     if(!current.active)return;
@@ -71,6 +71,7 @@ export function createDidiTurn(controller) {
     if(!current.pending.delete(event.id))return;
     if(event.phase==='completed')current.completedCalls.push(event.method);
     if(event.phase==='failed')current.retryAfterMs=event.retryAfterMs;
+    if(event.phase==='completed' && ['status','submit','cancel'].includes(event.method)) current.orderReply=rideActionReply(event.result,event.method);
     if(event.phase==='completed' && event.method==='search') {
       current.places.push(...event.result.slice(0,8).map(place=>place.display_name));
       for(const place of event.result.slice(0,32)) {
@@ -87,6 +88,7 @@ export function createDidiTurn(controller) {
     evidence:()=>({calls:[...current.calls],quote:structuredClone(current.quote),
       ...(current.quotes.size>1 ? {quotes:structuredClone([...current.quotes.values()])} : {}),
       ...(current.completedCalls.length ? {completedCalls:[...current.completedCalls]} : {}),
+      ...(current.orderReply ? {orderReply:structuredClone(current.orderReply)} : {}),
       ...(current.places.length ? {places:[...new Set(current.places)].slice(0,8)} : {}),
       ...(current.placeFacts.size ? {placeFacts:structuredClone([...current.placeFacts.values()].slice(0,32))} : {}),
       ...(Number.isFinite(current.retryAfterMs) ? {retryAfterMs:current.retryAfterMs} : {})})};

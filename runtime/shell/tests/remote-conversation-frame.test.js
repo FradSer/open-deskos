@@ -2,6 +2,22 @@ const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const {parseRemoteConversation}=require('../src/remote-conversation-frame')
 const frame=()=>({state:'partial',messages:[{id:'a'.repeat(64),text:'A remote Pi reports a result.',verification:'reported_unverified',synthesisVerification:'passed',sources:[{key:'b'.repeat(64),revision:'c'.repeat(64),machine:'synthetic-Mac',sessionId:'synthetic-session',project:'/synthetic/project',control:'report_only',availability:'unavailable'}]}],omitted:8,hasMore:true,heldCount:0,total:1})
+test('the complete superseded message reference survives both display hops',()=>{
+ const reference={messageId:'d'.repeat(64),sourceKey:'e'.repeat(64),sourceRevision:'f'.repeat(64)}
+ const input={...frame(),supersededMessages:[reference,{...reference,sourceRevision:'invalid'}]}
+ assert.deepEqual(parseRemoteConversation(parseRemoteConversation(input)).supersededMessages,[reference])
+ assert.equal(parseRemoteConversation({...input,supersededMessages:Array(129).fill(reference)}).supersededMessages,undefined)
+})
+test('a native session name survives the frame separately from the generated label',()=>{
+ const input=frame(),source=input.messages[0].sources[0]
+ source.taskName='Generated label'
+ source.sessionName='A native title that can be longer than the generated label limit'
+ const displayed=parseRemoteConversation(parseRemoteConversation(input)).messages[0].sources[0]
+ assert.equal(displayed.sessionName,source.sessionName)
+ assert.equal(displayed.taskName,source.taskName)
+ source.sessionName='bad\nname'
+ assert.equal(parseRemoteConversation(input).messages[0].sources[0].sessionName,undefined)
+})
 test('exact native answers retain their provenance and only a bound reply reference',()=>{
  const input=frame(),item=input.messages[0],id='12345678-1234-4123-8123-123456789abc'
  Object.assign(item,{presentation:'assistant_update',synthesisVerification:'source_exact',text:'原会话继续'})
@@ -34,6 +50,19 @@ test('assistant update text stays short and nonblank while legacy reports remain
  for(const text of [' '.repeat(10),'x'.repeat(601)]){input.messages[0].text=text;assert.equal(parseRemoteConversation(input).state,'unavailable')}
  input.messages[0].text='x'.repeat(600);assert.equal(parseRemoteConversation(input).messages[0].text.length,600)
  delete input.messages[0].presentation;input.messages[0].text='x'.repeat(4000);assert.equal(parseRemoteConversation(input).messages[0].text.length,4000)
+})
+
+test('complete long native text survives repeated parsing with a compatible preview',()=>{
+ const input=frame(),item=input.messages[0],id='12345678-1234-4123-8123-123456789abc'
+ const original='原始结果。'.repeat(180)
+ Object.assign(item,{presentation:'assistant_update',synthesisVerification:'source_exact',text:original.slice(0,599)+'…',sourceText:original})
+ Object.assign(item.sources[0],{control:'configured',target:'mac',sessionId:id,taskId:id,availability:'live'})
+ item.replyPresentation={text:'',ui:{type:'Suggestion',props:{},children:[{type:'Text',props:{value:original},children:[]}]}}
+ const parsed=parseRemoteConversation(parseRemoteConversation(input)).messages[0]
+ assert.equal(parsed.sourceText,original);assert.equal(parsed.text,item.text);assert.deepEqual(parsed.replyPresentation,item.replyPresentation)
+ for(const modify of [message=>message.synthesisVerification='passed',message=>message.sourceText='!'+original,message=>message.sourceText+='长'.repeat(2048)]){
+  const invalid=structuredClone(input);modify(invalid.messages[0]);assert.equal(parseRemoteConversation(invalid).state,'unavailable')
+ }
 })
 
 test('a reviewed task keeps its read-only card without granting a new action',()=>{

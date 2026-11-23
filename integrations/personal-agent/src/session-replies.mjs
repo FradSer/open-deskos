@@ -62,3 +62,6 @@ export function hostedPromptAcknowledgement(payload, params, command = 'prompt')
     : undefined
   return receipt.delivery === 'queued' ? '这条指令已排入原任务，执行结果仍需确认。' : '原任务已受理这条指令，执行结果仍需确认。'
 }
+export function validSessionName(value) {
+  return typeof value === 'string' && value.length <= 160 && value.trim() === value && !/[\x00-\x1f\x7f\u2028\u2029]/.test(value)
+}

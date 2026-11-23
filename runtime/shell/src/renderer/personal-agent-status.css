@@ -100,18 +100,16 @@
    It shares the card radius so the two corners stay tangent at that level.
    Controls outside a recommendation keep the independent control token. */
 .agent-recommendation .personal-agent-proposals button { border-radius: var(--agent-radius-card); }
-/* The theme layers give every #personal-agent button a control radius. A
-   session footer Reply is a card-level control, so match that specificity and
-   scope it to the shared footer class. */
-html #personal-agent .agent-update-sources .agent-message-session .agent-session-reply {
-  border-radius: var(--agent-radius-card);
+/* The task reference and Reply share the same inset of the message bubble. */
+.agent-update-sources .agent-message-session {
+  --agent-radius-control: var(--agent-radius-card);
 }
 /* The icon, source text and Reply button stay on one horizontal line. Their
    small text leaves a larger visual gap below, so the source row takes a larger
    left inset to match it. A 2px optical nudge lowers the source group a little;
    a transform keeps the layout box, 44px touch target and Reply position. */
 .agent-panel .agent-update-sources .agent-message-session .agent-session-open {
-  padding-left: var(--agent-pad-card);
+  padding-inline-start: var(--agent-pad-card);
   transform: translateY(2px);
 }
 /* Advice leads by weight; the Pixel theme keeps its single weight by order and colour. */
@@ -152,6 +150,7 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 }
 .agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card .openui-reading {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
 }
 .agent-recommendation .personal-agent-proposal[data-compact='true'] > .personal-agent-preview-card .personal-agent-preview-value {
@@ -286,6 +285,7 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 }
 .openui-reply-text { color: var(--odk-primary); }
 .openui-reply-text:not(.personal-agent-status-markdown) { white-space: pre-wrap; }
+.agent-message-body:has(> .agent-remote-detail) > .openui-reply-text:first-child { font-weight: 500; }
 /* The conversation bubble gives every <p> a 12px paragraph margin. Inside a
    generated card those <p> primitives are not prose paragraphs: the card's
    named gap is the only spacing owner. Match the bubble selector's specificity. */
@@ -296,8 +296,9 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 /* A Readings group is a frameless list; the one card owns the only surface. */
 .personal-agent-preview-chips.openui-readings {
   display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   align-content: start;
-  gap: var(--agent-gap-chip);
+  gap: var(--agent-gap-chip) var(--agent-gap-inline);
   min-width: 0;
   color: var(--odk-primary);
 }
@@ -325,6 +326,9 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 }
 
 .openui-readings > .openui-reading {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: baseline;
   padding: 0;
   border: 0;
@@ -332,7 +336,6 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
   background: transparent;
 }
 .openui-readings > .openui-reading > .personal-agent-preview-value {
-  flex: 0 1 auto;
   min-inline-size: 0;
   max-inline-size: 100%;
   margin-inline-start: 0;
@@ -353,6 +356,25 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 
 .openui-metric[data-emphasis='true'] .personal-agent-preview-value {
   font-weight: 600;
+}
+
+.openui-readings > .openui-reading:not(:has(.personal-agent-preview-label)),
+:is(.openui-reading, .openui-metric)[data-long-value='true'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+:is(.openui-reading, .openui-metric)[data-long-value='true'] .personal-agent-preview-value {
+  color: var(--odk-primary);
+  font-weight: 400;
+  font-variant-numeric: normal;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+:is(.openui-reading, .openui-metric)[data-long-value='true'][data-tone='warn'] .personal-agent-preview-label {
+  color: var(--odk-accent-red);
 }
 
 .personal-agent-preview-card:has(:is(.openui-reading, .openui-metric):not([data-withheld])) [data-withheld='true'] {
@@ -491,6 +513,7 @@ html #personal-agent .agent-update-sources .agent-message-session .agent-session
 
 .openui-badge[data-tone='warn'] { border-color: var(--odk-accent-red); }
 .openui-badge[data-tone='good'] { border-color: var(--odk-accent-green); }
+.agent-message-bubble .openui-text[data-tone='good'] { color: var(--odk-primary); }
 
 .openui-heading[data-tone='warn'] :where(*),
 .openui-text[data-tone='warn'] :where(*),

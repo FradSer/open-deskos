@@ -214,16 +214,24 @@ Feature: Independent resident Personal Agent
     Then an adjacent question and its own answer have 12 pixels of separation
     And independent messages and notifications have 24 pixels of separation
     And both bubble roles have 12 pixels of vertical padding
-    And bubble side padding is 18 pixels in wide panes and 12 pixels in compact panes
+    And owner bubble side padding is 18 pixels in wide panes and 12 pixels in compact panes
+    And an assistant bubble keeps 12 pixels around its controls with a further 6-pixel inset for the prose
     And the composer keeps a 6-pixel gap between its controls
 
-  Scenario: A readout group has one label edge and one value edge
+  Scenario: A reading group has one label column and one value column
     Given an OpenUI reply has a conclusion, grouped readings, and a warning
     When the owner reads it in a wide or compact pane
-    Then the labels align at the start and the values align at the end
+    Then short labels share one leading edge and short values share a separate leading edge
     And each reading remains in the reply with its original label, value, and unit
     And a thin rule separates adjacent groups
     And the warning uses a coloured edge and readable body text
+
+  Scenario: A long OpenUI reading uses the full text width
+    Given a retained OpenUI card contains a long result with a status tone and shorter readings
+    When the owner reads the card in a wide or compact pane
+    Then the long result starts below its label and wraps at the card inset
+    And the result uses 24-pixel regular text in the primary text colour
+    And short readings and the original qualification remain visible
 
   Scenario: A calendar conflict offers one review action
     Given a current conflict has authorized Gmail and Calendar sources
@@ -473,7 +481,13 @@ Feature: Independent resident Personal Agent
     Then each incoming update shows a session identifier with its complete value available
     And Reply and Cancel reply have keyboard access and touch targets of at least 44 pixels
     And the selected thread uses the existing conversation scroll region behind the fixed composer
-    And returning to all messages retains the original updates
+    And returning to the conversation retains the original updates
+
+  Scenario: A wrapped task name stays aligned with Reply
+    Given a 320 pixel window shows a long task name and Reply
+    When the task name wraps to several lines
+    Then Reply stays vertically centered beside the task name
+    And both controls remain inside the message with their keyboard focus and touch targets
 
   Scenario: A previous host cannot silently drop a session reference
     Given the host bridge accepts only ordinary text or the service does not advertise reply input
@@ -488,20 +502,37 @@ Feature: Independent resident Personal Agent
     And its session action and selected thread use the canonical thread
     And a durable reply in that thread remains visible without a Shell restart
 
-  Scenario: Updates in the same session share a title and a reply reference
+  Scenario: Synchronized updates use their session title
     Given the conversation has retained updates for two independent session threads
     When the next snapshot updates the title and adds a result for one thread
     Then all retained updates for that thread show the same title
-    And the new result shows a one line excerpt of the previous update above its bubble
-    And activating the excerpt focuses the previous update in the conversation
-    And matching text or titles do not associate different sessions
+    And synchronized updates show no excerpts of earlier updates
+    And selecting the title opens only the matching session
     When the host supplies an answer to a specific owner reply
     Then the answer quotes that owner message above its bubble
+    And activating the excerpt focuses that owner message
     And long excerpts fit the existing message width
+
+  Scenario: A reviewed layout arrives after the original update
+    Given the conversation shows a synchronized update as prose
+    When a later snapshot adds the validated OpenUI presentation to the same message
+    Then the same message displays the structured layout once
+    And its session title and Reply button remain available
+    And the update shows no excerpt of an earlier update
+
+  Scenario: Button focus follows the control and the active thread
+    Given the conversation shows a task reference and Reply
+    When the owner focuses a button with the keyboard
+    Then the focus line sits inside the button edge and follows its radius
+    And the task reference and Reply share the same corner radius
+    And the task reference keeps equal inline padding on both sides at compact widths
+    And the button keeps its size and text position
+    When the owner opens the task with the keyboard
+    Then the Back button in the thread header receives focus
 
   Scenario: Leaving a session thread restores existing coverage notices
     Given the current remote snapshot has a stale or omitted update notice
-    When the owner opens a session thread and returns to All messages or cancels a reply
+    When the owner opens a session thread and returns to the conversation or cancels a reply
     Then the existing notice is visible without another status frame
     And a complete snapshot remains free of coverage notices
 
@@ -841,3 +872,47 @@ Feature: Independent resident Personal Agent
     Then exactly one order request occurs
     And cancellation also requires its separate confirmation
     And the composer draft remains unchanged
+
+  Scenario: A status query stays with its order receipt
+    Given the resident has a cancelled ride and a more recent unrelated reply
+    When the Personal Agent displays the conversation
+    Then one query button appears in the matching order receipt
+    And no query button appears in the unrelated reply
+    When the owner presses the query button
+    Then the new receipt shows the cancelled order status
+    And the query button appears only in that receipt
+
+  Scenario: A remote message uses its native session name
+    Given a remote session already has a displayed message with a generated title
+    When the reader observes a name from the native agent or a later rename
+    Then the existing messages for that session use the native name
+    And the name change does not publish another message
+    And an unnamed session can still use its generated title
+
+  Scenario: A synchronized update keeps complete prose when a card would fragment it
+    Given a reviewed update contains an exact passage and an optional OpenUI card
+    And the card uses a long passage as a reading or repeats a label in its value
+    When the Personal Agent publishes the update or presents its saved history
+    Then the complete prose appears once in the message
+    And compact readings that help compare results remain available in other updates
+
+  Scenario: A long reply fades into the message bubble
+    Given the Personal Agent shows a collapsed long reply
+    When the owner sees Show more
+    Then the lower lines fade into the existing message surface
+    And Show more has a transparent background with no blur, border, or shadow
+    And activating Show more reveals the final paragraph
+
+  Scenario: A withheld reading adds no duplicate placeholder
+    Given a generated card has usable readings and a technical reading with a withheld label and value
+    When the owner reads the message
+    Then only the usable readings are shown
+    And a card that contains only a withheld reading shows one withheld value
+
+  Scenario: A current ride action replaces the same route's reminder button
+    Given a scheduled reminder has a ride button
+    And there is a current action to review or renew a quote for its route
+    When the conversation displays both messages
+    Then the reminder remains in history without a ride button
+    And the current action is the only next step for that route
+    And a reminder for a different route keeps its button

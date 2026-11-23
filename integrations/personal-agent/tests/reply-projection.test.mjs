@@ -33,6 +33,9 @@ test('the projection turn reads the reply as untrusted data and grants no action
   assert.match(replyProjectionInstructions, /Add no actions, promises, new facts, or numbers/)
   assert.match(replyProjectionFormatCorrection(), /ui/)
   for (const prompt of [replyProjectionInstructions, replyProjectionFormatCorrection()]) {
+    assert.match(prompt, /The first visible sentence gives the answer, result, or blocker/)
+    assert.match(prompt, /Put material limitations beside the result/)
+    assert.match(prompt, /the card itself starts with the answer/)
     assert.match(prompt, /Reading and Metric use \{"label":.*"value":/)
     assert.match(prompt, /Text with \{"value":/)
     assert.match(prompt, /leaves have children: \[\]/)
@@ -60,6 +63,26 @@ test('a repeated conclusion gets a specific correction instead of publishing dup
     return true
   })
   assert.doesNotMatch(replyProjectionFormatCorrection(Object.assign(Error('PRIVATE_MODEL_ERROR'), { code: 'unknown' })), /PRIVATE_MODEL_ERROR/)
+})
+
+test('a caption that repeats a complete reading is rejected as duplicate copy', () => {
+  const source = 'Windows：已连接。CM5：待现场验证。'
+  const reading = { type: 'Reading', props: { label: 'Windows', value: '已连接' }, children: [] }
+  const pending = { type: 'Reading', props: { label: 'CM5', value: '待现场验证' }, children: [] }
+  const readings = { type: 'Readings', props: {}, children: [reading, pending] }
+  for (const caption of ['Windows：已连接。', 'Windows 已连接']) {
+    assert.throws(() => validateReplyProjection({ text: caption, ui: { ...readOnlyUi, children: [readings] } }, source),
+      { code: 'reply_copy_repeated' })
+    for (const type of ['Heading', 'Text']) {
+      const node = { type, props: { value: caption }, children: [] }
+      for (const children of [[node, readings], [readings, node]]) {
+        assert.throws(() => validateReplyProjection({ text: '', ui: { ...readOnlyUi, children } }, source),
+          { code: 'reply_copy_repeated' })
+      }
+    }
+  }
+  const distinct = { text: '', ui: { ...readOnlyUi, children: [readings] } }
+  assert.deepEqual(validateReplyProjection(distinct, source), distinct)
 })
 
 test('short repeated copy inside a generated tree is rejected without rejecting equal independent readings', () => {
@@ -286,6 +309,8 @@ test('a model response with a closing delimiter error retains every field and re
   assert.throws(() => parseReplyProjection(raw + ' trailing content'))
   assert.throws(() => parseReplyProjection(raw.slice(0, -2) + ']} trailing content'))
   assert.throws(() => parseReplyProjection('{"text":"unterminated'))
+  assert.throws(() => parseReplyProjection('{"text":""}'), /layout decision/)
+  assert.deepEqual(parseReplyProjection('{"text":"","ui":null}'), { text: '', ui: null })
   const unsafe = JSON.stringify({ text: '', ui: { type: 'Button', props: { action: 'submit' }, children: [] } }).slice(0, -1)
   assert.throws(() => validateReplyProjection(parseReplyProjection(unsafe), '请选择本次车型。', { requireUi: true }))
   assert.throws(() => validateReplyProjection(parseReplyProjection(unsafe.slice(0, -1) + ']}'), '请选择本次车型。', { requireUi: true }))

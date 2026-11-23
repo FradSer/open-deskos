@@ -279,12 +279,13 @@ test('remote target configuration rejects POSIX production roots on every desk h
 test('internal completion watcher keeps one read-only process and closes it without inventory fallback', {timeout:5000}, async t=>{
  const {watchTaskCompletions}=await import('../src/task-client.mjs')
  const helper=await fixture(t,`const fs=require('node:fs');const r=JSON.parse(fs.readFileSync(0,'utf8'));if(r.command!=='subscribe_completions'||r.projects.length!==1)process.exit(3);console.log(JSON.stringify({version:1,requestId:r.requestId,ok:true,subscription:'completions'}));console.log(JSON.stringify({version:1,requestId:r.requestId,type:'heartbeat'}));console.log(JSON.stringify({version:1,requestId:r.requestId,type:'completion',taskId:'${TASK_ID}',lastTurnId:'${TASK_ID}',project:r.projects[0],outcome:'finished'}));setInterval(()=>{},1000)`)
- let ready;const received=new Promise(resolve=>{ready=resolve}),states=[];let hints=0
- const subscription=watchTaskCompletions(helper,{onCompletion:()=>{hints++;if(hints===2)ready()},onState:state=>states.push(state)})
+ let ready;const received=new Promise(resolve=>{ready=resolve}),states=[],hints=[]
+ const subscription=watchTaskCompletions(helper,{onCompletion:hint=>{hints.push(hint);if(hints.length===2)ready()},onState:state=>states.push(state)})
  t.after(()=>subscription.close())
  await received
- assert.equal(hints,2);assert.deepEqual(states,['connected']);await subscription.close()
- assert.equal(hints,2)
+ assert.deepEqual(hints,[undefined,{taskId:TASK_ID,lastTurnId:TASK_ID,project:helper.roots[0],outcome:'finished'}])
+ assert.deepEqual(states,['connected']);await subscription.close()
+ assert.equal(hints.length,2)
  const unsupported=await fixture(t,`const r=JSON.parse(require('node:fs').readFileSync(0,'utf8'));if(r.command!=='subscribe_completions')process.exit(3);console.log(JSON.stringify({version:1,requestId:r.requestId,ok:false,error:'unsupported'}))`)
  let rejected;const unavailable=new Promise(resolve=>{rejected=resolve}),errors=[];let unexpected=0
  const old=watchTaskCompletions(unsupported,{onCompletion:()=>{unexpected++},onState:state=>{errors.push(state);rejected()}})

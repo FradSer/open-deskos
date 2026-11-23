@@ -142,6 +142,10 @@
     applyTone(chip, props)
     const labelText = textOf(props, ['label', 'name', 'productName', 'key'])
     const valueText = textOf(props, ['value', 'priceText', 'text', 'reading', 'metric'])
+    // Give prose and long values their own line. CJK glyphs occupy more of the
+    // reading measure than Latin glyphs at the same body size.
+    const wideGlyphs = valueText.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0
+    if (/[\r\n。！？]/.test(valueText) || valueText.length + wideGlyphs > 48) chip.dataset.longValue = 'true'
     const prefix = labelText.normalize('NFKC').toLowerCase()
     const reading = valueText.normalize('NFKC').toLowerCase()
     const repeatsLabel = reading === prefix || reading.startsWith(prefix + ' ') || reading.startsWith(prefix + ':')

@@ -960,6 +960,35 @@ test('explicit authentication refresh follows the startup check and publishes on
  assert.equal(calls,2)
 })
 
+test('a current route action is the only entry for the same reminder route', async t => {
+  const route = 'Fixture pickup → Fixture destination'
+  let actions = [{ id: 'a'.repeat(64), label: '重新查价', text: 'Check the current quote.', context: route, rideRoute: route }]
+  const { service } = fixture({ getReplyActions: () => actions })
+  t.after(() => service.close())
+  service.attachWatch({ close: async () => {} })
+  const reminder = (id, label) => ({
+    id, ruleId: 'intent-' + id, ruleVersion: JSON.stringify({ scheduledRide: true }),
+    action: null, advice: 'Gym reminder', offered: true, status: 'expired',
+    rideStartAvailable: true, rideEstimateAvailable: true, evidence: [{ field: 'route', state: 'live', value: label }],
+  })
+  const same = reminder('11111111-1111-4111-8111-111111111111', route)
+  const other = reminder('22222222-2222-4222-8222-222222222222', 'Fixture pickup → Another destination')
+  service.setState('idle')
+  service.propose({ proposals: [same, other] })
+  assert.deepEqual(service.status.proposals, [
+    { ...same, rideStartAvailable: false, rideEstimateAvailable: false, rideContinued: true }, other,
+  ])
+  assert.equal(service.status.replyActions[0].label, '重新查价')
+  assert.equal(Object.hasOwn(service.status.replyActions[0], 'rideRoute'), false)
+  await assert.rejects(service.proposalCommand({ type: 'proposal_respond', id: same.id, decision: 'ride_start' }), /current ride action/)
+  await assert.rejects(service.proposalCommand({ type: 'proposal_respond', id: same.id, decision: 'ride_estimate' }), /current ride action/)
+  service.setState('idle')
+  assert.equal(service.status.proposals[0].rideContinued, true)
+  actions = []
+  service.setState('idle')
+  assert.deepEqual(service.status.proposals, [same, other])
+})
+
 test('the reminder ride entry reaches the existing order engine only after a separate exact owner confirmation', async t => {
   const { createRideEngine } = await import('../src/didi/engine.mjs')
   const directory = await mkdtemp(join(tmpdir(), 'odk-ride-entry-'))
@@ -973,7 +1002,7 @@ test('the reminder ride entry reaches the existing order engine only after a sep
   } })
   const id = '11111111-1111-4111-8111-111111111111', request = '我要按本次计划路线打车：测试市，测试起点到测试终点。先查价，再选择车型和确认。'
   let confirmation, ownerScope, projections = 0
-  const { service } = fixture({ projectReply: async answer => { projections++; return { text: '行程', ui: { type: 'Text', props: { value: answer }, children: [] } } }, prompt: async (text, _stream, _reply, owner) => {
+  const { service } = fixture({ getReplyActions: engine.replyActions, projectReply: async answer => { projections++; return { text: '行程', ui: { type: 'Text', props: { value: answer }, children: [] } } }, prompt: async (text, _stream, _reply, owner) => {
     engine.beginTurn(text)
     if (text === request) {
       ownerScope = owner
@@ -990,6 +1019,11 @@ test('the reminder ride entry reaches the existing order engine only after a sep
   } })
   service.attachWatch({ startRide: async (selected, _signal, ownsTurn) => { assert.equal(selected, id); assert.equal(ownsTurn, true); return request }, setBusy() {}, interact() {}, close: async () => {} })
   t.after(async () => { await service.close(); await engine.close(); await rm(directory, { recursive: true, force: true }) })
+  service.propose({ proposals: [{
+    id, ruleId: 'intent-' + id, ruleVersion: JSON.stringify({ scheduledRide: true }),
+    advice: '测试路线提醒', action: null, status: 'expired', rideStartAvailable: true,
+    evidence: [{ field: 'route', state: 'live', value: '测试起点 → 测试终点' }],
+  }] })
   const started = service.proposalCommand({ type: 'proposal_respond', id, decision: 'ride_start' })
   assert.equal(service.status.state, 'thinking')
   await assert.rejects(service.proposalCommand({ type: 'proposal_respond', id, decision: 'ride_start' }), /progress/)
@@ -998,10 +1032,13 @@ test('the reminder ride entry reaches the existing order engine only after a sep
   assert.deepEqual(service.status.proposalReply, { id })
   assert.ok(service.status.replyPresentation.ui)
   assert.match(service.status.message, /测试车型.*20元/)
+  assert.equal(service.status.proposals[0].rideContinued, true)
+  assert.deepEqual(service.status.replyActions.map(action => action.label), ['选择测试车型 · 20元'])
   assert.throws(() => ownerScope.bind({ id: service.status.ownerTurnId }), /private/i)
   assert.equal(providerCalls.filter(call => call.name === 'taxi_create_order').length, 0)
   assert.equal(service.sendText('选择测试车型'), true); await service.pending
   assert.match(confirmation, /^确认叫车 测试车型 \d{6}$/)
+  assert.deepEqual(service.status.replyActions.map(action => action.label), ['确认叫车'])
   assert.equal(providerCalls.filter(call => call.name === 'taxi_create_order').length, 0)
   assert.equal(service.sendText(confirmation), true); await service.pending
   assert.equal(providerCalls.filter(call => call.name === 'taxi_create_order').length, 1)

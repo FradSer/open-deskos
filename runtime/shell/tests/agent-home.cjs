@@ -67,6 +67,14 @@ const evaluate = async script => {
   try { return await win.webContents.executeJavaScript(script) }
   catch (error) { console.error('Agent fixture script failed:', script); throw error }
 }
+async function until(script, label) {
+  const deadline = Date.now() + 4500
+  while (Date.now() < deadline) {
+    if (await evaluate(script)) return
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.fail(label)
+}
 async function finish(code) {
   clearTimeout(timer)
   if (nativeGpu && code === 0) {
@@ -700,20 +708,36 @@ async function assertCapsuleStack() {
 async function assertThreadNavigationInput() {
   const source={key:'a7'.repeat(32),revision:'b7'.repeat(32),threadId:'c7'.repeat(32),machine:'Synthetic Mac',sessionId:'synthetic-overlay-session',taskName:'Thread check',control:'report_only',availability:'live'}
   const messages=Array.from({length:16},(_,i)=>({id:(i+1).toString(16).padStart(64,'0'),at:1000+i,presentation:'assistant_update',text:'Thread result '+i+'. '+'Content remains readable. '.repeat(6),sources:[source]}))
+  const other={...messages.at(-1),id:'d7'.repeat(32),at:1020,sources:[{...source,key:'e7'.repeat(32),threadId:'f7'.repeat(32),sessionId:'other-session',taskName:'Another task'}]}
   for(const theme of ['instrument','pixel','border-beam','liquid-glass'])for(const [width,height]of [[1280,800],[320,480]]) {
     await resize(width,height)
     await evaluate(`(async()=>{await odkTheme.set('${theme}');await document.fonts.ready})()`)
-    publishStatus({state:'idle',remote:{state:'live',messages,total:messages.length,replies:[]}})
-    await evaluate(`new Promise(r=>setTimeout(r,30))`)
-    await evaluate(`document.querySelector('.agent-session-open').click()`)
+    publishStatus({state:'idle',remote:{state:'live',messages:[...messages,other],total:messages.length+1,replies:[]}})
+    await until(`!!document.querySelector('[data-remote-id="${other.id}"]:not([hidden])')`, 'the complete conversation is visible')
+    assert.equal(await evaluate(`document.querySelector('.agent-thread-back').getClientRects().length`),0,'the complete conversation has no return control')
+    const headerHeight=await evaluate(`document.querySelector('.agent-header-overlay').getBoundingClientRect().height`)
+    await evaluate(`document.querySelector('[data-remote-id="${messages.at(-1).id}"] .agent-session-open').click()`)
     await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`)
-    const band=await evaluate(`(()=>{const list=document.querySelector('.agent-conversation'),nav=document.querySelector('.agent-thread-nav'),r=nav.getBoundingClientRect(),c=list.getBoundingClientRect();list.scrollTop=0;const x=c.right-24,y=r.top+r.height/2,button=nav.querySelector('button'),b=button.getBoundingClientRect(),first=list.querySelector('.agent-message:not([hidden])');return {clearStart:c.top<r.top&&first.getBoundingClientRect().top>=r.bottom,scroller:!!document.elementFromPoint(x,y)?.closest('.agent-conversation'),button:button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),surface:(getComputedStyle(button).backgroundColor!=='rgba(0, 0, 0, 0)'||getComputedStyle(button).backgroundImage!=='none')&&getComputedStyle(button).borderTopWidth==='1px',x,y,buttonX:b.x+b.width/2,buttonY:b.y+b.height/2,scrollTop:list.scrollTop,navTop:r.top}})()`)
-    assert.ok(band.clearStart&&band.scroller&&band.button&&band.surface,theme+' '+width+': first message clears the task navigation and the overlay passes scroll input '+JSON.stringify(band))
+    const band=await evaluate(`(() => {
+      const list=document.querySelector('.agent-conversation'),header=document.querySelector('.agent-header-overlay'),back=header.querySelector('button');
+      list.scrollTop=0;
+      const r=header.getBoundingClientRect(), b=back.getBoundingClientRect(), style=getComputedStyle(back);
+      const x=list.getBoundingClientRect().right-24, y=b.top+b.height/2, buttonX=b.left+b.width/2;
+      return {headerHeight:r.height,clearStart:list.querySelector('.agent-message:not([hidden])').getBoundingClientRect().top>=r.bottom,
+        scroller:!!document.elementFromPoint(x,y)?.closest('.agent-conversation'),
+        button:back.contains(document.elementFromPoint(buttonX,y)) && b.width>=44 && b.height>=44 && b.top>=r.top && b.bottom<=r.bottom,
+        surface:(style.backgroundColor!=='rgba(0, 0, 0, 0)'||style.backgroundImage!=='none')&&style.borderTopWidth==='1px',
+        clean:back.getAttribute('aria-label')==='Back to conversation' && !back.textContent.trim() && !header.textContent.includes('Thread check'),
+        x,y,buttonX,scrollTop:list.scrollTop,buttonTop:b.top};
+    })()`)
+    assert.equal(band.headerHeight,headerHeight,theme+' '+width+': the thread adds no header height')
+    assert.ok(band.clearStart&&band.scroller&&band.button&&band.surface&&band.clean,theme+' '+width+': the return control fits in the header and the conversation accepts scroll input '+JSON.stringify(band))
+    assert.equal(await evaluate(`document.querySelector('[data-remote-id="${other.id}"]').hidden`),true,'the exact session stays selected')
     await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseWheel',x:band.x,y:band.y,deltaX:0,deltaY:80})
-    await evaluate(`new Promise(r=>setTimeout(r,80))`)
-    assert.equal(await evaluate(`document.querySelector('.agent-conversation').scrollTop>${band.scrollTop}&&Math.abs(document.querySelector('.agent-thread-nav').getBoundingClientRect().top-${band.navTop})<1`),true,theme+' '+width+': native wheel scrolls below thread navigation')
-    for(const type of ['mousePressed','mouseReleased'])await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,x:band.buttonX,y:band.buttonY})
-    assert.equal(await evaluate(`document.querySelector('.agent-thread-nav').hidden`),true,'native All messages click exits the exact thread')
+    await until(`document.querySelector('.agent-conversation').scrollTop>${band.scrollTop}`,theme+' '+width+': native wheel scrolls below the header')
+    assert.equal(await evaluate(`document.querySelector('.agent-thread-back').getBoundingClientRect().top`),band.buttonTop)
+    for(const type of ['mousePressed','mouseReleased'])await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,x:band.buttonX,y:band.y})
+    assert.equal(await evaluate(`document.querySelector('.agent-thread-back').hidden && !document.querySelector('[data-remote-id="${other.id}"]').hidden`),true,'native click restores the complete conversation')
   }
 }
 
@@ -730,9 +754,10 @@ async function assertRemoteConversationHistory() {
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
   await evaluate(`document.querySelector('[data-remote-id="${item.id}"] .agent-session-open').focus()`)
   for(const type of ['keyDown','char','keyUp'])await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='char'?{text:'\r'}:{})})
-  assert.equal(await evaluate(`document.querySelector('.agent-thread-nav').hidden`),false,'task name opens the exact thread by keyboard')
-  assert.equal(await evaluate(`document.querySelector('.agent-thread-nav span').textContent`),'Android 客户端连接')
-  await evaluate(`document.querySelector('.agent-thread-all').click()`)
+  assert.equal(await evaluate(`document.querySelector('.agent-thread-back').hidden`),false,'task name opens the thread by keyboard')
+  await evaluate(`document.querySelector('.agent-thread-back').focus()`)
+  for(const type of ['keyDown','char','keyUp'])await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='char'?{text:'\r'}:{})})
+  assert.equal(await evaluate(`document.querySelector('.agent-thread-back').hidden && document.activeElement===document.querySelector('.agent-conversation')`),true,'keyboard return focuses the complete conversation')
   const button=await evaluate(`document.querySelector('[data-remote-id="${item.id}"] .agent-session-open').getBoundingClientRect().height`)
   assert.ok(button>=44)
   publishStatus(frame);await evaluate('new Promise(r=>setTimeout(r,20))')
@@ -746,7 +771,9 @@ async function assertThreadCoverageRestore() {
   for(const state of ['stale','partial','live','unavailable']) {
     publishStatus({state:'idle',remote:{state,messages:[item],replies:[],total:1}});await evaluate('new Promise(r=>setTimeout(r,30))')
     assert.equal(await evaluate(`document.querySelector('.agent-remote-coverage')`),null)
-    await evaluate(`document.querySelector('[data-remote-id="${item.id}"] .agent-session-open').click();document.querySelector('.agent-thread-all').click()`)
+    await evaluate(`document.querySelector('[data-remote-id="${item.id}"] .agent-session-open').click()`)
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('.agent-header-overlay button')).some(button=>button.getClientRects().length&&button.textContent.trim()==='All messages')`),false,'the selected thread has no visible All messages label')
+    await evaluate(`document.querySelector('.agent-thread-back').click()`)
     assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),({unavailable:'Task updates unavailable',stale:'Task updates may be out of date'}[state] || ''))
     await evaluate(`document.querySelector('[data-source-key="${source.key}"]').click();document.querySelector('.agent-reply-cancel').click()`)
     assert.equal(await evaluate(`document.querySelector('.agent-remote-coverage')`),null,'thread navigation never restores removed metadata')
@@ -776,19 +803,20 @@ async function assertThreadProjectionUpdate() {
   assert.equal(await evaluate(`document.querySelector('[data-reply-id="${reply.id}"]').hidden`),false,'the canonical durable reply stays in the selected thread')
   await evaluate(`document.querySelector('[data-remote-id="${item.id}"] .agent-session-open').click()`)
   assert.equal(await evaluate(`document.querySelector('[data-reply-id="${reply.id}"]').hidden`),false,'the original session action also uses the new projection')
-  await evaluate(`document.querySelector('.agent-thread-all').click()`)
+  await evaluate(`document.querySelector('.agent-thread-back').click()`)
 }
 
 async function assertThreadReferences() {
   const at=Date.now()
   const source={key:'14'.repeat(32),revision:'24'.repeat(32),threadId:'34'.repeat(32),sessionId:'synthetic-reference',machine:'Fixture',project:'/synthetic/panel',taskName:'Codex 会话',control:'report_only',availability:'live'}
   const name='面板同步检查'
-  const first={id:'44'.repeat(32),at,text:'主界面已显示任务状态，接下来检查另一台设备的显示。',sources:[source]}
+  const first={id:'44'.repeat(32),at,text:'主界面已显示任务状态，接下来检查另一台设备的显示。',sources:[source],presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:'passed'}
   const other={...first,id:'54'.repeat(32),at:at+100,text:'另一台设备也上线了。',sources:[{...source,key:'64'.repeat(32),threadId:'74'.repeat(32),sessionId:'synthetic-unrelated',taskName:name}]}
   const next={...first,id:'84'.repeat(32),at:at+200,text:'两台设备的状态已同步。空白状态仍需单独验证。',sources:[{...source,revision:'94'.repeat(32),taskName:name}]}
   const owner={id:'acbd1234-1234-4123-8123-123456789abc',at:at+300,threadId:source.threadId,sessionId:source.sessionId,
     text:'请检查一段较长的引用 '.repeat(12).trim(),replyTo:{messageId:next.id,sourceKey:source.key,sourceRevision:next.sources[0].revision},status:'answered',answer:'引用现在随消息气泡一起显示。'}
   const selector=item=>`[data-remote-id="${item.id}"]`
+  const ownerReference = JSON.stringify(`.agent-message-reference[aria-label^="Original message: ${owner.text.slice(0, 30)}"]`)
   const read=async (messages,replies=[],decisions=[])=>{publishStatus({state:'idle',jev:{status:'verified'},remote:{state:'live',messages,replies,decisions,total:3}});await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')}
   await read([other,first])
   await evaluate(`window.__referenceOrigin=document.querySelector('${selector(first)}')`)
@@ -797,25 +825,48 @@ async function assertThreadReferences() {
     const get={first:document.querySelector('${selector(first)}'),next:document.querySelector('${selector(next)}'),other:document.querySelector('${selector(other)}')}
     return {retained:get.first===window.__referenceOrigin,
       names:[get.first,get.next].map(row=>row.querySelector('.agent-session-name').textContent),
-      related:get.next.querySelector('.agent-message-reference span')?.textContent,
-      unrelated:get.other.querySelectorAll('.agent-message-reference').length,
-      root:get.first.querySelectorAll('.agent-message-reference').length}
+      references:[get.first,get.next,get.other].map(row=>row.querySelectorAll('.agent-message-reference').length)}
   })()`)
-  assert.deepEqual(result,{retained:true,names:[name,name],related:first.text,unrelated:0,root:0})
-  await evaluate(`document.querySelector('${selector(next)} .agent-message-reference').focus()`)
+  assert.deepEqual(result,{retained:true,names:[name,name],references:[0,0,0]},'synchronized updates use the task name without previous-update excerpts')
+  const nativeName='会话原名 · Compare the title from both devices and keep the same reply target'
+  await read([{...next,sources:[{...next.sources[0],sessionName:nativeName}]}])
+  assert.deepEqual(await evaluate(`[${[first,next,other].map(item=>JSON.stringify(selector(item))).join(',')}].map(selector=>document.querySelector(selector).querySelector('.agent-session-name').textContent)`),[nativeName,nativeName,name])
+  assert.equal(await evaluate(`document.querySelector('${selector(first)}')===window.__referenceOrigin`),true,'renaming leaves the existing message intact')
+  await read([{...next,sources:[{...next.sources[0],sessionName:''}]}])
+  const laidOut={...next,replyPresentation:{text:'',ui:{type:'Suggestion',props:{},children:[
+    {type:'Readings',props:{},children:[
+      {type:'Reading',props:{label:'设备状态',value:'已同步'},children:[]},
+      {type:'Reading',props:{label:'空白状态',value:'仍需单独验证'},children:[]},
+    ]},
+  ]}}}
+  await evaluate(`window.projectedUpdate=document.querySelector('${selector(next)}')`)
+  await read([laidOut]);await read([laidOut])
+  assert.equal(await evaluate(`document.querySelector('${selector(next)}')===window.projectedUpdate`),true,'a later card updates the existing message')
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('${selector(next)} .openui-reading .personal-agent-preview-value')).map(node=>node.textContent)`),['已同步','仍需单独验证'])
+  assert.equal(await evaluate(`document.querySelector('${selector(next)} .agent-message-reference')`),null,'adding OpenUI does not add a previous-update excerpt')
+  assert.equal(await evaluate(`document.querySelector('${selector(next)} .agent-session-name').textContent`),name)
+  assert.equal(await evaluate(`document.querySelector('${selector(next)} .agent-session-reply').disabled`),false)
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
+  for (const type of ['keyDown','keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9})
+  await evaluate(`document.querySelector('${selector(first)} .agent-session-open').focus({preventScroll:true})`)
   for (const type of ['keyDown','char','keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='char'?{text:'\r'}:{})})
-  assert.equal(await evaluate('document.activeElement===window.__referenceOrigin'),true,'The reference focuses its exact earlier update')
+  assert.equal(await evaluate(`document.activeElement===document.querySelector('.agent-thread-back')&&document.activeElement.matches(':focus-visible')`),true,'keyboard entry focuses the return button in the header')
+  assert.deepEqual(await evaluate(`[${JSON.stringify(selector(first))}, ${JSON.stringify(selector(next))}, ${JSON.stringify(selector(other))}].map(selector => document.querySelector(selector).hidden)`),
+    [false,false,true],'the shared title opens only the matching thread')
   if (process.argv.includes('--thread-references-only')) {
     await evaluate(`odkTheme.set('instrument');document.fonts.ready`)
     await resize(1280,800)
-    await evaluate(`document.querySelector('${selector(first)} .agent-session-open').click();document.querySelector('.agent-conversation').scrollTop=0;
+    await evaluate(`document.querySelector('.agent-conversation').scrollTop=0;
       new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`)
     fs.writeFileSync(path.join(os.tmpdir(),'odk-thread-reference-preview.png'),(await capturePaintedPage(win)).toPNG())
-    await evaluate(`document.querySelector('.agent-thread-all').click()`)
   }
+  await evaluate(`document.querySelector('.agent-thread-back').click()`)
   await read([next],[owner]);await read([next],[owner])
-  assert.equal(await evaluate(`[...document.querySelectorAll('.agent-message-reference span')].filter(node=>node.textContent.startsWith(${JSON.stringify(owner.text.slice(0,30))})).length`),1,'A replayed native answer quotes its exact owner message once')
+  assert.equal(await evaluate(`document.querySelectorAll(${ownerReference}).length`),1,'a replayed native answer quotes its exact owner message once')
+  await evaluate(`document.querySelector(${ownerReference}).focus()`)
+  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
+  for (const type of ['keyDown','char','keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='char'?{text:'\r'}:{})})
+  assert.equal(await evaluate(`document.activeElement === document.querySelector('[data-reply-id="${owner.id}"]')`),true,'the explicit reply excerpt focuses its owner message')
   const decision = { id: 'ac'.repeat(32), threadId: source.threadId, sessionId: owner.sessionId, kind: 'approval',
     taskName: name, label: 'Confirm a read-only check', at: at + 500 }
   const notice = '[data-gateway-decision-id="' + decision.id + '"]'
@@ -824,10 +875,10 @@ async function assertThreadReferences() {
   assert.equal(await evaluate('document.querySelectorAll(' + JSON.stringify(notice) + ').length'), 1)
   assert.equal(await evaluate('document.querySelectorAll(' + JSON.stringify(notice + ' button') + ').length'), 1)
   await evaluate('document.querySelector(' + JSON.stringify(notice + ' .agent-session-open') + ').click()')
-  assert.equal(await evaluate("document.querySelector('.agent-thread-nav span').textContent"), name)
+  assert.equal(await evaluate(`!document.querySelector('.agent-thread-back').hidden && document.querySelector('${selector(other)}').hidden`),true,'the decision opens its exact thread')
   await read([next], [owner])
   assert.equal(await evaluate('document.querySelector(' + JSON.stringify(notice) + ')'), null)
-  await evaluate("document.querySelector('.agent-thread-all').click()")
+  await evaluate("document.querySelector('.agent-thread-back').click()")
   const opening = '> **开头总结**与正文对齐。'
   const rest = '原值保留 `>`。\n\n> 原文摘录保持引用样式。'
   const plainQuote = { ...next, id: 'a7'.repeat(32), at: at + 600, text: opening + '\n\n' + rest }
@@ -837,6 +888,10 @@ async function assertThreadReferences() {
   const structuredHeading = { ...plainQuote, id: 'a9'.repeat(32), at: at + 800, text: '审阅完成。\n待核验的项保持提示。',
     replyPresentation: { text: '', ui: { type: 'Suggestion', props: {}, children: [{ type: 'Stack', props: {}, children: [
       { type: 'Heading', props: { value: '审阅完成。' }, children: [] },
+      { type: 'Readings', props: {}, children: [
+        { type: 'Reading', props: { label: '源码审阅', value: 'CLEAR' }, children: [] },
+        { type: 'Reading', props: { label: 'SHA-256', value: 'a'.repeat(64) }, children: [] },
+      ] },
       { type: 'Text', props: { value: '待核验的项保持提示。', tone: 'warn' }, children: [] },
     ] }] } } }
   await read([structuredHeading, structuredQuote, plainQuote, next], [owner])
@@ -844,8 +899,26 @@ async function assertThreadReferences() {
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
     for (const [width,height] of [[1280,800],[320,480]]) {
       await resize(width,height)
+      const focus = await evaluate(`(() => {
+        const controls = document.querySelectorAll('${selector(next)} .agent-message-session button')
+        return [...controls].map(control => {
+          const radius = getComputedStyle(control).borderRadius
+          const before = control.getBoundingClientRect().toJSON()
+          control.focus({preventScroll: true})
+          const style = getComputedStyle(control)
+          const after = control.getBoundingClientRect().toJSON()
+          return {visible:control.matches(':focus-visible'), color:style.outlineColor, width:style.outlineWidth,
+            offset:style.outlineOffset, radius:style.borderRadius, sameRadius:style.borderRadius===radius,
+            paddingStart:style.paddingInlineStart, paddingEnd:style.paddingInlineEnd,
+            stable:JSON.stringify(before)===JSON.stringify(after)}
+        })
+      })()`)
+      assert.equal(focus.length,2)
+      assert.equal(focus[0].radius,focus[1].radius,`${theme} at ${width}px: the task reference shares the Reply button radius`)
+      assert.equal(focus[0].paddingEnd,focus[0].paddingStart,`${theme} at ${width}px: the task reference keeps equal inline insets`)
+      for (const control of focus) assert.ok(control.visible&&control.width==='2px'&&control.offset==='-2px'&&control.sameRadius&&control.stable,JSON.stringify({theme,width,control}))
       const geometry=await evaluate(`(() => {
-        const line=document.querySelector('${selector(next)} .agent-message-reference')
+        const line=document.querySelector(${ownerReference})
         const quoted=line.querySelector('span'),body=line.nextElementSibling
         const list=document.querySelector('.agent-conversation')
         return {placement:body.matches('.agent-message-bubble')&&line.getBoundingClientRect().bottom<=body.getBoundingClientRect().top,
@@ -872,13 +945,33 @@ async function assertThreadReferences() {
         const body = document.querySelector('${selector(structuredHeading)} .agent-message-body')
         const title = body.querySelector('.openui-heading')
         const warning = body.querySelector('.openui-text[data-tone="warn"]')
+        const withheld = body.querySelector('.openui-reading[data-withheld="true"]')
         const style = getComputedStyle(title)
         return { border: style.borderInlineStartWidth, inset: style.paddingInlineStart, font: style.fontSize,
+          maskedReadingHidden: Boolean(withheld) && getComputedStyle(withheld).display === 'none',
+          visibleResult: body.innerText.includes('CLEAR') && !body.innerText.includes('Value withheld.'),
           warningRetained: parseFloat(getComputedStyle(warning).borderInlineStartWidth) > 0 }
       })()`)
-      assert.deepEqual(heading, { border: '0px', inset: '0px', font: '24px', warningRetained: true }, JSON.stringify({ theme, width, heading }))
+      assert.deepEqual(heading, { border: '0px', inset: '0px', font: '24px', maskedReadingHidden: true, visibleResult: true, warningRetained: true }, JSON.stringify({ theme, width, heading }))
     }
   }
+  const id = '11111111-1111-4111-8111-111111111111'
+  const otherRouteId = '22222222-2222-4222-8222-222222222222'
+  const reminder = { id, ruleId: 'intent-' + id, ruleVersion: JSON.stringify({ scheduledRide: true }),
+    advice: 'Previously offered route', nextStep: '查看预估价', offered: true, status: 'expired', action: null,
+    rideContinued: true, rideStartAvailable: false, rideEstimateAvailable: false }
+  const otherRoute = { ...reminder, id: otherRouteId, advice: 'Another route', rideContinued: false, rideStartAvailable: true, rideStartLabel: '打车' }
+  publishStatus({ state: 'idle', proposals: [reminder, otherRoute],
+    proposalCapabilities: { read: true, respond: true, acknowledge: false },
+    replyActions: [{ id: 'b'.repeat(64), label: '重新查价', context: '报价已过期' }] })
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+  const ride = await evaluate(`(() => {
+    const history = document.querySelector('.personal-agent-proposal[data-proposal-id="${id}"]')
+    return { history: history?.textContent.trim(), oldButtons: history?.querySelectorAll('button').length,
+      otherButtons: document.querySelectorAll('[data-proposal-id="${otherRouteId}"][data-proposal-action="ride-start"]').length,
+      current: [...document.querySelectorAll('.agent-reply-actions button')].map(button => button.textContent) }
+  })()`)
+  assert.deepEqual(ride, { history: 'Previously offered route', oldButtons: 0, otherButtons: 1, current: ['重新查价'] })
   await resize(1920,1280)
 }
 
@@ -905,6 +998,14 @@ async function assertDuplicateRemoteIds() {
   assert.match(await evaluate(`document.querySelector('.agent-conversation').textContent`),/Reply reference is ambiguous/)
   await evaluate(`document.querySelector('[data-source-key="${source.key}"]').dispatchEvent(new MouseEvent('click'))`)
   assert.equal(await evaluate(`document.querySelector('.agent-reply-context').hidden`),true,'synthetic clicks cannot bypass an ambiguous reference')
+  const renamed={...second,sources:[{...other,sessionName:'Renamed native session'}]}
+  const removal={messageId:id,sourceKey:source.key,sourceRevision:source.revision}
+  const reconciled={state:'idle',remote:{state:'live',messages:[renamed],replies:[reply],total:1,supersededMessages:[removal]}}
+  publishStatus(reconciled);await evaluate('new Promise(r=>setTimeout(r,30))')
+  assert.equal(await evaluate(`document.querySelectorAll('[data-remote-id="${id}"]').length`),1,'the duplicate leaves an already open conversation')
+  assert.match(await evaluate(`document.querySelector('[data-remote-id="${id}"]').textContent`),/Renamed native session/)
+  publishStatus(reconciled);await evaluate('new Promise(r=>setTimeout(r,30))')
+  assert.equal(await evaluate(`document.querySelectorAll('[data-remote-id="${id}"]').length`),1,'repeated migration frames keep the one original')
 }
 
 async function assertSessionReplies({ geometry = true } = {}) {
@@ -949,14 +1050,15 @@ async function assertSessionReplies({ geometry = true } = {}) {
     for(const [width,height] of [[1920,1280],[480,854],[320,480]]) {
       await resize(width,height)
       await evaluate(`document.querySelector('[data-remote-id="${item.id}"] [data-source-key="${first.key}"]').click()`)
-      const geometry=await evaluate(`(()=>{const c=document.querySelector('.agent-composer').getBoundingClientRect(),r=document.querySelector('.agent-reply-context').getBoundingClientRect(),l=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-reply-cancel').getBoundingClientRect();return {composer:c.bottom,reference:r.bottom,composerTop:c.top,touch:b.height,overflow:l.scrollWidth-l.clientWidth,bodyOverflow:document.documentElement.scrollWidth-innerWidth,region:l.clientHeight,panel:document.querySelector('.agent-panel').getBoundingClientRect().height,head:document.querySelector('.agent-head').getBoundingClientRect().height,nav:document.querySelector('.agent-thread-nav').getBoundingClientRect().height,refHeight:r.height,gap:getComputedStyle(document.querySelector('.agent-panel')).gap,flex:getComputedStyle(l).flex}})()`)
+      const geometry=await evaluate(`(()=>{const c=document.querySelector('.agent-composer').getBoundingClientRect(),r=document.querySelector('.agent-reply-context').getBoundingClientRect(),l=document.querySelector('.agent-conversation'),b=document.querySelector('.agent-reply-cancel').getBoundingClientRect();return {composer:c.bottom,reference:r.bottom,composerTop:c.top,touch:b.height,overflow:l.scrollWidth-l.clientWidth,bodyOverflow:document.documentElement.scrollWidth-innerWidth,region:l.clientHeight,panel:document.querySelector('.agent-panel').getBoundingClientRect().height,head:document.querySelector('.agent-head').getBoundingClientRect().height,refHeight:r.height,gap:getComputedStyle(document.querySelector('.agent-panel')).gap,flex:getComputedStyle(l).flex}})()`)
+      assert.equal(await evaluate(`document.querySelector('.agent-thread-back').getClientRects().length`),0,'Cancel reply is the only return control in a referenced reply')
       console.log('SESSION_REPLY_GEOMETRY',JSON.stringify({theme,width,...geometry}))
       assert.ok(geometry.composer<=height&&geometry.reference<=geometry.composerTop&&geometry.touch>=44&&geometry.overflow<=1&&geometry.bodyOverflow<=1&&geometry.region>=40,JSON.stringify({theme,width,...geometry}))
       await evaluate('document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))')
       fs.writeFileSync(path.join(os.tmpdir(),`odk-session-reply-${theme}-${width}.png`),(await capturePaintedPage(win)).toPNG())
     }
   }
-  await evaluate(`document.querySelector('.agent-reply-cancel').click();document.querySelector('.agent-thread-all').click();document.querySelector('textarea').value='Ordinary after reply';document.querySelector('textarea').dispatchEvent(new Event('input'));document.querySelector('.agent-composer').requestSubmit();new Promise(r=>setTimeout(r,30))`)
+  await evaluate(`document.querySelector('.agent-reply-cancel').click();document.querySelector('textarea').value='Ordinary after reply';document.querySelector('textarea').dispatchEvent(new Event('input'));document.querySelector('.agent-composer').requestSubmit();new Promise(r=>setTimeout(r,30))`)
   assert.equal(sentReplyTo.at(-1),undefined,'ordinary sends never inherit the old reference')
   assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...','an accepted unbound receipt without a status push keeps its Thinking... caption')
   publishStatus({state:'thinking',transcript:'Ordinary after reply'});publishStatus({state:'idle',transcript:'Ordinary after reply',message:'Completed ordinary reply'});await evaluate('new Promise(r=>setTimeout(r,30))')
@@ -1278,7 +1380,7 @@ app.whenReady().then(async () => {
     publishStatus(frame);await evaluate('new Promise(r=>setTimeout(r,20))')
     await evaluate(`document.querySelector('[data-remote-id="${messages[0].id}"] .agent-session-open').click()`)
     assert.equal(await evaluate(`!!document.querySelector('[data-reply-id="${replies[0].id}"]:not([hidden])')`),true,'a deferred reply follows its exact origin into a changed canonical thread')
-    await evaluate(`document.querySelector('.agent-thread-all').click()`)
+    await evaluate(`document.querySelector('.agent-thread-back').click()`)
     publishStatus({...frame,state:'thinking'});await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
     await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');c.scrollTop=90;c.dispatchEvent(new Event('scroll'));window.beforeCaptionRestore=document.querySelectorAll('.agent-message').length})()`)
     publishStatus(frame);await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
@@ -1306,7 +1408,7 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate(`document.querySelector('textarea').value`),'Draft 中文')
     assert.equal(await evaluate(`([...document.querySelectorAll('.agent-message')].filter(n=>!n.hidden)).every(n=>JSON.parse(n.dataset.threadIds||'[]').includes('${'b'.repeat(64)}'))`),true,'reply selection keeps the exact source thread')
     assert.equal(sentText.length,0,'history and thread interactions never dispatch a request')
-    await evaluate(`document.querySelector('.agent-reply-cancel').click();document.querySelector('.agent-thread-all').click();document.querySelector('.agent-latest').click()`)
+    await evaluate(`document.querySelector('.agent-reply-cancel').click();document.querySelector('.agent-latest').click()`)
     assert.equal(await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');return c.scrollHeight-c.clientHeight-c.scrollTop<2})()`),true)
     assert.equal(await evaluate(`document.querySelector('.agent-composer').closest('.agent-conversation')===null`),true)
     await evaluate(`(()=>{const c=document.querySelector('.agent-conversation');c.scrollTop=120;window.liveAnchor=[...c.querySelectorAll('.agent-message')].find(n=>n.getBoundingClientRect().bottom>c.getBoundingClientRect().top);window.liveTop=window.liveAnchor.getBoundingClientRect().top})()`)
@@ -1368,7 +1470,7 @@ app.whenReady().then(async () => {
       const root = document.querySelector(selector)
       const textParents = [root, ...root.querySelectorAll('*')].filter(node =>
         [...node.childNodes].some(child => child.nodeType === Node.TEXT_NODE && child.textContent.trim()))
-      return [...new Set(textParents.filter(node => !node.matches('.personal-agent-preview-label')).map(node => getComputedStyle(node).fontSize))]
+      return [...new Set(textParents.filter(node => !node.matches('.personal-agent-preview-label') && !node.closest('button')).map(node => getComputedStyle(node).fontSize))]
     })`
     const expectedPresentation = { text: 'Checked factsCompleted checks3气温18.4°CHumidity61.2%Pressure1002.6 hPaFixture detail stays in this bubble.', lead: true, controls: 0 }
     const readTurnGaps = `(() => {
@@ -1458,24 +1560,25 @@ app.whenReady().then(async () => {
               messages: style('.agent-conversation').rowGap,
               owner: insets('.agent-message-user'),
               answer: insets('.agent-message-assistant .agent-message-bubble'),
+              proseInset: style('.agent-message-assistant .agent-message-body').paddingInlineStart,
               openUI: style('.agent-remote-detail > .personal-agent-preview-card').rowGap,
               composer: style('.agent-composer').columnGap,
             }
           })()`)
           const side = geometry.pane <= 480 ? '12px' : '18px'
           const insets = ['12px', side, '12px', side]
-          assert.deepEqual(spacing, { messages: '24px', owner: insets, answer: insets, openUI: '12px', composer: '6px' }, theme + ' ' + width + ': conversation spacing follows the 24px scale')
+          assert.deepEqual(spacing, { messages: '24px', owner: insets, answer: Array(4).fill('12px'), proseInset: '6px', openUI: '12px', composer: '6px' }, theme + ' ' + width + ': conversation spacing follows the 24px scale')
           assert.deepEqual(await evaluate(readTurnGaps), { joined: 12, separate: 24 }, theme + ' ' + width + ': replay keeps the turn rhythm')
           const readouts = await evaluate(`(() => {
             const card = document.querySelector('.agent-remote-detail > .personal-agent-preview-card')
             const groups = card.querySelectorAll('.openui-readings')
             const rows = [...card.querySelectorAll('.openui-readings > .openui-reading')]
-            const aligned = rows.every(row => {
-              const box = row.getBoundingClientRect()
+            const aligned = [...groups].every(group => {
+              const values = [...group.querySelectorAll('.personal-agent-preview-value')].map(node => node.getBoundingClientRect().left)
+              return values.every(value => Math.abs(value - values[0]) <= 1)
+            }) && rows.every(row => {
               const label = row.querySelector('.personal-agent-preview-label').getBoundingClientRect()
-              const value = row.querySelector('.personal-agent-preview-value').getBoundingClientRect()
-              return Math.abs(label.left - box.left) <= 1 && Math.abs(value.right - box.right) <= 1
-                && getComputedStyle(row).borderInlineStartWidth === '0px'
+              return Math.abs(label.left - row.getBoundingClientRect().left) <= 1 && getComputedStyle(row).borderInlineStartWidth === '0px'
             })
             const note = getComputedStyle(card.querySelector('.openui-text[data-tone="warn"]'))
             return { aligned, count: rows.length, groupEdge: getComputedStyle(groups[1]).borderBlockStartWidth,
@@ -1483,6 +1586,8 @@ app.whenReady().then(async () => {
           })()`)
           assert.deepEqual(readouts, { aligned: true, count: 3, groupEdge: '1px', warningEdge: '2px', calmText: true }, theme + ' ' + width + ': grouped readings and warning have a clear hierarchy')
           assert.deepEqual(copy, messageSizes(measuredBodies), theme + ' ' + width + ': messages use one reading size')
+          const actionSizes = await evaluate(`Array.from(document.querySelectorAll('.agent-recommendation .personal-agent-proposal-actions button')).map(button => getComputedStyle(button).fontSize)`)
+          assert.ok(actionSizes.length && actionSizes.every(size => size === '20px'), theme + ' ' + width + ': actions keep the control size')
           assert.equal(geometry.input, 24, theme + ' ' + width + ': draft text matches sent text')
           assert.ok(geometry.composerBottom<=height&&geometry.overflow<=1&&geometry.pageOverflow<=1&&geometry.targets,JSON.stringify({theme,width,...geometry}))
           if(width===1280)assert.ok(geometry.pane<width/2,'the Agent pane fits within half the display')
@@ -1740,7 +1845,6 @@ app.whenReady().then(async () => {
     finish(0);return
   }
   if (process.argv.includes('--onee-flow-only')) {
-    const until=async (script,label)=>{const deadline=Date.now()+4500;while(Date.now()<deadline){if(await evaluate(script))return;await new Promise(resolve=>setTimeout(resolve,20))}assert.fail(label)}
     await until(`typeof odkOneeSdk?.create==='function'&&!!document.querySelector('.agent-avatar .bs-avatar svg')`, 'local Onee engine loads under CSP')
     await evaluate(`window.oneeSvg=document.querySelector('.agent-avatar svg');window.oneePolicyErrors=[];document.addEventListener('securitypolicyviolation',event=>oneePolicyErrors.push(event.violatedDirective));window.oneePaths=()=>[...document.querySelectorAll('.agent-avatar svg path')].map(n=>n.getAttribute('d')).join('|');void 0`)
     for(const [state,phase]of [['starting','preparing'],['recording','listening'],['transcribing','transcribing'],['thinking','thinking']]) {

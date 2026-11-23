@@ -1,4 +1,4 @@
-import { sessionThread } from './session-replies.mjs'
+import { sessionThread, validSessionName } from './session-replies.mjs'
 import { join } from 'node:path'
 import { RemoteConversation } from './remote-conversation.mjs'
 import { createHash } from 'node:crypto'
@@ -6,6 +6,7 @@ import { loadShellModule } from './plugin-composition.mjs'
 import { loadTargets, taskRequest, carriedProject, watchTaskCompletions } from './task-client.mjs'
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const uuid=value=>typeof value==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
+const nativePiEvent=value=>typeof value==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 const decisionKind = { approval: 'approval', confirm: 'approval', input: 'input', select: 'input', editor: 'input' }
 const decisionIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value)
 /** @param {{env?: NodeJS.ProcessEnv, link?: any, targets?: any[], request?: typeof taskRequest, backfill?: (source: any, options?: {signal?: AbortSignal}) => Promise<any>}} [options]
@@ -20,7 +21,9 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
   let inventory=[],unavailable=0,incomplete=0
   let active=lifetime.signal
   const reported=new Map()
-  async function readDecisions(signal = undefined) {
+  const piProjectTasks=new Map()
+  const boundTargets=machine=>configured.filter(target=>target.reportMachines?.includes(machine))
+  async function readDecisions(signal = undefined, sessionNames = new Map()) {
     const active = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : []), AbortSignal.timeout(15000)])
     const decisions = new Map()
     for (const target of gateways) for (const root of target.roots.slice(0, 32)) {
@@ -30,17 +33,24 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
       if (page.endpointKind !== 'agent_gateway' || !Array.isArray(page.tasks)) continue
       for (const task of page.tasks.slice(0, 64)) {
         if (!uuid(task?.taskId) || !carriedProject(task.project, Boolean(target.host))
-          || !(task.project === root || task.project.startsWith(root.replace(/\/$/, '') + '/'))
-          || task.lifecycle !== 'live' || !['waiting', 'running'].includes(task.state) || task.capabilities?.respond !== true
-          || !decisionIdentity(task.currentTurnId) || !Array.isArray(task.requests)) continue
+          || !(task.project === root || task.project.startsWith(root.replace(/\/$/, '') + '/'))) continue
         const threadId = sessionThread({ control: 'configured', target: target.id, project: task.project, sessionId: task.taskId })
+        if (validSessionName(task.sessionName)) {
+          sessionNames.set(threadId, task.sessionName)
+          if (task.agent==='pi' && uuid(task.nativeSessionId)) {
+            sessionNames.set(sessionThread({control:'configured',target:target.id,project:task.project,sessionId:task.nativeSessionId}),task.sessionName)
+          }
+        }
+        if (task.lifecycle !== 'live' || !['waiting', 'running'].includes(task.state) || task.capabilities?.respond !== true
+          || !decisionIdentity(task.currentTurnId) || !Array.isArray(task.requests)) continue
         const agent = typeof task.agent === 'string' && /^[a-z][a-z0-9-]{0,47}$/.test(task.agent) ? task.agent : undefined
         for (const item of task.requests) {
           if (!decisionIdentity(item?.requestId) || !Object.hasOwn(decisionKind, item.kind)) continue
           const id = hash([task.taskId, task.currentTurnId, item.requestId])
           if (decisions.has(id)) continue
           const label = typeof item.label === 'string' ? item.label.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120) : ''
-          decisions.set(id, { id, threadId, sessionId: task.taskId, agent, kind: decisionKind[item.kind], label })
+          decisions.set(id, { id, threadId, sessionId: task.taskId, agent, kind: decisionKind[item.kind], label,
+            ...(validSessionName(task.sessionName)?{sessionName:task.sessionName}:{}) })
           if (decisions.size === 32) return [...decisions.values()]
         }
       }
@@ -89,34 +99,92 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
     }
     const record={key,machine:target.id,sessionId:task.taskId,taskId:task.taskId,target:target.id,project:task.project,
       ...(endpointKind==='agent_gateway' && /^[a-z][a-z0-9-]{0,47}$/.test(current.agent??'')?{agent:current.agent}:{}),
+      ...(validSessionName(current.sessionName)?{sessionName:current.sessionName}:{}),
       updatedAt:Number.isFinite(Date.parse(current.updatedAt))?Date.parse(current.updatedAt):0,state:current.state??'unknown',
       currentTurnId:current.currentTurnId??null,lastTurnId:current.lastTurnId??null,...(current.turnOutcome?{turnOutcome:current.turnOutcome}:{}),taskRevision:current.revision??hash(current),endpointKind,control:'configured',conclusion:conclusion.slice(0,2048),
       truncated:conclusion.length>2048,historyTruncated:history?history.truncated:true,execution:'reported_unverified',conclusionOutcome:current.turnOutcome==='finished'?'reported_finished':['failed','cancelled'].includes(current.turnOutcome)?current.turnOutcome:'unknown',availability:available?'live':'unavailable',
       ...(endpointKind==='agent_gateway'?{eventId:event?.eventId??null,conclusionIsLatestAssistant:Boolean(event && event===history?.events.findLast(item=>item?.kind==='assistant')),latestEventIsAssistant:history?.events.at(-1)?.kind==='assistant'}:{})}
-    return {...record,revision:hash(record)}
+    const piEvents=endpointKind==='agent_gateway' && current.agent==='pi' && uuid(current.nativeSessionId)
+      ? history?.events.filter(event=>event?.kind==='assistant' && event.stopReason==='stop' && !event.partial && nativePiEvent(event.eventId) && nativePiEvent(event.nativeEventId)) : undefined
+    const reportKeys=piEvents?.length ? (target.reportMachines??[]).filter(machine=>boundTargets(machine).length===1).map(machine=>hash([machine,current.nativeSessionId])) : []
+    const piHistory=reportKeys.length ? {sourceKey:key,reportKeys,events:piEvents.map(event=>[event.eventId,event.nativeEventId])} : undefined
+    return {...record,revision:hash({...record,sessionName:undefined}),...(piHistory?{piHistory}:{}),
+      ...(current.agent==='pi'&&uuid(current.nativeSessionId)?{nativeSessionId:current.nativeSessionId}:{})}
+  }
+  async function matchLegacyPiReport(source,signal) {
+    if (source.control!=='report_only' || source.agent && source.agent!=='pi' || !uuid(source.sessionId) || !nativePiEvent(source.eventId)
+      || source.key!==hash([source.machine,source.sessionId])) return
+    const bindings=boundTargets(source.machine)
+    const target=bindings[0]
+    if (bindings.length!==1 || target.endpointKind!=='agent_gateway' || !carriedProject(source.project,Boolean(target.host))) return
+    try {
+      const scope=JSON.stringify([target.id,source.project])
+      if (!piProjectTasks.has(scope)) piProjectTasks.set(scope,request(target,{command:'list',project:source.project,refresh:false},signal,5000))
+      const page=await piProjectTasks.get(scope)
+      if(page.endpointKind!=='agent_gateway' || !Array.isArray(page.tasks))return
+      const matches=page.tasks.filter(task=>task.agent==='pi' && task.project===source.project && task.nativeSessionId===source.sessionId && uuid(task.taskId))
+      if(matches.length!==1 || !uuid(matches[0].lastTurnId))return
+      const record=await configuredRecord({target,task:matches[0],endpointKind:'agent_gateway'},signal)
+      if(record.nativeSessionId===source.sessionId && record.piHistory?.reportKeys.includes(source.key)
+        && record.piHistory.events.some(([,nativeEventId])=>nativeEventId===source.eventId))return record
+    } catch { signal.throwIfAborted() }
   }
   async function reportRecord(source,signal) {
         let fetched=null
+        let sessionName=source.sessionName
+        let linked
         if(source.gateway===true) {
           const bindings=configured.filter(target=>target.endpointKind==='agent_gateway' && target.reportMachines?.includes(source.machine))
           if(bindings.length===1)try {
             const status=await request(bindings[0],{command:'status',project:source.project,taskId:source.sessionId},signal)
-            if(status.endpointKind==='agent_gateway' && status.task?.taskId===source.sessionId && status.task.project===source.project && uuid(status.task.lastTurnId)) {
-              const record=await configuredRecord({target:bindings[0],task:status.task,endpointKind:'agent_gateway'},signal,status)
-              if(record.availability==='live')return {...record,...(record.eventId && record.eventId===source.eventId?{reportKey:source.key}:{})}
+            if(status.endpointKind==='agent_gateway' && status.task?.taskId===source.sessionId && status.task.project===source.project) {
+              if(validSessionName(status.task.sessionName)) sessionName=status.task.sessionName
+              if(uuid(status.task.lastTurnId)) {
+                const record=await configuredRecord({target:bindings[0],task:status.task,endpointKind:'agent_gateway'},signal,status)
+                if(record.availability==='live')return {...record,...(validSessionName(sessionName)?{sessionName}:{}),...(record.eventId && record.eventId===source.eventId?{reportKey:source.key}:{})}
+              }
             }
             const reply=await request(bindings[0],{command:'history',project:source.project,taskId:source.sessionId},signal)
             if(reply.endpointKind==='agent_gateway' && Array.isArray(reply.history?.events))fetched={events:reply.history.events.flatMap(batch=>Array.isArray(batch.events)?batch.events:[]),truncated:reply.history.truncated===true}
           }catch{ /* A failed history read retains the bounded report without submitting a mutation. */ }
-        } else fetched=await fill(source,{signal:signal})
+        } else {
+          linked=await matchLegacyPiReport(source,signal)
+          if(linked?.piHistory.events.some(([eventId,nativeEventId])=>eventId===linked.eventId && nativeEventId===source.eventId))return linked
+          if(validSessionName(linked?.sessionName))sessionName=linked.sessionName
+          if(!linked)fetched=await fill(source,{signal:signal})
+        }
         signal.throwIfAborted()
         const event=fetched ? loadShellModule('pi-conclusions.js').latestAssistantConclusion(fetched.events) : undefined
         const record={...source,...(event?{conclusion:event.text.slice(0,2048),conclusionOutcome:event.stopReason==='stop'?'reported_finished':'unknown',eventId:event.eventId??null,conclusionIsLatestAssistant:event===fetched.events.findLast(item=>item?.kind==='assistant'),latestEventIsAssistant:fetched.events.at(-1)?.kind==='assistant',truncated:event.truncated===true || event.text.length>2048,historyTruncated:fetched.truncated===true,backend:source.gateway===true?'configured_gateway_tail':'configured_log_tail'}:{backend:'reported_tail'}),availability:event || source.conclusion?'live':'unavailable'}
-        record.revision=hash({...record,revision:undefined,updatedAt:undefined,threadId:undefined});return record
+        if(validSessionName(sessionName))record.sessionName=sessionName
+        else delete record.sessionName
+        record.revision=hash({...record,revision:undefined,updatedAt:undefined,threadId:undefined,sessionName:undefined})
+        return linked ? {...record,piHistory:linked.piHistory} : record
   }
-  return {readDecisions: gateways.length ? readDecisions : undefined, thread(source){return sessionThread(source,configured.filter(target=>target.reportMachines?.includes(source.machine)).length===1?configured.find(target=>target.reportMachines?.includes(source.machine)).id:undefined)},subscribe(onCompletion,onUnavailable=(_count)=>{}){
+  async function readCompletion(hint) {
+    const target=gateways.find(target=>target.id===hint.target)
+    const {taskId,project,lastTurnId,outcome}=hint
+    if(!target || outcome!=='finished' || !uuid(taskId) || !uuid(lastTurnId) || !carriedProject(project,Boolean(target.host)))return
+    const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(15000)])
+    const status=await request(target,{command:'status',project,taskId},signal)
+    if(status.endpointKind!=='agent_gateway' || status.task?.taskId!==taskId || status.task.project!==project
+      || status.task.lastTurnId!==lastTurnId || status.task.turnOutcome!==outcome || status.task.currentTurnId)return
+    return configuredRecord({target,task:{taskId,project},endpointKind:'agent_gateway'},signal,status)
+  }
+  async function readPiHistory(source,signal) {
+    const target=gateways.find(target=>target.id===source.target)
+    const {taskId,project}=source
+    if(!target || taskId!==source.sessionId || !uuid(taskId) || !carriedProject(project,Boolean(target.host))
+      || source.key!==hash([target.id,project,taskId]))return
+    const active=AbortSignal.any([lifetime.signal,signal,AbortSignal.timeout(10000)])
+    const record=await configuredRecord({target,task:{taskId,project},endpointKind:'agent_gateway'},active)
+    if(record.availability==='live' && record.agent==='pi')return record
+  }
+  return {readCompletion,readPiHistory,readDecisions: gateways.length ? readDecisions : undefined, thread(source){const matches=boundTargets(source.machine);return sessionThread(source,matches.length===1?matches[0].id:undefined)},subscribe(onCompletion,onUnavailable=(_count)=>{}){
     if(subscriptions.length || lifetime.signal.aborted)return ()=>{}
-    for(const target of configured)subscriptions.push(watchTaskCompletions(target,{signal:lifetime.signal,onCompletion,onState:state=>{subscriptionStates.set(target.id,state);onUnavailable([...subscriptionStates.values()].filter(value=>value==='unavailable').length)}}))
+    for(const target of configured)subscriptions.push(watchTaskCompletions(target,{signal:lifetime.signal,
+      onCompletion:hint=>onCompletion(hint && target.endpointKind==='agent_gateway'?{...hint,target:target.id}:undefined),
+      onState:state=>{subscriptionStates.set(target.id,state);onUnavailable([...subscriptionStates.values()].filter(value=>value==='unavailable').length)}}))
     return ()=>{for(const subscription of subscriptions)void subscription.close().catch(()=>{})}
   },async close(){lifetime.abort();await Promise.all(subscriptions.map(subscription=>subscription.close()));await client.stop?.()},async replyResult(source,receipt,signal) {
     if(receipt?.accepted!==true || !['ran','queued'].includes(receipt.delivery) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(receipt.mutationId??''))return
@@ -193,7 +261,7 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
     active=AbortSignal.any([lifetime.signal,AbortSignal.timeout(30000)])
     active.throwIfAborted()
     if(cursor!==null && typeof cursor!=='string')return {ok:false,reason:'cursor_expired'}
-    if(cursor===null)reported.clear()
+    if(cursor===null){reported.clear();piProjectTasks.clear()}
     if(cursor===null || cursor.startsWith('report:')) {
       const page=await client.conclusions({cursor:cursor?.slice(7)??null,limit:4,signal:active})
       if(!page.ok && page.reason==='cursor_expired')return page
@@ -234,11 +302,13 @@ export async function attachRemoteConversation({agent,env,stateDir,publish=(_fra
   try {
     reader=await createReader({env})
     const remote=new RemoteConversation({file:join(stateDir,'personal-agent','remote-conversation.json'),read:cursor=>reader.read(cursor),synthesize:input=>agent.summarizeRemote(input),nameTasks:agent.nameRemoteTasks?input=>agent.nameRemoteTasks(input):undefined,
+      readCompletion:reader.readCompletion,
+      readPiHistory:reader.readPiHistory,
       readDecisions:reader.readDecisions,
       readReplyResult:reader.replyResult?(source,receipt,signal)=>reader.replyResult(source,receipt,signal):undefined,
       onReplyDiagnostic:event=>console.warn(JSON.stringify({event:'remote_reply_result',...event})),
       onSynthesisDiagnostic:event=>console.warn(JSON.stringify({event:'remote_synthesis',...event})),
-      projectPresentation:agent.projectReply?(original,context)=>agent.projectReply(original,undefined,{reviewedRemote:true,taskName:context?.taskName}):undefined,
+      projectPresentation:agent.projectReply?(original,context)=>agent.projectReply(original,context?.signal,{reviewedRemote:true,taskName:context?.taskName,nativeSource:context?.nativeSource}):undefined,
       onPresentationDiagnostic:event=>console.info(JSON.stringify({event:'remote_openui_projection',...event})),
       publish,thread:source=>reader.thread?.(source)??sessionThread(source)})
     const ownerAttempts=new WeakSet()
@@ -255,7 +325,10 @@ export async function attachRemoteConversation({agent,env,stateDir,publish=(_fra
         }
         return remote.dispatchReply(reply,beforeSend=>reader.followup(reply.source,params,signal,{explicitReply:true,beforeSend}))
       })
-    remote.subscribe=onCompletion=>reader.subscribe?.(onCompletion,count=>remote.subscriptionState(count))
+    remote.subscribe=onCompletion=>reader.subscribe?.(hint=>{
+      if(hint)void remote.receiveCompletion(hint)
+      onCompletion()
+    },count=>remote.subscriptionState(count))
     const close=agent.close
     agent.close=async()=>{const pending=remote.close();try{await close()}finally{await reader.close();await pending}}
     return remote

@@ -18,9 +18,10 @@
     mount(el, ctx) {
       el.innerHTML = `<div class="agent-panel">
         <div class="agent-header-overlay">
-          <header class="agent-head"><span class="agent-avatar" data-avatar="onee" aria-hidden="true"><img class="agent-avatar-fallback" src="avatars/onee.svg" alt="" /></span>
+          <header class="agent-head">
+            <button class="agent-thread-back" type="button" aria-label="Back to conversation" hidden><svg data-tabler="chevron-left" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6l6 6" /></svg></button>
+            <span class="agent-avatar" data-avatar="onee" aria-hidden="true"><img class="agent-avatar-fallback" src="avatars/onee.svg" alt="" /></span>
             <div class="agent-identity"><div class="agent-capsule" role="group" aria-label="Personal Agent"><h1 class="agent-name"></h1><span class="agent-state" role="status">Checking Personal Agent…</span></div></div></header>
-          <nav class="agent-thread-nav" aria-label="Session thread" hidden><button class="agent-thread-all" type="button">All messages</button><span></span></nav>
         </div>
         <div class="agent-history">
         <div class="agent-conversation" tabindex="0" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text"><p class="agent-empty">Ask about your desk.</p></div>
@@ -36,6 +37,7 @@
       const $ = selector => el.querySelector(selector)
       const conversation = $('.agent-conversation')
       const headerOverlay = $('.agent-header-overlay')
+      const threadBack = $('.agent-thread-back')
       const input = $('textarea')
       const composer = $('.agent-composer')
       const inputRow = $('.agent-input-row')
@@ -196,7 +198,7 @@
       let lastSnapshot
       let lastScrollTop = 0
       let selectedReply = null
-      let selectedThread = null
+      let selectedThreadId = null
       const children = new Map()
       let lastStatus = 'unknown'
       let pending = false
@@ -226,6 +228,10 @@
         return origins.length===1 && origins[0].threadId ? origins[0].threadId : reply.threadId
       }
       function removeMessage(article) { if (article) { timeline.delete(article);article.remove() } }
+      function expireRemote(key) {
+        removeMessage(remoteMessages.get(key))
+        remoteMessages.delete(key);remoteArchive.delete(key);remoteObservedAt.delete(key);remoteRecords.delete(key)
+      }
       function expireOwner(id) {
         const owner = ownerTurns.get(id)
         ownerArchive.delete(id)
@@ -258,19 +264,23 @@
           const key = remoteKey(item)
           if (!remoteObservedAt.has(key)) remoteObservedAt.set(key, item.at ?? Date.now())
           remoteArchive.set(key, item)
-          for (const source of item.sources) if (source.threadId && source.taskName) titles.set(source.threadId, source.taskName)
+          for (const source of item.sources) if (source.threadId && (source.taskName || source.sessionName !== undefined)) {
+            titles.set(source.threadId, { taskName: source.taskName, sessionName: source.sessionName })
+          }
         }
-        while (remoteArchive.size > 64) {
-          const key = remoteArchive.keys().next().value
-          const article = remoteMessages.get(key)
-          if (article) { timeline.delete(article);article.remove();remoteMessages.delete(key) }
-          remoteArchive.delete(key);remoteObservedAt.delete(key);remoteRecords.delete(key)
+        if (status.remote?.supersededMessages?.length) {
+          const retired = new Set(status.remote.supersededMessages.map(({messageId,sourceKey,sourceRevision}) => JSON.stringify([messageId,sourceKey,sourceRevision])))
+          for (const [key, item] of remoteArchive) {
+            const [source] = item.sources
+            if (item.sources.length === 1 && retired.has(JSON.stringify([item.id,source.key,source.revision]))) expireRemote(key)
+          }
         }
+        while (remoteArchive.size > 64) expireRemote(remoteArchive.keys().next().value)
         // New snapshots cover only recent updates. Apply their titles to the retained conversation too.
         for (const [key, item] of remoteArchive) {
           const sources = item.sources.map(source => {
-            const name = titles.get(source.threadId)
-            return name && name !== source.taskName ? { ...source, taskName: name } : source
+            const title = titles.get(source.threadId)
+            return title && (title.taskName !== source.taskName || title.sessionName !== source.sessionName) ? { ...source, ...title } : source
           })
           if (sources.some((source, index) => source !== item.sources[index])) remoteArchive.set(key, { ...item, sources })
         }
@@ -279,7 +289,7 @@
         for (const item of ownerArchive.values()) entries.set(`owner:${item.id}`, {key:`owner:${item.id}`,at:item.at,threads:[item.threadId]})
         for (const item of replyArchive.values()) entries.set(`owner:${item.id}`, {key:`owner:${item.id}`,at:item.at,threads:[replyThread(item)]})
         allowedHistory = new Set([...allowedHistory].filter(key=>entries.has(key)))
-        historyEntries = [...entries.values()].filter(item=>!selectedThread || item.threads.includes(selectedThread.id)).sort((a,b)=>a.at-b.at)
+        historyEntries = [...entries.values()].filter(item=>!selectedThreadId || item.threads.includes(selectedThreadId)).sort((a,b)=>a.at-b.at)
         for (const item of historyEntries.slice(-12)) allowedHistory.add(item.key)
         if (status.ownerTurnId) allowedHistory.add(`owner:${status.ownerTurnId}`)
       }
@@ -294,10 +304,10 @@
         lastScrollTop = conversation.scrollTop
         return true
       }
-      function openThread(thread) {
-        selectedThread = thread
+      function openThread(threadId) {
+        selectedThreadId = threadId
         if (lastSnapshot) render(lastSnapshot, false)
-        showThread(thread)
+        else showThread()
       }
       function latest() {
         conversation.scrollTop = conversation.scrollHeight
@@ -345,6 +355,7 @@
         for (const [id, row] of children) if (!active.has(id)) { row.remove(); children.delete(id) }
       }
       function taskName(source) {
+        if (source.sessionName) return source.sessionName
         if (source.taskName) return source.taskName
         const project = source.project?.split(/[\\/]/).filter(Boolean).at(-1)
         return project ? `${project} task` : 'Pi task'
@@ -353,26 +364,24 @@
         const matches = [...remoteArchive.values()].filter(item=>item.id===reply.replyTo.messageId).flatMap(item=>item.sources).filter(source=>source.key===reply.replyTo.sourceKey && source.revision===reply.replyTo.sourceRevision)
         return matches.length === 1 ? matches[0] : undefined
       }
-      function showThread(thread) {
-        selectedThread = thread
-        const navigation = $('.agent-thread-nav')
-        navigation.hidden = !thread || Boolean(selectedReply && selectedReply.threadId === thread.id)
-        navigation.querySelector('span').textContent = thread ? thread.name || 'Task messages' : ''
-        navigation.querySelector('span').title = thread?.name || ''
+      function updateThreadBack() {
+        threadBack.hidden = !selectedThreadId || selectedReply?.threadId === selectedThreadId
+      }
+      function showThread() {
+        updateThreadBack()
         for (const article of conversation.querySelectorAll('.agent-message')) {
           const ids = JSON.parse(article.dataset.threadIds || '[]')
-          article.hidden = Boolean(thread && !ids.includes(thread.id))
+          article.hidden = Boolean(selectedThreadId && !ids.includes(selectedThreadId))
           const prompt = promptsByReply.get(article)
           article.toggleAttribute('data-paired-reply',
             Boolean(prompt && !article.hidden && !prompt.hidden && article.previousElementSibling === prompt))
         }
-        for (const row of children.values()) row.hidden = Boolean(thread)
+        for (const row of children.values()) row.hidden = Boolean(selectedThreadId)
       }
       function replyContext() {
         const context = $('.agent-reply-context')
         context.hidden = !selectedReply
-        const navigation = $('.agent-thread-nav')
-        navigation.hidden = !selectedThread || Boolean(selectedReply && selectedReply.threadId === selectedThread.id)
+        updateThreadBack()
         $('.agent-reply-session').textContent = selectedReply ? `Reply to ${selectedReply.taskName}` : ''
         $('.agent-reply-session').title = selectedReply?.taskName || ''
         $('.agent-reply-preview').textContent = selectedReply?.preview || ''
@@ -400,7 +409,7 @@
         if (pending || root.odkPersonalAgent?.supportsReplyTo !== true || referenceCount(item, source) !== 1) return
         selectedReply = Object.freeze({ reference: Object.freeze({ messageId: item.id, sourceKey: source.key, sourceRevision: source.revision }),
           sessionId: source.sessionId, taskName: taskName(source), threadId: source.threadId, preview: item.text.length > 100 ? item.text.slice(0, 100) + '…' : item.text })
-        if (source.threadId) openThread({ id: source.threadId, sessionId: source.sessionId, name: taskName(source) })
+        if (source.threadId) openThread(source.threadId)
         replyContext()
         // A reply reference is answered by typing, so the reference opens the keyboard.
         setComposerMode('keyboard', true)
@@ -419,7 +428,12 @@
         if (source.threadId) {
           label.type = 'button'
           label.setAttribute('aria-label', `View task: ${taskName(source)}`)
-          label.addEventListener('click', () => { openThread({ id: source.threadId, sessionId: source.sessionId, name: taskName(source) }); latest() })
+          label.addEventListener('click', event => {
+            const keyboardEntry = selectedThreadId !== source.threadId && event.detail === 0 && label.matches(':focus-visible')
+            openThread(source.threadId)
+            latest()
+            if (keyboardEntry) threadBack.focus({ preventScroll: true })
+          })
         }
         row.append(label)
         if (item && /^[a-f0-9]{64}$/.test(item.id) && typeof source.key === 'string' && source.key.trim() && /^[a-f0-9]{64}$/.test(source.revision)) {
@@ -470,25 +484,6 @@
         }
         reference.onclick = activate
       }
-      function renderRemoteReferences() {
-        const previous = new Map()
-        const ordered = [...remoteArchive].sort(([a], [b]) => remoteObservedAt.get(a) - remoteObservedAt.get(b))
-        for (const [key, item] of ordered) {
-          const reported = item.sources[0]?.threadId
-          const thread = item.threadId || (!item.omittedSources && reported && item.sources.every(source => source.threadId === reported) ? reported : undefined)
-          const origin = previous.get(thread)
-          if (thread) previous.set(thread, { key, text: item.text })
-          const article = remoteMessages.get(key)
-          if (!article) continue
-          setMessageReference(article, origin?.text, 'Previous update', () => {
-            if (!remoteMessages.has(origin.key) && remoteArchive.has(origin.key)) {
-              allowedHistory.add(`remote:${origin.key}`)
-              render(lastSnapshot, false)
-            }
-            focusReferencedMessage(remoteMessages.get(origin.key))
-          })
-        }
-      }
       function renderHistory(frame) {
         for (const item of ownerArchive.values()) {
           if (!allowedHistory.has(`owner:${item.id}`) && !ownerTurns.has(item.id)) continue
@@ -522,7 +517,7 @@
           } else notice?.remove()
         }
         trimOwnerTurns()
-        orderTimeline();showThread(selectedThread)
+        orderTimeline();showThread()
       }
       function renderReplies() {
         for (const reply of replyArchive.values()) {
@@ -590,9 +585,9 @@
             remoteRecords.set(recordKey, item)
             const article = remoteMessages.get(recordKey), body = article.querySelector('.agent-message-body')
             if (JSON.stringify(item.replyPresentation) !== JSON.stringify(previous.replyPresentation)) {
-              renderReplyBody(body, item.text, item.replyPresentation)
+              renderReplyBody(body, item.sourceText ?? item.text, item.replyPresentation)
             }
-            if (item.sources.some((source, index) => source.threadId !== previous.sources[index].threadId || source.taskName !== previous.sources[index].taskName)) {
+            if (item.sources.some((source, index) => source.threadId !== previous.sources[index].threadId || taskName(source) !== taskName(previous.sources[index]))) {
               const sources = article.querySelector('.agent-update-sources')
               const focused = [...sources.children].findIndex(row => row.contains(document.activeElement))
               const replyFocused = document.activeElement?.classList.contains('agent-session-reply')
@@ -600,7 +595,7 @@
               timelineEntry(article, remoteObservedAt.get(recordKey), item.sources.map(source => source.threadId))
               for (const [index, source] of item.sources.entries()) {
                 const oldThread = previous.sources[index].threadId
-                if (selectedThread && selectedThread.id === oldThread) selectedThread = source.threadId ? { id: source.threadId, sessionId: source.sessionId, name: taskName(source) } : null
+                if (selectedThreadId && selectedThreadId === oldThread) selectedThreadId = source.threadId || null
                 if (selectedReply?.reference.messageId === item.id && selectedReply.reference.sourceKey === source.key && selectedReply.reference.sourceRevision === source.revision) {
                   selectedReply = Object.freeze({ ...selectedReply, threadId: source.threadId, sessionId: source.sessionId, taskName: taskName(source) })
                 }
@@ -613,7 +608,7 @@
           remoteRecords.set(recordKey, item)
           if (!allowedHistory.has(`remote:${recordKey}`)) continue
           const body = message('assistant', '')
-          renderReplyBody(body, item.text, item.replyPresentation)
+          renderReplyBody(body, item.sourceText ?? item.text, item.replyPresentation)
           const article = body.closest('article')
           article.dataset.remoteId = item.id
           timelineEntry(article, remoteObservedAt.get(recordKey), (item.sources || []).map(source => source.threadId))
@@ -632,9 +627,8 @@
         }
         updateReplyChoices()
         renderReplies()
-        renderRemoteReferences()
         orderTimeline()
-        showThread(selectedThread)
+        showThread()
       }
       function renderGatewayDecisions(decisions = []) {
         const active = new Set()
@@ -656,10 +650,10 @@
           const summary = item.kind === 'approval' ? 'Your approval is needed' : 'Your input is needed'
           const content = item.label ? summary + ' · ' + item.label : summary
           if (row.body.textContent !== content) row.body.textContent = content
-          if (row.taskName !== item.taskName) {
+          if (row.taskName !== taskName(item)) {
             const focused = row.actions.contains(document.activeElement)
             row.actions.replaceChildren(sessionLabel(item))
-            row.taskName = item.taskName
+            row.taskName = taskName(item)
             if (focused) row.actions.querySelector('button')?.focus({ preventScroll: true })
           }
           timelineEntry(row.article, item.at, [item.threadId])
@@ -736,7 +730,7 @@
         }
         if (replyActionsKey !== key) {
           replyActions.replaceChildren();replyActionsKey = key;replyActionUncertain = false
-          for (const context of new Set(actions.map(action => action.context))) {
+          for (const context of new Set(actions.map(action => action.context).filter(Boolean))) {
             const caption = document.createElement('p');caption.className = 'agent-reply-action-context';caption.textContent = context
             replyActions.append(caption)
           }
@@ -767,11 +761,15 @@
           }
           replyActions.append(controls)
         }
-        const owner = (status.ownerTurnId && ownerTurns.get(status.ownerTurnId)) || turn
+        const targetTurnId = actions[0].targetTurnId
+        const owner = targetTurnId ? ownerTurns.get(targetTurnId) : (status.ownerTurnId && ownerTurns.get(status.ownerTurnId)) || turn
         const proposal = status.proposalReply && [...conversation.querySelectorAll('.personal-agent-proposal')].find(node => node.dataset.proposalId === status.proposalReply.id)
-        const bubble = status.proposalReply ? proposal?.closest('.agent-message-bubble') : owner?.response?.closest('.agent-message-bubble')
+        const bubble = status.proposalReply && !targetTurnId ? proposal?.closest('.agent-message-bubble') : owner?.response?.closest('.agent-message-bubble')
         if (bubble) {
-          standaloneActions?.closest('article').remove();standaloneActions = undefined;bubble.append(replyActions)
+          standaloneActions?.closest('article').remove();standaloneActions = undefined
+          if (replyActions.parentElement !== bubble) bubble.append(replyActions)
+        } else if (targetTurnId) {
+          replyActions.remove();standaloneActions?.closest('article').remove();standaloneActions = undefined
         } else {
           if (!standaloneActions) standaloneActions = message('assistant','')
           standaloneActions.closest('.agent-message-bubble').append(replyActions)
@@ -842,7 +840,7 @@
           if (durable) {
             durable.answer = turn.response
             timelineEntry(turn.response.closest('article'), timeline.get(durable.article) + 0.5, [durable.threadId])
-            orderTimeline();showThread(selectedThread)
+            orderTimeline();showThread()
           }
           if (status.ownerTurnId) {
             ownerTurns.set(status.ownerTurnId, turn)
@@ -882,7 +880,7 @@
           showNotice(detail, retry ? 'Record again' : 'Check status', retry ? startVoice : checkStatus)
         } else showNotice()
         if (!voiceAvailable() && !busy && composerMode === 'voice') setComposerMode('keyboard')
-        orderTimeline(); showThread(selectedThread)
+        orderTimeline(); showThread()
         renderVoiceControl()
         if ((restoreRecordingFocus || restoreVoiceFocus) && !cancelling && root.document.getElementById('app-view')?.hidden !== false) fieldControl().focus({ preventScroll: true })
         const grew = authoritative && conversation.scrollHeight > previousHeight
@@ -966,7 +964,7 @@
       layoutObserver?.observe(composer)
       layoutObserver?.observe(inputOverlay)
       $('.agent-reply-cancel').addEventListener('click', () => { if (!pending) { selectedReply = null;openThread(null);replyContext();fieldControl().focus({ preventScroll: true }) } })
-      $('.agent-thread-all').addEventListener('click', () => { openThread(null);conversation.focus({ preventScroll: true }) })
+      threadBack.addEventListener('click', () => { openThread(null);conversation.focus({ preventScroll: true }) })
       async function startVoice() {
         if (released || micControl.disabled || !voiceAvailable() || voicePending) return
         voicePending = true;voiceFocusRequested = true

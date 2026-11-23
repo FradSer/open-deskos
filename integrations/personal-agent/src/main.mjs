@@ -159,6 +159,7 @@ async function main() {
   let watch
   let home
   let service
+  let conversation
   const piConfig=createPiConfig({getSelection:()=>runtime?.agent.selection,
     isBusy:()=>Boolean(service?.starting || service && !['idle','error'].includes(service.status.state) || watch?.busy || watch?.responding || watch?.running || home?.pending || runtime?.agent.configurationBusy),
     onBusy:busy=>{runtime?.agent.setConfigurationHeld?.(busy);watch?.setBusy(busy || !['idle','error'].includes(service?.status.state))},
@@ -183,6 +184,7 @@ async function main() {
       service = new PersonalAgentService({
         getJudgmentStatus: () => runtime?.agent.judgmentStatus,
         getReplyActions: () => runtime?.agent.replyActions?.() ?? [],
+        findReplyId: matches => conversation?.findReplyId(matches),
         checkJev: env.ODK_JEV_PROVIDER === 'disabled' ? signal => checkJevAuthentication({env, signal})
           : createOptionalJevHealthCheck({check: (signal, agent) => typeof agent.checkJevAuthentication === 'function'
             ? agent.checkJevAuthentication(signal) : { status: 'unavailable', reason: 'credential_unavailable' }, getAgent: () => runtime?.agent}),
@@ -213,16 +215,19 @@ async function main() {
     },
     async openChannel(service) {
       await cleanStaleCaptures(directory)
-      const conversation = await createConversationProjection({ file: join(directories.state, 'conversation-public.json') })
+      const projection = await createConversationProjection({ file: join(directories.state, 'conversation-public.json') })
+      conversation = projection
       const remoteVoice = typeof service.reserveRemoteRecording === 'function' && typeof service.cancelRemoteRecording === 'function'
         ? createRemoteVoice({ service, directory }) : undefined
-      const unsubscribe = service.subscribe(status => { if (!service.closed) conversation.observe(status) })
+      const unsubscribe = service.subscribe(status => { if (!service.closed) projection.observe(status) })
       let server
-      try { server = await listen(endpoint, service, { conversation, remoteVoice, piConfig, platform, tokenFile: channelTokenFile(env, platform), runtimeSnapshot: () => composition.catalog() }) } catch (error) { unsubscribe(); await remoteVoice?.close(); throw error }
+      try { server = await listen(endpoint, service, { conversation: projection, remoteVoice, piConfig, platform, tokenFile: channelTokenFile(env, platform), runtimeSnapshot: () => composition.catalog() }) }
+      catch (error) { conversation = undefined;unsubscribe();await projection.close();await remoteVoice?.close();throw error }
       return {
         async close() {
+          if (conversation === projection) conversation = undefined
           unsubscribe()
-          try { await server.close() } finally { await conversation.close() }
+          try { await server.close() } finally { await projection.close() }
         },
 
       }
