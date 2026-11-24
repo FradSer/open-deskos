@@ -229,3 +229,25 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When the service validates its environment or CM5 stages the release
     Then validation fails before runtime creation or service writes
     And the operator receives migration guidance without configuration values
+
+  Scenario: A large note leaves room for smaller notes
+    Given a large note precedes a smaller relevant note in the search results
+    When Personal Agent prepares the saved note context
+    Then the context includes the smaller note and lists the omitted note by name
+
+  Scenario: History indexing retries after a temporary failure
+    Given a completed exchange fails its first history write
+    When the retry delay expires without a new conversation turn
+    Then Personal Agent retries the history write
+    And shutdown cancels any pending retry
+
+  Scenario: A search failure does not suppress a pinned note
+    Given a pinned note is available by name
+    When the automatic semantic search fails
+    Then Personal Agent includes the pinned note in the context
+
+  Scenario: Repeated history failures increase the retry delay
+    Given history indexing fails repeatedly for a source
+    When Personal Agent schedules another attempt
+    Then the delay increases up to a fixed maximum
+    And a new turn cannot bypass the delay for that source
