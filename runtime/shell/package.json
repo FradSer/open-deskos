@@ -25,22 +25,22 @@
   },
   "devDependencies": {
     "@bible-strong/avatar-core": "0.1.0",
-    "@tabler/icons": "^3.46.0",
-    "@unocss/cli": "^66.8.1",
+    "@tabler/icons": "^3.59.0",
+    "@unocss/cli": "^66.14.0",
     "ajv": "8.20.0",
     "electron": "^43.8.1",
     "esbuild": "^0.28.2",
-    "unocss": "^66.8.1"
+    "unocss": "^66.14.0"
   },
   "dependencies": {
     "@bible-strong/avatar-web": "0.1.0",
     "@glass-sdk/liquid-glass": "~0.0.2",
-    "@highlightjs/cdn-assets": "^11.12.0",
-    "markdown-it": "^15.0.3",
-    "mqtt": "^5.15.2"
+    "@highlightjs/cdn-assets": "^11.13.0",
+    "markdown-it": "^15.1.0",
+    "mqtt": "^5.18.0"
   },
   "optionalDependencies": {
     "node-addon-api": "^8.9.2",
-    "node-gyp": "^13.0.2"
+    "node-gyp": "^13.2.0"
   }
 }
