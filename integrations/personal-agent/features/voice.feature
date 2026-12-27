@@ -113,6 +113,14 @@ Feature: Resident push-to-talk coding agent
     And the same rule applies after an earlier attempt failed
     And maintenance cannot change a completed answer
 
+  Scenario: A display can stop a short text or voice reply
+    Given Durable has published the first partial reply for a stoppable turn
+    When the display receives the first visible text on the next event loop turn
+    Then the owner can stop the stream before the next 100 millisecond update
+    And the service suppresses queued updates after a stop or delivery acknowledgement
+    And the live check records only timings and token counts for stream diagnostics
+    And a normal provider completion cannot satisfy the cancellation check
+
   Scenario: Transcribed input and coalesced live replies
     Given transcription has returned recognized plain text
     When the Durable submission starts and remains pending

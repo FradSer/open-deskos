@@ -75,6 +75,8 @@ async function sample(dir) {
 
 async function run(report) {
   const { id, requests, tools, selections, checks } = report
+  const started = performance.now()
+  const elapsed = () => Math.round(performance.now() - started)
   const check = (label, passed) => {
     checks.push({ label, passed: !!passed })
     if (!passed) throw Error('Unverified resident result')
@@ -152,13 +154,31 @@ async function run(report) {
                 entry.stop = 'classification'
                 return result
               })
+              if (id === 'stop') {
+                entry.requestMs = elapsed()
+                active.addEventListener('abort', () => { entry.abortSignalMs = elapsed() }, { once: true })
+              }
               const stream = method(model, context, { ...options, maxTokens: Math.min(4096, model.maxTokens), maxRetries: 0, signal: active })
               void stream.result().then(result => {
                 entry.stop = result.stopReason
-                if (id === 'stop' && result.stopReason === 'aborted') entry.aborted = active.aborted
+                if (id === 'stop') {
+                  entry.terminalMs = elapsed()
+                  entry.outputTokens = result.usage?.output
+                  if (result.stopReason === 'aborted') entry.aborted = active.aborted
+                }
                 entry.tokens = result.usage?.totalTokens
               }).catch(() => { entry.stop = 'error' })
-              return stream
+              if (id !== 'stop') return stream
+              // Observe the same iterator as Durable. Never copy a delta into the report.
+              return {
+                result: () => stream.result(),
+                async *[Symbol.asyncIterator]() {
+                  for await (const event of stream) {
+                    if (entry.firstTextMs === undefined && event.type === 'text_delta' && event.delta.trim()) entry.firstTextMs = elapsed()
+                    yield event
+                  }
+                },
+              }
             }
           })
         },
@@ -229,6 +249,7 @@ async function run(report) {
         if (!status.stopInput || !status.message || previousTurnId) return
         previousTurnId = status.ownerTurnId
         stoppedRequest = requests.at(-1)
+        if (stoppedRequest) stoppedRequest.stopRequestedMs = elapsed()
         accepted = service.stopTurn(previousTurnId)
       })
       try {
