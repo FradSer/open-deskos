@@ -471,6 +471,9 @@ export async function createDurableAgentSession(options, { createTarget = create
       env: target ? () => target.env : undefined, extensions: [authority],
       thinkingLevel, maxTurns: options.discussion ? 1 : maxSteps,
       settings: { retry: settingsManager?.getRetrySettings() ?? { enabled: false },
+        // The owner must see short drafts before the display's 100 ms refresh.
+        // Let Pi publish progress in memory. Keep its deferred storage policy.
+        progress: options.thread?.startsWith('owner/') ? { partialIntervalMs: 25 } : undefined,
         compaction: { enabled: codeMode }, stream: { timeoutMs: 90000 } },
     })
     options.signal?.throwIfAborted()

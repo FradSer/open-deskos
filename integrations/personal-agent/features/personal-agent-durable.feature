@@ -78,6 +78,8 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Given a request that has finished before its asynchronous cleanup
     When a delayed stop arrives during cleanup
     Then the resident keeps the completed answer and its delegations
+    And the display has already removed the stop control and any queued draft
+    And the next request waits for cleanup
     And a service shutdown does not act as a user stop
 
   Scenario: Cancellation belongs to the adapter that holds the claim

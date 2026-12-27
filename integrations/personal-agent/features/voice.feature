@@ -113,6 +113,12 @@ Feature: Resident push-to-talk coding agent
     And the same rule applies after an earlier attempt failed
     And maintenance cannot change a completed answer
 
+  Scenario: A short owner stream can publish a draft before the default Pi interval
+    Given the first text is available for less than 100 milliseconds
+    When the owner stops the reply on its first visible draft
+    Then the provider receives cancellation before its normal completion
+    And the next request receives no text from the cancelled reply
+
   Scenario: A display can stop a short text or voice reply
     Given Durable has published the first partial reply for a stoppable turn
     When the display receives the first visible text on the next event loop turn

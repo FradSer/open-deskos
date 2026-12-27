@@ -88,9 +88,11 @@ export function sessionAdapter(session, hooks = { beginTurn: (_text) => {} }) {
         return result
       } finally {
         // Alma turns/finwindow.go closes the stop gate before final cleanup.
+        // Withdraw the display action at that same boundary. Keep the claim.
         stoppable = undefined
         try {
-          await hooks.beginTurn('')
+          try { owner?.finishGeneration?.() }
+          finally { await hooks.beginTurn('') }
         } finally {
           if (stopping) await stopping.catch(() => {})
           if (generation) generations.end(thread, requestId, generation.gid)

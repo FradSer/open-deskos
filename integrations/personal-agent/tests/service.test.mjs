@@ -118,6 +118,38 @@ test('only the first stoppable draft bypasses the update interval', async t => {
   await service.close()
 })
 
+test('the display withdraws Stop before asynchronous completion cleanup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const cleanup = Promise.withResolvers(), release = Promise.withResolvers()
+  let notify
+  const adapter = sessionAdapter({
+    subscribe(fn) { notify = fn; return () => {} },
+    async prompt() { notify({ type: 'message_end', message: {
+      role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Final only' }],
+    } }) },
+    abort() { assert.fail('A terminal answer cannot be cancelled') },
+  }, { async beginTurn(text) {
+    if (!text) { cleanup.resolve(); await release.promise }
+  } })
+  const { service } = fixture(adapter)
+  t.after(() => service.close())
+  service.sendText('short reply')
+  await cleanup.promise
+  const id = service.status.ownerTurnId
+  try {
+    t.mock.timers.tick(100)
+    assert.equal(service.status.stopInput, undefined)
+    assert.equal(service.status.message, '', 'a completed answer cannot appear as a stoppable draft')
+    assert.equal(service.stopTurn(id), false)
+    assert.equal(service.sendText('too early'), false)
+  } finally {
+    release.resolve()
+    await service.pending
+  }
+  assert.equal(service.status.message, 'Final only')
+  assert.equal(service.status.state, 'idle')
+})
+
 test('a failed delegation stop cannot reverse the owner stop or republish its control', async t => {
   const log = t.mock.method(console, 'warn', () => {})
   const ready = Promise.withResolvers(), release = Promise.withResolvers()

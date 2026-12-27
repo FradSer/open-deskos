@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 /** @typedef {{messageId:string, sourceKey:string, sourceRevision:string}} ReplyTo */
 /** @typedef {{id:string, replyTo:ReplyTo, threadId:string, text:string, source:{key:string,revision:string,machine:string,project:string,sessionId:string,control:string,target?:string,taskId?:string,taskRevision?:string}}} BoundSessionReply */
 /** @typedef {{host:{name:string,platform:string}, request:(command:string, params:object, signal?:AbortSignal)=>Promise<any>}} OriginatingApplications */
-/** @typedef {{id:string, bind:(reply:BoundSessionReply)=>void, readOnly?:boolean, requireDeliveryAcknowledgement?:()=>void, applications?:OriginatingApplications}} OwnerTurn */
+/** @typedef {{id:string, bind:(reply:BoundSessionReply)=>void, readOnly?:boolean, requireDeliveryAcknowledgement?:()=>void, finishGeneration?:()=>void, applications?:OriginatingApplications}} OwnerTurn */
 const replyStatuses = ['queued','dispatching','delivered','unknown','answered','failed']
 export function validReplyTo(value) {
  return value && typeof value==='object' && !Array.isArray(value) && Object.keys(value).length===3 && Object.keys(value).every(key=>['messageId','sourceKey','sourceRevision'].includes(key))

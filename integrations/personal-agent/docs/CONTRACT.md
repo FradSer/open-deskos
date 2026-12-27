@@ -716,6 +716,11 @@ Direct SSH task-control targets use the same environment allowlist.
 Local control helpers retain their application environment for existing endpoint configuration.
 
 The resident sends drafts only for the active submission.
+For owner threads, Pi can publish a draft every 25 milliseconds with its usual deferred storage.
+The display shows the first draft on the next event loop turn.
+It groups later updates in intervals of 100 milliseconds.
+The host removes the stop control before it starts final cleanup.
+It admits the next turn after cleanup.
 The host uses the [text after the last tool call](../src/alma/assistant-output.mjs) for display, speech, and completion checks.
 If no text follows that call, the host uses the committed assistant text for this submission.
 Earlier progress cannot duplicate a final answer.

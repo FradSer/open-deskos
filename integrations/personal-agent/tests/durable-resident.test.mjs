@@ -915,6 +915,51 @@ test('identical progress and final text across a Durable tool boundary appear on
   assert.equal(calls, 2)
 })
 
+test('the owner can stop on a Durable draft before the default partial interval', { timeout: 10000 }, async t => {
+  const { config } = await fixture(t)
+  const ready = Promise.withResolvers(), terminal = Promise.withResolvers()
+  const models = runtime(() => assistant('Next answer'))
+  const next = models.streamSimple
+  models.streamSimple = (_model, _context, options) => {
+    models.streamSimple = next
+    options.signal.addEventListener('abort', () => terminal.resolve(assistant('', 'aborted')), { once: true })
+    return {
+      async *[Symbol.asyncIterator]() {
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        yield { type: 'text_delta', contentIndex: 0, delta: 'Draft', partial: assistant('Draft') }
+        ready.resolve()
+        const result = await terminal.promise
+        if (result.stopReason === 'aborted') yield { type: 'error', reason: 'aborted', error: result }
+        else yield { type: 'done', reason: 'stop', message: result }
+      },
+      result: () => terminal.promise,
+    }
+  }
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools: [] }) })
+  const service = new PersonalAgentService({ prompt: bot.prompt, stopTurn: bot.stopTurn })
+  t.after(async () => { await service.close(); await bot.close() })
+  let stopped
+  service.subscribe(status => {
+    if (status.stopInput && status.message === 'Draft') stopped = service.stopTurn(status.ownerTurnId)
+  })
+  assert.equal(service.sendText('First'), true)
+  await ready.promise
+  t.mock.timers.tick(60)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(0)
+  t.mock.timers.reset()
+  // Give an accepted cancellation time to drain the actual Durable provider.
+  if (!stopped) terminal.resolve(assistant('Too late'))
+  await service.pending
+  assert.equal(stopped, true)
+  assert.equal((await terminal.promise).stopReason, 'aborted')
+  assert.match(service.status.message, /已停止生成/)
+  assert.equal(service.sendText('Next'), true)
+  await service.pending
+  assert.equal(service.status.message, 'Next answer')
+})
+
 for (const action of ['abort', 'close']) {
   test(`production resident ${action} cancels an active Durable request and releases its lifecycle`, async t => {
     const { config } = await fixture(t)
