@@ -206,6 +206,25 @@ Feature: Owner controlled proactive Personal Agent proposals
     And a sibling directory does not match the scope
     And a single-task watch requires an exact match on the host
 
+  Scenario: The OpenUI contract describes the accepted list types
+    Given the host accepts readings and read-only alternatives
+    When the model sees the generated component signatures
+    Then each list declares its permitted child type
+    And the host rejects a metric inside a list of readings
+
+  Scenario: An unmet alert condition stays silent
+    Given an owner asks for an alert only when a condition is true
+    When the supplied observations do not satisfy that condition
+    Then the heartbeat instructions tell the model to omit the topic
+    And the model can return HEARTBEAT_OK without a status card
+
+  Scenario: A measurement correction preserves the reported direction
+    Given a reading supplies a positive difference
+    When the model adds a negative sign to show a decrease
+    Then the host rejects that measurement
+    And the correction asks for a cited value with the original sign
+    And the correction excludes the rejected text and private diagnostics
+
   Scenario: A generator has no correction contract
     Given a caller supplies no format correction
     When the model returns a malformed response

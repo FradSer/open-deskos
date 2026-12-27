@@ -398,6 +398,24 @@ test('OpenUI correction identifies missing advice without disclosing private mod
   }
 })
 
+test('a reversed sign gets a numeric correction without returning the draft or diagnostics', () => {
+  const topic = { id: 'difference', intentPreview: true, evidence: [{ id: 'e0', field: 'change', value: 19 }] }
+  const draft = advice => ({ suggestions: [openuiSuggestion({ topicId: topic.id, key: 'compare',
+    evidenceIds: ['e0'], advice, nextStep: 'Compare both readings.' })] })
+  assert.throws(() => validateGeneratedBatch(draft('Private observation −19.'), [topic], 1), error => {
+    assert.match(error.message, /number no cited observation/)
+    error.message = 'PRIVATE_MODEL_RESPONSE'
+    const correction = openuiFormatCorrection(error, [topic])
+    assert.match(correction, /unsupported number/i)
+    assert.match(correction, /original sign/i)
+    assert.match(correction, /direction in words/i)
+    assert.doesNotMatch(correction, /PRIVATE_MODEL_RESPONSE|Private observation|19/)
+    return true
+  })
+  assert.doesNotMatch(openuiFormatCorrection(new SyntaxError('problem'), [topic]), /unsupported number/i)
+  assert.equal(validateGeneratedBatch(draft('The reported difference is 19.'), [topic], 1).length, 1)
+})
+
 test('one generation batch publishes without a reconsideration round', async () => {
   const calls = { generate: 0 }
   const f = fixture({ generate: async input => { calls.generate++; return { suggestions: [suggestion('collect', '领取待取物品。')] } } })

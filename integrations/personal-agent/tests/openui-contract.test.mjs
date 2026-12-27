@@ -35,6 +35,21 @@ test('the library generates the contract and carries host authority rules', () =
   assert.doesNotMatch(generationSystemPrompt, /Do not add alternative workflows|OptionSet is only for choosing necessary parameters/)
 })
 
+test('the model sees the same list element types enforced on visible cards', () => {
+  assert.match(generationSystemPrompt, /Readings\(children: Reading\[\]\)/)
+  assert.match(generationSystemPrompt, /OptionSet\(children: Option\[\]\)/)
+  assert.match(generationSystemPrompt, /Suggestions\(children: Suggestion\[\]\)/)
+  const readings = 'root = Suggestions([s])\ns = Suggestion([a,r,n],"t","k",["e0"])\na = Advice("Check.")\nr = Readings([m])\nm = Reading("Current","42")\nn = OwnerStep("Review.")'
+  assert.equal(parseSuggestionDocument(readings).suggestions.length, 1)
+  assert.throws(() => parseSuggestionDocument(readings.replace('m = Reading(', 'm = Metric(')))
+})
+
+test('a conditional heartbeat can omit the entire card when the condition is unmet', () => {
+  assert.match(generationSystemPrompt, /condition is unmet.*omit the topic/i)
+  assert.match(generationSystemPrompt, /no current need.*HEARTBEAT_OK/)
+  assert.deepEqual(parseSuggestionDocument('HEARTBEAT_OK'), { suggestions: [] })
+})
+
 test('normal replies and proactive suggestions share composition rules and read-only alternatives', () => {
   for (const rule of presentationRules) {
     assert.ok(generationSystemPrompt.includes(rule))

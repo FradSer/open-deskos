@@ -126,7 +126,9 @@ function validateCardText(s, evidence) {
   const grounds = new Set(evidence.flatMap(entry => [...evidenceGrounds(entry)]))
   // OwnerStep is model-authored but excluded from visibleUiText. Bind it too.
   const shown = visibleClaims([s.advice, s.nextStep ?? '', ...text])
-  for (const n of shown.numbers) if (!grounds.has(n)) throw Error('Card states a number no cited observation supplies')
+  for (const n of shown.numbers) if (!grounds.has(n)) {
+    throw Object.assign(Error('Card states a number no cited observation supplies'), { code: 'unsupported_number' })
+  }
   for (const t of shown.times) if (!grounds.has(t)) throw Error('Card states a time no cited observation supplies')
   return text
 }
