@@ -1,4 +1,5 @@
 import { sessionThread, validSessionName } from './session-replies.mjs'
+import { inProjectScope } from './task-project.mjs'
 import { join } from 'node:path'
 import { RemoteConversation } from './remote-conversation.mjs'
 import { createHash } from 'node:crypto'
@@ -47,9 +48,7 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
       catch { active.throwIfAborted(); continue }
       if (page.endpointKind !== 'agent_gateway' || !Array.isArray(page.tasks)) continue
       for (const task of page.tasks.slice(0, 64)) {
-        if (!uuid(task?.taskId) || !carriedProject(task.project, Boolean(target.host))
-          || !(task.requestedProject === root || task.requestedRoot === root || task.project === root
-            || task.project.startsWith(root.replace(/\/$/, '') + '/'))) continue
+        if (!uuid(task?.taskId) || !carriedProject(task.project, Boolean(target.host)) || !inProjectScope(task, { project: root })) continue
         const threadId = sessionThread({ control: 'configured', target: target.id, project: task.project, sessionId: task.taskId })
         if (validSessionName(task.sessionName)) {
           sessionNames.set(threadId, task.sessionName)

@@ -206,6 +206,12 @@ Feature: Owner controlled proactive Personal Agent proposals
     And a sibling directory does not match the scope
     And a single-task watch requires an exact match on the host
 
+  Scenario: A project watch uses the directory separator of the target
+    Given a watch covers a local Windows directory or a remote POSIX directory
+    When the inventory contains a child project and a similarly named sibling
+    Then the watch includes the child and excludes the sibling
+    And a backslash inside a POSIX name does not create a subdirectory
+
   Scenario: The OpenUI contract describes the accepted list types
     Given the host accepts readings and read-only alternatives
     When the model sees the generated component signatures

@@ -49,6 +49,13 @@ Feature: One resident gateway for remote coding agents
     When the owner starts a distinct turn after interrupted work
     Then its completion identifies the new mutation without completing or replaying the earlier one
 
+  Scenario: The task client and the native client can read the same receipt
+    Given a client submitted an operation with a stable mutation ID
+    When another client sends the same fields in a different JSON object order
+    Then the gateway returns the original receipt without a second operation
+    And responses keep their array order and original values
+    And previously saved receipts remain valid for their original requests
+
   Scenario: The local task client passes a file to the gateway helper
     Given the client writes one request to a private file
     When the helper reads the file on standard input

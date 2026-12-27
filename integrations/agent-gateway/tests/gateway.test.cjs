@@ -354,6 +354,49 @@ test('resuming after startup failed does not deliver an earlier initial prompt',
   assert.deepEqual(f.calls, [])
 })
 
+test('two clients can read the same admission with different envelope key order', async t => {
+  const f = fixture(t)
+  const { session } = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
+  const { sessionId, cwd: project } = session
+  await until(() => f.gateway.snapshot(sessionId)?.state === 'idle')
+  const expectedRevision = f.gateway.snapshot(sessionId).revision
+  const mutationId = randomUUID(), text = 'Owner follow-up'
+  const original = await f.request({ command: 'prompt', project, sessionId, mutationId, text, expectedRevision })
+  assert.equal(original.accepted, true)
+  const retry = await f.gateway.handle({ command: 'prompt', sessionId, expectedRevision, project, mutationId, text, version: 1, requestId: randomUUID() })
+  assert.equal(retry.accepted, true)
+  assert.equal(retry.session.revision, original.session.revision)
+  assert.notEqual(retry.requestId, original.requestId)
+  assert.equal(f.calls.length, 1)
+})
+
+test('native decision receipts compare nested fields and preserve array order', async t => {
+  const f = fixture(t)
+  const { session } = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
+  await until(() => f.gateway.snapshot(session.sessionId)?.state === 'idle')
+  let calls = 0
+  f.runtimes[0].respond = async () => { calls++; return { accepted: true } }
+  const identity = { command: 'respond', sessionId: session.sessionId, nativeRequestId: 'decision',
+    expectedRevision: f.gateway.snapshot(session.sessionId).revision, mutationId: randomUUID() }
+  const respond = response => f.request({ ...identity, response })
+  assert.equal((await respond({ answers: ['first', 'second'], confirmed: true })).accepted, true)
+  assert.equal((await respond({ confirmed: true, answers: ['first', 'second'] })).accepted, true)
+  assert.equal((await respond({ confirmed: true, answers: ['second', 'first'] })).errorCode, 'mutation_identity_reused')
+  assert.equal((await respond({ confirmed: false, answers: ['first', 'second'] })).errorCode, 'mutation_identity_reused')
+  assert.equal(calls, 1)
+})
+
+test('a saved pre-upgrade receipt still matches its original request', async t => {
+  const f = fixture(t)
+  const saved = { version: 1, command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() }
+  const digest = require('node:crypto').createHash('sha256').update(JSON.stringify(saved)).digest('hex')
+  const store = require('../src/state-store.cjs').createStateStore(f.settings.stateDirectory)
+  store.write('mutations', saved.mutationId, { digest, state: 'started', at: Date.now() })
+  assert.equal((await f.request(saved)).delivery, 'unconfirmed')
+  assert.equal((await f.request({ ...saved, agent: 'codex' })).errorCode, 'mutation_identity_reused')
+  assert.equal(f.runtimes.length, 0)
+})
+
 test('a gateway restart preserves receipts and never replays an owner prompt', async t => {
   const f = fixture(t), start = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
   const id = start.session.sessionId

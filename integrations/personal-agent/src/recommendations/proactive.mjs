@@ -5,6 +5,7 @@ import { rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { writeFileSync, fsyncSync, closeSync } from 'node:fs'
 import { readProactiveFile, openProactiveTemporary } from '../proactive-private.mjs'
+import { inProjectScope, sameProject } from '../task-project.mjs'
 import { isScheduleProposal } from './schedule-conflict.mjs'
 import { pollGenerated } from './proactive-generation.mjs'
 import { AlmaBriefPipeline } from './alma-heartbeat.mjs'
@@ -24,9 +25,6 @@ const storageError = error => error?.message === 'Handled recommendation receipt
   ? '建议历史容量已满。请修改或移除旧的建议主题配置，再重启服务。已有私有记录和未知执行状态均已保留。'
   : 'Suggestions unavailable: private proposal state could not be saved. No proposal action will run.'
 const codingReadingId = (target, taskId, turn) => `pi-tasks:${target}:${taskId}:${turn.lastTurnId ?? turn.updatedAt}`
-const sameProject = (task, project) => task.project === project || task.requestedProject === project
-const inProjectScope = (task, scope) => typeof task.project === 'string' && (sameProject(task, scope.project)
-  || (!scope.taskId && (task.requestedRoot === scope.project || task.project.startsWith(scope.project.replace(/\/$/, '') + '/'))))
 const codingFinished = task => task.turnOutcome === 'finished' && (task.activity === 'idle'
   || (task.lifecycle === 'ended' && task.state === 'finished') || task.lifecycle === 'interrupted')
 function codingFacts(rule, task) {
@@ -543,7 +541,7 @@ export class ProactiveWatch {
     if (!task) return
     for (const rule of this.config.rules) {
       const scope = rule.coding
-      if (!scope || scope.target !== target || (scope.taskId && scope.taskId !== task.taskId) || !inProjectScope(task, scope)) continue
+      if (!scope || scope.target !== target || !inProjectScope(task, scope)) continue
       const key = `${rule.id}:${task.taskId}`
       const previous = this.seenTurns.get(key)
       if (codingWorking(task) || task.lifecycle === 'launching') this.seenTurns.set(key, {

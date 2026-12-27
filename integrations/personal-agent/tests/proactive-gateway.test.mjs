@@ -29,6 +29,10 @@ console.log(JSON.stringify({ version: 1, requestId: request.requestId, ok: true,
     lastTurnId: '${lastTurnId}', lastTurnOutcome: 'finished', updatedAt: Date.now() } }) }))
 `, { mode: 0o700 })
   const target = { id: 'mac', endpointKind: 'agent_gateway', executable: await nodeExecutable(t, program), roots: [project] }
+  const page = await taskRequest(target, { command: 'list', project })
+  assert.deepEqual(page.tasks.map(row => row.taskId), sessions.slice(0, 2).map(row => row.sessionId))
+  assert.equal(page.omittedSessions, 1)
+  assert.equal(page.incomplete, true)
   const scope = { target: target.id, project }
   const rule = { id: 'build', delivery: 'immediate', urgent: false, goal: 'Review completed work.', coding: scope }
   const watch = new ProactiveWatch({
@@ -50,6 +54,25 @@ console.log(JSON.stringify({ version: 1, requestId: request.requestId, ok: true,
     watch.seenTurns.set(rule.id + ':' + taskId, { working: true })
     const result = await watch.codingEvidence(single, identity)
     assert.equal(Boolean(result), cwd === resolved)
+  }
+})
+
+test('project watches keep Windows children and respect remote POSIX separators', async t => {
+  for (const [project, child, unrelated] of [
+    ['C:\\Work', 'C:\\Work\\agent', 'C:\\Work-old\\agent'],
+    ['C:\\', 'C:\\Work', 'D:\\Work'],
+    ['\\\\desk\\share\\', '\\\\desk\\share\\app', '\\\\desk\\share-other\\app'],
+    ['/work', '/work/agent', '/work\\agent'],
+  ]) {
+    const scope = { target: 'mac', project }
+    const tasks = [project, child, unrelated].map(project => ({ project, taskId: randomUUID() }))
+    const rule = { id: 'build', delivery: 'immediate', urgent: false, goal: 'Review the latest build.', coding: scope }
+    const watch = new ProactiveWatch({
+      config: { ...defaultProactiveConfig(), rules: [rule] },
+      codingList: async () => tasks, publish() {},
+    })
+    t.after(() => watch.close())
+    assert.deepEqual((await watch.codingIdentities(rule)).map(row => row.project), [project, child])
   }
 })
 

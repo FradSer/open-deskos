@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { sep } from 'node:path'
 import { taskCommand, taskTransportExchange, carriedProject, taskMutationFailure, taskNotSentError } from './task-client.mjs'
 import { validSessionName } from './session-replies.mjs'
+import { isProjectDescendant } from './task-project.mjs'
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const DIGEST = /^[a-f0-9]{64}$/
@@ -59,25 +59,31 @@ export async function agentSessionTaskRequest(target, request, signal, timeout =
     ...(response.accepted !== undefined ? { accepted: response.accepted, delivery: response.delivery === 'accepted' ? 'ran' : response.delivery === 'starting' ? 'queued' : response.delivery, mutationId } : {}) }
   // Only the gateway can resolve a configured alias on its own filesystem.
   // Keep canonical task identities for history, subscriptions and later control.
-  const scopedTask = session => {
-    const value = task(session)
-    const root = response.resolvedProject
-    if (!carriedProject(root, Boolean(target.host)) || root === request.project) return value
-    if (session.cwd === root) return { ...value, requestedProject: request.project }
-    const delimiter = target.host ? '/' : sep
-    if (command === 'list' && session.cwd?.startsWith(root.endsWith(delimiter) ? root : root + delimiter)) {
-      return { ...value, requestedRoot: request.project }
+  const project = response.resolvedProject ?? request.project
+  if (!carriedProject(project, Boolean(target.host))) throw failure('Invalid agent project receipt')
+  const alias = project === request.project ? {} : { requestedProject: request.project }
+  if (command === 'list') {
+    if (!Array.isArray(response.sessions)) throw failure('Invalid agent session list')
+    const tasks = []
+    for (const session of response.sessions) {
+      if (!UUID.test(session?.sessionId ?? '') || !carriedProject(session.cwd, Boolean(target.host))) continue
+      if (session.cwd === project) tasks.push({ ...task(session), ...alias })
+      else if (isProjectDescendant(session.cwd, project)) {
+        tasks.push({ ...task(session), ...(project === request.project ? {} : { requestedRoot: request.project }) })
+      }
     }
-    return value
+    const omittedSessions = (response.omittedSessions || 0) + (response.sessions.length - tasks.length)
+    return { ...base, tasks, incomplete: omittedSessions > 0, truncated: false, omittedSessions }
   }
-  if (command === 'list') return { ...base, tasks: response.sessions.map(scopedTask), incomplete: Boolean(response.omittedSessions), truncated: false, omittedSessions: response.omittedSessions || 0 }
   if (command === 'history') {
     const position = response.position, after = request.position ?? 0
-    const project = response.resolvedProject ?? request.project
-    if (response.sessionId !== sessionId || !carriedProject(project, Boolean(target.host)) || !Array.isArray(response.events)
+    if (response.sessionId !== sessionId || !Array.isArray(response.events)
       || !Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(after) || after < 0) throw failure('Invalid agent history receipt')
-    const identity = { taskId: sessionId, project, ...(project === request.project ? {} : { requestedProject: request.project }) }
-    return { ...base, task: identity, history: { events: position > after ? [{ position, events: response.events }] : [], entries: [], boundary: position, continuation: null, truncated: response.truncated === true } }
+    return { ...base, task: { taskId: sessionId, project, ...alias },
+      history: { events: position > after ? [{ position, events: response.events }] : [], entries: [], boundary: position, continuation: null, truncated: response.truncated === true } }
   }
-  return { ...base, ...(response.session ? { task: scopedTask(response.session) } : {}), ...(response.delivery === 'starting' ? { pending: true } : {}) }
+  const session = response.session
+  if (session?.sessionId !== sessionId || session.cwd !== project || (command === 'start' && session.agent !== payload.agent)
+    || (mutationId && response.accepted !== true)) throw failure('Invalid agent session receipt')
+  return { ...base, task: { ...task(session), ...alias }, ...(response.delivery === 'starting' ? { pending: true } : {}) }
 }

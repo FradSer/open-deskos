@@ -14,6 +14,14 @@ const READS = new Set(['list', 'status', 'history', 'events', 'health'])
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const failure = code => Object.assign(Error(code), { code })
 
+// The CLI and socket clients serialize the same fields in different orders.
+// Sort only object keys. Native decision arrays are ordered answers.
+function orderedFields(value) {
+  if (Array.isArray(value)) return value.map(orderedFields)
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, orderedFields(value[key])]))
+}
+
 // Older Pi journals repeated an assistant event with a synthetic stop at
 // agent_end. Repair only the read view, preserving positions and native IDs.
 function readJournal(store, record) {
@@ -307,9 +315,10 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
   async function mutate(request) {
     if (!UUID.test(request.mutationId || '')) throw failure('invalid_mutation_identity')
     const { requestId, ...content } = request
-    const digest = hash(content), previous = store.read('mutations', request.mutationId)
+    const digest = hash(orderedFields(content)), previous = store.read('mutations', request.mutationId)
     if (previous) {
-      if (previous.digest !== digest) throw failure('mutation_identity_reused')
+      // Existing receipts used the original wire order.
+      if (previous.digest !== digest && previous.digest !== hash(content)) throw failure('mutation_identity_reused')
       if (previous.state === 'finished') { if (previous.result.errorCode) throw failure(previous.result.errorCode); return previous.result }
       return { accepted: false, delivery: 'unconfirmed', mutationId: request.mutationId }
     }
