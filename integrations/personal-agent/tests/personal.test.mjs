@@ -262,3 +262,58 @@ test('Given a coding profile, Intent selection is rejected before creating provi
   const { createPersonalAgent } = await import('../src/agent.mjs')
   await assert.rejects(createPersonalAgent({ stateDir: join(dir, 'state'), personal }, { createToolSelector: () => assert.fail('No provider before config rejection') }), /Intent.*personal/)
 })
+
+test('an oversized context entry leaves room for later notes', async (t) => {
+  const dir = await fixture(t);
+  const rows = [
+    { id: 'large', metadata: { odk_key: 'large' }, memory: 'x'.repeat(5000) },
+    { id: 'tea', metadata: { odk_key: 'tea' }, memory: 'prefer green tea' },
+  ];
+  const memory = createMemoryStore({ stateDir: dir, scope: { search: async () => rows, list: async () => [] } });
+  const context = await memory.context('tea');
+  const data = JSON.parse(context.split('\n')[1]);
+  assert.deepEqual(data.entries.map(({ value }) => value), ['prefer green tea']);
+  assert.equal(data.omitted, 1);
+  assert.deepEqual(data.categoryIndex, ['large']);
+  assert.ok(Buffer.byteLength(context) <= 4096);
+});
+
+test('automatic recall preserves a pinned note when semantic search fails', async (t) => {
+  const dir = await fixture(t);
+  const row = { id: 'pinned', metadata: { odk_key: 'language' }, memory: 'Use Simplified Chinese' };
+  const memory = createMemoryStore({
+    stateDir: dir,
+    scope: {
+      search: async () => { throw Error('embedding endpoint unavailable'); },
+      list: async () => [row],
+    },
+  });
+  const context = await memory.context('hello there', undefined, { pinned: ['language'] });
+  assert.ok(context.includes(row.memory));
+  await assert.rejects(memory.search('hello there'), /embedding endpoint unavailable/);
+});
+
+test('automatic recall returns available notes before the owner turn deadline', async (t) => {
+  const dir = await fixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let searchSignal;
+  const row = { id: 'pinned', metadata: { odk_key: 'language' }, memory: 'Use Simplified Chinese' };
+  const memory = createMemoryStore({
+    stateDir: dir,
+    scope: {
+      search: async (_query, { signal }) => { searchSignal = signal; return new Promise(() => {}); },
+      list: async () => [row],
+    },
+  });
+  const controller = new AbortController();
+  const context = memory.context('hello there', undefined, { pinned: ['language'], signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(searchSignal);
+  t.mock.timers.tick(1200);
+  assert.ok((await context).includes(row.memory));
+  assert.equal(searchSignal.aborted, true);
+
+  const cancelled = memory.context('hello there', undefined, { pinned: ['language'], signal: controller.signal });
+  controller.abort(Error('Owner turn cancelled'));
+  await assert.rejects(cancelled, /Owner turn cancelled/);
+});

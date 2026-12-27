@@ -12,6 +12,8 @@ Use history_search for a missing part with a distinctive name or action. If the 
 const REQUEST_MARKER = 'Personal Agent request:\n'
 const MAX_ENTRIES = 2048
 const MAX_SOURCE_BYTES = 32768
+const INDEX_RETRY_MS = 60000
+const MAX_INDEX_RETRY_MS = 15 * 60000
 
 function originalInput(entry, content) {
   const offset = entry.data?.ownerOffset
@@ -117,41 +119,76 @@ const promptFor = date => `The messages were recorded at ${date}. Use this as th
 
 /** Background indexing uses native ingestion. The worker checkpoints completed source IDs. */
 export function createHistoryIndexer({ backend, owner, readHistory, signal }) {
-  let running, requested = false
-  let seen = new Set(), retryAt = new Map(), generation
+  let running, retryTimer, requested = false, closed = false
+  let seen = new Set(), retries = new Map(), generation
+
+  function cancelRetry() {
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+  }
+
+  function armRetry(at) {
+    retryTimer = setTimeout(schedule, Math.max(0, at - Date.now()))
+    retryTimer.unref()
+  }
+
+  signal.addEventListener('abort', cancelRetry, { once: true })
+
   function schedule() {
+    if (closed || signal.aborted || !backend.enabled) return
     requested = true
-    if (running || signal.aborted || !backend.enabled) return
+    if (running) return
+    cancelRetry()
+    let snapshotRetryAt = Infinity
     running = (async () => {
-      while (requested && !signal.aborted) {
+      while (requested && !closed && !signal.aborted) {
         requested = false
         const snapshot = await readHistory(signal)
-        if (generation !== snapshot.generation) { generation = snapshot.generation; seen = new Set(); retryAt = new Map() }
+        if (generation !== snapshot.generation) { generation = snapshot.generation; seen = new Set(); retries = new Map() }
         const retained = new Set(snapshot.sources.map(source => source.id))
         for (const id of seen) if (!retained.has(id)) seen.delete(id)
-        for (const id of retryAt.keys()) if (!retained.has(id)) retryAt.delete(id)
+        for (const id of retries.keys()) if (!retained.has(id)) retries.delete(id)
         const scope = backend.scope(owner, historyScope(generation))
         let failures = 0
-        for (const source of snapshot.sources) {
+        // After the failure limit, give unattempted sources a chance on the next pass.
+        const dueAt = source => retries.get(source.id)?.at ?? 0
+        const sources = snapshot.sources.toSorted((a, b) => dueAt(a) - dueAt(b))
+        for (const source of sources) {
           signal.throwIfAborted()
-          if (seen.has(source.id) || (retryAt.get(source.id) ?? 0) > Date.now()) continue
+          if (closed) break
+          if (seen.has(source.id) || dueAt(source) > Date.now()) continue
           try {
             await scope.ingest(source.id, source.messages, { created_at: source.date }, promptFor(source.date), signal)
             seen.add(source.id)
-            retryAt.delete(source.id)
+            retries.delete(source.id)
             failures = 0
           } catch {
             signal.throwIfAborted()
-            retryAt.set(source.id, Date.now() + 60000)
+            const delay = Math.min((retries.get(source.id)?.delay ?? INDEX_RETRY_MS / 2) * 2, MAX_INDEX_RETRY_MS)
+            const jittered = Math.min(delay * (1 + Math.random() / 4), MAX_INDEX_RETRY_MS)
+            retries.set(source.id, { delay, at: Date.now() + Math.floor(jittered) })
             if (++failures >= 3) break
           }
         }
       }
-    })().catch(() => {}).finally(() => { running = undefined; if (requested && !signal.aborted) schedule() })
+    })().catch(() => {
+      snapshotRetryAt = Date.now() + INDEX_RETRY_MS
+    }).finally(() => {
+      running = undefined
+      if (closed || signal.aborted) return
+      if (requested) { schedule(); return }
+      const next = Number.isFinite(snapshotRetryAt) ? snapshotRetryAt : Math.min(...Array.from(retries.values(), retry => retry.at))
+      if (Number.isFinite(next)) armRetry(next)
+    })
   }
   return {
     schedule,
-    async close() { await running },
+    async close() {
+      closed = true
+      cancelRetry()
+      signal.removeEventListener('abort', cancelRetry)
+      await running
+    },
     scope: generation => backend.scope(owner, historyScope(generation)),
   }
 }
