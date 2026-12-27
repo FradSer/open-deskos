@@ -65,7 +65,7 @@ async function openAcpSession(agent, options) {
       if (!['idle', 'error'].includes(state)) throw new NativeProtocolError('native_turn_busy')
       if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 16384) throw new NativeProtocolError('invalid_native_prompt')
       nativeTurnId = messageId; state = 'running'; messages.clear()
-      const pending = peer.request({ jsonrpc: '2.0', method: 'session/prompt', params: { sessionId: nativeSessionId, prompt: [{ type: 'text', text }] } }, options.turnTimeoutMs || 600000)
+      const pending = peer.request({ jsonrpc: '2.0', method: 'session/prompt', params: { sessionId: nativeSessionId, prompt: [{ type: 'text', text }] } }, { timeout: options.turnTimeoutMs || 600000 })
       void pending.then(response => {
         const reason=response.result?.stopReason
         if(reason==='cancelled')finish('cancelled')

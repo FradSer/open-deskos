@@ -93,7 +93,7 @@ export async function createTaskService(input, adapter) {
   const idleMs = Number.isSafeInteger(input.idleMs) && input.idleMs >= 0 ? input.idleMs : DEFAULT_IDLE_MS
   const generations = new GenerationRegistry()
   const completionObservers = new Map()
-  /** @type {Map<string,{hosted:any,controller:AbortController,guard?:HostedTurnGuard,turn?:Promise<void>,attached?:{connectionId:string,attachmentId?:string,send?:(event:object)=>void,liveAfter?:number},idleTimer?:NodeJS.Timeout,initialization?:Promise<void>,resumePrevious?:Task}>} */
+  /** @type {Map<string,{hosted:any,controller:AbortController,guard?:HostedTurnGuard,answer?:Promise<any>,turn?:Promise<void>,draining?:Promise<boolean>,attached?:{connectionId:string,attachmentId?:string,send?:(event:object)=>void,liveAfter?:number},idleTimer?:NodeJS.Timeout,initialization?:Promise<void>,resumePrevious?:Task}>} */
   const live = new Map()
   const initializations = new Set()
   const mutations = new Map()
@@ -145,9 +145,9 @@ export async function createTaskService(input, adapter) {
   const publicTask = task => ({ ...JSON.parse(JSON.stringify(task)), revision: taskRevision(task) })
   const overlaps = project => [...live.entries()].some(([id, value]) => {
     const task = records.get(id)
-    return (value.initialization || ['launching', 'live'].includes(task?.lifecycle) && (task.lifecycle === 'launching' || task.activity === 'working' || value.attached)) && (within(task.project, project) || within(project, task.project))
+    return (value.initialization || value.draining || ['launching', 'live'].includes(task?.lifecycle) && (task.lifecycle === 'launching' || task.activity === 'working' || value.attached)) && (within(task.project, project) || within(project, task.project))
   })
-  const liveCount = () => [...live.entries()].filter(([id, entry]) => entry.initialization || records.get(id)?.lifecycle === 'live' || records.get(id)?.lifecycle === 'launching').length
+  const liveCount = () => [...live.entries()].filter(([id, entry]) => entry.initialization || entry.draining || records.get(id)?.lifecycle === 'live' || records.get(id)?.lifecycle === 'launching').length
 
   async function persist(task) {
     task.updatedAt = new Date().toISOString()
@@ -219,16 +219,16 @@ export async function createTaskService(input, adapter) {
     try { attached.send({ version: 1, type: 'event', taskId: task.taskId, ...event }) } catch { /* socket backpressure/closure owns cleanup */ }
   }
 
-  async function finishTurn(task, entry, turnId, result, failure = false) {
+  async function finishTurn(task, entry, turnId, result, ending = false) {
     if (task.lifecycle !== 'live' || live.get(task.taskId) !== entry || task.currentTurnId !== turnId) return
     const cancelled = entry.controller.signal.aborted || result?.stopReason === 'aborted'
     task.response = boundedText(result?.text || '')
     if (entry.hosted.sessionFile !== undefined) task.sessionFile = entry.hosted.sessionFile
-    task.turnOutcome = cancelled ? 'cancelled' : !failure && result?.stopReason === 'stop' ? 'finished' : 'failed'
+    task.turnOutcome = cancelled ? 'cancelled' : result?.stopReason === 'stop' ? 'finished' : 'failed'
     task.lastTurnId = task.currentTurnId
     task.currentTurnId = undefined
     if (task.turnOutcome !== 'finished' && !task.response.trim()) task.response = task.turnOutcome === 'cancelled' ? '任务已取消' : INCOMPLETE_RESPONSE
-    const expire = idleMs === 0 && !entry.attached
+    const expire = ending || idleMs === 0 && !entry.attached
     if (!expire) {
       task.activity = 'idle'
       task.state = 'settled'
@@ -236,7 +236,8 @@ export async function createTaskService(input, adapter) {
       task.lifecycle = 'ended'
       task.activity = undefined
       task.state = task.turnOutcome
-      task.endedReason = 'idle_expired'
+      task.endedReason = ending ? 'explicit' : 'idle_expired'
+      if (ending) task.controlledBy = undefined
     }
     await persist(task)
     if(task.response.trim() && task.lastTurnId)for(const observer of completionObservers.values()) {
@@ -244,7 +245,8 @@ export async function createTaskService(input, adapter) {
       try { observer.send({version:1,type:'completion',requestId:observer.requestId,taskId:task.taskId,project:task.project,lastTurnId:task.lastTurnId,outcome:task.turnOutcome}) } catch { /* Connection cleanup removes the observer. */ }
     }
     publish(task, { type: 'state', state: task.state, lifecycle: task.lifecycle, activity: task.activity, turnOutcome: task.turnOutcome, response: task.response })
-    entry.turn = undefined
+    if (ending) return
+    entry.turn = entry.answer = undefined
     if (expire) { await entry.hosted.dispose(); live.delete(task.taskId) }
     else scheduleIdle(task, entry)
   }
@@ -263,10 +265,12 @@ export async function createTaskService(input, adapter) {
     await persist(task)
     const turnId = task.currentTurnId
     entry.guard ??= new HostedTurnGuard()
-    const turn = entry.guard.prompt(entry.hosted, turnId, entry.controller.signal, () => entry.hosted.prompt(prompt, { requestId: turnId }))
-      .then(result => enqueue(() => finishTurn(task, entry, turnId, result)), () => enqueue(() => finishTurn(task, entry, turnId, undefined, true)))
+    // End may already own the control queue when the worker settles. Keep its
+    // answer separate from the queued write so End can commit it exactly once.
+    entry.answer = entry.guard.prompt(entry.hosted, turnId, entry.controller.signal, () => entry.hosted.prompt(prompt, { requestId: turnId }))
+      .catch(() => undefined)
+    entry.turn = entry.answer.then(result => enqueue(() => finishTurn(task, entry, turnId, result)))
       .catch(() => { storageFailure = true })
-    entry.turn = turn
   }
 
   function initialize(task, entry, promptText = task.prompt, resume = false) {
@@ -276,7 +280,7 @@ export async function createTaskService(input, adapter) {
     void work.then(() => {
       initializations.delete(work)
       entry.initialization = undefined
-      if (live.get(task.taskId) === entry && ['ended', 'interrupted'].includes(task.lifecycle)) live.delete(task.taskId)
+      if (live.get(task.taskId) === entry && !entry.turn && !entry.draining && ['ended', 'interrupted'].includes(task.lifecycle)) live.delete(task.taskId)
     })
   }
 
@@ -290,11 +294,18 @@ export async function createTaskService(input, adapter) {
         onEvent: event => enqueue(() => { if (live.get(task.taskId) === entry) publish(task, event) }),
       })
       if (resume && entry.hosted.sessionFile !== task.sessionFile) throw Error('原会话身份不匹配')
-      await enqueue(async () => {
-        if (closing || task.lifecycle !== 'launching' || live.get(task.taskId) !== entry) { await entry.hosted.dispose(); return }
+      const admitted = await enqueue(async () => {
+        if (closing || task.lifecycle !== 'launching' || live.get(task.taskId) !== entry) return false
         if (entry.hosted.sessionFile !== undefined) task.sessionFile = entry.hosted.sessionFile
         await beginTurn(task, entry, promptText)
+        return true
       })
+      // The initializer still holds its slot until disposal finishes.
+      if (!admitted) {
+        const hosted = entry.hosted
+        entry.hosted = undefined
+        await hosted.dispose()
+      }
     } catch {
       try { await entry.hosted?.dispose() } catch {}
       await enqueue(async () => {
@@ -372,7 +383,6 @@ export async function createTaskService(input, adapter) {
   async function cancel(request) {
     const task = findTask(request)
     const entry = live.get(task.taskId)
-    if (request.expectedTurnId !== undefined && request.expectedTurnId !== task.currentTurnId) throw new Error('Turn identity 已变化')
     if (entry?.resumePrevious && task.lifecycle === 'launching') {
       entry.controller.abort()
       Object.assign(task, entry.resumePrevious)
@@ -395,35 +405,40 @@ export async function createTaskService(input, adapter) {
       return { task: publicTask(task), accepted: true }
     }
     const entry = live.get(task.taskId)
-    const restoring = task.lifecycle === 'launching' && !!entry?.resumePrevious
+    const launching = task.lifecycle === 'launching'
+    const restoring = launching && !!entry?.resumePrevious
+    if (entry) clearIdle(entry)
+    if (entry?.turn) {
+      if (entry.guard.hasInflight) entry.controller.abort()
+      const answer = entry.controller.signal.aborted ? undefined : await entry.answer
+      await finishTurn(task, entry, task.currentTurnId, answer, true)
+    } else {
+      if (launching) entry?.controller.abort()
+      if (restoring) Object.assign(task, entry.resumePrevious)
+      else if (task.state === 'settled') task.state = task.turnOutcome
+      else task.state = task.turnOutcome = 'cancelled'
+      task.lifecycle = 'ended'
+      task.activity = undefined
+      task.endedReason = 'explicit'
+      task.controlledBy = undefined
+      await persist(task)
+      publish(task, { type: 'state', state: task.state, lifecycle: task.lifecycle, activity: task.activity, turnOutcome: task.turnOutcome, response: task.response })
+    }
     if (entry) {
-      clearIdle(entry)
-      if (entry.turn) { entry.controller.abort(); await entry.guard?.stopping }
-      else if (task.lifecycle === 'launching') entry.controller.abort()
-      // A session ended while its launch was still in flight has no hosted adapter yet; its
-      // createHosted completion already disposes whatever it built once the lifecycle is not
-      // launching, so ending here must not dereference one.
-      await entry.hosted?.dispose()
+      entry.attached = undefined
+      // A late initializer disposes its own session. A live worker retains
+      // its project and slot while Stop and teardown run outside the queue.
+      if (!launching && entry.hosted) {
+        entry.draining = Promise.resolve(entry.guard?.stopping)
+          .then(() => entry.hosted.dispose())
+          .then(() => true, () => false)
+        // Disposal can itself release a pending prompt. Wait for both before
+        // another worker can reuse this project, even if the Console has left.
+        void Promise.all([entry.draining, entry.turn]).then(([disposed]) => {
+          if (disposed && live.get(task.taskId) === entry) live.delete(task.taskId)
+        })
+      }
     }
-    if (restoring) Object.assign(task, entry.resumePrevious)
-    task.lifecycle = 'ended'
-    task.activity = undefined
-    task.endedReason = 'explicit'
-    if (!restoring && task.state === 'settled') {
-      task.state = task.turnOutcome === 'cancelled' ? 'cancelled' : task.turnOutcome === 'failed' ? 'failed' : 'finished'
-    } else if (!restoring) {
-      // Ending before the session settled aborts work that never completed, so the receipt must
-      // record a terminal state instead of leaving the previous `running` behind.
-      task.turnOutcome = 'cancelled'
-      task.state = 'cancelled'
-    }
-    // End disposes the session, so the Console that was driving it loses it here. Attribution must
-    // not outlive the session it attributed, and the attached Console is told with a terminal state
-    // rather than left holding a connection to an identity that no longer exists.
-    task.controlledBy = undefined
-    await persist(task)
-    publish(task, { type: 'state', state: task.state, lifecycle: task.lifecycle, activity: task.activity, turnOutcome: task.turnOutcome, response: task.response })
-    if (entry) { entry.attached = undefined; if (!entry.initialization) live.delete(task.taskId) }
     return { task: publicTask(task), accepted: true }
   }
 
@@ -500,7 +515,7 @@ export async function createTaskService(input, adapter) {
     // TypeError the coordinator cannot act on. A session that is already over keeps the durable
     // path below, because its receipt stores the log it wrote.
     if (entry && task.lifecycle === 'launching') throw new Error('Hosted Pi 正在启动')
-    const value = entry?.hosted ? entry.hosted.history(position, limit) : adapter.readHistory?.(task.sessionFile, position, limit) ?? { events: [], entries: [], boundary: 0, continuation: null }
+    const value = entry?.hosted && !entry.draining ? entry.hosted.history(position, limit) : adapter.readHistory?.(task.sessionFile, position, limit) ?? { events: [], entries: [], boundary: 0, continuation: null }
     return { task: publicTask(task), history: value }
   }
 
@@ -543,10 +558,9 @@ export async function createTaskService(input, adapter) {
 
   async function mutation(request, operation) {
     if (!validMutationId(request.mutationId)) throw new Error('Mutation identity 无效')
-    if (request.mutationId === undefined) return operation()
     const key = `${request.taskId}:${request.command}:${request.mutationId}`
     const payloadDigest = mutationDigest(canonicalMutation(request))
-    const existing = mutations.get(key)
+    const existing = request.mutationId === undefined ? undefined : mutations.get(key)
     if (existing) {
       if (existing.payloadDigest !== payloadDigest) throw new Error('Mutation identity 已用于不同请求')
       if (existing.status === 'failed') throw new Error(existing.error || 'Mutation failed')
@@ -556,9 +570,11 @@ export async function createTaskService(input, adapter) {
     // Validate the requested transition before writing an accepted receipt.
     if (request.command === 'prompt') {
       await checkPrompt(request)
-    } else if (request.command === 'cancel' && request.expectedTurnId !== undefined && request.expectedTurnId !== task.currentTurnId) {
-      throw new Error('Turn identity 已变化')
+    } else {
+      if (request.expectedTurnId !== undefined && request.expectedTurnId !== task.currentTurnId) throw Error('Turn identity 已变化')
+      if (request.expectedRevision !== undefined && request.expectedRevision !== taskRevision(task)) throw Error('Task revision 已变化')
     }
+    if (request.mutationId === undefined) return operation()
     const receipt = { taskId: request.taskId, command: request.command, mutationId: request.mutationId, payloadDigest, status: 'accepted' }
     // The receipt is the no-replay boundary: no prompt, abort, or disposal may
     // begin until the accepted mutation identity is durable. Receipts live in
@@ -622,13 +638,19 @@ export async function createTaskService(input, adapter) {
         try { return { ...base, ok: true, ...await dispatch(request, context) } }
         catch (error) { return { ...base, ok: false, error: error instanceof Error && !('code' in error) ? error.message : '任务请求失败' } }
       }
+      if (request?.command === 'end') {
+        const result = await enqueue(reply)
+        const draining = result.ok && live.get(request.taskId)?.draining
+        if (draining && !await draining) return { ...base, ok: false, error: 'Hosted Pi 会话释放失败' }
+        return result
+      }
       if (request?.command !== 'prompt' || request.streamingBehavior !== undefined || request.expectedRevision !== undefined) return enqueue(reply)
       const recorded = () => request.mutationId !== undefined && mutations.has(`${request.taskId}:prompt:${request.mutationId}`)
       // Let the stopped turn commit outside this queue. Recheck its exact
       // owner before admission, including End, replacement and later turns.
       const result = await enqueue(() => {
         const entry = live.get(request.taskId)
-        if (!entry?.turn || !entry.controller.signal.aborted || recorded()) return reply()
+        if (!entry?.turn || entry.draining || !entry.controller.signal.aborted || recorded()) return reply()
         return { entry, turnId: records.get(request.taskId)?.currentTurnId, drained: waitCancelled(entry.turn) }
       })
       if (!('drained' in result)) return result
@@ -667,7 +689,7 @@ export async function createTaskService(input, adapter) {
       for (const entry of live.values()) if (entry.initialization) entry.controller.abort()
       await Promise.all(initializations)
       await Promise.all([...live.values()].map(entry => entry.turn).filter(Boolean))
-      await Promise.all([...live.values()].map(entry => entry.hosted?.dispose()))
+      await Promise.all([...live.values()].map(entry => entry.draining ?? entry.hosted?.dispose()))
       live.clear()
       await serial
     },

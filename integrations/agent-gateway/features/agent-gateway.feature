@@ -49,6 +49,34 @@ Feature: One resident gateway for remote coding agents
     When the owner starts a distinct turn after interrupted work
     Then its completion identifies the new mutation without completing or replaying the earlier one
 
+  Scenario: A pending first receipt occupies one native session slot
+    Given the gateway has two slots and one connected session awaits its first prompt receipt
+    When the owner starts two more sessions
+    Then the gateway accepts the second session and refuses the third
+    When the second connection closes
+    Then its late events cannot change its history or state
+    And the owner can use the free slot
+
+  Scenario: The owner ends a session before its native connection opens
+    Given an initial prompt is waiting for the native connection
+    When the owner ends that session during startup
+    Then the gateway aborts the connection and discards the pending prompt
+    And a late ready event or startup failure cannot change the ended session
+    And the gateway closes a native connection that arrives after the end
+
+  Scenario: A connection fails before the first delivery
+    Given a native session has an initial prompt and startup fails
+    When the owner resumes it without a new prompt
+    Then the gateway does not send the earlier prompt
+
+  Scenario: A follow-up starts a new Pi run during settlement
+    Given the owner sends a follow-up while Pi still has an active turn
+    When the first turn settles before Pi acknowledges a new run
+    Then the new run uses the follow-up identity immediately
+    And both turns retain their own answers and completion events in arrival order
+    And a refused follow-up cannot restore a turn that already settled
+    But a queued follow-up keeps the active turn identity
+
   Scenario: A fresh owner turn does not inherit stale execution data
     Given an earlier native prompt was refused or cancelled
     When the owner sends another instruction to the idle native connection
@@ -67,6 +95,14 @@ Feature: One resident gateway for remote coding agents
     When the owner starts another turn on the same connection
     Then the desk receives only the new completion
     And a pending message or a native error cannot republish the earlier completion
+
+  Scenario: A project alias identifies the same native session
+    Given a project directory has an absolute symbolic link
+    And another project has the same name with a suffix
+    When the desk starts a session and subscribes through the link
+    Then it can list the session, read its history and send a follow-up through the link
+    And the subscription receives only the matching project completion
+    And the other project cannot select that session for a follow-up
 
   Scenario: Existing agent configuration remains unchanged
     Given the gateway reads the existing agent roots

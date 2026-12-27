@@ -45,7 +45,11 @@ function createJsonlPeer(command, args, { cwd, env, spawnProcess = spawn, protec
       if (response) {
         pending.delete(record.id); clearTimeout(request.timer)
         if (record.success === false || record.error) request.reject(new NativeProtocolError('native_request_refused', { cause: record.error || record.data }))
-        else request.resolve(record)
+        else {
+          // The rest of this chunk can already contain events for this reply.
+          try { request.onResponse?.(record); request.resolve(record) }
+          catch (error) { request.reject(error) }
+        }
       } else {
         try { onRecord?.(record) } catch { child.kill('SIGTERM') }
       }
@@ -53,12 +57,12 @@ function createJsonlPeer(command, args, { cwd, env, spawnProcess = spawn, protec
   })
   return {
     child, exited, send,
-    request(record, timeout = timeoutMs) {
+    request(record, { timeout = timeoutMs, onResponse } = {}) {
       const id = record.id || randomUUID()
       if (pending.has(id) || pending.size >= 64) return Promise.reject(new NativeProtocolError('native_request_capacity'))
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => { pending.delete(id); reject(new NativeProtocolError('native_receipt_unknown')) }, timeout)
-        pending.set(id, { resolve, reject, timer })
+        pending.set(id, { resolve, reject, timer, onResponse })
         try { send({ ...record, id }) } catch (error) { pending.delete(id); clearTimeout(timer); reject(error) }
       })
     },

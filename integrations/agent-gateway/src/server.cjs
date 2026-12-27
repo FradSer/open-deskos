@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const net = require('node:net')
 const { StringDecoder } = require('node:string_decoder')
 const path = require('node:path')
-const { gatewayPaths, privateSocket } = require('./paths.cjs')
+const { gatewayPaths, privateSocket, projectPath, containsProject } = require('./paths.cjs')
 const { ensureStateDirectory } = require('./config-protection.cjs')
 const { createSessionGateway } = require('./gateway.cjs')
 
@@ -44,11 +44,12 @@ async function startGatewayServer(options = {}) {
         const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
         if (request.version !== 1 || !uuid.test(request.requestId || '') || Object.keys(request).some(key => !['version', 'requestId', 'command', 'projects'].includes(key))
           || !Array.isArray(request.projects) || !request.projects.length || request.projects.length > 32 || !request.projects.every(project => typeof project === 'string' && path.isAbsolute(project))) { socket.destroy(); return }
+        const projects = request.projects.map(projectPath)
         const completed = new Set()
         const write = frame => { if (!socket.destroyed && socket.writableLength < 65536) socket.write(JSON.stringify({ version: 1, requestId: request.requestId, ...frame }) + '\n') }
         const unsubscribe = gateway.subscribe((session, cause) => {
           if (cause !== 'turn-ended' || !session || !uuid.test(session.lastTurnId || '') || !['finished', 'failed', 'cancelled'].includes(session.lastTurnOutcome) || session.nativeTurnId
-            || !request.projects.some(project => session.cwd === project || session.cwd.startsWith(project.replace(/\/$/, '') + path.sep))) return
+            || !projects.some(project => containsProject(project, session.cwd))) return
           const key = session.sessionId + ':' + session.lastTurnId
           if (completed.has(key)) return
           completed.add(key)

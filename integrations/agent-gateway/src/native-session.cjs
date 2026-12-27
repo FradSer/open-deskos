@@ -80,6 +80,10 @@ async function openNativeSession(agent, options = {}) {
     }
     piAnswer = piReason = undefined
   }
+  const beginTurn = messageId => {
+    nativeTurnId = messageId; state = 'running'; lastMessage = null; cancelling = false; partial.clear()
+    piMessageId = null; piCalls.clear(); piAnswer = piReason = undefined
+  }
   const finishTurn = outcome => {
     if (!nativeTurnId) return
     const turnId = nativeTurnId
@@ -238,15 +242,24 @@ async function openNativeSession(agent, options = {}) {
       if (busy && !['steer', 'followUp'].includes(behavior)) throw new NativeProtocolError('native_turn_busy')
       if (busy && agent !== 'pi') throw new NativeProtocolError('native_queued_delivery_unavailable')
       const previous = { state, nativeTurnId, lastMessage }
-      if (!busy) {
-        nativeTurnId = messageId; state = 'running'; lastMessage = null; cancelling = false; partial.clear()
-        piMessageId = null; piCalls.clear(); piAnswer = piReason = undefined
-      }
+      if (!busy) beginTurn(messageId)
       try {
       if (agent === 'pi') {
-        const result = await peer.request({ type: 'prompt', message: text, ...(behavior ? { streamingBehavior: behavior } : {}) })
-        if (!busy && result.data?.disposition === 'handled' && nativeTurnId === messageId) finishTurn('interrupted')
-        return { accepted: true, delivery: result.data?.disposition === 'queued' || busy ? 'queued' : 'accepted', nativeSessionId, nativeTurnId }
+        const result = await peer.request({ type: 'prompt', message: text, ...(behavior ? { streamingBehavior: behavior } : {}) }, {
+          onResponse({ data }) {
+            // Pi can settle the earlier turn during prompt preflight. Bind
+            // the new run before parsing any following message or settlement.
+            if (busy && data?.disposition === 'started' && !nativeTurnId && !closed) {
+              beginTurn(messageId)
+              notify({ type: 'turn-started', nativeTurnId })
+            }
+          },
+        })
+        const disposition = result.data?.disposition
+        if (!busy && disposition === 'handled' && nativeTurnId === messageId) finishTurn('interrupted')
+        const queued = disposition === 'queued' || (!disposition && busy)
+        return { accepted: true, delivery: queued ? 'queued' : 'accepted', nativeSessionId,
+          nativeTurnId: disposition === 'started' ? messageId : nativeTurnId }
       }
       if (agent === 'codex') {
         const result = await peer.request({ method: 'turn/start', params: { threadId: nativeSessionId, input: [{ type: 'text', text }] } })
@@ -258,7 +271,9 @@ async function openNativeSession(agent, options = {}) {
       return { accepted: true, delivery: 'queued', nativeSessionId, nativeTurnId }
       } catch (error) {
         if (state !== 'ended') {
-          if (error.code === 'native_request_refused') { state = previous.state; nativeTurnId = previous.nativeTurnId; lastMessage = previous.lastMessage }
+          if (error.code === 'native_request_refused') {
+            if (!busy && nativeTurnId === messageId) { state = previous.state; nativeTurnId = previous.nativeTurnId; lastMessage = previous.lastMessage }
+          }
           else if (nativeTurnId) state = 'uncertain'
         }
         notify({ type: 'error', code: error.code || 'native_delivery_unknown' })

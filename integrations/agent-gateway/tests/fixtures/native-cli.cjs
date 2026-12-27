@@ -16,9 +16,9 @@ process.stdin.on('data', bytes => {
       if (record.type === 'get_state') send({ type: 'response', id: record.id, command: record.type, success: true, data: { sessionId, isStreaming: false } })
       if (record.type === 'prompt') {
         if (record.message.startsWith('rpc:')) {
-          const { events, disposition } = JSON.parse(record.message.slice(4))
-          const receipt = { type: 'response', id: record.id, command: record.type, success: true, data: { disposition } }
-          process.stdout.write([receipt, ...events].map(value => JSON.stringify(value) + '\n').join(''))
+          const { before = [], events = [], disposition, success = true } = JSON.parse(record.message.slice(4))
+          const receipt = { type: 'response', id: record.id, command: record.type, success, data: { disposition } }
+          process.stdout.write([...before, receipt, ...events].map(value => JSON.stringify(value) + '\n').join(''))
           continue
         }
         send({ type: 'response', id: record.id, command: record.type, success: true })

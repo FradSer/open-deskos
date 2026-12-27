@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ConversationIdle } from '@earendil-works/pi-durable'
@@ -10,6 +10,9 @@ import { HostedSteering } from '../src/alma/hosted-steering.mjs'
 import { HostedTurnGuard } from '../src/alma/hosted-sessions.mjs'
 import { createHostedSession } from '../src/task-agent.mjs'
 import { createTaskService } from '../src/task-service.mjs'
+import { taskRequest } from '../src/task-client.mjs'
+import { serveTasks } from '../src/task-protocol.mjs'
+import { nodeExecutable } from './helpers/node-executable.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { assistant, offlineRuntime, until } from './helpers/pi-fixture.mjs'
 
@@ -251,6 +254,169 @@ test('a cancellation grace applies only to the same unsettled prompt', async t =
   assert.equal(guard.cancel(), false)
   await assert.rejects(guard.prompt(session, 'error', new AbortController().signal, () => { throw Error('fixture') }))
   assert.equal(guard.hasInflight, false)
+})
+
+test('Hosted Cancel and End preserve the client control identities through the real CLI', { timeout: 15000 }, async t => {
+  const { root, a, config } = await fixture(t)
+  const id = randomUUID()
+  let running, cancellations = 0, disposals = 0
+  const service = await createTaskService(config, {
+    async createSession() {
+      return {
+        async prompt(text) {
+          if (text === 'start') return { text: 'first', stopReason: 'stop' }
+          running = Promise.withResolvers()
+          return running.promise
+        },
+        async abort() { cancellations++; running?.resolve({ text: '', stopReason: 'aborted' }) },
+        dispose() { disposals++ },
+      }
+    },
+  })
+  const server = await serveTasks(config.socketPath, (r, c) => service.handle(r, c), id => service.disconnect(id))
+  try {
+    const file = join(root, 'config.json'), helper = join(root, 'helper')
+    await writeFile(file, JSON.stringify(config), { mode: 0o600 })
+    await writeFile(helper, '#!/usr/bin/env node\nprocess.env.ODK_TASK_CONFIG=' + JSON.stringify(file)
+      + ';import(' + JSON.stringify(new URL('../src/task-cli.mjs', import.meta.url).href) + ')', { mode: 0o700 })
+    const target = { id: 'mac', executable: await nodeExecutable(t, helper), roots: [a] }
+    const send = (command, data = {}) => taskRequest(target, { command, project: a, taskId: id, ...data })
+    await send('start', { prompt: 'start' })
+    await until(async () => (await status(service, id)).activity === 'idle', 'First prompt did not settle')
+    const first = (await send('status')).task
+    const current = (await send('prompt', { prompt: 'second', expectedRevision: first.revision })).task
+    const mutationId = randomUUID()
+    await assert.rejects(send('cancel', { expectedTurnId: first.lastTurnId, mutationId }), /Turn identity/)
+    for (const command of ['cancel', 'end']) await assert.rejects(send(command, { expectedRevision: first.revision }), /revision/)
+    assert.equal(cancellations, 0)
+    assert.equal(disposals, 0)
+    assert.equal((await send('status')).task.currentTurnId, current.currentTurnId)
+    const stop = { expectedTurnId: current.currentTurnId, expectedRevision: current.revision, mutationId }
+    await send('cancel', stop)
+    await until(async () => (await status(service, id)).turnOutcome === 'cancelled', 'Current prompt not cancelled')
+    const third = (await send('prompt', { prompt: 'third' })).task
+    assert.equal((await send('cancel', stop)).duplicate, true)
+    assert.equal((await send('status')).task.currentTurnId, third.currentTurnId)
+    assert.equal(cancellations, 1)
+    const ended = await send('end', { expectedRevision: third.revision })
+    assert.equal(ended.task.endedReason, 'explicit')
+    assert.equal(disposals, 1)
+  } finally { running?.resolve({ stopReason: 'aborted' }); await server.close(); await service.close() }
+})
+
+async function whileClosing(promise) {
+  let timer
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('End blocked the host control queue')), 1500)
+    })])
+  } finally { clearTimeout(timer) }
+}
+
+test('End after a slow Stop releases the host queue but retains the task slot through disposal', async t => {
+  const { a, b, config } = await fixture(t)
+  const id = randomUUID(), entered = Promise.withResolvers(), stopped = Promise.withResolvers(), release = Promise.withResolvers()
+  const disposing = Promise.withResolvers(), finish = Promise.withResolvers()
+  let cancellations = 0, disposals = 0
+  const service = await createTaskService(config, {
+    async createSession({ task }) {
+      return {
+        async prompt() {
+          if (task.taskId === id) { entered.resolve(); await release.promise }
+          return { text: 'answer', stopReason: 'stop' }
+        },
+        async abort() { cancellations++; stopped.resolve(); await release.promise },
+        async dispose() { if (task.taskId === id) { disposals++; disposing.resolve(); await finish.promise } },
+      }
+    },
+  })
+  try {
+    await service.handle(start(id, a))
+    await entered.promise
+    const { currentTurnId } = await status(service, id)
+    await service.handle(request('cancel', id, { expectedTurnId: currentTurnId }))
+    await stopped.promise
+    const end = service.handle(request('end', id, { mutationId: randomUUID() }))
+    const duplicate = service.handle(request('end', id))
+    const other = randomUUID()
+    assert.equal((await whileClosing(service.handle(start(other, b)))).ok, true)
+    assert.equal((await whileClosing(service.handle(start(randomUUID(), a)))).ok, false)
+    assert.equal((await whileClosing(service.handle(request('prompt', id, { prompt: 'late' })))).ok, false)
+    release.resolve()
+    await whileClosing(disposing.promise)
+    await whileClosing(until(async () => (await status(service, other)).turnOutcome === 'finished', 'Sibling did not settle'))
+    assert.equal((await whileClosing(service.handle(start(randomUUID(), a)))).ok, false)
+    finish.resolve()
+    for (const reply of await whileClosing(Promise.all([end, duplicate]))) {
+      assert.equal(reply.task.lifecycle, 'ended')
+      assert.equal(reply.task.turnOutcome, 'cancelled')
+      assert.equal(reply.task.lastTurnId, currentTurnId)
+      assert.equal(reply.task.currentTurnId, undefined)
+    }
+    assert.equal(cancellations, 1)
+    assert.equal(disposals, 1)
+    assert.equal((await service.handle(start(randomUUID(), a))).ok, true)
+  } finally { release.resolve(); finish.resolve(); await service.close() }
+})
+
+test('a late initializer can close without blocking the control queue after End', async t => {
+  const { a, b, config } = await fixture(t)
+  const id = randomUUID(), opening = Promise.withResolvers(), ready = Promise.withResolvers()
+  const disposing = Promise.withResolvers(), finish = Promise.withResolvers()
+  let prompts = 0, disposals = 0
+  const service = await createTaskService(config, {
+    async createSession({ task }) {
+      if (task.taskId === id) { opening.resolve(); await ready.promise }
+      return {
+        async prompt() {
+          if (task.taskId === id) prompts++
+          return { text: 'answer', stopReason: 'stop' }
+        },
+        async dispose() { if (task.taskId === id) { disposals++; disposing.resolve(); await finish.promise } },
+      }
+    },
+  })
+  try {
+    await service.handle(start(id, a))
+    await opening.promise
+    assert.equal((await service.handle(request('end', id))).task.lifecycle, 'ended')
+    ready.resolve()
+    await whileClosing(disposing.promise)
+    assert.equal((await whileClosing(service.handle(start(randomUUID(), b)))).ok, true)
+    assert.equal((await whileClosing(service.handle(start(randomUUID(), a)))).ok, false)
+    assert.equal(prompts, 0)
+    assert.equal(disposals, 1)
+  } finally { ready.resolve(); finish.resolve(); await service.close() }
+})
+
+test('End preserves the settled prompt while its completion is queued', async t => {
+  const { a, config } = await fixture(t)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const id = randomUUID()
+  let cancellations = 0
+  const adapter = { async createSession() { return {
+    async prompt() { entered.resolve(); await release.promise; return { text: 'committed', stopReason: 'stop' } },
+    async abort() { cancellations++ }, dispose() {},
+  } } }
+  let service = await createTaskService(config, adapter)
+  try {
+    await service.handle(start(id, a))
+    await entered.promise
+    const { currentTurnId, revision } = await status(service, id)
+    const end = service.handle(request('end', id, { mutationId: randomUUID(), expectedRevision: revision }))
+    release.resolve()
+    const receipt = await end
+    assert.equal(receipt.ok, true)
+    assert.equal(receipt.task.state, 'finished')
+    assert.equal(receipt.task.turnOutcome, 'finished')
+    assert.equal(receipt.task.response, 'committed')
+    assert.equal(receipt.task.currentTurnId, undefined)
+    assert.equal(receipt.task.lastTurnId, currentTurnId)
+    assert.equal(cancellations, 0)
+    await service.close()
+    service = await createTaskService(config, adapter)
+    assert.deepEqual(await status(service, id), receipt.task)
+  } finally { release.resolve(); await service.close() }
 })
 
 test('a stop arriving after prompt settlement preserves the committed outcome', async t => {

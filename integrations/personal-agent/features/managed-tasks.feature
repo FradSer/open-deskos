@@ -329,6 +329,36 @@ Feature: Durable per-host Hosted Pi sessions
     And cancellation that outlasts the grace only targets that same prompt
     And stopping during the initial launch prevents the first prompt from running
 
+  Scenario: A stale control request cannot stop a newer prompt
+    Given a client read the turn ID and revision of the first Hosted Pi prompt
+    And the same session now runs a newer prompt
+    When the client sends Cancel with the old turn ID or Cancel or End with the old revision
+    Then the host rejects the request before writing a mutation receipt or stopping the worker
+    And the client can cancel the current prompt with the fresh identifiers
+    And replaying that cancellation cannot stop a later prompt
+
+  Scenario: End follows a slow Stop
+    Given one Hosted Pi worker is still stopping
+    When the owner ends that session
+    Then status and requests for another project remain available
+    And the same project and worker slot stay reserved until teardown finishes
+    And an overlapping End cannot dispose the same session twice
+    And no later prompt can enter the ending session
+
+  Scenario: End precedes completion of worker startup
+    Given the host has accepted End while a session is opening
+    When the initializer returns a worker that takes time to close
+    Then the host never delivers the first prompt and closes the worker once
+    And the host can start another project before the first worker closes
+    And the original project remains reserved until that worker closes
+
+  Scenario: End and the last assistant answer overlap
+    Given the worker has settled its prompt while the host records an End request
+    When the host closes the session before the queued completion callback
+    Then the terminal receipt retains the committed answer, outcome, and turn identifier
+    And the host clears the current turn without sending another cancellation
+    And a restart returns that same terminal receipt
+
   Scenario: An owner sends a fresh message immediately after Stop
     Given the stopped Hosted Pi prompt is still draining
     When its owner submits an ordinary new prompt

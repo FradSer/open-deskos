@@ -4,6 +4,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 const { randomUUID, createHash } = require('node:crypto')
 const { createStateStore } = require('./state-store.cjs')
+const { projectPath, containsProject } = require('./paths.cjs')
 const { createSessionInventory, createOwnedPiNameReader, sessionIdentity, linkPersistedPiReplies } = require('./readers.cjs')
 const { openNativeSession: defaultOpenNativeSession } = require('./native-session.cjs')
 
@@ -42,7 +43,10 @@ function readJournal(store, record) {
 
 function createSessionGateway({ stateDirectory, inventory = createSessionInventory(), openNativeSession = defaultOpenNativeSession,
   providers = { pi: {}, codex: {}, claude: {} }, now = Date.now, maxRunning = 8, authorizeProject = () => true, onDiagnostic = () => {} } = {}) {
-  const store = createStateStore(stateDirectory), records = new Map(), runtimes = new Map(), locks = new Map(), drafts = new Map(), listeners = new Set(), opening = new Set(), controllers = new Map()
+  const store = createStateStore(stateDirectory), records = new Map(), runtimes = new Map(), locks = new Map(), drafts = new Map(), listeners = new Set(), controllers = new Map()
+  const recordJobs = new Map()
+  // The opening job can still be waiting for the connected peer's first receipt.
+  const atCapacity = () => new Set([...recordJobs.keys(), ...runtimes.keys()]).size >= maxRunning
   const piSessionRoot = path.join(store.root, 'native', 'pi', 'sessions')
   const ownedPiName = createOwnedPiNameReader(piSessionRoot)
   let observedNames = new Map()
@@ -50,6 +54,8 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
   const save = record => { record.updatedAt = now(); store.write('sessions', record.sessionId, record) }
   for (const record of store.list('sessions')) {
     if (!record || !UUID.test(record.sessionId) || typeof record.agent !== 'string') throw failure('invalid_gateway_recovery_state')
+    // Never replay a prompt retained by an earlier gateway during startup.
+    delete record.initialPrompt
     const tail = readJournal(store, record)
     const lastTurn = tail.findLast(row => row.event.type === 'turn-ended')?.event
     record.position = Math.max(record.position || 0, tail.at(-1)?.position || 0)
@@ -67,7 +73,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
     const nativeTurnId = native?.nativeTurnId || null
     const privateName = record.agent === 'pi' ? ownedPiName(record) : undefined
     const name = privateName ?? observedNames.get(record.agent + ':' + record.nativeSessionId) ?? record.name
-    const { nativeSessionFile, initialPrompt, ...publicRecord } = record
+    const { nativeSessionFile, ...publicRecord } = record
     return { ...publicRecord, ...(typeof name === 'string' ? { name } : {}), state, nativeTurnId, uuid: id, pid: null, isAlive: live,
       status: state === 'running' || state === 'waiting' ? 'running' : state === 'idle' ? 'settled' : state === 'ended' || state === 'interrupted' ? 'exited' : 'unknown',
       workspaceName: path.basename(record.cwd) || record.cwd,
@@ -99,44 +105,56 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
       }
     } else {
       if (event.type === 'ready') { record.nativeSessionId = event.nativeSessionId; record.lifecycle = 'live'; record.state = 'idle'; record.controlEpoch++; delete record.errorCode }
+      if (record.agent === 'pi' && event.type === 'turn-started') {
+        record.currentTurnId = event.nativeTurnId
+        record.state = 'running'
+        drafts.delete(record.sessionId)
+        delete record.errorCode
+      }
       if (event.type === 'turn-ended') { record.state = event.outcome === 'failed' ? 'error' : 'idle'; record.lastTurnOutcome = event.outcome; record.lastTurnId = record.currentTurnId || event.nativeTurnId; record.currentTurnId = null; record.controlEpoch++; if (event.outcome === 'failed') diagnose(record, record.errorCode || 'native_turn_failed') }
-      if (event.type === 'closed') { record.state = 'ended'; record.lifecycle = 'ended'; record.controlEpoch++; runtimes.delete(record.sessionId) }
+      if (event.type === 'closed') {
+        record.state = 'ended'; record.lifecycle = 'ended'; record.controlEpoch++
+        // A failed handshake still reports its error through the opening job.
+        if (runtimes.delete(record.sessionId)) controllers.delete(record.sessionId)
+      }
       if (event.type === 'error') { record.errorCode = event.code; diagnose(record, event.code) }
       append(record, event)
     }
   }
-  function open(record, source) {
-    if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
-    opening.add(record.sessionId)
+  function open(record, { text, mutationId }, source) {
     const controller = new AbortController(); controllers.set(record.sessionId, controller)
+    const current = () => !closed && !controller.signal.aborted && controllers.get(record.sessionId) === controller
     const job = Promise.resolve().then(() => openNativeSession(record.agent, {
       ...providers[record.agent], cwd: record.cwd, nativeSessionId: record.nativeSessionId || undefined,
       sessionFile: source?.file || record.nativeSessionFile, stateDirectory: store.root,
       sessionDirectory: path.join(store.root, 'native', record.agent, 'sessions'),
       signal: controller.signal,
-      onEvent: event => nativeEvent(record, event),
+      onEvent: event => { if (current()) nativeEvent(record, event) },
     })).then(async runtime => {
-      if (closed) { await runtime.close(); return }
+      if (!current()) { await runtime.close(); return }
       runtimes.set(record.sessionId, runtime)
       record.nativeSessionId = runtime.snapshot().nativeSessionId
       if (runtime.snapshot().sessionFile) record.nativeSessionFile = runtime.snapshot().sessionFile
       record.state = runtime.snapshot().state; record.lifecycle = 'live'; save(record); publish(record)
-      if (record.initialPrompt?.state === 'pending') {
-        const initial = record.initialPrompt
-        initial.state = 'attempted'; save(record)
-        try { await deliver(record, runtime, initial.text, initial.mutationId) }
-        catch (error) { record.errorCode = error.code || 'native_delivery_unknown'; save(record); publish(record) }
+      if (text) {
+        try { await deliver(record, runtime, text, mutationId) }
+        catch (error) {
+          if (!current()) return
+          record.errorCode = error.code || 'native_delivery_unknown'; save(record); publish(record)
+        }
       }
     }).catch(error => {
+      if (!current()) return
+      controllers.delete(record.sessionId)
       record.state = 'error'; record.lifecycle = 'interrupted'; record.errorCode = error.code || 'native_open_failed'; record.controlEpoch++
       diagnose(record, record.errorCode)
-      if (!closed) { save(record); publish(record) }
-    }).finally(() => { opening.delete(record.sessionId) })
+      save(record); publish(record)
+    })
     recordJobs.set(record.sessionId, job)
     void job.finally(() => recordJobs.delete(record.sessionId))
   }
-  const recordJobs = new Map()
   async function list(project, refresh = true) {
+    const root = projectPath(project)
     const retained = inventory.snapshot?.()
     const observed = refresh || !retained?.sessions ? await inventory.scan() : retained
     observedNames = new Map(observed.sessions.filter(session => typeof session.name === 'string')
@@ -144,7 +162,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
     const owned = [...records.keys()].map(snapshot)
     const identities = new Set(owned.filter(s => s.nativeSessionId).map(s => s.agent + ':' + s.nativeSessionId))
     const combined = [...owned, ...observed.sessions.filter(s => !identities.has(s.agent + ':' + s.nativeSessionId))]
-      .filter(s => !project || s.cwd === project || s.cwd.startsWith(project.replace(/\/$/, '') + path.sep))
+      .filter(s => !root || containsProject(root, s.cwd))
       .sort((a, b) => Number(b.isAlive) - Number(a.isAlive) || (b.updatedAt || 0) - (a.updatedAt || 0))
     const sessions = combined.slice(0, 64)
     return { sessions, scannedAt: now(), providers: observed.providers, observation: observed.observation,
@@ -219,47 +237,48 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
   }
   async function perform(request) {
     if (request.command === 'start') {
-      if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
+      if (atCapacity()) throw failure('gateway_session_capacity')
       if (!Object.hasOwn(providers, request.agent)) throw failure('native_provider_unavailable')
       if (request.sessionId !== undefined && (!UUID.test(request.sessionId) || records.has(request.sessionId))) throw failure('session_identity_reused')
       if (typeof request.project !== 'string' || !path.isAbsolute(request.project) || !fs.statSync(request.project).isDirectory()) throw failure('native_project_unavailable')
-      if (!authorizeProject(fs.realpathSync(request.project))) throw failure('native_project_not_allowed')
+      const cwd = fs.realpathSync(request.project)
+      if (!authorizeProject(cwd)) throw failure('native_project_not_allowed')
       if (request.text !== undefined && !validText(request.text)) throw failure('invalid_native_prompt')
-      const record = { sessionId: request.sessionId || randomUUID(), agent: request.agent, nativeSessionId: '', cwd: fs.realpathSync(request.project),
-        state: 'starting', lifecycle: 'starting', controlEpoch: 1, position: 0, createdAt: now(), updatedAt: now(),
-        ...(request.text ? { initialPrompt: { state: 'pending', text: request.text, mutationId: request.mutationId } } : {}) }
-      save(record); records.set(record.sessionId, record); open(record)
+      const record = { sessionId: request.sessionId || randomUUID(), agent: request.agent, nativeSessionId: '', cwd,
+        state: 'starting', lifecycle: 'starting', controlEpoch: 1, position: 0, createdAt: now(), updatedAt: now() }
+      save(record); records.set(record.sessionId, record); open(record, request)
       return { accepted: true, delivery: 'starting', session: snapshot(record.sessionId) }
     }
     const id = request.sessionId, current = await existing(id)
     if (!current) throw failure('unknown_session_identity')
-    if (!authorizeProject(current.cwd) || request.project !== undefined && request.project !== current.cwd) throw failure('native_project_not_allowed')
+    if (!authorizeProject(current.cwd) || request.project !== undefined && projectPath(request.project) !== current.cwd) throw failure('native_project_not_allowed')
     if (request.expectedRevision !== current.revision) throw failure('session_revision_changed')
     if (request.command === 'resume') {
-      if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
-      if (current.isAlive || runtimes.has(id) || opening.has(id)) throw failure('external_session_busy')
+      if (atCapacity()) throw failure('gateway_session_capacity')
+      if (current.isAlive || runtimes.has(id) || recordJobs.has(id)) throw failure('external_session_busy')
       const source = records.has(id) ? null : inventory.source(id)
       const previousHistory = source ? await inventory.history(id) : null
-      if (runtimes.size + opening.size >= maxRunning) throw failure('gateway_session_capacity')
+      if (atCapacity()) throw failure('gateway_session_capacity')
       const record = records.get(id) || { sessionId: id, agent: current.agent, nativeSessionId: current.nativeSessionId, cwd: current.cwd, latestGoal: current.latestGoal || '', activity: current.activity || '', controlEpoch: 0, position: 0, createdAt: now() }
       if (typeof current.name === 'string') record.name = current.name
       if (record.explicitEnded) throw failure('native_session_explicitly_ended')
       if (!Object.hasOwn(providers, record.agent)) throw failure('native_provider_unavailable')
       if (request.text !== undefined && !validText(request.text)) throw failure('invalid_native_prompt')
-      if (request.text) record.initialPrompt = { state: 'pending', text: request.text, mutationId: request.mutationId }
       // A new connection cannot continue the interrupted execution's mutation.
       // Its original admission journal remains unchanged and is never replayed.
       record.currentTurnId = null
       record.state = 'starting'; record.lifecycle = 'starting'; record.controlEpoch++
       const seed = (previousHistory?.events || []).map(event => ({ position: ++record.position, event: { type: 'message', event } }))
       store.appendBatch(id, seed)
-      records.set(id, record); save(record); open(record, source)
+      records.set(id, record); save(record); open(record, request, source)
       return { accepted: true, delivery: 'starting', session: snapshot(id) }
     }
     const record = records.get(id), runtime = runtimes.get(id)
     if (request.command === 'end' && record) {
       if (record.explicitEnded) return { accepted: true, session: snapshot(id) }
-      await runtime?.close(); runtimes.delete(id)
+      if (runtime) await runtime.close()
+      else controllers.get(id)?.abort()
+      controllers.delete(id); runtimes.delete(id)
       record.explicitEnded = true; record.lifecycle = 'ended'; record.state = 'ended'; record.controlEpoch++; save(record)
       return { accepted: true, session: snapshot(id) }
     }
@@ -319,7 +338,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
           else if (request.command === 'list') result = await list(request.project, request.refresh !== false)
           else if (request.command === 'status') { const session = await existing(request.sessionId); if (!session) throw failure('unknown_session_identity'); result = { session } }
           else if (request.command === 'history') {
-            if (request.project !== undefined) { const session = await existing(request.sessionId); if (!session || session.cwd !== request.project) throw failure('native_project_not_allowed') }
+            if (request.project !== undefined) { const session = await existing(request.sessionId); if (!session || session.cwd !== projectPath(request.project)) throw failure('native_project_not_allowed') }
             result = await history(request.sessionId)
           }
           else {

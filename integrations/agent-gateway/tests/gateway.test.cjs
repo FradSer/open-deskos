@@ -13,18 +13,28 @@ const { gatewaySubscribe } = require('../src/client.cjs')
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function until(check) { const deadline = Date.now() + 2000; while (!check()) { if (Date.now() > deadline) throw Error('Gateway state timeout'); await delay(5) } }
 
-function fixture(t, { piHistory = false } = {}) {
+function fixture(t, { piHistory = false, beforeReady, piRpc = false, maxRunning, receipt } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-session-gateway-'))
   const gateways = []
   t.after(async () => { for (const value of gateways.reverse()) await value.close(); fs.rmSync(root, { recursive: true, force: true }) })
   const calls = [], runtimes = []
   const openNativeSession = async (agent, options) => {
+    if (piRpc) return require('../src/native-session.cjs').openNativeSession('pi', {
+      ...options, command: process.execPath, args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'pi'],
+      protectCommand: (command, args) => ({ command, args }),
+    })
+    if (beforeReady) await beforeReady(options)
     let state = 'idle', nativeTurnId = null
     const nativeSessionId = options.nativeSessionId || randomUUID()
     const sessionFile = piHistory && agent === 'pi' ? path.join(options.sessionDirectory, nativeSessionId + '.jsonl') : undefined
     const value = {
       snapshot: () => ({ agent, nativeSessionId, nativeTurnId, state, requests: [], sessionFile }),
-      prompt: async (text, { messageId }) => { calls.push({ agent, text, nativeSessionId }); state = 'running'; nativeTurnId = messageId; return { accepted: true, delivery: 'accepted', nativeSessionId, nativeTurnId } },
+      prompt: async (text, { messageId }) => {
+        calls.push({ agent, text, nativeSessionId })
+        state = 'running'; nativeTurnId = messageId
+        if (receipt) await receipt
+        return { accepted: true, delivery: 'accepted', nativeSessionId, nativeTurnId }
+      },
       cancel: async expected => { assert.equal(expected, nativeTurnId); state = 'idle'; nativeTurnId = null; options.onEvent({ type: 'turn-ended', outcome: 'cancelled' }); return { accepted: true } },
       close: async () => { state = 'ended' },
       emit: event => options.onEvent(event),
@@ -33,7 +43,7 @@ function fixture(t, { piHistory = false } = {}) {
     runtimes.push(value); options.onEvent({ type: 'ready', nativeSessionId }); return value
   }
   const inventory = { scan: async () => ({ ok: true, sessions: [], providers: [] }), history: async () => { throw Error('Unknown history') } }
-  const settings = { stateDirectory: path.join(root, 'state'), inventory, openNativeSession }
+  const settings = { stateDirectory: path.join(root, 'state'), inventory, openNativeSession, maxRunning }
   const gateway = createSessionGateway(settings)
   gateways.push(gateway)
   const request = data => gateway.handle({ version: 1, requestId: randomUUID(), ...data })
@@ -152,6 +162,55 @@ test('a refused delivery during a running turn does not take its goal or complet
   assert.equal(f.gateway.snapshot(sessionId).lastTurnId, mutationId)
 })
 
+for (const disposition of ['started', 'queued', 'refused', 'active']) test('Pi follow-up across settlement: ' + disposition, async t => {
+  const f = fixture(t, { piRpc: true })
+  const { session } = await f.request({ command: 'start', project: f.root, agent: 'pi', mutationId: randomUUID() })
+  const { sessionId } = session
+  const current = () => f.gateway.snapshot(sessionId)
+  await until(() => current().isAlive)
+  const submit = (mutationId, input) => f.request({ command: 'prompt', sessionId, mutationId,
+    text: 'rpc:' + JSON.stringify(input), expectedRevision: current().revision, streamingBehavior: 'followUp' })
+  const first = randomUUID(), second = randomUUID()
+  const outcomes = []
+  f.gateway.subscribe((value, cause) => { if (cause === 'turn-ended') outcomes.push([value.lastTurnId, value.lastTurnOutcome]) })
+  const start = { type: 'agent_start' }
+  const finish = text => {
+    const message = { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' }
+    return [{ type: 'message_end', message }, { type: 'agent_end', messages: [message], willRetry: false },
+      { type: 'agent_settled', aborted: false }]
+  }
+  assert.equal((await submit(first, { disposition: 'started', events: [start] })).accepted, true)
+  assert.equal(current().nativeTurnId, first)
+  if (disposition === 'queued') {
+    assert.equal((await submit(second, { disposition })).delivery, 'queued')
+    assert.equal(current().nativeTurnId, first)
+    assert.equal(current().currentTurnId, first)
+    return
+  }
+  const response = await submit(second, { before: finish('First'), success: disposition !== 'refused',
+    disposition: 'started', events: disposition === 'refused' ? [] : disposition === 'active' ? [start] : [start, ...finish('Second')] })
+  if (disposition === 'refused') {
+    assert.equal(response.errorCode, 'native_request_refused')
+    assert.deepEqual(outcomes, [[first, 'finished']])
+  } else {
+    assert.equal(response.delivery, 'accepted')
+    assert.equal(response.nativeTurnId, second)
+    if (disposition === 'active') {
+      assert.equal(current().currentTurnId, second)
+      assert.equal(current().nativeTurnId, second)
+      assert.equal((await f.request({ command: 'cancel', sessionId, mutationId: randomUUID(), nativeTurnId: second,
+        expectedRevision: current().revision })).accepted, true)
+    }
+    await until(() => outcomes.length === 2)
+    assert.deepEqual(outcomes, [[first, 'finished'], [second, disposition === 'active' ? 'cancelled' : 'finished']])
+  }
+  assert.equal(current().state, 'idle')
+  assert.equal(current().nativeTurnId, null)
+  const history = await f.request({ command: 'history', sessionId })
+  assert.deepEqual(history.events.filter(e => e.kind === 'assistant').map(e => e.text),
+    disposition === 'started' ? ['First', 'Second'] : ['First'])
+})
+
 test('a completion subscription starts at the next native turn end', async t => {
   const f = fixture(t)
   const { session } = await f.request({ command: 'start', agent: 'pi', project: f.root, text: 'First', mutationId: randomUUID() })
@@ -173,6 +232,107 @@ test('a completion subscription starts at the next native turn end', async t => 
     subscription.close()
     await server.close()
   }
+})
+
+test('a project alias selects only the same native session and its completion', async t => {
+  const f = fixture(t)
+  const project = path.join(f.root, 'desk')
+  const sibling = project + '-other'
+  const alias = path.join(f.root, 'shortcut')
+  fs.mkdirSync(project)
+  fs.mkdirSync(sibling)
+  fs.symlinkSync(project, alias, 'junction')
+  const start = async project => {
+    const { session } = await f.request({ command: 'start', agent: 'pi', project, mutationId: randomUUID() })
+    await until(() => f.gateway.snapshot(session.sessionId).state === 'idle')
+    return session.sessionId
+  }
+  const sessionId = await start(alias)
+  const otherId = await start(sibling)
+  assert.equal(f.gateway.snapshot(sessionId).cwd, fs.realpathSync(project))
+  const list = await f.request({ command: 'list', project: alias })
+  assert.deepEqual(list.sessions.map(session => session.sessionId), [sessionId])
+  assert.equal((await f.request({ command: 'history', sessionId, project: alias })).ok, true)
+  const send = (id, project) => f.request({ command: 'prompt', sessionId: id, project, text: 'Follow up',
+    mutationId: randomUUID(), expectedRevision: f.gateway.snapshot(id).revision })
+  assert.equal((await send(sessionId, sibling)).errorCode, 'native_project_not_allowed')
+  const server = await startGatewayServer({ stateDirectory: f.settings.stateDirectory, gateway: f.gateway })
+  t.after(() => server.close())
+  const records = []
+  const subscription = await gatewaySubscribe({ command: 'subscribe_completions', version: 1, requestId: randomUUID(),
+    projects: [alias] }, { stateDirectory: f.settings.stateDirectory, onRecord: frame => records.push(frame) })
+  try {
+    await until(() => records.some(frame => frame.subscription === 'completions'))
+    assert.equal((await send(otherId, sibling)).accepted, true)
+    f.runtimes[1].complete('Other desk')
+    assert.equal((await send(sessionId, alias)).accepted, true)
+    f.runtimes[0].complete('Selected desk')
+    await until(() => records.some(frame => frame.taskId === sessionId))
+    assert.deepEqual(records.filter(frame => frame.type === 'completion').map(frame => frame.taskId), [sessionId])
+  } finally {
+    subscription.close()
+  }
+})
+
+test('a pending first receipt uses one slot and a closed peer cannot publish again', async t => {
+  const gate = Promise.withResolvers()
+  const f = fixture(t, { maxRunning: 2, receipt: gate.promise })
+  const start = text => f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID(), text })
+  try {
+    assert.equal((await start('First turn')).accepted, true)
+    await until(() => f.calls.length === 1)
+    const second = await start()
+    assert.equal(second.accepted, true)
+    const id = second.session.sessionId
+    await until(() => f.gateway.snapshot(id).isAlive)
+    assert.equal((await start()).errorCode, 'gateway_session_capacity')
+    const peer = f.runtimes[1]
+    peer.emit({ type: 'closed' })
+    const ended = f.gateway.snapshot(id)
+    assert.equal(ended.lifecycle, 'ended')
+    peer.complete('Late answer')
+    assert.deepEqual(f.gateway.snapshot(id), ended)
+    assert.deepEqual((await f.request({ command: 'history', sessionId: id })).events, [])
+    assert.equal((await start()).accepted, true)
+  } finally {
+    gate.resolve()
+  }
+})
+
+for (const fails of [false, true]) test('end during startup ignores late ' + (fails ? 'failure' : 'readiness'), async t => {
+  const gate = Promise.withResolvers()
+  let signal
+  const f = fixture(t, { beforeReady: async options => {
+    signal = options.signal
+    await gate.promise
+    if (fails) throw Error('Opening stopped')
+  } })
+  const { session } = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID(), text: 'Never deliver' })
+  const { sessionId } = session
+  const end = await f.request({ command: 'end', sessionId, mutationId: randomUUID(), expectedRevision: session.revision })
+  gate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(end.accepted, true)
+  assert.deepEqual(f.calls, [])
+  assert.equal(signal.aborted, true)
+  if (!fails) assert.equal(f.runtimes[0].snapshot().state, 'ended')
+  const current = f.gateway.snapshot(sessionId)
+  assert.equal(current.lifecycle, 'ended')
+  assert.equal(current.revision, end.session.revision)
+  assert.equal(current.isAlive, false)
+  assert.equal(current.capabilities.resume, false)
+})
+
+test('resuming after startup failed does not deliver an earlier initial prompt', async t => {
+  let attempt = 0
+  const f = fixture(t, { beforeReady: () => { if (!attempt++) throw Error('Not ready') } })
+  const { session } = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID(), text: 'Old prompt' })
+  const { sessionId } = session
+  await until(() => f.gateway.snapshot(sessionId).lifecycle === 'interrupted')
+  const resumed = await f.request({ command: 'resume', sessionId, mutationId: randomUUID(), expectedRevision: f.gateway.snapshot(sessionId).revision })
+  assert.equal(resumed.accepted, true)
+  await until(() => f.gateway.snapshot(sessionId).isAlive)
+  assert.deepEqual(f.calls, [])
 })
 
 test('a gateway restart preserves receipts and never replays an owner prompt', async t => {
