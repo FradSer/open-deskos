@@ -1,36 +1,57 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ProactiveWatch } from '../src/recommendations/index.mjs'
-import { answerSuggestions } from '../src/recommendations/index.mjs'
+import * as recommendations from '../src/recommendations/index.mjs'
 import { createProposalTools } from '../src/proactive-tools.mjs'
+import { suggestForOwner } from './helpers/owner-generation.mjs'
 
-const proposal = () => ({ id: 'test', status: 'pending', advice: '出门前查看天气再决定穿着。', nextStep: '打开天气，查看最新预报。', reason: 'Legacy reason must remain hidden.', evidence: [{ readingId: 'odk.tile.weather', field: 'temperatureC', value: 19, state: 'live', measuredAt: '2026-10-02T11:00:00Z' }], action: null })
+const proposal = () => ({ id: 'test', status: 'pending', advice: '出门前查看天气再决定穿着。', nextStep: '打开天气，查看最新预报。', evidence: [{ readingId: 'odk.tile.weather', field: 'temperatureC', value: 19, state: 'live', measuredAt: '2026-10-02T11:00:00Z' }], action: null })
 
-test('current proposals produce advice and measured evidence without model capabilities', async () => {
+async function readProposals(watch) {
+  const tools = createProposalTools(() => watch, () => 'Suggestions?')
+  const tool = tools.find(tool => tool.name === 'personal_agent_proposals')
+  assert.equal(tool.annotations.readOnlyHint, true)
+  const response = await tool.execute('list', {})
+  assert.equal(response.content[0].text, JSON.stringify(response.structuredContent))
+  return response.structuredContent
+}
+
+test('a model reads proposals, evidence and receipt states without a fixed host answer', async () => {
+  assert.equal(Object.hasOwn(recommendations, 'answerSuggestions'), false)
+  const proposals = Array.from({ length: 8 }, (_, index) => ({ ...proposal(), id: String(index) }))
+  proposals.at(-1).status = 'ignored'
   let reads = 0
-  const answer = await answerSuggestions({ readProposals: async () => { reads++; return [proposal(), { ...proposal(), status: 'ignored', advice: '旧任务' }] } })
-  assert.match(answer, /下一步：打开天气，查看最新预报/); assert.doesNotMatch(answer, /Legacy reason|建议原因/);
-  assert.equal(reads, 1); assert.match(answer, /出门前查看天气再决定穿着/); assert.match(answer, /19°C/); assert.match(answer, /2026-10-02T11:00:00Z/); assert.doesNotMatch(answer, /旧任务|我能|可用工具/)
+  const result = await readProposals({ list: () => proposals, readProposals: async () => { reads++; return proposals } })
+  assert.deepEqual(result, { configured: true, proposals })
+  assert.equal(reads, 1)
 })
 
-test('no pending suggestion and unavailable source are different from generic advice', async () => {
-  assert.match(await answerSuggestions({ readProposals: async () => [] }), /没有.*建议/)
-  assert.match(await answerSuggestions(undefined), /未启用/)
-  assert.match(await answerSuggestions({ readProposals: async () => { throw Error('private error') } }), /无法读取/)
+test('an empty proposal list, disabled watch and unavailable source stay distinct', async () => {
+  assert.deepEqual(await readProposals({ list: () => [], readProposals: async () => [] }), { configured: true, proposals: [] })
+  assert.deepEqual(await readProposals(undefined), { configured: false, proposals: [] })
+  await assert.rejects(readProposals({ list: () => [], readProposals: async () => { throw Error('Suggestions unavailable') } }), /unavailable/)
 })
 
-test('suggestion refresh joins an active poll and waits for new readings', async () => {
+test('suggestion refresh joins an active poll and waits for new readings', async t => {
   let release
   const gate = new Promise(resolve => { release = resolve })
   let reads = 0
   const now = Date.parse('2026-10-02T11:00:00Z')
-  const watch = new ProactiveWatch({ config: { version: 1, rules: [{ id: 'weather', delivery: 'immediate', urgent: true, advice: '出门前查看天气。', conditions: [{ readingId: 'odk.tile.weather', field: 'temperatureC', op: 'gte', value: -100 }] }], pollMs: 60000, maxAgeMs: 1800000, cooldownMs: 60000, suppressed: [], snoozed: {} }, now: () => now,
-    read: async () => { reads++; await gate; return { id: 'odk.tile.weather', state: 'live', value: { temperatureC: 19, asOf: new Date(now).toISOString() } } }, publish() {}, save: async () => {}, phrase: async ({ advice }) => advice, execute: async () => assert.fail('read-only request'),
+  const watch = new recommendations.ProactiveWatch({ config: { version: 1, rules: [{ id: 'weather', delivery: 'immediate', urgent: true, advice: '出门前查看天气。', conditions: [{ readingId: 'odk.tile.weather', field: 'temperatureC', op: 'gte', value: -100 }] }], pollMs: 60000, maxAgeMs: 1800000, cooldownMs: 60000, suppressed: [], snoozed: {} }, now: () => now,
+    read: async () => { reads++; await gate; return { id: 'odk.tile.weather', state: 'live', value: { temperatureC: 19, asOf: new Date(now).toISOString() } } },
+    generate: suggestForOwner, publish() {}, save: async () => {}, execute: async () => assert.fail('read-only request'),
   })
+  t.after(() => { release(); return watch.close() })
   const poll = watch.tick(); let settled = false
-  const answer = answerSuggestions(watch).then(value => { settled = true; return value })
+  const answer = readProposals(watch).then(value => { settled = true; return value })
   await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false)
-  release(); await poll; assert.match(await answer, /19°C/); assert.equal(reads, 1)
+  release(); await poll
+  const { proposals: [current] } = await answer
+  assert.equal(current.action, null)
+  assert.equal(current.nextStep, 'Review the source.')
+  assert.equal(current.evidence[0].field, 'temperatureC')
+  assert.equal(current.evidence[0].value, 19)
+  assert.equal(current.evidence[0].measuredAt, new Date(now).toISOString())
+  assert.equal(reads, 1)
 })
 
 
@@ -49,14 +70,29 @@ test('generic desk Intent proposals stay local while ordinary and synthetic Inte
     now: () => 0,
     respond: async id => { assert.equal(id, ordinary.id); return ordinary },
   }
-  const answer = await answerSuggestions(watch)
-  assert.doesNotMatch(answer, /Fixture local card|fixture-widget-value/)
-  assert.match(answer, /Ride preview/)
-  assert.match(answer, /19°C/)
+  const list = await readProposals(watch)
+  assert.deepEqual(list.proposals, [ride, ordinary])
+  assert.doesNotMatch(JSON.stringify(list), /Fixture local card|fixture-widget-value/)
   const tools = createProposalTools(() => watch, () => 'done')
-  const list = await tools.find(tool => tool.name === 'personal_agent_proposals').execute('list', {})
-  assert.deepEqual(list.structuredContent.proposals, [ride, ordinary])
   const respond = tools.find(tool => tool.name === 'personal_agent_proposal_respond')
   await assert.rejects(respond.execute('respond', { id: generic.id, decision: 'done' }), /conversation list/)
   assert.deepEqual((await respond.execute('respond', { id: ordinary.id, decision: 'done' })).structuredContent, ordinary)
+})
+
+test('explicit reads and feedback keep authorization records and private source bindings on the host', async () => {
+  const item = { ...proposal(), offered: true, presented: true, ruleVersion: 'PRIVATE_RULE', action: { tool: 'memory_update', params: { value: 'PRIVATE_ACTION' } },
+    sourceSnapshot: { handle: 'PRIVATE_SOURCE' }, privateEventKey: 'PRIVATE_EVENT', confirmation: 'PRIVATE_HIDDEN',
+    execution: { outcome: 'unknown', receipt: { mutationId: 'PRIVATE_RECEIPT' } }, result: 'Pending verification.' }
+  const watch = { list: () => [item], readProposals: async () => [item], respond: async () => item }
+  const respond = createProposalTools(() => watch, () => 'ignore').find(tool => tool.name === 'personal_agent_proposal_respond')
+  const [shown] = (await readProposals(watch)).proposals
+  const feedback = await respond.execute('respond', { id: item.id, decision: 'ignore' })
+  for (const output of [shown, feedback.structuredContent]) {
+    assert.doesNotMatch(JSON.stringify(output), /PRIVATE_/)
+    assert.deepEqual(output.action, { tool: item.action.tool })
+    assert.deepEqual(output.execution, { outcome: 'unknown' })
+    assert.deepEqual(output.evidence, item.evidence)
+    assert.equal(output.result, item.result)
+  }
+  assert.equal(item.action.params.value, 'PRIVATE_ACTION')
 })

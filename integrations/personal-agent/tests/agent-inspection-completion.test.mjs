@@ -42,7 +42,7 @@ test('actual coding-profile Durable read, grep, find and ls results reach comple
   } }
   bot = await createPersonalAgent({ stateDir: join(root, 'state'), workspace, env: {}, personal: {
     profile: 'coding', skillPaths: [], agentPlugins: { enabled: ['completion'] },
-  } }, { createRuntime: async () => models, createIntentRouter: () => async () => ({ intent: 'coding_work' }) })
+  } }, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: ['read','grep','find','ls'] }) })
   await bot.prompt('Inspect the region report with read, grep, find and ls.')
   assert.equal(bot.lastTaskResult.verification.status, 'passed')
   assert.deepEqual(observed.filter(receipt => receipt.kind !== 'computation').map(receipt => receipt.tool).sort(), ['find', 'grep', 'ls', 'read'])
@@ -93,7 +93,7 @@ test('Durable inspection failure and late completion cannot supply another task 
   runtime.beginTurn('New request')
   finish.resolve({ output: [{ type: 'text', text: 'old result' }] })
   await pending
-  assert.equal((await runtime.finishTurn('New answer')).verification.status, 'needs_review')
+  assert.equal((await runtime.finishTurn('New answer')).verification.status, 'not_run')
 })
 
 // Real Durable computation observation scenarios run without a provider call.

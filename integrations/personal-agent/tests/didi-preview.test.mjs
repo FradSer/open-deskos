@@ -9,31 +9,50 @@ test('only current model tool calls establish owner quote evidence',async()=>{
  const controller={beginTurn(){},snapshot:()=>({sandbox:false}),estimate:()=>new Promise(done=>{resolve=done}),propose:async()=>{throw Error('No selected product')}}
  const turn=createDidiTurn(controller);const tool=turn.tools.find(tool=>tool.name==='didi_estimate')
  turn.beginTurn('old request');const late=tool.execute('old',{})
- assert.deepEqual(turn.evidence().calls,['estimate']);turn.beginTurn('new request');resolve(quote);await late
- assert.deepEqual(turn.evidence(),{calls:[],quote:undefined})
+ assert.equal(turn.receipt(),undefined)
+ turn.beginTurn('new request');resolve(quote);await late
+ assert.equal(turn.receipt(),undefined)
  const current=tool.execute('current',{});resolve(quote);const displayed=await current
- assert.deepEqual(turn.evidence().quote,{...quote,sandbox:false})
  const source=displayed.structuredContent.result.replySource
- assert.equal(typeof source,'string');assert.match(source,/Fixture origin → Fixture destination/)
- assert.match(source,/Fixture 1.*21元/);assert.match(source,/Fixture 3.*23元/);assert.doesNotMatch(source,/Fixture 4/)
+ assert.equal(turn.receipt().message,source)
+ assert.match(source,/Fixture origin → Fixture destination/)
+ assert.match(source,/Fixture 1.*21元/);assert.match(source,/Fixture 4.*24元/)
  assert.match(source,/\d{2}:\d{2}:\d{2} 前有效/);assert.doesNotMatch(source,new RegExp(String(quote.expiresAt)))
  assert.match(source,/预估价非最终车费/)
- await turn.tools.find(tool=>tool.name==='didi_propose').execute('refused',{})
- assert.deepEqual(turn.evidence().calls,['estimate','propose'])
- assert.deepEqual(turn.evidence().completedCalls,['estimate'])
  const other={...quote,route:{from_name:'Fixture destination',to_name:'Fixture airport'},expiresAt:quote.expiresAt+3000}
  const second=tool.execute('second',{});resolve(other);await second
- assert.deepEqual(turn.evidence().quotes,[{...quote,sandbox:false},{...other,sandbox:false}])
+ assert.match(turn.receipt().message,/Fixture airport/)
+ assert.equal(turn.receipt().presentation.ui.children.filter(node=>node.type==='Stack').length,2)
  const refreshed={...quote,expiresAt:quote.expiresAt+6000}
  const refresh=tool.execute('refresh',{});resolve(refreshed);await refresh
- assert.deepEqual(turn.evidence().quotes,[{...refreshed,sandbox:false},{...other,sandbox:false}])
- turn.beginTurn('');assert.deepEqual(turn.evidence(),{calls:[],quote:undefined})
- controller.search=async()=>Array.from({length:12},(_,i)=>({display_name:'Mall '+i,city:'Fixture city',address:'Road '+(1880+i)}))
- turn.beginTurn('List candidates')
- await turn.tools.find(tool=>tool.name==='didi_search').execute('places',{})
- assert.equal(turn.evidence().places.length,8)
- assert.equal(turn.evidence().placeFacts.length,12)
- assert.deepEqual(turn.evidence().placeFacts[11],{name:'Mall 11',details:['Fixture city','Road 1891']})
+ assert.equal(turn.receipt().message.split('Fixture origin').length,2)
+ assert.equal(turn.receipt().expiresAt,other.expiresAt)
+ await turn.tools.find(tool=>tool.name==='didi_propose').execute('refused',{})
+ assert.equal(turn.receipt(),undefined)
+ turn.beginTurn('');assert.equal(turn.receipt(),undefined)
+})
+
+test('a reused tool call id cannot publish the previous turn quote or overwrite a confirmation', async () => {
+ const {createDidiTurn}=await import('../src/didi/index.mjs')
+ const first=Promise.withResolvers(), second=Promise.withResolvers()
+ let calls=0
+ const quote={expiresAt:Date.now()+1000,route:{from_name:'x',to_name:'y'},items:[{productName:'Taxi',priceText:'42元'}]}
+ const proposal={kind:'create',product:quote.items[0],confirmationPhrase:'确认叫车 Taxi 123456'}
+ const controller={beginTurn(){}, snapshot:()=>({sandbox:true,phase:'proposed',quote,proposal}),
+   estimate:()=>++calls===1?first.promise:second.promise, propose:async()=>proposal}
+ const turn=createDidiTurn(controller)
+ const estimate=turn.tools.find(tool=>tool.name==='didi_estimate')
+ turn.beginTurn('A')
+ const old=estimate.execute('same',{})
+ turn.beginTurn('B')
+ const fresh=estimate.execute('same',{})
+ first.resolve(quote);await old
+ assert.equal(turn.receipt(),undefined)
+ second.resolve(quote);await fresh
+ assert.match(turn.receipt().message,/42元/)
+ await turn.tools.find(tool=>tool.name==='didi_propose').execute('confirm',{})
+ assert.match(turn.receipt().message,/确认叫车 Taxi 123456/)
+ assert.equal(turn.receipt().expiresAt,quote.expiresAt)
 })
 
 test('Given mixed-city and ambiguous real places, preview never guesses or mutates an order', async () => {
@@ -122,4 +141,57 @@ test('current interactive quotes distinguish order continuation from a read-only
   assert.doesNotMatch(reply.message, /只读估价/)
   assert.match(rideEstimateReply({ ...estimate, readOnly: true }).message, /只读估价/)
   assert.match(rideEstimateReply({ ...estimate, orderingUnavailable: true }).message, /不能据此下单/)
+})
+
+test('an empty account receipt retains the sandbox without untrusted provider text', async () => {
+  const { createDidiTurn } = await import('../src/didi/index.mjs')
+  const state = { phase: 'idle', sandbox: true, reconciliation: { currentOrder: { noActiveOrder: true, statusText: 'UNTRUSTED_STATUS' } } }
+  const turn = createDidiTurn({ beginTurn() {}, snapshot: () => state, status: async () => state })
+  turn.beginTurn('check')
+  const answer = await turn.tools.find(tool => tool.name === 'didi_status').execute('read', {})
+  assert.equal(answer.structuredContent.sandbox, true)
+  assert.match(turn.receipt().message, /沙箱测试/)
+  assert.match(turn.receipt().message, /当前没有确认的进行中订单/)
+  assert.doesNotMatch(JSON.stringify([answer, turn.receipt()]), /UNTRUSTED_STATUS/)
+})
+
+test('provider traces stay with the engine during an estimate and later account checks', async () => {
+  const { createDidiTurn } = await import('../src/didi/index.mjs')
+  const quote = { id: 'INTERNAL_HANDLE', traceId: 'PRIVATE_TRACE', expiresAt: Date.now() + 120000,
+    route: { from_name: 'Origin', to_name: 'Destination' }, items: [{ productName: 'Express', productCategory: '1', priceText: '20元' }] }
+  const state = { phase: 'quoted', sandbox: true, quote,
+    reconciliation: { currentOrder: { noActiveOrder: true, statusText: 'PRIVATE_EXPLANATION' }, identityVerified: false } }
+  const turn = createDidiTurn({ beginTurn() {}, snapshot: () => state, estimate: async () => quote, status: async () => state })
+  const call = name => turn.tools.find(tool => tool.name === name).execute(name, {})
+  turn.beginTurn('estimate')
+  const estimate = await call('didi_estimate')
+  assert.doesNotMatch(JSON.stringify(estimate), /INTERNAL_HANDLE|PRIVATE_TRACE/)
+  assert.deepEqual(estimate.structuredContent.result.items, quote.items)
+  for (const phase of ['quoted', 'proposed']) {
+    state.phase = phase
+    if (phase === 'proposed') state.proposal = { kind: 'create', quoteId: quote.id, confirmationPhrase: 'fixture' }
+    turn.beginTurn('check')
+    const status = await call('didi_status')
+    assert.deepEqual(status.structuredContent, { sandbox: true, result: { phase, noActiveOrder: true } })
+    assert.match(turn.receipt().message, /当前没有确认的进行中订单/)
+    assert.match(turn.receipt().message, /沙箱测试/)
+    assert.doesNotMatch(JSON.stringify([status, turn.receipt()]), /INTERNAL_HANDLE|PRIVATE_TRACE|PRIVATE_EXPLANATION/)
+  }
+  assert.equal(quote.traceId, 'PRIVATE_TRACE')
+})
+
+test('an uncertain submission does not return a historical empty account observation', async () => {
+  const { createDidiTurn } = await import('../src/didi/index.mjs')
+  const state = { phase: 'unknown', sandbox: true, order: null,
+    reconciliation: { currentOrder: { noActiveOrder: true, statusText: 'EARLIER_ACCOUNT_NOTE' } } }
+  const turn = createDidiTurn({ beginTurn() {}, snapshot: () => state, submit: async () => state, status: async () => state })
+  const call = name => turn.tools.find(tool => tool.name === name).execute(name, {})
+  turn.beginTurn('synthetic')
+  const submitted = await call('didi_submit')
+  assert.deepEqual(submitted.structuredContent.result, { phase: 'unknown', order: null })
+  assert.doesNotMatch(turn.receipt().message, /当前没有确认的进行中订单/)
+  turn.beginTurn('check')
+  const checked = await call('didi_status')
+  assert.deepEqual(checked.structuredContent.result, { phase: 'unknown', noActiveOrder: true })
+  assert.doesNotMatch(turn.receipt().message, /当前没有确认的进行中订单/)
 })

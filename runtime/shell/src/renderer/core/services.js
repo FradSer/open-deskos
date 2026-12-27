@@ -310,9 +310,7 @@
     root.odkGamepadInput?.createGamepadInput({ onConnection: guard(receiveGamepadState) }).poll()
   })
   registerDefaultService('odk.service.subscription', subscription, guard =>
-    root.odkPlatform?.onDataChanged?.(guard(ids => {
-      if (ids?.includes('odk.page.quota')) refreshService('odk.service.subscription')
-    })))
+    root.odkPlatform?.onSubscriptionChanged?.(guard(() => refreshService('odk.service.subscription'))))
   registerService('odk.service.camera', camera)
   registerDefaultService('odk.service.remoteLink', remoteLink, guard =>
     root.odkRemote?.subscribeLinkState?.(guard(updateRemoteLinkState)))

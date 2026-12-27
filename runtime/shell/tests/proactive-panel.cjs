@@ -11,13 +11,10 @@ ipcMain.handle('odk-renderer-development-plugins', () => [])
 ipcMain.handle('odk-remote-link-state', () => ({ state: 'disconnected', sequence: 0 }))
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 if (!process.argv.includes('--fixture-x11')) app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.disableHardwareAcceleration()
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-proactive-ui-'))
-app.setPath('userData', profile)
-app.on('will-quit', () => { try { fs.rmSync(profile, { recursive: true, force: true }) } catch {} })
+if (require('./helpers/electron-fixture').launchStandalone(module, { timeout: 760000 })) return
 const reconnectOnly = process.argv.includes('--reconnect-only')
 const timer = setTimeout(() => app.exit(1), (weatherIntentOnly || mailReplyOnly || gmailRoutineOnly) ? 750000 : reconnectOnly || scheduleConflictOnly ? 120000 : 60000)
 const delay = () => new Promise(resolve => setTimeout(resolve, 100))
@@ -112,7 +109,7 @@ app.whenReady().then(async () => {
     await require('./helpers/mail-reply').verifyMailReply(ipcMain, win, run)
     clearTimeout(timer); win.destroy(); app.exit(0); return
   }
-  const send = async status => { win.webContents.send('odk-personal-agent-status', status); await delay() }
+  const send = async status => { win.webContents.send('odk-personal-agent-status', require('../src/personal-agent-frame').projectConversationFrame(status)); await delay() }
   // Visibility receipts and responses cross IPC asynchronously. Wait for the state under test
   // instead of assuming it landed within one fixed delay.
   const waitForCommand = async (predicate, label, timeoutMs = 3000) => {
@@ -296,7 +293,7 @@ app.whenReady().then(async () => {
   assert.equal(await run(`!document.getElementById('personal-agent-status')`), true, 'Recommendations never open the fallback voice popup')
   assert.equal(await run(`(() => { const card = document.querySelector('.personal-agent-proposal'); return !!card.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !card.closest('.agent-composer') && !document.querySelector('.agent-composer-controls, .agent-suggestions') })()`), true, 'Recommendation and controls belong to an assistant message, separate from the input')
   assert.equal(await run(`document.querySelector('.agent-composer textarea').value`), 'Keep this unfinished draft.')
-  assert.equal(await run(`!!document.querySelector('.personal-agent-proposal-sources, .personal-agent-ride-details, button[data-proposal-action="view-sources"]')`), false)
+  assert.equal(await run(`!!document.querySelector('.personal-agent-proposal-sources, .personal-agent-question-details, button[data-proposal-action="view-sources"]')`), false)
   assert.equal(await run(`[...document.querySelectorAll('[aria-modal="true"]')].some(node => node.checkVisibility())`), false, 'An inline recommendation must not open any modal surface')
   assert.equal(await run(`!!document.querySelector('.personal-agent-proposals script')`), false)
   await waitForCommand(c => c.type === 'proposal_presented', 'the first presentation receipt')
@@ -333,15 +330,15 @@ app.whenReady().then(async () => {
       to: [{ handle: '44444444-4444-4444-8444-444444444444', name: '测试终点', city: '测试市' }], items: [{ productName: '测试车型', productCategory: '1', priceText: '20元' }] } }
   await send({ state: 'idle', proposals: [ride], proposalPopup: true })
   const beforeRoute = commands.length
-  assert.equal(await run(`(() => { const quote = document.querySelector('.personal-agent-ride-actions .personal-agent-proposal-primary'); const route = document.querySelector('.personal-agent-ride-route'); return !!quote && quote.checkVisibility() && !!route && route.hidden && !route.contains(quote) && !document.querySelector('.personal-agent-ride-details, .personal-agent-proposal-sources') })()`), true, 'Prepared preview exposes its real next action without a Details control')
-  assert.equal(await run(`!!document.querySelector('.personal-agent-ride-route script')`), false)
+  assert.equal(await run(`(() => { const quote = document.querySelector('.personal-agent-question-actions .personal-agent-proposal-primary'); const route = document.querySelector('.personal-agent-preview-fields'); return !!quote && quote.checkVisibility() && !!route && route.hidden && !route.contains(quote) && !document.querySelector('.personal-agent-question-details, .personal-agent-proposal-sources') })()`), true, 'Prepared preview exposes its real next action without a Details control')
+  assert.equal(await run(`!!document.querySelector('.personal-agent-preview-fields script')`), false)
   assert.match(await run(`document.querySelector('.agent-identity .agent-capsule').getAttribute('aria-label')`), /Sandbox preview, so no real trip\./)
   assert.match(await run(`document.querySelector('.personal-agent-proposal').textContent`), /20元/)
-  await run(`[...document.querySelectorAll('.personal-agent-ride-actions button')].find(b => b.textContent === 'Get current quote').click()`)
+  await run(`[...document.querySelectorAll('.personal-agent-question-actions button')].find(b => b.textContent === 'Get current quote').click()`)
   await delay(); assert.equal(ownerTurns.length, 0); assert.equal(commands.length, beforeRoute)
-  assert.equal(await run(`document.querySelector('.personal-agent-ride-route').hidden`), false, 'An ambiguous quote opens only the essential route chooser')
-  assert.equal(await run(`document.activeElement === document.querySelector('.personal-agent-ride-route select')`), true)
-  await run(`document.querySelector('.personal-agent-ride-route select').value = '33333333-3333-4333-8333-333333333333'; [...document.querySelectorAll('.personal-agent-ride-actions button')].find(b => b.textContent === 'Get current quote').click()`)
+  assert.equal(await run(`document.querySelector('.personal-agent-preview-fields').hidden`), false, 'An ambiguous quote opens only the essential route chooser')
+  assert.equal(await run(`document.activeElement === document.querySelector('.personal-agent-preview-fields select')`), true)
+  await run(`document.querySelector('.personal-agent-preview-fields select').value = '33333333-3333-4333-8333-333333333333'; [...document.querySelectorAll('.personal-agent-question-actions button')].find(b => b.textContent === 'Get current quote').click()`)
   await delay()
   assert.deepEqual(ownerTurns, ['查看报价 11111111-1111-4111-8111-111111111111 33333333-3333-4333-8333-333333333333 44444444-4444-4444-8444-444444444444'])
   assert.equal(commands.filter(c => c.type === 'proposal_respond').length, 2, 'Route selection adds no proposal acceptance')
@@ -356,13 +353,13 @@ app.whenReady().then(async () => {
       } }
       await send({ state: 'idle', proposals: [scenarioRide], proposalPopup: true })
       const beforeSelection = ownerTurns.length
-      await run(`(() => { const route = document.querySelector('.personal-agent-ride-route'); if (route.hidden) document.querySelector('.personal-agent-ride-actions .personal-agent-proposal-primary').click(); return document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) })()`)
+      await run(`(() => { const route = document.querySelector('.personal-agent-preview-fields'); if (route.hidden) document.querySelector('.personal-agent-question-actions .personal-agent-proposal-primary').click(); return document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) })()`)
       assert.equal(ownerTurns.length, beforeSelection, 'Each fresh ambiguous route requires an explicit place selection')
-      const rideGeometry = await run(`(() => { const node = document.querySelector('.agent-conversation'); return { routeHidden: document.querySelector('.personal-agent-ride-route').hidden, overflow: node.scrollWidth > node.clientWidth + 1, heights: [...document.querySelectorAll('.personal-agent-ride-route select, .personal-agent-ride-route button, .personal-agent-ride-actions button')].map(n => n.getBoundingClientRect().height) } })()`)
+      const rideGeometry = await run(`(() => { const node = document.querySelector('.agent-conversation'); return { routeHidden: document.querySelector('.personal-agent-preview-fields').hidden, overflow: node.scrollWidth > node.clientWidth + 1, heights: [...document.querySelectorAll('.personal-agent-preview-fields select, .personal-agent-preview-fields button, .personal-agent-question-actions button')].map(n => n.getBoundingClientRect().height) } })()`)
       assert.equal(rideGeometry.routeHidden, false, JSON.stringify({ theme, width, height, ...rideGeometry })); assert.equal(rideGeometry.overflow, false); assert.ok(rideGeometry.heights.length >= 3); assert.ok(rideGeometry.heights.every(h => h >= 44), JSON.stringify({ theme, width, height, ...rideGeometry }))
       if (theme === 'liquid-glass' && width === 320) {
         const option = await run(`(() => {
-          const select = document.querySelector('.personal-agent-ride-route select')
+          const select = document.querySelector('.personal-agent-preview-fields select')
           select.scrollIntoView({ block: 'center' })
           select.focus()
           select.showPicker()

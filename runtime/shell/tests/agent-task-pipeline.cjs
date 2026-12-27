@@ -145,6 +145,63 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate(`(()=>{const row=document.querySelector('.agent-child'),r=row.getBoundingClientRect(),list=row.closest('.agent-conversation').getBoundingClientRect(),a=row.querySelector('.agent-child-avatar').getBoundingClientRect();return a.width>0&&a.height>0&&r.top>=list.top-1&&r.bottom<=list.bottom+1})()`), true, 'The running avatar must occupy visible conversation space')
     return task
   }
+  // The last preview can contain the entire answer before the turn commits.
+  // Closing the resident at that point cancels an otherwise successful reply.
+  function completedReplies(expected) {
+    return dom(`document.querySelector('.agent-bot-stop')?.hidden === true &&
+      Object.entries(${JSON.stringify(expected)}).every(([author, answer]) =>
+        [...document.querySelectorAll('.agent-bot-log .agent-message-assistant')].some(row =>
+          row.getAttribute('aria-label') === author &&
+          row.querySelector('.agent-bot-meta')?.textContent === 'Finished · Not verified' &&
+          row.querySelector('.agent-message-body:not(.agent-bot-preview)')?.textContent.trim() === answer))`)
+  }
+  async function directMessage(question, expected) {
+    await dom(`document.querySelector('.agent-bots-open')?.hidden === false`)
+    await evaluate(`document.querySelector('.agent-bots-open').click()`)
+    await dom(`!!document.querySelector('[data-bot-id="reporter"]')`)
+    await evaluate(`document.querySelector('[data-bot-id="reporter"]').click()`)
+    await dom(`document.querySelector('.agent-bot-form')?.hidden === false && document.querySelector('.agent-bot-log').textContent.includes('Three synthetic measurements')`)
+    await evaluate(`(() => {
+      const form = document.querySelector('.agent-bot-form'), input = form.querySelector('textarea')
+      input.value = ${JSON.stringify(question)}
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      form.requestSubmit()
+    })()`)
+    await completedReplies({ 'Reporter 中文': expected })
+    assert.equal(await evaluate(`document.querySelector('.agent-bot-form textarea').value`), '')
+    assert.doesNotMatch(JSON.stringify(client.snapshot()), /Direct question|Direct answer/)
+    await evaluate(`document.querySelector('.agent-bots-back').click(); document.querySelector('.agent-bots-close').click()`)
+    await dom(`document.querySelector('.agent-bots').hidden`)
+  }
+  async function discussion(resume = false) {
+    await evaluate(`document.querySelector('.agent-bots-open').click()`)
+    if (resume) {
+      await dom(`!!document.querySelector('[data-room-id]')`)
+      await evaluate(`document.querySelector('[data-room-id]').click()`)
+    } else {
+      await dom(`document.querySelector('.agent-room-new')?.disabled === false && !document.querySelector('.agent-rooms').hidden`)
+      await evaluate(`document.querySelector('.agent-room-new').click()`)
+      await dom(`!!document.querySelector('.agent-room-profile [value=reader]')`)
+      await evaluate(`(() => {
+        const form = document.querySelector('.agent-room-profile')
+        form.elements.name.value = 'Private group'
+        form.elements.name.dispatchEvent(new Event('input', { bubbles: true }))
+        for (const id of ['reader', 'reporter']) form.querySelector('[value=' + id + ']').click()
+        form.requestSubmit()
+      })()`)
+      await dom(`!!document.querySelector('.agent-room-mentions [data-mention=reader]') && !document.querySelector('.agent-bot-form').hidden`)
+      await evaluate(`(() => {
+        const form = document.querySelector('.agent-bot-form'), input = form.querySelector('textarea')
+        input.value = 'Discuss the review'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        form.requestSubmit()
+      })()`)
+    }
+    await completedReplies({ 'Reader @reader': 'Reader room answer.', 'Reporter 中文 @reporter': 'Reporter room answer.' })
+    assert.doesNotMatch(JSON.stringify(client.snapshot()), /Private group|Discuss the review|room answer/)
+    await evaluate(`document.querySelector('.agent-bots-back').click(); document.querySelector('.agent-bots-close').click()`)
+    await dom(`document.querySelector('.agent-bots').hidden`)
+  }
   const first = await submit()
   assert.equal(client.snapshot().state, 'idle', 'child activity must survive the completed parent admission')
   command('disconnect'); await event('disconnected')
@@ -158,22 +215,24 @@ app.whenReady().then(async () => {
   assert.equal(completed.task.verification.status, 'not_run', 'This activity check cannot certify the scripted task answer')
   assert.match(completed.task.response, /Three synthetic measurements/)
   await dom(`document.querySelectorAll('.agent-child').length === 0`)
+  await directMessage('Direct question one', 'Direct answer one.')
+  await discussion()
   command('disconnect'); await event('disconnected')
   await dom(`document.querySelector('.agent-send')?.disabled === true`)
   await dom(`document.querySelector('.agent-input-notice')?.textContent.includes('Connection unavailable')`)
   assert.equal(await stopResident(), 0)
   assert.equal(forcedCleanup, false)
   if (process.argv.includes('--drop-saved-identity')) {
-    const file = path.join(directory, 'state/personal-agent/children/state.json')
-    const state = JSON.parse(fs.readFileSync(file, 'utf8'))
-    state.identities = []
-    fs.writeFileSync(file, JSON.stringify(state), { mode: 0o600 })
+    const file = path.join(directory, 'state/personal-agent/children/bots.sqlite')
+    fs.renameSync(file, file + '.missing')
   }
   const restarted = await startResident(true)
   assert.notEqual(restarted.pid, initial.pid, 'Persistence must survive a new resident process')
   assert.deepEqual(restarted.identity, initial.identity)
   assert(restarted.tasks.some(task => task.taskId === first.taskId && task.state === 'finished'))
   await dom(`document.querySelector('.agent-input-notice')?.hidden === true && document.querySelector('.agent-composer')?.dataset.state === 'idle' && document.querySelector('.agent-send')?.disabled === true && document.querySelector('.agent-composer textarea')?.value === ''`)
+  await directMessage('Direct question follow up', 'Direct answer two.')
+  await discussion(true)
   const second = await submit()
   assert.notEqual(second.taskId, first.taskId)
   command('cancel'); await event('cancelling')
@@ -184,6 +243,7 @@ app.whenReady().then(async () => {
   assert.equal(cancelled.task.response, '')
   await dom(`document.querySelectorAll('.agent-child').length === 0`)
   result = { scope: 'offline Durable resident -> service -> socket -> Shell client -> Main plugin -> preload -> conversation',
-    starts: 2, savedRestart: true, residentPids: [initial.pid, restarted.pid], reconnect: true, cancellation: true, externalModelCalls: 0, physicalInput: false }
+    starts: 2, directTurns: 2, roomReplies: 2, roomRestart: true, savedRestart: true,
+    residentPids: [initial.pid, restarted.pid], reconnect: true, cancellation: true, externalModelCalls: 0, physicalInput: false }
   await finish(0)
 }).catch(error => finish(1, error))

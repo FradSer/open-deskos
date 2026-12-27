@@ -1,15 +1,36 @@
 # Personal Agent implementation status
 
-The current runtime integration candidate defines implemented behavior.
+The [runtime contract](CONTRACT.md#durable-runtime) defines current behavior. Earlier test results apply only to the identified revisions.
 The [unified architecture](UNIFIED_ARCHITECTURE.md) owns the five-layer model and authority boundaries.
 This ledger distinguishes previous checks, live results, and work that remains unverified.
 This work includes reviewed commits, pull requests, and merges into `main`.
 Production deployment and physical acceptance require separate host evidence.
 
+## Alma and Pi Durable verification, 2026-12-27
+
+The [live checks](AGENT_LIVE_ACCEPTANCE.md) used an uncommitted candidate based on `97cc7ae6` on macOS arm64.
+The [runtime contract](CONTRACT.md#durable-runtime) identifies the upstream sources.
+The checks used separate provider profiles, synthetic inputs, public weather data and one public memory question.
+
+| Path | Scope of the result |
+| --- | --- |
+| Resident | Qwen3.8-Flash passed 11 default cases and both Mem0 cases. Aliyun transcribed synthetic speech. Jev and the ordinary model handled separate Intent cases. |
+| Delegation | Child steering, direct messages, rooms, Hosted Pi and the gateway passed with Qwen3.8-Flash. |
+| Delivery core | Qwen3.8-Max passed six cases with 42 model requests. An earlier run rejected one citation before correction. |
+| Child answers | Parent and child results matched the three reference values. The saved child read one complete experience entry after restart. |
+| Home and suggestions | GPT-6-sol passed seven Home cases, six suggestion cases and four Data Link cases. The mail draft remained private and unsent. |
+| Timed suggestions | The resident saved a weather rule, generated read-only advice and invalidated the advice when its named note changed. Mem0 restored the note after restart. |
+| Browser and desktop | The browser fixture returned both exact values. The separate desktop worker used simulated frames. |
+| Memory | The [Oracle sample](MEMORY_EVALUATION.md) returned all three reference sessions and the expected duration. |
+
+The delivery worker ran in a temporary directory with thinking off and local paths for its inputs and report.
+This checks the worker on macOS. Docker isolation, physical capture, device operation and production services require separate checks.
+Earlier attempts included timeouts and invalid answers. These results do not establish a success rate.
+
 ## Native Pi configuration verification, 2026-10-22
 
-The candidate starts from upstream `main` at `eb3e5a49`.
-Pi AI, Coding Agent, Durable, env, Code Mode, and Chord use version 1.4.0.
+This check used upstream `main` at `eb3e5a49` and Pi 1.4.0.
+See the [runtime contract](CONTRACT.md#durable-runtime) for current execution and storage.
 Native Pi owns models, authentication, and classifier requests.
 The Electron composer exposes `/login`, `/model`, and `/thinking`.
 Explicit login can restore Jev after failed startup authentication.
@@ -28,7 +49,7 @@ Android has no Pi configuration bridge; its configuration controls report unavai
 Real OAuth, target-host migration, and physical-device acceptance remain unverified.
 No deployment or activation occurred.
 
-## Current design implementation
+## Earlier design implementation
 
 The implementation branch is `codex/personal-agent-design`.
 Its upstream baseline is `75ee6abf574997f526ff1faf0cb8386e5e9ef962`.

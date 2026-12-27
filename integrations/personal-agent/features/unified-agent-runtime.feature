@@ -1,24 +1,36 @@
 Feature: One Personal Agent capability and admission architecture
-  Scenario: An external turn must pass Jev before runtime recovery or turn state
+  Scenario: A new turn clears the previous capability selection
     Given an external request and a suspended resident session
-    When Jev fails or asks for clarification
-    Then no session recovery, memory context or task execution starts
-    And the previous turn authority is cleared
+    When tool selection starts
+    Then the previous turn authority is cleared
+    And its private selection cannot resume a tool or a confirmation
 
   Scenario: A new owner request clears previous completion evidence
     Given the previous request passed completion verification
-    When the next request receives clarification, suggestions, or unavailable routing
-    Then the public task result is unset
-    And no completion check or learning runs for that shortcut answer
+    When the model asks for clarification without executing a tool
+    Then the previous evidence cannot certify the current answer
+    And no completion check or learning runs for that answer
 
   Scenario: A declaration supplies the complete reviewed capability
     Given a personal profile declares the reviewed browser capability
-    When the resident starts and Jev selects browsing
+    When the resident starts
     Then the browser tools and its bundled Skill are registered together
     And an absent declaration supplies neither
 
   Scenario: Host admission supplies child authority
     Given the parent has admitted a child through its gated task tools
     When the child starts with its own private state directory
-    Then the child uses a fixed execution workflow without a second Jev client
+    Then the child uses only its inherited tool catalog
     And only descriptor-approved capabilities pass to the child
+
+  Scenario: Keep the operator's Pi settings
+    Given a resident with saved retry and model settings
+    When Pi Durable configures the conversation
+    Then the host uses those settings and the active thinking level
+    And a model retry does not repeat a submitted tool call
+
+  Scenario: Preparation cannot replace the model reply
+    Given tool analysis completed without an execution error
+    When the resident prepares an ordinary owner request
+    Then only the current Pi generation supplies the answer
+    And the host cannot insert a prepared reply before the model request

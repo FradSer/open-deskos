@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agentOptions, createResourceLoader } from '../src/agent.mjs'
 import { createHostedSession } from '../src/task-agent.mjs'
+import { assistant, offlineRuntime, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
 // A project scope that is never trusted is what keeps a checkout from naming
@@ -28,8 +29,7 @@ async function checkout(t, label) {
 test('the coordinator loader ignores a checkout\'s extensions, skills, prompts and packages', async t => {
   const { dir, agent } = await checkout(t, 'voice-trust-coordinator-')
   const loader = await createResourceLoader(dir, agent)
-  assert.equal(loader.getExtensions().extensions.length, 1, 'only the installed SDK codemode factory')
-  assert.match(loader.getExtensions().extensions[0].path, /^<inline/)
+  assert.deepEqual(loader.getExtensions().extensions, [], 'only the Harness can register tools')
   assert.deepEqual(loader.getSkills().skills, [])
   assert.deepEqual(loader.getPrompts().prompts, [])
   assert.deepEqual(agentOptions(dir, agent, []).settingsManager.getProjectSettings(), {}, 'a checkout must not configure packages, extensions or tools')
@@ -37,15 +37,14 @@ test('the coordinator loader ignores a checkout\'s extensions, skills, prompts a
 
 test('a Hosted Pi session is configured by the operator agent dir, not the checkout', async t => {
   const { dir } = await checkout(t, 'voice-trust-worker-')
-  const hosted = await createHostedSession({ task: { project: dir }, sessionDir: join(dir, 'logs') },
-    { createRuntime: async () => ({}), createSession: async options => {
-      assert.equal(options.resourceLoader.getExtensions().extensions.length, 2, 'codemode plus host check evidence only')
-      assert.deepEqual(options.resourceLoader.getSkills().skills, [])
-      assert.deepEqual(options.settingsManager.getProjectSettings(), {})
-      assert.ok(options.settingsManager.getDefaultTools().includes('codemode'))
-      for (const name of ['bash', 'edit', 'write']) assert.ok(options.settingsManager.getDefaultTools().includes(name), 'the worker keeps its full capability')
-      return { session: { messages: [], prompt: async () => ({ text: '', stopReason: 'stop' }), abort: async () => {},
-        subscribe: () => () => {}, bindExtensions: async () => {}, dispose() {}, isStreaming: false, sessionFile: join(dir, 'logs', 'session.jsonl') } }
-    } })
-  hosted.dispose()
+  let request
+  const hosted = await createHostedSession({ task: { project: dir }, sessionDir: join(dir, 'logs') }, {
+    createRuntime: async () => offlineRuntime(context => { request = context; return assistant('checked') }),
+  })
+  try {
+    assert.equal((await hosted.prompt('/rogue')).text, 'checked')
+    assert.deepEqual(visibleTools(request).map(tool => tool.name).sort(), ['bash', 'codemode', 'edit', 'read', 'write'])
+    assert.doesNotMatch(JSON.stringify(request), /rogue_tool|rogue-skill|Project prompt the service never loads|rogue-package/)
+    assert.match(JSON.stringify(request.messages.at(-1)), /\/rogue/)
+  } finally { await hosted.dispose() }
 })

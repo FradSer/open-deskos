@@ -1,4 +1,5 @@
 import { stat, readFile, writeFile } from 'node:fs/promises'
+import { normalizePicks } from '../../src/alma/tool-analysis.mjs'
 
 const MAX_LIVE_OUTPUT_TOKENS = 16384
 const MAX_LIVE_DEADLINE_MS = 1800000
@@ -44,7 +45,15 @@ export function parseLiveOptions(args) {
     output: value('--output='), hostRelay: args.includes('--host-relay') }
 }
 
-/** Count generation and Jev requests before dispatch, including correction attempts. */
+// Never retain provider reasoning, unknown names, tool descriptions or arguments.
+// An explicit empty result is distinct from a failed analysis or wholly unknown picks.
+export function liveSelectionEvidence(tools, decision) {
+  const catalog = new Map(tools.map(tool => [tool.name, tool]))
+  const picks = Array.isArray(decision?.tools) ? normalizePicks(decision.tools, catalog) : []
+  return { catalogSize: catalog.size, tools: picks, valid: Array.isArray(decision?.tools) && (!decision.tools.length || picks.length > 0) }
+}
+
+/** Count tool analysis, generation and explicit health probes before dispatch. */
 export function createLiveRequestBudget(maxRequests = agentLivePlan.maxRequests) {
   if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 256) throw Error('Invalid live request limit')
   const calls = []
@@ -98,18 +107,30 @@ export async function normalizeLiveModel({ modelsPath, provider, selected, sourc
   // The pinned SDK exports ModelRuntime publicly; its memory-only stores are adjacent modules.
   // Load them only for --live, so --plan never initializes models or credentials.
   const entry = import.meta.resolve('@earendil-works/pi-coding-agent')
-  const [{ ModelRuntime }, { AuthStorage }, { InMemoryCodingAgentModelsStore }] = await Promise.all([
+  const [{ ModelRuntime }, { AuthStorage }, { InMemoryCodingAgentModelsStore }, { isCommandConfigValue, resolveConfigValueOrThrow }] = await Promise.all([
     import('@earendil-works/pi-coding-agent'), import(new URL('./core/auth-storage.js', entry).href),
-    import(new URL('./core/models-store.js', entry).href),
+    import(new URL('./core/models-store.js', entry).href), import(new URL('./core/resolve-config-value.js', entry).href),
   ])
+  // The isolated worker has no host environment. Resolve with Pi once and
+  // escape values for registerProvider's second pass through Pi's parser.
+  function literal(value) {
+    if (typeof value !== 'string' || isCommandConfigValue(value)) throw Error('Unsupported live provider setting')
+    const resolved = resolveConfigValueOrThrow(value, 'live provider setting')
+    return resolved.replaceAll('$', '$$$$').replace(/^!/, '$$!')
+  }
+  const headers = values => values && Object.fromEntries(Object.entries(values).map(([k, v]) => [k, literal(v)]))
+  const providerConfig = { apiKey: literal(source.apiKey), headers: headers(source.headers) }
+  for (const key of ['name', 'baseUrl', 'api', 'authHeader']) if (source[key] !== undefined) providerConfig[key] = source[key]
+  const modelHeaders = headers(selected.headers)
   const runtime = await ModelRuntime.create({ modelsPath, credentials: AuthStorage.inMemory(),
     modelsStore: new InMemoryCodingAgentModelsStore(), refreshOnCreate: false, allowModelNetwork: false })
-  const model = runtime.getModel(provider, selected.id)
-  if (!model || model.provider !== provider || model.id !== selected.id || model.api !== (selected.api ?? source.api)
-    || model.baseUrl !== (selected.baseUrl ?? source.baseUrl)) throw Error('Configured live model is unavailable or changed')
-  // Model headers were carried by the raw definition before normalization. Keep that override.
-  return { model: capLiveModelOutput({ ...model, ...(selected.headers ? { headers: selected.headers } : {}) }, limit),
-    pricingKnown: ['input', 'output', 'cacheRead', 'cacheWrite'].every(key => Number.isFinite(selected.cost?.[key]) && selected.cost[key] >= 0) }
+  try {
+    const model = runtime.getModel(provider, selected.id)
+    if (!model || model.provider !== provider || model.id !== selected.id || model.api !== (selected.api ?? source.api)
+      || model.baseUrl !== (selected.baseUrl ?? source.baseUrl)) throw Error('Configured live model is unavailable or changed')
+    return { model: capLiveModelOutput({ ...model, headers: modelHeaders }, limit), providerConfig,
+      pricingKnown: ['input', 'output', 'cacheRead', 'cacheWrite'].every(key => Number.isFinite(selected.cost?.[key]) && selected.cost[key] >= 0) }
+  } finally { await runtime.dispose() }
 }
 
 function validateGenerationOutput(body, limit) {

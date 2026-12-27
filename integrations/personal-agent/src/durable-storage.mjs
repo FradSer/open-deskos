@@ -39,7 +39,7 @@ class PrivateStorageEnv extends NodeExecutionEnv {
 
   /** @template T
    * @param {string} path @param {number} flags @param {boolean} create
-   * @param {import('@earendil-works/chord').Context} context
+   * @param {import('@earendil-works/chord/context').Context} context
    * @param {(handle: import('node:fs/promises').FileHandle) => Promise<T>} execute
    * @returns {Promise<import('@earendil-works/pi-durable/env').Result<T, FileError>>}
    */

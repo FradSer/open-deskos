@@ -1,3 +1,4 @@
+import { pcm16Header } from './alma/speech.mjs'
 import { spawn } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
 import { mkdtemp, open, rm } from 'node:fs/promises'
@@ -8,24 +9,6 @@ import { createWebRtcVad } from './vad.mjs'
 
 const SPEECH_ONSET_FRAMES = 3
 const SPEECH_ONSET_RMS = 0.003
-
-function wavHeader(bytes) {
-  if (bytes > 0xffffffff - 36) throw Error('WAV size limit exceeded')
-  const header = Buffer.alloc(44)
-  header.write('RIFF', 0)
-  header.writeUInt32LE(bytes + 36, 4)
-  header.write('WAVEfmt ', 8)
-  header.writeUInt32LE(16, 16)
-  header.writeUInt16LE(1, 20)
-  header.writeUInt16LE(1, 22)
-  header.writeUInt32LE(16000, 24)
-  header.writeUInt32LE(32000, 28)
-  header.writeUInt16LE(2, 32)
-  header.writeUInt16LE(16, 34)
-  header.write('data', 36)
-  header.writeUInt32LE(bytes, 40)
-  return header
-}
 
 function analyzeFrames(vad, onLevel, endpoint, onSpeech) {
   const frame = Buffer.alloc(640)
@@ -122,7 +105,7 @@ async function streamWav(child, path, vad, onLevel, process, createOutput, platf
   let bytes = 0
   const analyze = analyzeFrames(vad, onLevel, () => process.stop(), () => { voiceState.speechDetected = true })
   const frames = new Transform({
-    construct(callback) { this.push(wavHeader(0)); callback() },
+    construct(callback) { this.push(pcm16Header(0)); callback() },
     transform(chunk, _encoding, callback) {
       try {
         bytes += chunk.length
@@ -148,7 +131,7 @@ async function streamWav(child, path, vad, onLevel, process, createOutput, platf
     }
     if (bytes % 2 !== 0) throw Error('Incomplete microphone sample')
     const file = await open(path, 'r+')
-    try { await file.write(wavHeader(bytes), 0, 44, 0) } finally { await file.close() }
+    try { await file.write(pcm16Header(bytes), 0, 44, 0) } finally { await file.close() }
   } finally {
     process.stop()
     await process.done.catch(() => {})

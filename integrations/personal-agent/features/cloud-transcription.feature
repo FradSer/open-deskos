@@ -53,11 +53,11 @@ Feature: Declared Aliyun/Qwen cloud transcription
     Then asr_options.enable_itn is false
     And digits inside product vocabulary are not rewritten by the provider
 
-  Scenario: Transcription context becomes the system message
-    Given no ODK_PERSONAL_AGENT_STT_PROMPT override
-    When captured audio is sent to the cloud provider
-    Then the system message text is the short Simplified Chinese and English transcription example
-    And it includes Open DeskOS, CM5, ESP32-P4, Pi, Agent, MIC, Back, Markdown, GitHub and TypeScript
+  Scenario: Automatic speech identification has no vocabulary prompt
+    Given the operator has selected no language or context
+    When the resident sends audio to the cloud provider
+    Then the only message contains the recording
+    And the request enables language identification
 
   Scenario: Operators can replace or disable the cloud context
     Given ODK_PERSONAL_AGENT_STT_PROMPT is configured with at most 1024 characters, or is empty
@@ -81,10 +81,10 @@ Feature: Declared Aliyun/Qwen cloud transcription
     Then only a generic transcription error, or the empty transcript error, is returned
     And no response text, credential, endpoint or recorded audio appears in the error or a log
 
-  Scenario: Cloud transcripts are normalized like every other provider
+  Scenario: Cloud transcripts preserve the original characters
     Given the provider message contains Traditional Chinese mixed with English names and punctuation
     When the complete valid transcript is received
-    Then OpenCC converts Traditional Chinese to Simplified Chinese and surrounding whitespace is trimmed
+    Then the host trims surrounding whitespace and preserves Traditional Chinese
     And English spelling, case, punctuation and line breaks remain unchanged
 
   Scenario: The wire contract is asserted with a fake transport, not with a provider call

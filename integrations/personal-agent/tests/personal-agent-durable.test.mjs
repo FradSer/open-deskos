@@ -9,7 +9,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { Connection, localDaemon } from '@earendil-works/pi-env'
 import { assistant, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
 import { openDurableRuntime, durableCapability, createPiExecutionTarget } from '../src/durable-runtime.mjs'
-import { guardIntentTools } from '../src/intent-routing.mjs'
+import { guardTurnTools } from '../src/turn-tools.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 
 function models(reply) {
@@ -135,12 +135,35 @@ test('another process cannot write live storage and abrupt process death never r
   const submission = await runtime.submit('one authorized fixture mutation', { requestId: 'crash-request' })
   assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, 'done')
   assert.equal(await readFile(marker, 'utf8'), 'effect\n')
-  const view = await runtime.conversation.viewState(BACKGROUND_CONTEXT)
+  const view = await runtime.conversation.watch(BACKGROUND_CONTEXT)
   assert.match(JSON.stringify(view.value.entries), /interrupted/)
-  view.dispose()
+  await view.stop()
 })
 
-test('Durable 1.2 retains conversation and deduplicates admission after reopening actual JSONL storage', async t => {
+test('Durable resumes an actual 1.4 journal without repeating the earlier request', async t => {
+  // This synthetic journal came from Pi Durable 1.4.0 with the offline fixture model.
+  const files = JSON.parse(await readFile(new URL('./fixtures/durable-1.4.json', import.meta.url), 'utf8'))
+  const directory = await state(t)
+  for (const [name, records] of Object.entries(files)) {
+    await writeFile(join(directory, name), records.map(row => JSON.stringify(row)).join('\n') + '\n', { mode: 0o600 })
+  }
+  const runtimeModels = models(() => assistant('New answer'))
+  const options = { directory, models: runtimeModels, model, codeMode: false }
+  const first = await openDurableRuntime(options)
+  try {
+    assert.equal(await first.prompt('Past request', { requestId: 'odk-old-request' }), 'Past committed answer')
+    assert.equal(runtimeModels.requests.length, 0)
+    assert.equal(await first.prompt('New request', { requestId: 'new-id' }), 'New answer')
+    assert.deepEqual(runtimeModels.requests[0].messages.slice(-3).map(message => message.role), ['user', 'assistant', 'user'])
+    assert.equal(runtimeModels.requests[0].messages.at(-2).content[0].text, 'Past committed answer')
+  } finally { await first.close() }
+  const second = await openDurableRuntime(options)
+  t.after(() => second.close())
+  assert.equal(await second.prompt('New request', { requestId: 'new-id' }), 'New answer')
+  assert.equal(runtimeModels.requests.length, 1)
+})
+
+test('Durable retains conversation and deduplicates admission after reopening actual JSONL storage', async t => {
   const directory = join(await state(t), 'conversation')
   const runtimeModels = models(() => assistant('已记录。'))
   const config = { directory, models: runtimeModels, model, codeMode: false }
@@ -156,9 +179,9 @@ test('Durable 1.2 retains conversation and deduplicates admission after reopenin
   assert.equal(repeated.id, receipt.id)
   assert.equal((await repeated.wait(BACKGROUND_CONTEXT)).status, 'done')
   assert.equal(runtimeModels.requests.length, 1)
-  const view = await second.conversation.viewState(BACKGROUND_CONTEXT)
+  const view = await second.conversation.watch(BACKGROUND_CONTEXT)
   assert(view.value.entries.some(entry => entry.model?.some(message => message.role === 'user' && message.content === '第一条请求')))
-  view.dispose()
+  await view.stop()
   if (process.platform !== 'win32') assert.equal((await stat(directory)).mode & 0o777, 0o700)
 })
 
@@ -192,9 +215,9 @@ test('actual Durable Code Mode validates and returns structured capability resul
   assert(!agent.callable.some(tool => tool.name.startsWith('models.')))
 })
 
-test('the Durable capability bridge retains the actual host intent guard after authorization is absent', async t => {
+test('the Durable capability bridge retains the actual host capability guard after authorization is absent', async t => {
   let effects = 0
-  const [guarded] = guardIntentTools([{ name: 'reviewed_change', description: 'Fixture mutation.',
+  const [guarded] = guardTurnTools([{ name: 'reviewed_change', description: 'Fixture mutation.',
     parameters: { type: 'object', properties: {} },
     execute: async () => { effects++; return { content: [{ type: 'text', text: 'changed' }] } },
   }], () => null)
@@ -204,7 +227,7 @@ test('the Durable capability bridge retains the actual host intent guard after a
       code: 'await tools.reviewed_change({});',
     } }], 'toolUse')
     assert.equal(result.isError, true)
-    assert.match(JSON.stringify(result.content), /selected intent/)
+    assert.match(JSON.stringify(result.content), /unavailable for this turn/)
     return assistant('本次请求未执行。')
   })
   const runtime = await openDurableRuntime({ directory: join(await state(t), 'guard'), models: runtimeModels, model, tools: [durableCapability(guarded)] })
@@ -241,10 +264,10 @@ test('closing during a mutation and reopening does not repeat its external effec
   const outcome = await recovered.wait(BACKGROUND_CONTEXT)
   assert.equal(outcome.status, 'done')
   assert.equal(effects, 1)
-  const view = await second.conversation.viewState(BACKGROUND_CONTEXT)
+  const view = await second.conversation.watch(BACKGROUND_CONTEXT)
   const results = view.value.entries.filter(entry => entry.kind === 'pi.tool-result')
   assert.match(JSON.stringify(results), /interrupted/)
-  view.dispose()
+  await view.stop()
 })
 
 test('Pi env reads a real local project and rejects implicit remote connection setup', async t => {

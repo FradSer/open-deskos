@@ -7,6 +7,8 @@ const os = require('node:os')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { createSessionGateway } = require('../src/gateway.cjs')
+const { startGatewayServer } = require('../src/server.cjs')
+const { gatewaySubscribe } = require('../src/client.cjs')
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function until(check) { const deadline = Date.now() + 2000; while (!check()) { if (Date.now() > deadline) throw Error('Gateway state timeout'); await delay(5) } }
@@ -115,16 +117,62 @@ test('a known native refusal cannot claim a later owner response', async t=>{
   const id=start.session.sessionId
   await until(()=>f.gateway.snapshot(id)?.state==='idle')
   const native=f.runtimes[0],prompt=native.prompt
-  native.prompt=async()=>{throw Object.assign(Error('Known native refusal'),{code:'native_request_refused'})}
+  native.prompt=async()=>{
+    native.emit({type:'error',code:'native_request_refused'})
+    throw Object.assign(Error('Known native refusal'),{code:'native_request_refused'})
+  }
   const refused={command:'prompt',sessionId:id,text:'Refused owner instruction',mutationId:randomUUID(),expectedRevision:f.gateway.snapshot(id).revision}
   assert.equal((await f.request(refused)).accepted,false)
+  assert.equal(f.gateway.snapshot(id).currentTurnId, null)
+  assert.equal(f.gateway.snapshot(id).errorCode, 'native_request_refused')
+  assert.equal((await f.request({command:'history', sessionId:id})).events.at(-1).delivery, 'refused')
   native.prompt=prompt
   const mutationId=randomUUID()
   assert.equal((await f.request({command:'prompt',sessionId:id,text:'A new valid owner instruction',mutationId,expectedRevision:f.gateway.snapshot(id).revision})).accepted,true)
+  assert.equal(f.gateway.snapshot(id).errorCode, undefined)
   native.complete('A new completed answer')
   assert.equal(f.gateway.snapshot(id).lastTurnId,mutationId)
   assert.equal((await f.request(refused)).accepted,false,'the earlier refusal stays refused')
   assert.equal(f.calls.length,1)
+})
+
+test('a refused delivery during a running turn does not take its goal or completion', async t => {
+  const f = fixture(t)
+  const mutationId = randomUUID()
+  const { session } = await f.request({ command: 'start', agent: 'pi', project: f.root, text: 'Original goal', mutationId })
+  const { sessionId } = session
+  await until(() => f.gateway.snapshot(sessionId).state === 'running')
+  const native = f.runtimes[0]
+  native.prompt = async () => { throw Object.assign(Error('Busy'), { code: 'native_turn_busy' }) }
+  assert.equal((await f.request({ command: 'prompt', sessionId, text: 'Rejected', mutationId: randomUUID(),
+    expectedRevision: f.gateway.snapshot(sessionId).revision })).accepted, false)
+  assert.equal(f.gateway.snapshot(sessionId).currentTurnId, mutationId)
+  assert.equal(f.gateway.snapshot(sessionId).latestGoal, 'Original goal')
+  native.complete('Original answer')
+  assert.equal(f.gateway.snapshot(sessionId).lastTurnId, mutationId)
+})
+
+test('a completion subscription starts at the next native turn end', async t => {
+  const f = fixture(t)
+  const { session } = await f.request({ command: 'start', agent: 'pi', project: f.root, text: 'First', mutationId: randomUUID() })
+  const { sessionId } = session
+  await until(() => f.gateway.snapshot(sessionId).state === 'running')
+  f.runtimes[0].complete('Earlier')
+  const server = await startGatewayServer({ stateDirectory: f.settings.stateDirectory, gateway: f.gateway })
+  const records = []
+  const subscription = await gatewaySubscribe({ command: 'subscribe_completions', version: 1, requestId: randomUUID(),
+    projects: [f.root] }, { stateDirectory: f.settings.stateDirectory, onRecord: frame => records.push(frame) })
+  try {
+    await until(() => records.some(frame => frame.subscription === 'completions'))
+    const mutationId = randomUUID()
+    await f.request({ command: 'prompt', sessionId, text: 'Second', mutationId, expectedRevision: f.gateway.snapshot(sessionId).revision })
+    f.runtimes[0].complete('Latest')
+    await until(() => records.some(frame => frame.lastTurnId === mutationId))
+    assert.deepEqual(records.filter(frame => frame.type === 'completion').map(frame => frame.lastTurnId), [mutationId])
+  } finally {
+    subscription.close()
+    await server.close()
+  }
 })
 
 test('a gateway restart preserves receipts and never replays an owner prompt', async t => {
@@ -213,4 +261,63 @@ test('the gateway reads names from its own persisted Pi session without changing
   assert.equal(second.name, 'Changed Pi name')
   assert.equal(second.revision, first.revision)
   assert.equal(second.nativeSessionFile, undefined)
+})
+
+test('Pi recovery prefers the original native reason over a later synthetic stop in an older journal', async t => {
+  const f = fixture(t, { piHistory: true })
+  const start = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
+  const sessionId = start.session.sessionId
+  await until(() => f.gateway.snapshot(sessionId)?.state === 'idle')
+  const runtime = f.runtimes[0]
+  const mutationId = randomUUID()
+  await f.request({ command: 'prompt', text: 'New owner turn', sessionId, mutationId, expectedRevision: f.gateway.snapshot(sessionId).revision })
+  const event = { kind: 'assistant', eventId: 'answer-' + mutationId, text: 'Cut short', partial: false }
+  runtime.emit({ type: 'message', event: { ...event, stopReason: 'length' } })
+  runtime.complete(event.text)
+  await f.gateway.close()
+  const journal = path.join(f.settings.stateDirectory, 'events', sessionId + '.jsonl')
+  const original = fs.readFileSync(journal)
+  const recovered = createSessionGateway(f.settings)
+  f.register(recovered)
+  const request = fields => recovered.handle({ version: 1, requestId: randomUUID(), sessionId, ...fields })
+  const history = await request({ command: 'history' })
+  assert.deepEqual(history.events.filter(item => item.kind === 'assistant').map(item => item.stopReason), ['length'])
+  const page = await request({ command: 'events', after: 0 })
+  assert.ok(!page.records.some(row => row.event.event?.stopReason === 'stop'))
+  assert.equal(page.records.findLast(row => row.event.type === 'turn-ended').event.outcome, 'failed')
+  assert.equal(recovered.snapshot(sessionId).lastTurnOutcome, 'failed')
+  assert.equal(recovered.snapshot(sessionId).lastTurnId, mutationId)
+  assert.deepEqual(fs.readFileSync(journal), original)
+})
+
+test('a Pi tool preamble cannot claim a matching persisted reply identity', async t => {
+  const f = fixture(t, { piHistory: true })
+  const start = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID() })
+  const sessionId = start.session.sessionId
+  await until(() => f.gateway.snapshot(sessionId)?.state === 'idle')
+  const runtime = f.runtimes[0], { sessionFile, nativeSessionId } = runtime.snapshot()
+  await f.request({ command: 'prompt', sessionId, text: 'Open', mutationId: randomUUID(), expectedRevision: f.gateway.snapshot(sessionId).revision })
+  runtime.complete('Opening', 55)
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true })
+  fs.writeFileSync(sessionFile, [
+    { type: 'session', id: nativeSessionId, cwd: fs.realpathSync(f.root) },
+    { type: 'message', id: 'prompt', message: { role: 'user', content: 'Open' } },
+    { type: 'message', parentId: 'prompt', id: 'preamble', message: { role: 'assistant', timestamp: 55, stopReason: 'stop',
+      content: [{ type: 'text', text: 'Opening' }, { type: 'toolCall', id: 'unresolved', name: 'read' }] } },
+  ].map(entry => JSON.stringify(entry) + '\n').join(''))
+  const { events } = await f.request({ command: 'history', sessionId })
+  assert.equal(events.at(-1).nativeEventId, undefined)
+})
+
+test('a successful Pi retry cannot be hidden behind a silent failed attempt draft', async t => {
+  const f = fixture(t)
+  const first = await f.request({ command: 'start', agent: 'pi', project: f.root, mutationId: randomUUID(), text: 'Retry me' })
+  const id = first.session.sessionId
+  await until(() => f.calls.length === 1)
+  const runtime = f.runtimes[0]
+  runtime.emit({ type: 'message', event: { kind: 'assistant', partial: true, text: 'Retry draft', eventId: 'first-attempt' } })
+  runtime.complete('Recovered')
+  const { events } = await f.request({ command: 'history', sessionId: id })
+  assert.deepEqual(events.map(event => event.text), ['Retry me', 'Recovered'])
+  assert.equal(events.at(-1).stopReason, 'stop')
 })

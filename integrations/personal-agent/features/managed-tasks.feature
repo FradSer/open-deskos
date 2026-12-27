@@ -55,8 +55,8 @@ Feature: Durable per-host Hosted Pi sessions
 
   Scenario: History compaction preserves the current turn outcome
     Given a live original session with a long message history
-    When the SDK compacts that history during a further prompt
-    Then the outcome uses the current turn's appended assistant message
+    When Pi Durable compacts that history during a further prompt
+    Then the outcome uses the assistant answer for this submission
     And a normal stop remains finished with its actual response
     But an old assistant message cannot complete a turn without a new reply
     And error, length, and aborted stop reasons do not become finished
@@ -101,7 +101,7 @@ Feature: Durable per-host Hosted Pi sessions
     And no replacement session is created or started
 
   Scenario: A session whose launch is in flight is refused as starting
-    Given an accepted Hosted Pi whose SDK session has not been built yet
+    Given an accepted Hosted Pi whose Durable conversation is still opening
     When a prompt, a history read or an attach names that session
     Then it is refused as starting rather than as ended
     And its lifecycle still reports launching
@@ -282,3 +282,111 @@ Feature: Durable per-host Hosted Pi sessions
     And the helper aborts its IPC connection and clears its heartbeat timer
     And heartbeats contain no task data and never request inventory or model work
     And this bound does not claim remote exit during a network partition
+
+  Scenario: A Hosted Pi turn has one Durable submission and one history
+    Given the task host has a private project and an offline Pi provider
+    When an owner prompts a Hosted Pi and later resumes the same task
+    Then Pi Durable stores each request identity and answers only the new prompt
+    And the Console shows committed entries once in the same order after restart
+    And missing or mismatched Durable state cannot start another conversation
+    And a mismatched journal receives no project instructions or configuration
+
+  Scenario: Busy delivery and cancellation use the same Durable conversation
+    Given an owner has one Hosted Pi generation in progress
+    When the owner sends a steer and a follow-up
+    Then Pi places the steer in the run and the follow-up after the answer
+    And the turn stays busy through the last admitted answer
+    When the owner cancels a generation with pending input
+    Then no cancelled input runs after another prompt or a restart
+
+  Scenario: Private history survives the migration to Pi Durable
+    Given a legacy Hosted Pi session with an active branch and incomplete tool calls
+    When an owner prompts the original task twice across restarts
+    Then the host imports the active context once without executing previous tools
+    And earlier Console positions and the original file prefix remain unchanged
+    And only host-observed tool results can establish nested check evidence
+
+  Scenario: Hosted Pi owns its model runtime until the session closes
+    Given the host acquired a private provider runtime
+    When model selection fails or the owner closes the session
+    Then the host disposes the runtime once, after it closes the conversation
+    And repeated close requests do not dispose the runtime again
+
+  Scenario: A final steer arrives after the last model boundary
+    Given a working Hosted Pi has committed its answer but is still delivering its Console events
+    When the same owner sends a steer before the host settles the turn
+    Then the worker claims one follow-up for an input that Pi did not place
+    And subsequent inputs retain submission order through that claim
+    And the original turn reports the last committed answer
+    But cancellation or a newer generation prevents this follow-up
+    And a later owner turn cannot inherit the steering queue
+
+  Scenario: Stop does not block other tasks
+    Given an owner stops a Hosted Pi whose provider takes time to return
+    When a second stop or another project's request arrives
+    Then the host sends only one cancellation and continues serving other projects
+    And the original project stays occupied until its prompt settles
+    And cancellation that outlasts the grace only targets that same prompt
+    And stopping during the initial launch prevents the first prompt from running
+
+  Scenario: An owner sends a fresh message immediately after Stop
+    Given the stopped Hosted Pi prompt is still draining
+    When its owner submits an ordinary new prompt
+    Then the host waits up to three seconds for the stopped turn to settle
+    And the new turn uses the same live session with a new identity
+    And the wait does not block status or another project
+    But an old steer, changed revision, ended session or intervening turn cannot inherit the new prompt
+    And a prompt that does not settle in time keeps the project lock
+
+  Scenario: An idle sweep must still own the session it observed
+    Given an unattached worker has settled two successive prompts
+    When the first idle callback runs after the second prompt settles
+    Then the worker stays available through its latest idle period
+    And an expired or over-cap worker can be parked only while it remains idle
+
+  Scenario: The previous generation ends while a steering receipt is written
+    Given the host has validated a steer for a working task
+    When the task settles before the host writes the durable mutation receipt
+    Then a host that still owns the same idle task starts one follow-up
+    And the earlier completion cannot overwrite the new generation
+    But an unknown submission error never authorizes another send
+    And a stop that reaches the guard after settlement preserves the committed answer
+
+  Scenario: Hosted Pi uses operator instructions and native tool discovery
+    Given the operator supplies Pi instructions and the admitted checkout supplies project context
+    When the worker prepares a model request
+    Then it includes each selected resource once and lets Pi describe the tools
+    And the host adds no worker persona, tool preference, batching recipe or command sequence
+    And the checkout cannot replace operator settings or system prompts
+
+  Scenario: Operator tool selection applies to command execution
+    Given the operator selects only the native read tool
+    When a Hosted Pi worker inspects its callable tools
+    Then Code Mode cannot restore the disabled shell through a coding check
+    And the worker retains its reviewed read access
+
+  Scenario: A command spelling cannot establish what a check proved
+    Given the host records a successful command and matching source samples
+    When a reviewer cites the command evidence
+    Then the reviewer receives the actual receipt without an inferred test category
+    And learning receives the same bounded process fact for every command spelling
+    And an unsupported tool after the check requires review
+
+  Scenario: Operator Code Mode and retry settings reach the active conversation
+    Given the operator selects Code Mode only and configures model retries
+    When the provider returns a transient error after a completed tool call
+    Then only Code Mode is visible to the model and the script can call the selected tools
+    And Pi retries only the failed generation within the operator limit
+    And the worker never repeats the user input or completed tool call
+
+  Scenario: A completion subscriber starts independently of resident tools
+    Given Hosted Pi has a completion subscription and the resident profile is not available
+    When the CLI reads the subscription request
+    Then it loads the task configuration and transport without loading resident tools
+    And its first acknowledgment requests one inventory update
+
+  Scenario: A real model answers a synthetic Hosted Pi task
+    Given the operator explicitly selects the live check in an isolated project
+    When the host submits a task and a follow-up
+    Then the host reads both answers from the same Pi session
+    And the check does not grant shell or write access

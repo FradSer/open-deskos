@@ -5,7 +5,34 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializeWorker } from '../src/main.mjs';
+import { initializeWorker, workerModelOptions } from '../src/main.mjs';
+
+for (const script of ['../src/main.mjs', '../scripts/test-anonymous-loop-live.mjs']) test(script + ' excludes malformed worker configuration from startup diagnostics', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'odk-visual-config-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const config = join(directory, 'worker.json');
+  await writeFile(config, 'key-canary', { mode: 0o600 });
+  const args = [fileURLToPath(new URL(script, import.meta.url)), '--config', config];
+  if (script.includes('scripts/')) args.push('--directory', directory);
+  const child = spawnSync(process.execPath, args, { cwd: directory, encoding: 'utf8', timeout: 5000 });
+  assert.equal(child.status, 1);
+  assert.doesNotMatch(child.stderr, /key-canary/);
+  assert.match(child.stderr, /configuration/i);
+});
+
+test('the worker routes only the operator model selection and refuses endpoint overrides', () => {
+  const config = {
+    stateDirectory: '/state', rpcSocket: '/agent.sock', qmpSocket: '/qmp.sock', vncSocket: '/vnc.sock',
+    fixtureEndpoint: 'http://127.0.0.1:1', operatorPort: 0, assetsDirectory: '/assets', modelsFile: '/config/models.json',
+  };
+  const choice = { providerId: 'operator', modelId: 'vision/local', thinkingLevel: 'low' };
+  assert.deepEqual(workerModelOptions(config), { modelsFile: config.modelsFile });
+  assert.deepEqual(workerModelOptions({ ...config, ...choice }), { modelsFile: config.modelsFile, ...choice });
+  for (const invalid of [{ providerId: 'operator' }, { modelId: 'vision/local' }, { thinkingLevel: false },
+    { modelsFile: 'models.json' }, { baseUrl: 'http://127.0.0.1:1' }, { apiKey: 'test-only' }]) {
+    assert.throws(() => workerModelOptions({ ...config, ...invalid }));
+  }
+});
 
 test('Given canonical coordinator modules When the fixture entry has no private arguments Then imports resolve before safe refusal', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'odk-xfce-entry-'));

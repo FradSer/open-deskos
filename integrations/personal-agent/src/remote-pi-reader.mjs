@@ -9,6 +9,17 @@ const uuid=value=>typeof value==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a
 const nativePiEvent=value=>typeof value==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 const decisionKind = { approval: 'approval', confirm: 'approval', input: 'input', select: 'input', editor: 'input' }
 const decisionIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value)
+
+// A single native turn can contain failed attempts, tool steps and a retry.
+// Only the last event can supply the answer to the matching admission.
+function gatewayTurnAnswer(events, turnId, outcome) {
+  const user = events?.findLast(event => event?.kind === 'user')
+  if (!user || user.eventId !== turnId || !['accepted', 'queued'].includes(user.delivery)) return
+  const answer = events.at(-1)
+  if (answer?.kind !== 'assistant' || answer.partial || typeof answer.text !== 'string' || !answer.text.trim()) return
+  if (outcome === 'finished' && answer.stopReason !== 'stop') return
+  return answer
+}
 /** @param {{env?: NodeJS.ProcessEnv, link?: any, targets?: any[], request?: typeof taskRequest, backfill?: (source: any, options?: {signal?: AbortSignal}) => Promise<any>}} [options]
  * Shared Link reports and separately configured control targets never infer authority from each other. */
 export async function createRemoteAgentReader({env=process.env,link,targets,request=taskRequest,backfill}={}) {
@@ -90,12 +101,8 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
     let event
     if(endpointKind==='agent_gateway') {
       conclusion=''
-      const index=history?.events.findLastIndex(event=>event?.kind==='user')??-1
-      if(index>=0 && history.events[index].eventId===current.lastTurnId && ['accepted','queued'].includes(history.events[index].delivery) && !current.currentTurnId) {
-        const answers=history.events.slice(index+1).filter(event=>event?.kind==='assistant' && !event.partial && typeof event.text==='string' && event.text.trim())
-        event=answers.at(-1)
-        if(event && (current.turnOutcome!=='finished' || event.stopReason==='stop'))conclusion=answers.map(event=>event.text).join('\n\n')
-      }
+      if (!current.currentTurnId) event = gatewayTurnAnswer(history?.events, current.lastTurnId, current.turnOutcome)
+      if (event) conclusion = event.text
     }
     const record={key,machine:target.id,sessionId:task.taskId,taskId:task.taskId,target:target.id,project:task.project,
       ...(endpointKind==='agent_gateway' && /^[a-z][a-z0-9-]{0,47}$/.test(current.agent??'')?{agent:current.agent}:{}),
@@ -155,7 +162,19 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
         }
         signal.throwIfAborted()
         const event=fetched ? loadShellModule('pi-conclusions.js').latestAssistantConclusion(fetched.events) : undefined
-        const record={...source,...(event?{conclusion:event.text.slice(0,2048),conclusionOutcome:event.stopReason==='stop'?'reported_finished':'unknown',eventId:event.eventId??null,conclusionIsLatestAssistant:event===fetched.events.findLast(item=>item?.kind==='assistant'),latestEventIsAssistant:fetched.events.at(-1)?.kind==='assistant',truncated:event.truncated===true || event.text.length>2048,historyTruncated:fetched.truncated===true,backend:source.gateway===true?'configured_gateway_tail':'configured_log_tail'}:{backend:'reported_tail'}),availability:event || source.conclusion?'live':'unavailable'}
+        // A history read supersedes the cached conclusion, including an unfinished or empty tail.
+        const record=fetched ? {
+          ...source,
+          conclusion:event?.text.slice(0,2048)??'',
+          conclusionOutcome:event?.stopReason==='stop'?'reported_finished':'unknown',
+          eventId:event?.eventId??null,
+          conclusionIsLatestAssistant:Boolean(event),
+          latestEventIsAssistant:Boolean(event),
+          truncated:event?.truncated===true || (event?.text.length??0)>2048,
+          historyTruncated:fetched.truncated===true,
+          backend:source.gateway===true?'configured_gateway_tail':'configured_log_tail',
+          availability:event?'live':'unavailable',
+        } : {...source,backend:'reported_tail',availability:source.conclusion?'live':'unavailable'}
         if(validSessionName(sessionName))record.sessionName=sessionName
         else delete record.sessionName
         record.revision=hash({...record,revision:undefined,updatedAt:undefined,threadId:undefined,sessionName:undefined})
@@ -200,11 +219,8 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
     const history=await request(target,{command:'history',project:source.project,taskId:source.sessionId},active)
     if(history.endpointKind!=='agent_gateway' || !Array.isArray(history.history?.events))return
     const events=history.history.events.flatMap(batch=>Array.isArray(batch.events)?batch.events:[])
-    const userIndex=events.findLastIndex(event=>event?.kind==='user')
-    if(userIndex<0 || events[userIndex].eventId!==receipt.mutationId || !['accepted','queued'].includes(events[userIndex].delivery))return
-    const answers=events.slice(userIndex+1).filter(event=>event?.kind==='assistant' && !event.partial && event.stopReason==='stop' && typeof event.text==='string' && event.text.trim())
-    if(!answers.length)return
-    const answer=answers.map(event=>event.text).join('\n\n')
+    const answer = gatewayTurnAnswer(events, receipt.mutationId, task.turnOutcome)?.text
+    if (!answer) return
     if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(answer))return
     active.throwIfAborted()
     return {sessionId:source.sessionId,mutationId:receipt.mutationId,answer:answer.length>4000?answer.slice(0,3988)+'\n\n（内容已截断）':answer}

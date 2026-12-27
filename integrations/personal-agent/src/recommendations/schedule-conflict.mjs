@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { generationKey } from './proactive-lifecycle.mjs'
+import { validateGeneratedBatch } from './proactive-generation.mjs'
 import { readCalendarSnapshot, findScheduleConflict } from './schedule-conflict-calendar.mjs'
 
 const RULE = '@schedule-conflict'
@@ -29,7 +30,12 @@ const slot = ({ startsAt, endsAt }) => generationKey([startsAt, endsAt])
 export const isScheduleProposal = proposal => proposal?.ruleId === RULE
 
 export function validScheduleState(state) {
-  return exact(state, 'cursor,scope,updates') && HASH.test(state.scope)
+  return (exact(state, 'cursor,scope,updates') || (exact(state, 'cursor,decisions,scope,updates')
+    && Array.isArray(state.decisions) && state.decisions.length <= MAX_UPDATES
+    && state.decisions.every(pair => Array.isArray(pair) && pair.length === 2
+      && typeof pair[0] === 'string' && HASH.test(pair[0]) && typeof pair[1] === 'boolean')
+    && new Set(state.decisions.map(([id]) => id)).size === state.decisions.length))
+    && HASH.test(state.scope)
     && (state.cursor === null || (typeof state.cursor === 'string' && CURSOR.test(state.cursor)))
     && Array.isArray(state.updates) && state.updates.length <= MAX_UPDATES
     && state.updates.every(row => (exact(row, 'ambiguous,change,dismissedSlot') || exact(row, 'ambiguous,change,dismissedSlot,prior'))
@@ -60,22 +66,64 @@ export function createScheduleConflict({ selection, observer, calendarRead = und
   let mailReady = false
   let calendarReadyUntil = 0
   let nextCheckAt = 0
+  let generationError = ''
 
-  function reconcile(watch, state, snapshot) {
-    const active = new Set()
-    for (const { change, ambiguous, dismissedSlot, prior } of state.updates) {
+  // The scoped private generator gets no tools, history, source identifiers,
+  // calendar slots or message fields. Only its validated selection leaves it.
+  async function choose(watch, trigger, keys) {
+    const topics = keys.map((_, index) => ({
+      id: `slot-${index}`, goal: 'Decide whether to alert the owner to a schedule conflict.', intentPreview: true,
+      evidence: [{ id: `e${index}`, readingId: 'private.schedule', field: 'movedIntoBusySlot', value: true, state: 'live' }],
+    }))
+    const maxCandidates = watch.config.maxCandidates ?? 8
+    const raw = await watch.generate({ trigger: { kind: trigger.kind, readingIds: [] }, context: { busy: watch.busy, quiet: watch.quiet() },
+      topics, recent: [], maxCandidates, signal: watch.controller.signal })
+    const selected = validateGeneratedBatch(raw, topics, maxCandidates)
+    return selected.map(candidate => keys[topics.findIndex(topic => topic.id === candidate.topicId)])
+  }
+
+  async function reconcile(watch, state, snapshot, trigger, current) {
+    const candidates = new Map()
+    for (const row of state.updates) {
+      const { change, ambiguous, dismissedSlot, prior } = row
       if (ambiguous || change.method !== 'REQUEST' || Date.parse(change.startsAt) <= watch.now()) continue
       const conflict = findScheduleConflict(change, snapshot, prior)
       if (!conflict) continue
       const key = subject(change)
       const revision = slot(change)
+      if (dismissedSlot === revision) continue
+      candidates.set(generationKey([key, revision, slot(conflict)]), { key, revision, change, conflict })
+    }
+    // Adapt yetone/alma 64c99d641 server-go/internal/threadbriefs/pipeline.go
+    // runBriefJob's persistent content hash check. See ../agent-tasks/ALMA-LICENSE.
+    // Recheck both live sources before reusing a choice, including silence.
+    const next = new Map((state.decisions ?? []).filter(([id]) => candidates.has(id)))
+    const unseen = [...candidates.keys()].filter(id => !next.has(id))
+    if (unseen.length) {
+      if (trigger.kind === 'heartbeat' && watch.config.maxGenerationCalls === 1 && watch.queuedTopics.size) return 0
+      let selected
+      try { selected = await choose(watch, trigger, unseen) }
+      catch {
+        if (current()) generationError = '日程建议生成暂不可用。'
+        return 1
+      }
+      if (!current()) return 1
+      for (const id of selected) next.set(id, true)
+      for (const id of unseen) if (!next.has(id)) next.set(id, false)
+    }
+    state.decisions = [...next]
+    generationError = ''
+    calendarReadyUntil = Date.parse(snapshot.asOf) + POLL_MS
+    const active = new Set()
+    for (const [id, selected] of next) {
+      if (!selected) continue
+      const { key, revision, change, conflict } = candidates.get(id)
+      if (Date.parse(change.startsAt) <= watch.now()) continue
       active.add(key)
       const previous = watch.proposals.find(p => isScheduleProposal(p) && p.subject === key)
-      if (!previous && dismissedSlot === revision) continue
       const current = previous?.ruleVersion === revision
-      const status = dismissedSlot === revision ? 'ignored' : 'pending'
       const card = {
-        id: current ? previous.id : randomUUID(), ruleId: RULE, subject: key, ruleVersion: revision, status,
+        id: current ? previous.id : randomUUID(), ruleId: RULE, subject: key, ruleVersion: revision, status: 'pending',
         advice: `Gmail 提议改至 ${displaySlot(change)}，与日历的忙碌时段 ${displaySlot(conflict)} 重叠（${timeZone}）。`,
         action: null, confirmation: '', result: '', createdAt: current ? previous.createdAt : new Date(watch.now()).toISOString(),
         offered: current && previous.status !== 'expired' ? previous.offered : false,
@@ -101,10 +149,12 @@ export function createScheduleConflict({ selection, observer, calendarRead = und
       }
     }
     for (const p of watch.proposals) if (isScheduleProposal(p) && p.status === 'pending' && !active.has(p.subject)) p.status = 'expired'
+    return Number(unseen.length > 0)
   }
 
   return {
     calendarReadingId,
+    get error() { return generationError },
     restore(state) { return validScheduleState(state) && state.scope === scope ? state : { scope, cursor: null, updates: [] } },
     isReady(now) { return mailReady && now < calendarReadyUntil },
     invalidateCalendar() { calendarReadyUntil = 0 },
@@ -177,9 +227,10 @@ export function createScheduleConflict({ selection, observer, calendarRead = und
       } else if (!mailReady) return
       const snapshot = await readCalendarSnapshot(calendarRead ?? watch.read, calendarReadingId, watch.now, signal)
       if (signal.aborted) return
-      calendarReadyUntil = snapshot && watch.sourceRevisions.get(calendarReadingId) === revision
-        ? Date.parse(snapshot.asOf) + POLL_MS : 0
-      if (this.isReady(watch.now())) reconcile(watch, state, snapshot)
+      calendarReadyUntil = 0
+      const current = () => !signal.aborted && watch.sourceRevisions.get(calendarReadingId) === revision
+        && watch.now() < Date.parse(snapshot.asOf) + POLL_MS
+      if (snapshot && current()) return reconcile(watch, state, snapshot, trigger, current)
     },
     close: () => observer.close(),
   }

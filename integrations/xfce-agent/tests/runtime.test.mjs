@@ -30,6 +30,16 @@ async function settled(runtime, taskId) {
   throw Error('Task did not settle');
 }
 
+test('admission rejects non-text constraints before capture or persistence', async t => {
+  const { runtime, counts, directory } = await fixture(t);
+  for (const constraints of [{ 0: 'item', length: 1 }, [false], [''], ['x'.repeat(1025)], Array(17).fill('x')]) {
+    await assert.rejects(runtime.submit({ ...request(), constraints }), /Invalid desktop task request/);
+  }
+  await assert.rejects(runtime.submit({ ...request(), requestId: [randomUUID()] }), /Invalid desktop task request/);
+  assert.equal(counts().captures, 0);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')).tasks, []);
+});
+
 test('admission is idempotent and excludes concurrent desktop ownership', async t => {
   const pending = deferred();
   const { runtime } = await fixture(t, { decide: () => pending.promise });
@@ -237,6 +247,21 @@ test('a private page that appears during capture never enters evidence or the mo
   assert.equal((await settled(runtime, task.taskId)).status, 'waiting_for_user');
   assert.equal(decisions, 0);
   assert.deepEqual(await readdir(join(directory, 'evidence')), []);
+});
+
+test('the screen pump rechecks consent after recording evidence and before submission', async t => {
+  let privatePage = false, decisions = 0;
+  const { runtime, counts } = await fixture(t, {
+    driver: { guard: async () => ({ privacyRequired: privatePage }) },
+    onUpdate(task) {
+      if (task.status === 'running' && task.revision > 1) privatePage = true;
+    },
+    decide: async ({ frame }) => { decisions++; return { frameId: frame.id, action: { type: 'done' } }; },
+  });
+  const task = await runtime.submit(request());
+  assert.equal((await settled(runtime, task.taskId)).status, 'waiting_for_user');
+  assert.equal(counts().captures, 1);
+  assert.equal(decisions, 0);
 });
 
 test('evidence has a bounded total byte budget', async t => {

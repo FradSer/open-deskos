@@ -7,29 +7,26 @@ import { createPersonalAgent, sessionAdapter } from '../src/agent.mjs'
 import { assistant, fixtureModel } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
-test('Given rejected external routing When prompted Then no recovery or turn authority starts', async () => {
-  for (const rejected of ['clarify', 'failure']) {
-    const events = []
-    const adapter = sessionAdapter({ isStreaming: false, recover: async () => events.push('recover'),
-      subscribe: () => () => {}, prompt: async () => events.push('prompt'), abort() {}, dispose() {} }, {
-      prepareTurn: async () => { events.push('jev'); if (rejected === 'failure') throw Error('routing unavailable'); return { answer: 'Clarify the request.' } },
-      beginTurn: text => events.push(text ? 'grant' : 'clear'), context: async () => { events.push('memory'); return '' },
-    })
-    if (rejected === 'failure') await assert.rejects(adapter.prompt('external request'), /routing unavailable/)
-    else assert.equal(await adapter.prompt('external request'), 'Clarify the request.')
-    assert.deepEqual(events, ['jev', 'clear'])
-  }
-})
-
-test('Given accepted routing When prompted Then recovery follows judgment and cleanup clears authority', async () => {
+test('Given rejected external analysis When prompted Then no recovery or turn authority starts', async () => {
   const events = []
   const adapter = sessionAdapter({ isStreaming: false, recover: async () => events.push('recover'),
     subscribe: () => () => {}, prompt: async () => events.push('prompt'), abort() {}, dispose() {} }, {
-    prepareTurn: async () => { events.push('jev'); return { context: 'selected' } },
+    prepareTurn: async () => { events.push('select'); throw Error('analysis unavailable') },
+    beginTurn: text => events.push(text ? 'grant' : 'clear'), context: async () => { events.push('memory'); return '' },
+  })
+  await assert.rejects(adapter.prompt('external request'), /analysis unavailable/)
+  assert.deepEqual(events, ['select', 'clear'])
+})
+
+test('Given accepted analysis When prompted Then recovery follows judgment and cleanup clears authority', async () => {
+  const events = []
+  const adapter = sessionAdapter({ isStreaming: false, recover: async () => events.push('recover'),
+    subscribe: () => () => {}, prompt: async () => events.push('prompt'), abort() {}, dispose() {} }, {
+    prepareTurn: async () => { events.push('select'); return { context: 'selected' } },
     beginTurn: text => events.push(text ? 'grant' : 'clear'), context: async () => { events.push('memory'); return '' },
   })
   await adapter.prompt('external request')
-  assert.deepEqual(events, ['jev', 'recover', 'grant', 'memory', 'prompt', 'clear'])
+  assert.deepEqual(events, ['select', 'recover', 'grant', 'memory', 'prompt', 'clear'])
 })
 
 test('Given canonical or legacy browser declaration When composed Then tools and bundled Skill activate together', async t => {
@@ -45,7 +42,7 @@ test('Given canonical or legacy browser declaration When composed Then tools and
       ...(source === 'canonical' ? { capabilities: { browser } } : source === 'legacy' ? { browser } : {}),
     } }, {
       createRuntime: async () => ({ getAvailable: async () => [fixtureModel] }),
-      createIntentRouter: () => async () => ({ intent: 'browse' }),
+      createToolSelector: () => async () => ({ tools: ['browser_read', 'browser_open'] }),
       createSession: async value => { options = value; return { session: { model: fixtureModel, isStreaming: false,
         setActiveToolsByName: names => active.push(names), subscribe: () => () => {}, prompt: async () => {}, abort() {}, dispose() {} } } },
     })
@@ -60,7 +57,7 @@ test('Given canonical or legacy browser declaration When composed Then tools and
   }
 })
 
-test('Given host admission When children start Then no child Jev client is created and each gets a private capability runtime', async t => {
+test('Given host admission When children start Then no child selector is created and each gets a private capability runtime', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-unified-child-')))
   await isolateAgentDirectory(t, root)
   let bot
@@ -72,7 +69,7 @@ test('Given host admission When children start Then no child Jev client is creat
     capabilities: { browser: { executablePath: '/nonexistent/odk-test-browser' } }, agentPlugins: { enabled: ['subagents'] },
   } }, {
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel] }),
-    createIntentRouter: () => { routers++; return async () => assert.fail('host-admitted children do not classify owner input') },
+    createToolSelector: () => { routers++; return async () => assert.fail('host-admitted children do not classify owner input') },
     createSession: async options => {
       const prompts = []
       let listener
@@ -91,6 +88,19 @@ test('Given host admission When children start Then no child Jev client is creat
   for (const { options, prompts } of sessions.slice(1)) {
     assert.equal(options.customTools.filter(tool => tool.name.startsWith('browser_')).length, 7)
     assert(!options.customTools.some(tool => tool.name.startsWith('didi_') || tool.name === 'agent_start'))
-    assert.match(prompts[0], /Host-admitted workflow: agent_execute/)
+    assert.match(prompts[0], /Available tools for this turn:/)
   }
+})
+
+test('preparation and legacy answer hooks cannot shortcut the owner generation', async () => {
+  let receive
+  const adapter = sessionAdapter({
+    subscribe(cb) { receive = cb; return () => {} },
+    async prompt() { receive({ type: 'message_end', message: assistant('Model response.') }) },
+  }, {
+    beginTurn() {},
+    prepareTurn: async () => ({ context: 'Current analysis', answer: 'Legacy shortcut' }),
+    answer: async () => 'Legacy answer',
+  })
+  assert.equal(await adapter.prompt('Current request'), 'Model response.')
 })

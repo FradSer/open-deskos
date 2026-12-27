@@ -62,12 +62,17 @@ test('both displays use one authority and reconnect never replays a lost-receipt
     { type: 'Text', props: { value: 'Synthetic display detail' }, children: [] },
   ] } }
   let suppressReceipt = false
+  const agents = { state: 'live', tasks: [], botRevision: randomUUID() }
   const hub = net.createServer(socket => {
     upstreams.push(socket)
     readFrames(socket, async frame => {
       calls.push(frame)
       if (frame.type === 'host_apps_hello') await writeFrame(socket, { v: 1, type: 'host_apps_ready' })
-      if (frame.type === 'status') await writeFrame(socket, {v:1,type:'status',state:'idle',textInput:true,replyInput:true,message:'canonical'})
+      if (frame.type === 'status') await writeFrame(socket, {v:1,type:'status',state:'idle',textInput:true,replyInput:true,message:'canonical',agents})
+      if (frame.type === 'bot_command') {
+        if (frame.command.action === 'send') { socket.destroy(); return }
+        await writeFrame(socket, { v: 1, type: 'bot_result', requestId: frame.requestId, result: { ok: true, id: frame.command.id } })
+      }
       if(frame.type==='pi_config' && frame.command.action==='invalid')await writeFrame(socket,{v:1,type:'pi_config_result',requestId:frame.requestId,error:'Invalid selection'})
       else if(frame.type==='pi_config')await writeFrame(socket,{v:1,type:'pi_config_result',requestId:frame.requestId,result:frame.command.action==='cancel'?{}:{login:{state:'prompt',prompt:{type:'secret',message:'Fixture key'}}}})
       if (frame.type === 'text') {
@@ -94,6 +99,12 @@ test('both displays use one authority and reconnect never replays a lost-receipt
   }
   const a=await display(), b=await display()
   assert.equal(calls.filter(frame => frame.type === 'host_apps_hello').length, 1)
+  const sharedId = randomUUID()
+  await Promise.all([a, b].map(({ client }, index) => writeFrame(client, { v: 1, type: 'bot_command', requestId: sharedId,
+    command: { action: 'read', id: index ? 'second' : 'first' } })))
+  await until(() => [a, b].every(display => display.frames.some(frame => frame.requestId === sharedId)))
+  assert.equal(new Set(calls.filter(f => f.type === 'bot_command').map(f => f.requestId)).size, 2)
+  assert.deepEqual([a, b].map(display => display.frames.filter(f => f.type === 'bot_result').map(f => f.result.id)), [['first'], ['second']])
   const loginId=randomUUID()
   await writeFrame(a.client,{v:1,type:'pi_config',requestId:loginId,command:{action:'login',provider:'fixture',method:'api_key'}})
   await until(()=>a.frames.some(f=>f.requestId===loginId))
@@ -115,6 +126,7 @@ test('both displays use one authority and reconnect never replays a lost-receipt
   assert.deepEqual(a.frames.find(f=>f.type==='conversation'),b.frames.find(f=>f.type==='conversation'))
   assert.deepEqual(calls.find(f=>f.type==='text'),{v:1,type:'text',requestId,text:'只在 CM5 执行',replyTo})
   const late=await display()
+  assert.ok(!late.frames.some(f => f.type === 'bot_result'))
   assert.equal(late.frames.find(f=>f.type==='conversation').conversation.turns[0].message,'只在 CM5 执行')
   assert.deepEqual(late.frames.find(f=>f.type==='conversation').conversation.turns[0].replyPresentation,replyPresentation)
   suppressReceipt=true
@@ -124,6 +136,17 @@ test('both displays use one authority and reconnect never replays a lost-receipt
   await until(()=>calls.filter(f=>f.type==='status').length>=4)
   assert.equal(calls.filter(f=>f.requestId===lost).length,1)
   assert.equal(calls.filter(f=>f.type==='text').length,2)
+
+  const { createPersonalAgentClient } = await import('../../../runtime/shell/src/personal-agent-client.js')
+  const shell = createPersonalAgentClient({ socketPath: localPath, token: fixtureToken, reconnectDelayMs: 10 })
+  t.after(() => shell.stop())
+  shell.start()
+  await until(() => shell.snapshot().agents?.botRevision === agents.botRevision)
+  const command = { action: 'send', id: 'first', text: 'One request', revision: 'a'.repeat(64), cursor: 'b'.repeat(64) }
+  assert.deepEqual(await shell.botCommand(command), { ok: false, reason: 'unknown' })
+  await until(() => upstreams.length >= 3 && shell.snapshot().state === 'idle')
+  assert.equal(calls.filter(f => f.type === 'bot_command' && f.command.action === 'send').length, 1)
+  assert.ok(!late.frames.some(f => f.type === 'bot_result'))
 })
 
 test('restricted SSH uses an operator alias, a fixed command and no forwarding', () => {

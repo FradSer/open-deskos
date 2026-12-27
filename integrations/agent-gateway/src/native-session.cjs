@@ -7,7 +7,7 @@ const { spawn } = require('node:child_process')
 const { randomUUID, createHash } = require('node:crypto')
 const { createJsonlPeer, NativeProtocolError } = require('./jsonl-peer.cjs')
 const { protectNativeCommand, ensureStateDirectory } = require('./config-protection.cjs')
-const { normalizeEvents, bounded } = require('./readers.cjs')
+const { normalizeEvents, bounded, trackPiMessage } = require('./readers.cjs')
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
@@ -63,17 +63,28 @@ async function openNativeSession(agent, options = {}) {
   const runtimeId = randomUUID(), pendingRequests = new Map(), requestDescriptions = new Map()
   let peer, sdkQuery, sdkDrain, sdkInput, sdkChild, sessionFile = options.sessionFile, nativeSessionId = options.nativeSessionId || '', nativeTurnId = null
   let state = 'starting', closed = false, cancelling = false, sequence = 0, lastMessage = null, piMessageId = null
-  const partial = new Map()
+  const partial = new Map(), piCalls = new Set()
+  let piAnswer, piReason
   const notify = event => {
     if (event.type === 'request') requestDescriptions.set(event.requestId, event)
     if (['turn-ended', 'closed'].includes(event.type)) requestDescriptions.clear()
     options.onEvent?.(event)
   }
   const emitMessage = event => { lastMessage = event; notify({ type: 'message', event }) }
+  // Pi may start another run after agent_end. Keep one bounded candidate
+  // until settlement, so an intermediate stop never reaches the journal as final.
+  const flushPiAnswer = (finished = false) => {
+    if (piAnswer) {
+      const { stopReason, ...message } = piAnswer
+      emitMessage(finished ? piAnswer : message)
+    }
+    piAnswer = piReason = undefined
+  }
   const finishTurn = outcome => {
     if (!nativeTurnId) return
     const turnId = nativeTurnId
-    if (outcome === 'finished' && lastMessage?.kind === 'assistant') emitMessage({ ...lastMessage, partial: false, stopReason: 'stop' })
+    if (agent === 'pi') flushPiAnswer(outcome === 'finished')
+    else if (outcome === 'finished' && lastMessage?.kind === 'assistant') emitMessage({ ...lastMessage, partial: false, stopReason: 'stop' })
     nativeTurnId = null; cancelling = false; state = outcome === 'failed' ? 'error' : 'idle'
     for (const request of pendingRequests.values()) if (request.kind === 'claude-tool') { request.signal.removeEventListener('abort', request.abort); request.resolve({ behavior: 'deny', message: 'Turn ended' }) }
     pendingRequests.clear()
@@ -82,9 +93,12 @@ async function openNativeSession(agent, options = {}) {
   const convertMessage = row => {
     for (const event of normalizeEvents(agent, { nativeSessionId }, [{ row, offset: ++sequence }])) {
       if (event.kind === 'user') continue // The gateway journal owns admission and user-message identity.
-      emitMessage(agent === 'claude' ? { ...event, eventId: digest([runtimeId, nativeTurnId, row.uuid || sequence, event.kind, event.toolCallId || null]) }
-        : agent === 'pi' && event.kind === 'assistant' ? { ...event, eventId: piMessageId || digest([runtimeId, nativeTurnId, sequence]), partial: false,
-          ...(Number.isSafeInteger(row.message?.timestamp) ? { nativeMessageAt: row.message.timestamp } : {}) } : event)
+      if (agent === 'pi' && event.kind === 'assistant') {
+        const answer = { ...event, eventId: piMessageId || digest([runtimeId, nativeTurnId, sequence]), partial: event.partial === true,
+          ...(Number.isSafeInteger(row.message?.timestamp) ? { nativeMessageAt: row.message.timestamp } : {}) }
+        if (event.stopReason === 'stop') piAnswer = answer
+        else emitMessage(answer)
+      } else emitMessage(agent === 'claude' ? { ...event, eventId: digest([runtimeId, nativeTurnId, row.uuid || sequence, event.kind, event.toolCallId || null]) } : event)
     }
   }
   const endProcess = () => {
@@ -94,15 +108,39 @@ async function openNativeSession(agent, options = {}) {
   }
   function nativeRecord(record) {
     if (agent === 'pi') {
+      if (['agent_start', 'turn_start', 'message_update'].includes(record.type)
+        || ['message_start', 'message_end'].includes(record.type) && ['user', 'assistant', 'toolResult', 'tool'].includes(record.message?.role)) flushPiAnswer()
       if (record.type === 'agent_start') state = 'running'
       if (record.type === 'message_start' && record.message?.role === 'assistant') piMessageId = digest([runtimeId, nativeTurnId, ++sequence])
-      if (record.type === 'message_end' && record.message) { convertMessage({ type: 'message', message: record.message }); if (record.message.role === 'assistant') piMessageId = null }
+      if (record.type === 'message_end' && record.message) {
+        trackPiMessage(piCalls, record.message)
+        convertMessage({ type: 'message', message: record.message })
+        if (record.message.role === 'assistant') {
+          piReason = record.message.stopReason
+          if (piMessageId) partial.delete(piMessageId)
+          piMessageId = null
+        }
+      }
       if (record.type === 'message_update' && record.assistantMessageEvent?.type === 'text_delta') {
         const id = piMessageId ||= digest([runtimeId, nativeTurnId, ++sequence])
         const text = bounded((partial.get(id) || '') + record.assistantMessageEvent.delta, 16384)
         partial.set(id, text); emitMessage({ kind: 'assistant', eventId: id, text, partial: true })
       }
-      if (record.type === 'agent_end') finishTurn(cancelling ? 'cancelled' : lastMessage?.stopReason === 'error' ? 'failed' : 'finished')
+      if (record.type === 'agent_end' && Array.isArray(record.messages)) {
+        const pending = new Set()
+        let complete = false
+        for (const message of record.messages) complete = trackPiMessage(pending, message)
+        if (!complete) {
+          const reason = record.messages.at(-1)?.stopReason ?? piReason
+          flushPiAnswer()
+          piReason = reason
+        }
+      }
+      // Pi 1.12 sends willRetry even when false. Older peers end at agent_end.
+      if (record.type === 'agent_settled' || record.type === 'agent_end' && typeof record.willRetry !== 'boolean') {
+        const aborted = record.aborted === true || piReason === 'aborted' || record.type === 'agent_end' && cancelling
+        finishTurn(aborted ? 'cancelled' : piAnswer && !piCalls.size ? 'finished' : 'failed')
+      }
       if (record.type === 'extension_ui_request' && typeof record.id === 'string' && ['confirm', 'select', 'input', 'editor'].includes(record.method)) {
         pendingRequests.set(record.id, { kind: 'pi-ui', record })
         state = 'waiting'; notify({ type: 'request', requestId: record.id, kind: record.method, label: bounded(record.title || record.message || 'Agent input', 512), options: Array.isArray(record.options) ? record.options.slice(0, 32).map(value => bounded(value, 256)) : [] })
@@ -200,10 +238,14 @@ async function openNativeSession(agent, options = {}) {
       if (busy && !['steer', 'followUp'].includes(behavior)) throw new NativeProtocolError('native_turn_busy')
       if (busy && agent !== 'pi') throw new NativeProtocolError('native_queued_delivery_unavailable')
       const previous = { state, nativeTurnId, lastMessage }
-      if (!busy) { nativeTurnId = messageId; state = 'running'; lastMessage = null; cancelling = false; partial.clear(); piMessageId = null }
+      if (!busy) {
+        nativeTurnId = messageId; state = 'running'; lastMessage = null; cancelling = false; partial.clear()
+        piMessageId = null; piCalls.clear(); piAnswer = piReason = undefined
+      }
       try {
       if (agent === 'pi') {
         const result = await peer.request({ type: 'prompt', message: text, ...(behavior ? { streamingBehavior: behavior } : {}) })
+        if (!busy && result.data?.disposition === 'handled' && nativeTurnId === messageId) finishTurn('interrupted')
         return { accepted: true, delivery: result.data?.disposition === 'queued' || busy ? 'queued' : 'accepted', nativeSessionId, nativeTurnId }
       }
       if (agent === 'codex') {

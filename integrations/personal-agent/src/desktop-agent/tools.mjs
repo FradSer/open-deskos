@@ -11,7 +11,7 @@ export function createDesktopAgentTools(client) {
   const tool = (name, method, description, parameters, readOnly, admissionOnly = false) => defineTool({
     name, label: name, description,
     namespace: { name: 'desktop', description: 'Delegate tasks to the independent isolated desktop agent.' },
-    exposure: 'codemode', executionMode: 'sequential', parameters,
+    executionMode: 'sequential', parameters,
     outputSchema: Type.Object({ result: Type.Record(Type.String(), Type.Unknown()), admissionOnly: Type.Boolean(), reportedOnly: Type.Literal(true) }),
     annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: true },
     execute: async (_id, params, signal) => {

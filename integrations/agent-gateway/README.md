@@ -4,7 +4,7 @@ The Mac runs one resident gateway for Pi, Codex, Claude, and configured ACP prov
 DeskOS uses one session interface for their histories, replies, input requests, and cancellation.
 The gateway uses each agent's native protocol. It does not install agent plugins.
 The Reply button forwards the owner's text to the selected session without intent classification.
-Requests without a selected session still use the Personal Agent's intent router.
+Requests without a selected session use [Personal Agent tool selection](../personal-agent/docs/CONTRACT.md#tool-selection).
 Confirmed replies show the exact native answer after the matching turn finishes.
 Complete native answers of up to 600 characters use their original text without another summary generation.
 Their provenance records an exact source. Longer reports retain the reviewed summary path.
@@ -179,7 +179,13 @@ A lost mutation receipt never causes automatic resubmission.
 Restart preserves receipts and marks owned native connections interrupted.
 Explicit End disables automatic restoration.
 
-Pi uses RPC. Codex uses App Server JSON-RPC. Claude uses its official Agent SDK input stream.
+Pi uses RPC. Pi 1.12 sends `agent_settled` after the last retry.
+The gateway accepts `agent_end` as the boundary only for older clients that omit `willRetry`.
+A successful Pi turn requires a final text answer with `stop` and a result for each tool call.
+An empty or image-only result identifies the matching call without copying the image.
+When original events contradict an old completion, the reader corrects the view and keeps the journal unchanged.
+
+Codex uses App Server JSON-RPC. Claude uses its official Agent SDK input stream.
 ACP providers negotiate their native session capabilities.
 ACP output limits and refusal remain failed turns. Only `end_turn` reports successful completion.
 The native stop reason takes precedence over a requested cancellation.

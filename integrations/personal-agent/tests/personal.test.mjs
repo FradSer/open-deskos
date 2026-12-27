@@ -230,7 +230,7 @@ test('Given private notes When no host check is verified Then neither secondary 
       calls.push(kind);
       assert.fail('Private notes cannot start secondary inference');
     } });
-    runtime.beginTurn('Check a report.', 'agent_execute');
+    runtime.beginTurn('Check a report.');
     if (source === 'context') await memory.context('tea', () => runtime.markPrivateData());
     else await runtime.observeTools(createPersonalTools({ memory, skillPaths: [] })).find(tool => tool.name === 'memory_read').execute('read', {});
     await runtime.observeTools([{ name: 'check', execute: async () => ({ content: [{ type: 'text', text: 'report passed' }], details: {} }) }])[0].execute();
@@ -260,5 +260,5 @@ test('Given a coding profile, Intent selection is rejected before creating provi
   await writeFile(file, JSON.stringify(personal))
   await assert.rejects(loadPersonalConfig({ ODK_PERSONAL_AGENT_CONFIG: file }), /Invalid personal/)
   const { createPersonalAgent } = await import('../src/agent.mjs')
-  await assert.rejects(createPersonalAgent({ stateDir: join(dir, 'state'), personal }, { createIntentRouter: () => assert.fail('No provider before config rejection') }), /Intent.*personal/)
+  await assert.rejects(createPersonalAgent({ stateDir: join(dir, 'state'), personal }, { createToolSelector: () => assert.fail('No provider before config rejection') }), /Intent.*personal/)
 })

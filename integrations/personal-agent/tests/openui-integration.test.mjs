@@ -1,7 +1,8 @@
+import { OPENUI_EXAMPLE, OPENUI_EXAMPLES } from './fixtures/suggestion-examples.mjs'
 // End-to-end contract: OpenUI owns syntax and the full UI tree; the host still owns authority.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseSuggestionDocument, OPENUI_EXAMPLE, OPENUI_EXAMPLES, generationSystemPrompt, visibleUiText } from '../src/recommendations/index.mjs'
+import { parseSuggestionDocument, generationSystemPrompt, visibleUiText } from '../src/recommendations/index.mjs'
 import { validateGeneratedBatch } from '../src/recommendations/index.mjs'
 import {
   FULL_TREE_DOCUMENT, FULL_TREE_TYPE_COUNTS, EXTRA_DOCUMENT,
@@ -94,13 +95,15 @@ test('forged evidence inside the UI tree cannot replace host-issued evidence', (
   assert.throws(() => validateGeneratedBatch({ suggestions: [{ ...suggestions[0], ui: forgedUi }] }, topics, 8), /UI and host candidate fields disagree/)
 })
 
-test('advice that restates the action label is still rejected after parsing', () => {
+test('advice may quote the action label without creating another action', () => {
   const doc = `root = Suggestions([s1])
 s1 = Suggestion([a1, b1],"commute-anomaly","k",["e0"])
 a1 = Advice("通勤变慢了，请${actionLabel}。")
 b1 = ApprovedAction("open")`
   const { suggestions } = parseSuggestionDocument(doc)
-  assert.throws(() => validateGeneratedBatch({ suggestions }, topics, 8), /action label/i)
+  const [candidate] = validateGeneratedBatch({ suggestions }, topics, 8)
+  assert.equal(candidate.advice, suggestions[0].advice)
+  assert.equal(candidate.actionId, 'open')
 })
 
 test('the host refuses unresolved template markers and non-string semantic keys', () => {
@@ -121,10 +124,8 @@ test('the host refuses unresolved template markers and non-string semantic keys'
   assert.equal(validateGeneratedBatch({ suggestions: [renamed] }, topics, 8).length, 1)
 })
 
-// A bubble already renders advice. The host refuses a restated advice
-// sentence and repeated reading pairs, and binds every visible number to a
-// host-issued observation. uiText records exactly what the host validated.
-test('the host refuses a restated advice sentence and a repeated reading', () => {
+// The host validates source facts independently of captions and layout.
+test('the host validates structure and evidence without scoring repeated words', () => {
   const supported = parseSuggestionDocument(`root = Suggestions([s1])
 s1 = Suggestion([a1, r1, b1],"commute-anomaly","k",["e0","e1"])
 a1 = Advice("通勤比平时多了28分钟。")
@@ -136,12 +137,12 @@ b1 = ApprovedAction("open")`).suggestions[0]
   assert.deepEqual(visibleUiText(supported.ui), ['通勤用时', '52分钟', '平时用时', '24分钟'])
 
   const restated = structuredClone(supported)
-  uiNodes(restated.ui).find(node => node.type === 'Readings').children.unshift({ type: 'Heading', props: { value: supported.advice }, children: [] })
-  assert.throws(() => validateGeneratedBatch({ suggestions: [restated] }, topics, 8), /restates advice/i)
+  uiNodes(restated.ui).find(node => node.type === 'Readings').children.unshift({ type: 'Heading', props: { value: supported.advice } })
+  assert.throws(() => validateGeneratedBatch({ suggestions: [restated] }, topics, 8), /invalid reading or option list/)
 
   const repeated = structuredClone(supported)
   uiNodes(repeated.ui).find(node => node.type === 'Readings').children.push(structuredClone(uiNodes(repeated.ui).find(node => node.type === 'Reading')))
-  assert.throws(() => validateGeneratedBatch({ suggestions: [repeated] }, topics, 8), /repeats a reading/i)
+  assert.deepEqual(validateGeneratedBatch({ suggestions: [repeated] }, topics, 8)[0].ui, repeated.ui)
 })
 
 test('a concise heading or badge may name the subject of read-only Intent advice', () => {
@@ -162,8 +163,8 @@ n1 = OwnerStep("出门前带上轻外套。")`
   for (const type of ['Heading', 'Badge', 'Text']) {
     for (const value of [result.advice, '提示：' + result.advice + '请留意。']) {
       const repeated = structuredClone(parsed)
-      repeated.suggestions[0].ui.children.push({ type, props: { value }, children: [] })
-      assert.throws(() => validateGeneratedBatch(repeated, [topic], 1), /restates advice/i)
+      repeated.suggestions[0].ui.children.push({ type, props: { value } })
+      assert.deepEqual(validateGeneratedBatch(repeated, [topic], 1)[0].ui, repeated.suggestions[0].ui)
     }
   }
 })
@@ -243,7 +244,7 @@ test('the read-only Intent example binds measured evidence without borrowing its
   ), /number no cited observation supplies/i)
 })
 
-test('the shipped examples compose visibly different generic trees', () => {
+test('the test examples compose visibly different generic trees', () => {
   assert.ok(OPENUI_EXAMPLES.length >= 3)
   const shapes = []
   for (const doc of OPENUI_EXAMPLES) {
@@ -255,7 +256,7 @@ test('the shipped examples compose visibly different generic trees', () => {
     shapes.push([...new Set(uiTypes(s.ui))].sort().join(','))
   }
   assert.ok(new Set(shapes).size >= 3, `examples must differ in composition, got ${JSON.stringify(shapes)}`)
-  assert.match(generationSystemPrompt, /Different topics deserve different compositions/i)
+  assert.doesNotMatch(generationSystemPrompt, /Different topics deserve different compositions/i)
   assert.match(generationSystemPrompt, /Compose the card freely/i)
 })
 

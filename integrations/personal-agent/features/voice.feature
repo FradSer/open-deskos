@@ -1,4 +1,39 @@
 Feature: Resident push-to-talk coding agent
+  Scenario: A typed follow-up after restart retains a spoken turn
+    Given the resident transcribes a spoken request and returns a reply
+    When the owner restarts the resident and types another request
+    Then each request passes through tool selection and the assistant once
+    And the second model request includes the original transcript and the first reply
+    And the host does not repeat transcription or store the recording with the conversation
+
+  Scenario: Speech and typed messages share one foreground turn
+    Given the resident accepts a typed message or reserves the microphone
+    When processing succeeds or fails after recording cleanup
+    Then one foreground turn releases the recommendation watch
+    And a late callback cannot release a newer turn
+    And a failed cleanup prevents another capture until the host releases the device
+
+  Scenario: The speech provider returns several transcript fragments
+    Given a recording is within the upload limit
+    When the declared provider returns message fragments or a list of sentences
+    Then all fragments reach the same user turn in order
+    And the resident preserves Chinese word boundaries and spaces between English sentences
+    And a malformed or cancelled result cannot start a turn
+
+  Scenario: A speech provider stops responding
+    Given a standalone client has no other active event source
+    When the transport never responds or the response body stops sending data
+    Then the deadline cancels the provider request and any pending body
+    And the caller receives a safe error without waiting for the provider
+
+  Scenario: Every transcription has its own private Durable task
+    Given the host has bounded a recording for the declared local or cloud service
+    When the host transcribes the recording or the provider fails
+    Then Pi starts one task and closes its memory store without a retry
+    And the task records no audio, transcript, credential, path, or provider message
+    And it creates no conversation entries or model submissions
+    And both transports reject an invalid service URL before they read the recording
+
   Scenario: A capture startup impulse does not become a spoken turn
     Given microphone startup produces one loud frame and low-energy classifier hangover
     When classified silence follows before confirmed speech
@@ -53,57 +88,34 @@ Feature: Resident push-to-talk coding agent
     And the Pi adapter preserves full Markdown text for the service to bound once
     And resident instructions allow Markdown replies
 
-  Scenario: Real SDK assistant snapshots belong only to the current request
-    Given a resident SDK session with old conversation history
-    When a voice request receives public assistant streaming events
-    Then snapshots contain accumulated visible text across its successful assistant messages separated by blank lines
-    And thinking, tool arguments, tool results and old history are excluded
-    And failed retry-attempt text is removed without duplicating previous successful messages
-    And overflow recovery removes only its failed or truncated attempt, not earlier successful messages
-    And the final response uses the same accumulated successful message text
-    And a request without an assistant never falls back to an old reply
-    And failed or aborted requests fail safely even when retry removes the failed message
-    And the subscription is installed before prompting and removed on success or failure
-    And callbacks after completion and concurrent prompts cannot expose another request
+  Scenario: Only the current Durable submission supplies assistant text
+    Given a resident conversation contains previous requests
+    When a voice request receives committed tool rounds and a live draft
+    Then snapshots separate successful assistant messages with blank lines
+    And snapshots exclude reasoning, tool arguments, tool results and previous replies
+    And a replacement draft removes only the failed or truncated attempt
+    And the final response contains all successful assistant messages
+    And the host removes the subscription after success or failure
+    And a late event cannot change another request
 
-  Scenario Outline: Terminal overflow recovery never publishes a successful truncated reply
-    Given a voice transcript and successful assistant narration before a length-truncated response
-    And <recovery> before the terminal compaction event
-    When overflow compaction ends without retry because it <outcome>
-    And the SDK prompt resolves normally
-    Then the adapter rejects the request and removes the truncated attempt from snapshots
-    And the service reports a safe error retaining the transcript rather than an idle partial success
-    And provider details, queued snapshots and late callbacks cannot replace the safe error
-    And the SDK subscription is removed
-
-    Examples:
-      | recovery                                      | outcome                        |
-      | no earlier overflow recovery occurred         | failed with a provider error   |
-      | no earlier overflow recovery occurred         | was aborted or cancelled       |
-      | one compact-and-retry produced another length | exhausted its recovery attempt |
-
-  Scenario: A length-truncated response without recovery events is not complete
-    Given a voice transcript and a length-truncated assistant response
-    When the SDK cannot start overflow recovery and emits no compaction event
-    And the SDK prompt resolves normally
-    Then the adapter rejects the incomplete request
-    And the service retains the transcript with safe error feedback
-
-  Scenario: Successful maintenance compaction preserves a completed reply
-    Given an assistant response ended successfully
-    When overflow compaction succeeds without retry
-    Then the completed reply remains successful
+  Scenario: A failed or incomplete answer cannot become a successful voice reply
+    Given a voice transcript and a completed tool round
+    When a provider stops because of a length limit, a failure or cancellation
+    Then the resident discards the incomplete text
+    And the service retains the transcript and reports an error without provider details
+    And the same rule applies after an earlier attempt failed
+    And maintenance cannot change a completed answer
 
   Scenario: Transcribed input and coalesced live replies
     Given transcription has returned recognized plain text
-    When the SDK prompt starts and remains pending
+    When the Durable submission starts and remains pending
     Then thinking immediately publishes the transcript before prompting
     And transcript is bounded to 4096 UTF-16 code units with a visible truncation notice
     And only the display transcript is truncated, not the submitted request
     And pending visible reply snapshots are bounded to 16384 code units
     And updates coalesce to at most one per 100 milliseconds without repeating identical snapshots
     And completion immediately flushes the authoritative final reply as idle
-    And main forwards the streaming callback to the SDK adapter
+    And main forwards the streaming callback to the Durable adapter
     And pending timers and late callbacks cannot update a finished request, new recording or shutdown
     And failures retain the transcript but replace partial output with safe recovery text
     And a new request or shutdown clears both transcript and response

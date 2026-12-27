@@ -39,3 +39,32 @@ test('an assistant toolUse preamble cannot replace the latest reported terminal 
  const record=conclusionPage(machines).records[0]
  assert.equal(record.conclusion,'Previous terminal report');assert.equal(record.eventId,'first');assert.equal(record.conclusionIsLatestAssistant,false);assert.equal(record.execution,'reported_unverified')
 })
+
+test('only the final settled Pi answer can report completion of current work', () => {
+  const { latestAssistantConclusion } = require('../src/pi-conclusions')
+  const previous = { kind: 'assistant', text: 'Previous', stopReason: 'stop', eventId: 'previous' }
+  const prompt = { kind: 'user', text: 'Next' }
+  const answer = { kind: 'assistant', text: 'Current', stopReason: 'stop', eventId: 'current' }
+  const call = { kind: 'tool', text: 'Open', toolCallId: 'read-1' }
+  const result = { kind: 'result', text: 'Result', toolCallId: 'read-1' }
+  const page = (events, session = {}) => conclusionPage(new Map([['desk', {
+    sessions: new Map([[uuid, { session: { status: 'settled', ...session }, events }]]),
+  }]])).records[0]
+  for (const tail of [
+    [], [{ ...answer, partial: true }], [call], [call, result], [call, answer],
+    [call, { ...result, toolCallId: 'read-2' }, answer], [answer, call],
+    ...['toolUse', 'error', 'aborted', 'length'].map(stopReason => [{ ...answer, stopReason }]),
+  ]) {
+    const events = [previous, prompt, ...tail]
+    assert.equal(page(events).conclusionOutcome, 'unknown', JSON.stringify(tail))
+    assert.notEqual(page(events).eventId, 'previous', 'a newer owner message bounds the displayed report')
+    assert.notEqual(latestAssistantConclusion(events)?.stopReason, 'stop')
+  }
+  const events = [previous, prompt, call, result, answer]
+  assert.equal(page(events, { status: 'running' }).conclusionOutcome, 'unknown')
+  assert.equal(page(events, { state: 'error' }).conclusionOutcome, 'unknown')
+  assert.equal(page(events, { lastTurnOutcome: 'cancelled' }).conclusionOutcome, 'unknown')
+  assert.equal(page(events).conclusionOutcome, 'reported_finished')
+  assert.equal(page(events).eventId, answer.eventId)
+  assert.equal(page(events).execution, 'reported_unverified')
+})

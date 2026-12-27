@@ -40,8 +40,9 @@ The [Intent contract](INTENTS.md) owns natural-language editing, condition judgm
 Mem0 stores experience in a separate scope from explicit notes.
 The `experience` plugin adds a bounded list of matching titles to the model request.
 The `experience_list` tool searches with Mem0 or lists a page.
-The `experience_read` tool returns a complete entry by ID.
-Both tools give reference data to Durable Code Mode.
+Pass the short `ref` or the full ID to `experience_read`.
+The host resolves the reference in the same turn and checks that the entry remains active.
+Both tools supply reference data to direct calls and Code Mode.
 
 ## Completion checks
 
@@ -65,6 +66,12 @@ Admission checks cover explicitly requested task launches or prompt delivery.
 An admission receipt cannot prove downstream completion.
 The final answer identifies admission checks and states that downstream results remain unverified.
 The plugin never repeats a tool call or mutation.
+
+The host marks a receipt as `child_result` only for a finished task with a verified answer.
+The text and structured task must agree.
+The checker receives the task metadata and literal answer separately.
+It compares the assigned request, child answer, and parent answer.
+A verified handoff cannot prove an external effect.
 
 Model checks do not replace independent tests or physical device acceptance.
 The observer covers resident custom capabilities and coding-profile `read`, `grep`, `find`, and `ls` tools.

@@ -13,6 +13,33 @@ const READS = new Set(['list', 'status', 'history', 'events', 'health'])
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const failure = code => Object.assign(Error(code), { code })
 
+// Older Pi journals repeated an assistant event with a synthetic stop at
+// agent_end. Repair only the read view, preserving positions and native IDs.
+function readJournal(store, record) {
+  const rows = store.events(record.sessionId)
+  if (record.agent !== 'pi') return rows
+  const answers = new Map()
+  let latest
+  for (const { event } of rows) {
+    if (event.type === 'message') {
+      const message = event.event
+      if (message.kind === 'assistant' && !message.partial && message.eventId) {
+        const original = answers.get(message.eventId)
+        if (original && message.stopReason === 'stop') event.event = original
+        else answers.set(message.eventId, message)
+      }
+      if (message.kind !== 'user' || message.delivery === 'pending') latest = event.event
+    } else if (event.type === 'turn-ended') {
+      if (event.outcome === 'finished' && latest && (latest.kind !== 'assistant' || latest.partial || latest.stopReason !== 'stop')) {
+        event.outcome = latest.stopReason === 'aborted' ? 'cancelled' : 'failed'
+      }
+      latest = undefined
+      answers.clear()
+    }
+  }
+  return rows
+}
+
 function createSessionGateway({ stateDirectory, inventory = createSessionInventory(), openNativeSession = defaultOpenNativeSession,
   providers = { pi: {}, codex: {}, claude: {} }, now = Date.now, maxRunning = 8, authorizeProject = () => true, onDiagnostic = () => {} } = {}) {
   const store = createStateStore(stateDirectory), records = new Map(), runtimes = new Map(), locks = new Map(), drafts = new Map(), listeners = new Set(), opening = new Set(), controllers = new Map()
@@ -23,9 +50,12 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
   const save = record => { record.updatedAt = now(); store.write('sessions', record.sessionId, record) }
   for (const record of store.list('sessions')) {
     if (!record || !UUID.test(record.sessionId) || typeof record.agent !== 'string') throw failure('invalid_gateway_recovery_state')
-    const tail = store.events(record.sessionId)
+    const tail = readJournal(store, record)
+    const lastTurn = tail.findLast(row => row.event.type === 'turn-ended')?.event
     record.position = Math.max(record.position || 0, tail.at(-1)?.position || 0)
     if (record.lifecycle !== 'ended') { record.lifecycle = 'interrupted'; record.state = 'interrupted'; record.controlEpoch++; save(record) }
+    if (record.agent === 'pi' && record.lastTurnOutcome === 'finished' && lastTurn
+      && (!lastTurn.nativeTurnId || lastTurn.nativeTurnId === record.lastTurnId)) record.lastTurnOutcome = lastTurn.outcome
     records.set(record.sessionId, record)
   }
   const snapshot = id => {
@@ -45,17 +75,20 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
       capabilities: { read: true, reply: live && ['idle', 'error'].includes(state), cancel: live && Boolean(nativeTurnId), respond: live && Boolean(native?.requests?.length), resume: !live && Boolean(record.nativeSessionId) && record.explicitEnded !== true },
       gateway: true, requests: native?.requests || [] }
   }
-  const publish = record => { for (const listener of listeners) { try { listener(snapshot(record.sessionId)) } catch {} } }
+  const publish = (record, cause) => { for (const listener of listeners) { try { listener(snapshot(record.sessionId), cause) } catch {} } }
   const diagnose = (record, code) => { try { onDiagnostic({ agent: record.agent, sessionId: record.sessionId, nativeSessionId: record.nativeSessionId || null, code }) } catch {} }
   const append = (record, event) => {
     record.position++
     store.append(record.sessionId, { position: record.position, event })
-    save(record); publish(record)
+    save(record); publish(record, event.type)
   }
   function nativeEvent(record, event) {
     if (closed) return
     if (event.type === 'message') {
       if (event.event.kind === 'user') return // The admission journal owns submitted user messages.
+      // Pi streams one assistant message at a time. A retry can replace a
+      // draft whose failed message_end contained no visible text.
+      if (record.agent === 'pi' && event.event.kind === 'assistant') drafts.get(record.sessionId)?.clear()
       if (event.event.partial) {
         if (!drafts.has(record.sessionId)) drafts.set(record.sessionId, new Map())
         drafts.get(record.sessionId).set(event.event.eventId, event.event); publish(record)
@@ -126,7 +159,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
       try { inventory.source(id) } catch { await inventory.scan() }
       return inventory.history(id)
     }
-    const rows = store.events(id), events = new Map()
+    const rows = readJournal(store, records.get(id)), events = new Map()
     for (const row of rows) if (row.event.type === 'message') events.set(row.event.event.eventId, row.event.event)
     for (const draft of drafts.get(id)?.values() || []) events.set(draft.eventId, draft)
     const retained = []; let bytes = 0
@@ -155,10 +188,14 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
   const validText = text => typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 16384
   async function deliver(record, runtime, text, messageId, behavior) {
     record.controlEpoch++
+    const previousGoal = record.latestGoal
     record.latestGoal = text.slice(0, 8192)
     const idle = ['idle', 'error'].includes(runtime.snapshot().state)
     if (!record.currentTurnId || idle) record.currentTurnId = messageId
-    if (idle) drafts.delete(record.sessionId)
+    if (idle) {
+      drafts.delete(record.sessionId)
+      delete record.errorCode
+    }
     const event = { kind: 'user', text, eventId: messageId, delivery: 'pending' }
     append(record, { type: 'message', event })
     try {
@@ -166,7 +203,17 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
       append(record, { type: 'message', event: { ...event, delivery: receipt.delivery } })
       return { ...receipt, session: snapshot(record.sessionId) }
     } catch (error) {
-      append(record, { type: 'message', event: { ...event, delivery: ['native_request_refused', 'native_turn_busy', 'native_queued_delivery_unavailable'].includes(error.code) ? 'refused' : 'unconfirmed' } })
+      const refused = ['native_request_refused', 'native_turn_busy', 'native_queued_delivery_unavailable'].includes(error.code)
+      // A refusal is a delivery receipt. It cannot own a turn or replace the
+      // current goal. Unconfirmed deliveries still need their correlation ID.
+      if (refused) {
+        record.latestGoal = previousGoal
+        if (record.currentTurnId === messageId) {
+          record.currentTurnId = null
+          record.errorCode = error.code
+        }
+      }
+      append(record, { type: 'message', event: { ...event, delivery: refused ? 'refused' : 'unconfirmed' } })
       throw error
     }
   }
@@ -278,7 +325,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
           else {
             const limit = request.limit ?? 100
             if (!Number.isSafeInteger(request.after) || request.after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 300 || !records.has(request.sessionId)) throw failure('invalid_event_position')
-            const rows = store.events(request.sessionId), remaining = rows.filter(row => row.position > request.after)
+            const rows = readJournal(store, records.get(request.sessionId)), remaining = rows.filter(row => row.position > request.after)
             const gap = request.after > 0 && rows.length > 0 && rows[0].position > request.after + 1
             const selected = gap ? [] : remaining.slice(0, limit)
             result = { records: selected, position: selected.at(-1)?.position || request.after, hasMore: !gap && remaining.length > selected.length, requiresSnapshot: gap }

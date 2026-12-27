@@ -28,7 +28,7 @@ test('a declared environment transcribes one file with no further arguments', as
     assert.equal(options.headers.Authorization, 'Bearer device-local-bearer')
     return new Response(JSON.stringify({ output: { choices: [{ message: { content: [{ text: ' 開啟 Markdown。' }] } }] } }))
   }, { ALIYUNCS_TOKEN: 'device-local-bearer' })
-  assert.equal(text, '开启 Markdown。')
+  assert.equal(text, '開啟 Markdown。')
 })
 
 test('an explicit endpoint overrides the environment without changing the provider', () => {

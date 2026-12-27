@@ -1,6 +1,6 @@
 import { chmodSync, lstatSync, realpathSync, openSync, closeSync, unlinkSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { readLocalFile } from './personal-config.mjs'
+import { readLocalFile } from './local-file.mjs'
 import { createWindowsPrivatePaths } from './proactive-private-windows.mjs'
 
 // This is deliberately conservative, not a claim of complete secret detection.

@@ -84,17 +84,22 @@ The listener is an execution surface with the host user's capability. Keep it LA
 <a id="adr-0014"></a>
 ### ADR-0014: Coordinator and full-capability Hosted Pi
 
-The operator reversed the former edit/test prompt guardrail, then removed direct implementation from the resident coordinator. One Hosted Pi worker capability serves voice and Console requests. It can commit, push, install, deploy, activate releases and restart services under the request's authorization. A transcript is not blanket authorization. Mis-transcribed delegated speech remains an accepted capability risk. No global second confirmation or restricted voice worker was adopted.
+One Hosted Pi worker serves voice and Console requests.
+The resident delegates coding tasks to this worker.
+The worker can commit, push, install, deploy, activate releases, or restart services within the request's authorization.
+A transcription error can change a delegated request.
 
-The candidate resident uses Pi Durable; Hosted Pi workers retain Coding Agent.
+Pi Durable runs the resident, its child agents, and Hosted Pi workers.
+[Bot conversations](../../../integrations/personal-agent/docs/AGENT_TASKS.md) separate assignments, direct messages, and room discussions.
+Hosted Pi retains its task-control protocol and projects committed entries into Console history.
 The [Personal Agent manifest](../../../integrations/personal-agent/package.json) owns their pinned versions.
 Installed host CLIs require separate version verification.
 Register each reviewed capability once as a Durable tool.
-Jev selects the intent; code activates that intent's execution allowlist.
+A private Alma analysis asks the current Pi model to select names from the installed catalog.
 The provider transport advertises only Code Mode while the execution configuration retains active reviewed names.
 Direct and nested calls use the same parameter validation, executor, and turn-level mutation reservations.
 Completion, failure, and cancellation deactivate the selected tools.
-The [intent-routing contract](../../../integrations/personal-agent/docs/CONTRACT.md#intent-routing) owns this mechanism.
+The [tool selection contract](../../../integrations/personal-agent/docs/CONTRACT.md#tool-selection) defines admission, cancellation, and read-only defaults.
 The coding coordinator also registers `read`, `grep`, `find`, and `ls`.
 Generic `write`, `edit`, `bash`, and `powershell` remain denied on resume.
 The personal profile also denies inspection built-ins.
@@ -110,11 +115,26 @@ Auxiliary classifier/image execution is disabled.
 Failed calls keep partial output.
 Completed side effects do not roll back or authorize retry.
 
-Both coordinator profiles and Hosted Pi treat project settings as untrusted and read only the operator's agent settings scope. A trusted checkout could load/install repository-named extensions, skills, prompts or packages. The worker adds exactly two host-owned factories: SDK codemode and check metadata. DiDi confirmation and the personal profile's exact-current-turn memory grant remain enforced through nested calls.
+Both resident profiles and Hosted Pi read the operator's settings and treat project settings as untrusted.
+Hosted Pi loads Pi Durable coding tools and host hooks.
+The operator's tool list controls access to built-in tools and command checks.
+Nested calls retain the same order confirmation and memory permissions as direct calls.
 
-Keep development-root admission, concurrency cap, durable receipts, truthful outcomes, no interrupted-task replay and no retry of uncertain mutations. Admission is not an OS sandbox. Candidate check evidence records process exit and source samples before/after: tracked content/deletions, executable modes, symlink targets without following them, and nonignored untracked files. Exclude dependencies, ignored files, external services and environment. Matching samples are not immutable snapshots or proof of no intervening changes. Unreadable, unstable or oversized scopes report unavailable.
+The host enforces project roots and concurrency limits.
+It retains receipts across restarts and prevents automatic replay of interrupted work and uncertain changes.
+Candidate checks record process exit and source samples before and after the command.
+Samples include tracked changes, executable modes, symbolic link targets and visible untracked files.
+They exclude dependencies, ignored files, external services and environment variables.
+Matching samples cannot prove that the source stayed unchanged.
+The host reports unreadable, unstable or oversized samples as unavailable.
 
-Checks persist in tool history, not mutation receipts. Request digests identify idempotency, not source candidates. `finished` is a turn outcome; `verification: not_run` means no independent verifier. Exit zero/model prose cannot certify adequate checks. Lessons are reference data. Mem0 OSS stores searchable Personal Agent memory. The private owner `MEMORY.md` supplies standing preferences. Named notes require an explicit current-turn command. Keeping resident mutation tools, split voice/Console workers and model-selected grant labels were rejected. [Personal Agent operations](PERSONAL_AGENT_DEPLOYMENT.md) and its integration documentation own current control procedures.
+Check results stay in the tool history. Request digests identify repeated requests.
+`finished` describes the turn outcome. `verification: not_run` means that no independent verifier ran.
+A successful command alone cannot establish test coverage.
+Mem0 OSS stores searchable Personal Agent memory.
+The private owner `MEMORY.md` supplies standing preferences.
+Named notes require an explicit command in the current turn.
+[Personal Agent operations](PERSONAL_AGENT_DEPLOYMENT.md) defines the control procedures.
 
 <a id="adr-0015"></a>
 ### ADR-0015: Live-first Pi Sessions and Pi reading
@@ -256,7 +276,10 @@ Configured latitude/longitude always win. An explicit empty location disables lo
 
 `ODK_PERSONAL_AGENT_STT_PROVIDER` declares `openai` multipart (default) or `aliyun` DashScope JSON before file/network access. Do not infer shape from URL or include configured values in errors. OpenAI uses `ODK_PERSONAL_AGENT_STT_KEY_FILE`; Aliyun uses `ALIYUNCS_TOKEN`; no credential fallback. A declared cloud provider wins over local `ODK_STT_PORT`/bridge settings.
 
-Both preserve normalization, language/context meaning, 25,000,000-byte upload, 45-second timeout, 64 KiB response and safe failure. [VOICE_FEEDBACK](VOICE_FEEDBACK.md#language-and-provider-contract) owns exact payload rules. URL inference, replacing multipart, a separate ASR fork and remote-readable local file paths were rejected: they break gateways/local contracts or duplicate bounds. Inline audio keeps capture local and removable.
+Both preserve the provider text and apply only explicit language and context hints.
+Both enforce a 25,000,000-byte upload limit, a 45-second timeout, and a 64 KiB response limit.
+[VOICE_FEEDBACK](VOICE_FEEDBACK.md#language-and-provider-contract) defines the payload rules.
+The host sends audio data directly and keeps local recording paths private.
 
 <a id="adr-0031"></a>
 ### ADR-0031: Resident Personal Agent on every host
@@ -375,21 +398,20 @@ A separate address uses the selected Pi provider credentials and headers.
 An authentication address that conflicts with an explicit Jev address causes a configuration error.
 A remote custom Jev address requires HTTPS.
 Overview uses the generation endpoint only and makes no Jev classification request.
-Jev remains available to intent routing, proposals, and other judgment consumers.
+Jev can evaluate saved Intent conditions and requested changes.
 
 For Overview, the host sends anonymous source and service identifiers.
 It replaces free text with a fixed marker and sends coarse numeric ranges.
 State words, data categories, length ranges, and timing can still reveal information.
 The generation model returns finite selectors.
-The host admits one complete fact from every service that fits the shared display budget.
-A partial selection is completed in importance order.
-An empty model selection keeps the most important current facts.
-Plant, weather, holding, and quota copy omits repeated source labels and window words; the icon names the service.
-Those bindings do not verify the source or guarantee correct ranking.
+The model chooses the facts, order, and grouping within the display budget.
+It can select no facts. Only explicit owner pins can add eligible facts.
+The host binds each selected fact to a current reading.
+A binding cannot establish the accuracy of the source.
 
-If generation fails, the host selects local source facts and reports an error state.
-Local fallback admits current facts up to the same display budget; local attention is coarse.
-An explicit cancellation stops the request instead of publishing a fallback.
+After a generation failure the host rechecks earlier selections and owner pins against current readings.
+An inventory failure clears unverifiable content.
+Cancellation prevents late publication.
 Other Agent requests have their own data and fallback contracts.
 
 ## Current Shell plugin composition
@@ -882,7 +904,7 @@ Failure withdraws live values; an explicit stale presentation cannot become live
 
 #### Creation and recoverable lifecycle
 
-Voice and text enter the existing creation workflow with the same authority.
+Voice and text requests use the same tool selection and authorization checks.
 The coordinator resolves existing packages, configured targets, and reusable Services before requesting another implementation.
 Hosted Pi returns exact candidate identities, compatibility requirements, validation results, and missing capabilities.
 Drafting or a request to place UI does not authorize private Service activation.
@@ -922,7 +944,7 @@ The feature file states acceptance intent; the runtime contract identifies execu
 | 3 | Named private bindings and reviewed Futu connector; existing service lifecycle | Test-provider query limits, secret containment, destination pinning, revocation, and unchanged external OpenD |
 | 4 | Generic producer adapter and frame read bridge; existing registry and installed runtime | Closed-UI refresh, bounded collections, scoped reads, generation rejection, and finite Overview selection |
 | 5 | Composition activation and recovery; existing catalog and service reservations | Fault injection at selection boundaries; compatible UI-only updates; safe removal and grant-aware rollback |
-| 6 | Reviewed templates through resident creation; existing intent routing | Exact receipts, truthful pending states, no unknown replay, and separately authorized real provider/device acceptance |
+| 6 | Reviewed templates and resident tool selection | Exact receipts, accurate pending states, and separate authorization for provider and device acceptance |
 
 Stages 1–5 expose no new resident service mutation tool before their enforcement gates pass.
 Initial implementation does not add an intent per provider or load arbitrary generated tools into the resident.

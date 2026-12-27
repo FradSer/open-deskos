@@ -1,3 +1,4 @@
+import { hostedSession } from './helpers/hosted-session.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -20,7 +21,7 @@ for (const selected of [false, true]) {
     const running = new Promise(resolve => { entered = resolve })
     const events = []
     // Both factories use the existing engine. This checks composition, not an independent task algorithm.
-    const createService = () => createTaskService(config, { runTask: ({ signal }) => {
+    const createService = () => createTaskService({ ...config, idleMs: 0 }, hostedSession(({ signal }) => {
       executions++
       return new Promise(resolve => {
         const cancelled = () => resolve({ text: '', stopReason: 'aborted' })
@@ -28,7 +29,7 @@ for (const selected of [false, true]) {
         else signal.addEventListener('abort', cancelled, { once: true })
         entered()
       })
-    } })
+    }))
     const composition = createTaskComposition({
       openChannel: async handler => { handle = handler; return { disconnectClients() {}, close() { events.push('listener.close') } } },
       createService: () => { assert.equal(selected, false, 'selected service must not construct the default'); return createService() },

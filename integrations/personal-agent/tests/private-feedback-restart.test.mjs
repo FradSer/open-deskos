@@ -25,13 +25,11 @@ function port({ account = 'owner@example.invalid', revision = 'b'.repeat(64), bo
 }
 function watch(store, privateSources, inputs, now = timestamp) {
   return new ProactiveWatch({ config: ownerConfig(), privateSources, now: () => now, read: async () => { throw Error('No public reads') },
-    publish() {}, save: async () => {}, phrase: async ({ advice }) => advice, execute: async () => { throw Error('No action replay') },
+    publish() {}, save: async () => {}, execute: async () => { throw Error('No action replay') },
     canExecute: () => false, loadState: store.load, saveState: store.save, feedbackMemoryEnabled: true,
     feedbackStore: fixtureMem0({ beforePut: input => inputs.push(input) }).scope('owner', 'feedback'),
     generate: async ({ topics }) => ({ suggestions: topics.map(topic => ({ topicId: topic.id, key: 'notification',
       advice: '先确认这次发布是否由本人操作。', actionId: 'review', evidenceIds: topic.evidence.map(e => e.id) })) }),
-    judge: async ({ candidates }) => ({ model: 'jev-fixture', answers: Object.fromEntries(candidates.map(c => [c.id,
-      { probability: 0.99, groundingProbability: 0.99, threshold: 0.8 }])) }),
   })
 }
 async function until(predicate) {

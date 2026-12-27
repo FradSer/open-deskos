@@ -46,8 +46,8 @@ async function startGatewayServer(options = {}) {
           || !Array.isArray(request.projects) || !request.projects.length || request.projects.length > 32 || !request.projects.every(project => typeof project === 'string' && path.isAbsolute(project))) { socket.destroy(); return }
         const completed = new Set()
         const write = frame => { if (!socket.destroyed && socket.writableLength < 65536) socket.write(JSON.stringify({ version: 1, requestId: request.requestId, ...frame }) + '\n') }
-        const unsubscribe = gateway.subscribe(session => {
-          if (!session || !uuid.test(session.lastTurnId || '') || !['finished', 'failed', 'cancelled'].includes(session.lastTurnOutcome) || session.nativeTurnId
+        const unsubscribe = gateway.subscribe((session, cause) => {
+          if (cause !== 'turn-ended' || !session || !uuid.test(session.lastTurnId || '') || !['finished', 'failed', 'cancelled'].includes(session.lastTurnOutcome) || session.nativeTurnId
             || !request.projects.some(project => session.cwd === project || session.cwd.startsWith(project.replace(/\/$/, '') + path.sep))) return
           const key = session.sessionId + ':' + session.lastTurnId
           if (completed.has(key)) return

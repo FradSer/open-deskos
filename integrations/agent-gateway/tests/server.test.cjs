@@ -88,17 +88,28 @@ test('one gateway publishes authoritative provider histories only after the desk
   let publish, text = 'first'
   const id = randomUUID()
   const gateway = { subscribe(listener) { publish = listener; return () => {} }, async handle(request) {
-    return request.command === 'list' ? { ok: true, sessions: [{ sessionId: id, agent: 'codex', nativeSessionId: 'native', status: 'unknown', revision: text, cwd: '/workspace' }] }
-      : { ok: true, events: [{ kind: 'assistant', text, eventId: 'message', stopReason: 'stop' }] }
+    return request.command === 'list' ? { ok: true, sessions: [{ sessionId: id, agent: 'codex', nativeSessionId: 'native', status: 'unknown', revision: text, cwd: '/workspace' },
+        { sessionId: 'pi-native', agent: 'pi', nativeSessionId: 'pi-native', status: 'running', revision: text, cwd: '/workspace' }] }
+      : request.sessionId === 'pi-native' ? { ok: true, events: [
+          { kind: 'assistant', text: 'Limited', eventId: 'one', stopReason: 'length' },
+          { kind: 'assistant', text: 'Draft', eventId: 'two', partial: true, stopReason: 'stop' },
+        ] }
+        : { ok: true, events: [{ kind: 'assistant', text, eventId: 'message', stopReason: 'stop' }] }
   } }
   const reporter = createDeskReporter({ gateway, desks: [{ address: '127.0.0.1:' + receiver.address().port, machine: 'Mac', token: 'test-token' }], intervalMs: 100000 })
   t.after(async () => { await reporter.close(); for (const socket of sockets) socket.destroy(); await new Promise(resolve => receiver.close(resolve)) })
   reporter.start()
   const until = async check => { const deadline = Date.now() + 2000; while (!check()) { assert.ok(Date.now() < deadline); await new Promise(resolve => setTimeout(resolve, 10)) } }
-  await until(() => frames.some(frame => frame.type === 'events'))
+  await until(() => frames.some(frame => frame.type === 'events' && frame.sessionId === 'pi-native'))
   text = 'second'; publish()
-  await until(() => frames.filter(frame => frame.type === 'events').length === 2)
-  const histories = frames.filter(frame => frame.type === 'events')
+  await until(() => frames.filter(frame => frame.type === 'events').length === 4)
+  const histories = frames.filter(frame => frame.type === 'events' && frame.sessionId === id)
+  const pi = frames.filter(frame => frame.type === 'events' && frame.sessionId === 'pi-native')
+  assert.equal(pi.length, 2)
+  for (const frame of pi) {
+    assert.deepEqual(frame.events.map(event => event.stopReason), ['length', undefined])
+    assert.equal(frame.events.at(-1).partial, true)
+  }
   assert.deepEqual(histories.map(frame => frame.events[0].text), ['first', 'second'])
   assert.ok(histories.every(frame => frame.replace === true))
   assert.ok(frames.filter(frame => frame.type === 'sessions').every(frame => frame.sessions[0].gateway === true))

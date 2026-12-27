@@ -1,3 +1,4 @@
+import { ToolPreconditionError } from '../errors.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -176,10 +177,10 @@ export async function openMcpSession(manifest, { env = process.env, signal, time
       if (closed) throw Error('MCP session is closed')
       signal?.throwIfAborted()
       await discover(signal)
-      if (!TOOL_NAME.test(name) || !definitions.has(name)) throw Error('MCP tool is not declared or available')
+      if (!TOOL_NAME.test(name) || !definitions.has(name)) throw new ToolPreconditionError('MCP tool is not declared or available')
       const definition = definitions.get(name)
       if (definition.taskRequired) throw Error('MCP tool requires task-based execution, which is unsupported')
-      if (!args || typeof args !== 'object' || Array.isArray(args) || Buffer.byteLength(JSON.stringify(args)) > 32768 || !definition.validate(args).valid) throw Error('MCP tool arguments do not match its declared schema')
+      if (!args || typeof args !== 'object' || Array.isArray(args) || Buffer.byteLength(JSON.stringify(args)) > 32768 || !definition.validate(args).valid) throw new ToolPreconditionError('MCP tool arguments do not match its declared schema')
       signal?.throwIfAborted()
       try {
         const result = await withDeadline(callSignal => client.request({ method: 'tools/call', params: { name, arguments: args } }, CallToolResultSchema, { timeout: timeoutMs, signal: callSignal }), signal, timeoutMs)

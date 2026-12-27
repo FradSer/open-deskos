@@ -103,6 +103,8 @@ app.whenReady().then(async () => {
     for (const [width, height] of [[1280, 800], [1920, 1280], [960, 640]]) {
       win.setContentSize(width, height)
       await js(`until(() => innerWidth === ${width} && innerHeight === ${height})`)
+      // The resize handler applies the desk and composer widths on the next frame.
+      await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
       for (const theme of ['instrument', 'pixel', 'border-beam', 'liquid-glass']) {
         await js(`(async () => {
           await odkTheme.set('${theme}');
@@ -673,7 +675,7 @@ app.whenReady().then(async () => {
       const launch = document.querySelector('[data-widget="odk.tile.pi-sessions"] .widget-launch');
       await until(() => document.querySelector('#pages-track .page[data-page-id="home"]').getBoundingClientRect().left === document.getElementById('pages-viewport').getBoundingClientRect().left);
       if (document.activeElement !== launch || !document.getElementById('app-view').hidden || odkAppPlatform.active()) throw Error('Status must focus the Home Widget without opening its App: ' + JSON.stringify({ activeElement: { tag: document.activeElement?.tagName, id: document.activeElement?.id, widget: document.activeElement?.closest('[data-widget]')?.dataset.widget }, appHidden: document.getElementById('app-view').hidden, activeApp: odkAppPlatform.active(), index: [...document.querySelectorAll('#dots .dot')].findIndex(dot => dot.classList.contains('active')), trace: navigationInputTrace }));
-      if (document.getElementById('sb-pi-status').title !== 'Show Pi Sessions widget') throw Error('Status action must identify the Widget');
+      if (document.getElementById('sb-pi-status').title !== 'Show Agent Sessions widget') throw Error('Status action must identify the Widget');
     })()`)
     console.log('PASS ' + theme + ': three display pages and Pi status focuses its sole Widget App entry')
     await js(`(async () => {

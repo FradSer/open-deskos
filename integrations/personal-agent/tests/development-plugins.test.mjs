@@ -15,6 +15,7 @@ import { protectProactivePath } from '../src/proactive-private.mjs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
+import { openuiBatch } from './openui-fixtures.test.mjs'
 
 async function selection(t, name, source) {
   const dir = await mkdtemp(join(tmpdir(), 'bot-plugins-'))
@@ -232,6 +233,7 @@ for (const name of Object.keys(BOT_PORTS)) {
 
 test('independent selected Home preserves service pushes, unavailable readings, recovery, and restart', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const { compileHomeSelection, homeFactVariables } = await import('../src/home-template.mjs')
   const selected = await selection(t, 'home', `exports.create = ctx => {
     const provider = require('./readings.cjs')
     const service = ctx.get('${BOT_PORTS.service}')
@@ -264,20 +266,25 @@ test('independent selected Home preserves service pushes, unavailable readings, 
               failedSources: readings.filter(source => source.state !== 'live').length, incompleteSources: readings.filter(source => partial(source.value)).length }
             const omittedSources = catalog.filter(source => source.home.mode !== 'hidden').length - readings.length
             if (!readings.length) { home.publish('empty', { items: [], generatedAt: provider.now(), omittedSources }); return }
-            home.publish('loading')
-            const items = [readings.slice(0, 4), readings.slice(4)].filter(group => group.length).map(group => {
-              const segments = group.flatMap((source, index) => {
-                const text = source.state !== 'live' ? source.label + ' is ' + source.state
-                  : source.home.icon === 'weather' ? source.label + ' ' + source.value.temperatureC.toFixed(2) + '°C'
-                    : source.label + ' ' + source.value.count + ' sessions'
-                return [...(index ? [{ text: ' and ' }] : []), { text, icon: source.home.icon }]
-            })
-              segments.push({ text: '.' })
+            if (!home.selection || provider.now() - home.selection.generatedAt >= 15 * 60 * 1000) {
+              home.publish('loading')
+              home.selection = { ids: provider.choose(readings.map(source => source.id)), generatedAt: provider.now() }
+            }
+            const ids = new Set([...home.selection.ids, ...provider.preferences.mustShow])
+            const selected = Array.from(ids, id => readings.find(source => source.id === id)).filter(Boolean)
+            const items = [selected.slice(0, 4), selected.slice(4)].filter(group => group.length).map(group => {
+              const segments = group.map((source, index) => {
+                const fact = source.state !== 'live' ? source.label + ' ' + source.state
+                  : source.home.icon === 'weather' ? 'Temperature is ' + source.value.temperatureC.toFixed(2) + '°C'
+                    : 'Count is ' + source.value.count
+                const join = index === group.length - 1 ? '.' : index === group.length - 2 ? ' and ' : ', '
+                return { text: fact + join, icon: source.home.icon }
+              })
               return { text: segments.map(segment => segment.text).join(''), segments,
                 sources: group.map(source => ({ id: source.id, label: source.label, state: source.state, ...(Number.isFinite(source.updatedAt) ? { updatedAt: source.updatedAt } : {}) })) }
             })
-            home.publish('live', { items, generatedAt: provider.now(), omittedSources })
-          } catch { home.publish(home.frame.items.length ? 'stale' : 'error') }
+            home.publish(items.length ? 'live' : 'empty', { items, generatedAt: home.selection.generatedAt, omittedSources })
+          } catch { home.publish('error', { items: [], generatedAt: 0 }) }
         })().finally(() => { home.pending = null })
         return home.pending
       },
@@ -293,6 +300,8 @@ test('independent selected Home preserves service pushes, unavailable readings, 
     exports.read = async signal => JSON.parse(await fs.readFile(__dirname + '/readings.json', { encoding: 'utf8', signal }))`)
   const provider = createRequire(import.meta.url)(providerFile)
   const read = provider.read
+  const pinned = 'odk.app.pi-sessions'
+  provider.preferences = { version: 1, mustShow: [pinned], privateSources: [pinned] }
   const reading = (count, state = 'live') => ({ id: 'pi', label: 'Pi', state, updatedAt: 1000,
     value: state === 'live' ? { count } : null,
     home: { mode: 'required', priority: 100, icon: 'sessions', fields: ['count'] } })
@@ -301,6 +310,11 @@ test('independent selected Home preserves service pushes, unavailable readings, 
     await writeFile(input, JSON.stringify([reading(2)]))
     let generations = 0, releasePending = () => {}, now = 2000
     provider.now = () => now
+    let selectedIds
+    provider.choose = ids => {
+      generations++
+      return selectedIds ?? ids
+    }
     const service = new PersonalAgentService({ record: async () => assert.fail('no capture'),
       transcribe: async () => assert.fail('no transcription'), prompt: async () => assert.fail('no voice request') })
     const resident = createPersonalAgentComposition({
@@ -309,61 +323,70 @@ test('independent selected Home preserves service pushes, unavailable readings, 
       initialize: () => ({ agent: { abort() {}, close() {} } }),
       createHome() {
         assert.equal(external, false, 'selected Home must not construct the default implementation')
-        return new HomeBriefing({ requireBindings: true, list: signal => provider.read(signal),
+        return new HomeBriefing({ preferences: provider.preferences, list: signal => provider.read(signal),
           read: async (id, signal) => (await provider.read(signal)).find(source => source.id === id),
-          generate: async ({ readings }) => {
-            generations++
-            return { items: [readings.slice(0, 4), readings.slice(4)].filter(group => group.length).map(group => {
-              const segments = group.flatMap((source, index) => {
-                const label = '{{' + source.id + '|@label|text}}'
-                const text = source.state !== 'live' ? label + ' is {{' + source.id + '|@state|text}}'
-                  : source.home.icon === 'weather' ? label + ' {{' + source.id + '|temperatureC|celsius}}'
-                    : label + ' {{' + source.id + '|count|integer}} sessions'
-                return [...(index ? [{ text: ' and ' }] : []), { text, icon: source.home.icon }]
-              })
-              segments.push({ text: '.' })
-              return { text: segments.map(segment => segment.text).join(''), segments, readingIds: group.map(source => source.id) }
-            }) }
+          generate: async ({ readings, now, preferences }) => {
+            const facts = homeFactVariables(readings, now, preferences)
+            const indexes = provider.choose(readings.map(source => source.id)).map(id => facts.findIndex(fact => fact.id === id))
+            const items = [indexes.slice(0, 4), indexes.slice(4)].filter(group => group.length).map(sources => ({ sources }))
+            return compileHomeSelection({ items }, facts)
           }, publish: frame => service.publishBriefing(frame), now: () => now })
       },
       onHome(home, current, context) { current.attachHome(home); context.onCleanup(() => current.attachHome(undefined)) },
     })
     const snapshots = []
-    const push = async (predicate, elapsed = 15 * 60 * 1000) => {
+    const push = async (state = 'live', elapsed = 15 * 60 * 1000) => {
       now += elapsed
-      const published = new Promise(resolve => {
-        const off = service.subscribe(frame => { if (predicate(frame.briefing)) { off(); resolve() } })
-      })
       service.servicePush(['pi'])
       t.mock.timers.tick(1000)
-      await published
+      const { pending } = resident.port(BOT_PORTS.home)
+      assert.ok(pending, 'the service push must start a refresh')
+      await pending
+      assert.equal(service.status.briefing?.state, state)
       snapshots.push(structuredClone(service.status.briefing))
     }
     try {
       await resident.start()
       const first = resident.port(BOT_PORTS.home), runtime = resident.port(BOT_PORTS.runtime), channel = resident.port(BOT_PORTS.channel)
       await first.refresh()
-      assert.equal(service.status.briefing.items[0].text, 'Pi 2 sessions.')
+      assert.equal(service.status.briefing.items[0].text, 'Count is 2.')
       snapshots.push(structuredClone(service.status.briefing))
       await writeFile(input, JSON.stringify([reading(5)]))
-      await push(frame => frame?.state === 'live' && frame.items[0]?.text === 'Pi 5 sessions.', 5 * 60 * 1000)
-      assert.equal(generations, external ? 0 : 1)
+      await push('live', 5 * 60 * 1000)
+      assert.equal(service.status.briefing.items[0].text, 'Count is 5.')
+      assert.equal(service.status.briefing.generatedAt, snapshots[0].generatedAt)
+      assert.equal(generations, 1)
       const pi = reading(5)
       pi.home.priority = 10
       pi.value.private_note = 'excluded private field'.repeat(1000)
       const hidden = { ...reading(99), id: 'hidden', label: 'Hidden', home: { ...pi.home, mode: 'hidden', priority: 100 } }
       const secondary = { ...reading(4), id: 'secondary', label: 'Secondary', home: { ...pi.home, mode: 'optional', priority: 80 } }
-      const omitted = { ...reading(8), id: 'omitted', label: 'Omitted', home: { ...pi.home, mode: 'optional', priority: 70 } }
+      const tertiary = { ...reading(8), id: 'tertiary', label: 'Tertiary', home: { ...pi.home, mode: 'optional', priority: 70 } }
       const weather = { id: 'weather', label: 'Weather', state: 'live', updatedAt: 1000, value: { temperatureC: 25 },
         home: { mode: 'optional', priority: 90, icon: 'weather', fields: ['temperatureC'] } }
-      await writeFile(input, JSON.stringify([omitted, hidden, secondary, weather, pi]))
-      await push(frame => frame?.state === 'live')
-      assert.deepEqual(service.status.briefing.items.flatMap(item => item.sources.map(source => source.id)), ['omitted', 'secondary', 'weather', 'pi'])
-      assert.equal(service.status.briefing.items[0].text, 'Omitted 8 sessions and Secondary 4 sessions and Weather 25.00°C and Pi 5 sessions.')
+      await writeFile(input, JSON.stringify([tertiary, hidden, secondary, weather, pi]))
+      selectedIds = ['secondary', 'weather', 'tertiary']
+      await push()
+      assert.deepEqual(service.status.briefing.items.flatMap(item => item.sources.map(source => source.id)), selectedIds)
+      assert.equal(service.status.briefing.items[0].text, 'Count is 4, Temperature is 25.00°C and Count is 8.')
+      assert.equal(service.status.briefing.coverage.readSources, 4)
+      assert.equal(service.status.briefing.coverage.selectedSources, 3)
       assert.equal(service.status.briefing.omittedSources, 0)
       assert.doesNotMatch(JSON.stringify(service.status.briefing), /Hidden|excluded private field/)
-      const sizedReading = (size, mode) => {
-        const source = reading(6)
+      selectedIds = []
+      await push('empty')
+      assert.deepEqual(service.status.briefing.items, [])
+      assert.equal(service.status.briefing.generatedAt, now)
+      const ownerSource = { ...reading(3), id: pinned, home: { ...pi.home, fields: ['count', 'project'] },
+        value: { count: 3, project: 'secret project' } }
+      await writeFile(input, JSON.stringify([pi, weather, ownerSource]))
+      await push()
+      assert.equal(service.status.briefing.items[0].text, 'Count is 3.')
+      assert.deepEqual(service.status.briefing.items.flatMap(item => item.sources.map(source => source.id)), [pinned])
+      assert.doesNotMatch(JSON.stringify(service.status.briefing), /secret project/)
+      selectedIds = undefined
+      const sizedReading = (size, mode, id = 'pi') => {
+        const source = { ...reading(6), id }
         source.home = { ...source.home, mode, fields: ['count', 'padding'] }
         source.value.padding = ''
         const extra = size - Buffer.byteLength(JSON.stringify(source))
@@ -372,19 +395,19 @@ test('independent selected Home preserves service pushes, unavailable readings, 
         return source
       }
       await writeFile(input, JSON.stringify([sizedReading(65536, 'required')]))
-      await push(frame => frame?.state === 'live')
-      assert.equal(service.status.briefing.items[0].text, 'Pi 6 sessions.')
+      await push()
+      assert.equal(service.status.briefing.items[0].text, 'Count is 6.')
       assert.equal(service.status.briefing.items[0].sources[0].state, 'live')
       assert.equal(service.status.briefing.omittedSources, 0)
       await writeFile(input, JSON.stringify([sizedReading(65537, 'required')]))
-      await push(frame => frame?.state === 'live')
-      assert.equal(service.status.briefing.items[0].text, 'Pi is error.')
+      await push()
+      assert.equal(service.status.briefing.items[0].text, 'Pi error.')
       assert.deepEqual(service.status.briefing.items[0].sources, [{ id: 'pi', label: 'Pi', state: 'error', updatedAt: 1000 }])
       assert.equal(service.status.briefing.omittedSources, 0)
-      const oversizedOptional = { ...sizedReading(65537, 'optional'), id: 'optional' }
+      const oversizedOptional = sizedReading(65537, 'optional', 'optional')
       await writeFile(input, JSON.stringify([reading(6), oversizedOptional]))
-      await push(frame => frame?.state === 'live')
-      assert.equal(service.status.briefing.items[0].text, 'Pi 6 sessions and Pi is error.')
+      await push()
+      assert.equal(service.status.briefing.items[0].text, 'Count is 6 and Pi error.')
       assert.deepEqual(service.status.briefing.items[0].sources.map(source => source.id), ['pi', 'optional'])
       assert.equal(service.status.briefing.omittedSources, 0)
       const aggregate = Array.from({ length: 7 }, (_, index) => {
@@ -394,18 +417,22 @@ test('independent selected Home preserves service pushes, unavailable readings, 
         return source
       })
       await writeFile(input, JSON.stringify(aggregate))
-      await push(frame => frame?.state === 'live')
+      await push()
       const boundedSources = service.status.briefing.items.flatMap(item => item.sources)
       assert.deepEqual(boundedSources.map(source => source.id), aggregate.map(source => source.id))
       assert.deepEqual(boundedSources.map(source => source.state), Array(7).fill('live'))
       assert.equal(service.status.briefing.omittedSources, 0)
       await writeFile(input, JSON.stringify([reading(0, 'unavailable')]))
-      await push(frame => frame?.state === 'live' && frame.items[0]?.text === 'Pi is unavailable.')
+      await push()
+      assert.equal(service.status.briefing.items[0].text, 'Pi unavailable.')
       await writeFile(input, '{private invalid reading detail')
-      await push(frame => frame?.state === 'stale')
+      await push('error')
+      assert.deepEqual(service.status.briefing.items, [])
+      assert.equal(service.status.briefing.generatedAt, 0)
       assert.doesNotMatch(JSON.stringify(service.status), /private invalid reading detail/)
       await writeFile(input, JSON.stringify([reading(7)]))
-      await push(frame => frame?.state === 'live' && frame.items[0]?.text === 'Pi 7 sessions.')
+      await push()
+      assert.equal(service.status.briefing.items[0].text, 'Count is 7.')
       await resident.setEnabled('odk.personal-agent.home', false)
       const disabled = structuredClone(service.status)
       await writeFile(input, JSON.stringify([reading(9)]))
@@ -419,7 +446,7 @@ test('independent selected Home preserves service pushes, unavailable readings, 
       const fresh = resident.port(BOT_PORTS.home)
       assert.notEqual(fresh, first)
       await fresh.refresh()
-      assert.equal(service.status.briefing.items[0].text, 'Pi 9 sessions.')
+      assert.equal(service.status.briefing.items[0].text, 'Count is 9.')
       snapshots.push(structuredClone(service.status.briefing))
       let enter, cancelled = false
       const ready = new Promise(resolve => { enter = resolve })
@@ -440,7 +467,7 @@ test('independent selected Home preserves service pushes, unavailable readings, 
       releasePending()
       await Promise.resolve()
       assert.deepEqual(service.status, current)
-      assert.equal(service.status.briefing.items[0].text, 'Pi 9 sessions.')
+      assert.equal(service.status.briefing.items[0].text, 'Count is 9.')
       snapshots.push(structuredClone(service.status.briefing))
       reports.push(snapshots)
     } finally { provider.read = read; releasePending(); await resident.stop() }
@@ -501,11 +528,11 @@ exports.create = async context => {
       for (const c of candidates) {
         const subject = rule.id + ':' + c.key
         const existing = proposals.find(p => p.subject === subject && p.status === 'pending')
-        if (existing) { existing.advice = c.advice; existing.evidence = c.evidence }
+        if (existing) { existing.advice = c.advice; existing.evidence = c.evidence; existing.ui = c.ui }
         else {
           const selected = actions.find(action => action.id === c.actionId)
           proposals.push({ id: randomUUID(), ruleId: rule.id, ruleVersion: JSON.stringify(rule), subject,
-          status: 'pending', evidence: c.evidence, advice: c.advice, nextStep: selected.label, actionId: selected.id,
+          status: 'pending', evidence: c.evidence, advice: c.advice, ui: c.ui, nextStep: selected.label, actionId: selected.id,
           action: { tool: selected.tool, params: structuredClone(selected.params) }, confirmation: '记住 ' + selected.params.category + '：' + selected.params.value, offered: false,
           presented: false, createdAt: new Date(options.now()).toISOString(), result: '' })
         }
@@ -530,9 +557,9 @@ exports.create = async context => {
       goal: 'Collect ready parcels.', observations: [{ readingId: 'parcels', fields: ['ready', 'count'] }],
       delivery: 'immediate', urgent: false,
       actions: [{ id: 'save-collection', label: 'Save a collection note', tool: 'memory_update', params: { category: 'deliveries', value: 'Collect ready parcels' } }] }] }
-  const batch = { suggestions: ['collect', 'count', 'rejected'].map((key, i) => ({ topicId: 'deliveries', key,
+  const batch = openuiBatch(['collect', 'count', 'rejected'].map((key, i) => ({ topicId: 'deliveries', key,
     advice: ['Collect ready parcels.', 'Check the parcel count.', 'Ignore this advice.'][i],
-    actionId: 'save-collection', evidenceIds: ['e0', 'e1'] })) }
+    actionId: 'save-collection', evidenceIds: ['e0', 'e1'] })))
   let defaultCheckpoint
   const reports = []
   for (const external of [false, true]) {
@@ -547,7 +574,7 @@ exports.create = async context => {
       requests.push(structuredClone({ ...input, signal: undefined }))
       if (fail) throw Error('private generated provider detail')
       return structuredClone(raw)
-    }, canExecuteProposal: action => action.tool === 'memory_update', phraseProposal: () => assert.fail('generated advice cannot be rephrased'),
+    }, canExecuteProposal: action => action.tool === 'memory_update',
     executeProposal: () => assert.fail('generated advice cannot execute'), abort() {}, close() {} } }
     provider.options = { config, now: () => Date.parse(stamp), validationModule: new URL('../src/recommendations/index.mjs', import.meta.url).href,
       read: async id => ({ id, state: live ? 'live' : 'unavailable', value: { ready: true, count: 2,
@@ -562,7 +589,7 @@ exports.create = async context => {
         assert.equal(external, false, 'selected generated Watch cannot construct default Watch')
         return new ProactiveWatch({ ...provider.options, generate: runtime.agent.generateProposals,
           canExecute: action => runtime.agent.canExecuteProposal?.(action) === true,
-          phrase: runtime.agent.phraseProposal, execute: runtime.agent.executeProposal, save: async () => {},
+          execute: runtime.agent.executeProposal, save: async () => {},
           publish: frame => service.propose(frame) })
       },
       onWatch(value, current, context) {
@@ -570,8 +597,8 @@ exports.create = async context => {
         current.attachWatch(value); context.onCleanup(() => current.attachWatch(undefined))
       },
     })
-    const normalize = () => service.status.proposals.map(({ advice, nextStep, actionId, action, confirmation, evidence }) =>
-      ({ advice, nextStep, actionId, action, confirmation, evidence }))
+    const normalize = () => service.status.proposals.map(({ advice, nextStep, actionId, action, confirmation, evidence, ui }) =>
+      ({ advice, nextStep, actionId, action, confirmation, evidence, ui }))
     try {
       await resident.start(); await watch.inflight
       assert.equal(requests.length, 0)
@@ -656,16 +683,18 @@ exports.create = async context => {
   assert.deepEqual(byAdvice(reports[1]), byAdvice(reports[0]))
 })
 
-test('independent selected Watch preserves owner advice, confirmation, and restart', { timeout: process.platform === 'win32' ? 900000 : 15000 }, async t => {
+test('independent selected Watch generates owner suggestions and preserves confirmation and restart', { timeout: process.platform === 'win32' ? 900000 : 15000 }, async t => {
   // This independent fixture implements the single owner rule below, not the full Watch policy surface.
   const selected = await selection(t, 'watch', `const { randomUUID } = require('node:crypto')
-exports.create = context => {
+exports.create = async context => {
   const options = require('./watch-inputs.cjs').options
+  const { validateGeneratedBatch } = await import(options.validationModule)
   const service = context.get('odk:personal-agent/service/v1')
   const runtime = context.get('odk:personal-agent/runtime/v1')
   const config = structuredClone(options.config)
   const rule = config.rules[0]
   const condition = rule.conditions[0]
+  const ruleVersion = options.ruleVersion(rule)
   config.routineDays ??= {}
   const clock = () => {
     const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: config.quietHours?.timeZone ?? 'UTC',
@@ -674,14 +703,16 @@ exports.create = context => {
     return { time: parts.hour + ':' + parts.minute, date: parts.year + '-' + parts.month + '-' + parts.day }
   }
   const controller = new AbortController()
-  const proposals = structuredClone(options.loadState?.().proposals ?? [])
+  const restored = options.loadState?.() ?? { version: 1, proposals: [] }
+  const proposals = structuredClone(restored.proposals)
   for (const p of proposals) {
     if (p.status === 'executing') { p.status = 'unknown'; p.result = '服务中断，执行结果未确认；请通过原工具核实，不要重复执行。' }
-    if (p.status === 'pending' && (p.ruleVersion !== JSON.stringify(rule) || JSON.stringify(p.action) !== JSON.stringify(rule.action) )) p.status = 'expired'
+    if (p.status === 'pending' && (p.ruleVersion !== ruleVersion || p.actionId !== 'approved' ||
+      JSON.stringify(p.action) !== JSON.stringify(rule.action) || runtime.agent.canExecuteProposal?.(rule.action) !== true)) p.status = 'expired'
     if (p.status === 'pending' && !p.presented && rule.delivery === 'immediate') p.offered = false
   }
-  const watch = { proposals, closed: false, responding: false,
-    persist() { options.saveState?.({ version: 1, proposals: structuredClone(this.proposals) }) },
+  const watch = { proposals, closed: false, responding: false, lastAttentionAt: restored.lastAttentionAt ?? 0,
+    persist() { options.saveState?.({ ...restored, version: 1, proposals: structuredClone(this.proposals), lastAttentionAt: this.lastAttentionAt }) },
     async current() {
       const reading = await options.read(condition.readingId, controller.signal)
       const measuredAt = reading?.value?.measured_at
@@ -705,11 +736,13 @@ exports.create = context => {
       const inQuietHours = quiet && quiet.start !== quiet.end && (quiet.start < quiet.end
         ? local.time >= quiet.start && local.time < quiet.end : local.time >= quiet.start || local.time < quiet.end)
       const eligible = this.proposals.filter(p => p.status === 'pending' && !this.busy && !this.storageFailure && !config.suppressed.includes(rule.id)
+        && (interaction || options.now() - this.lastAttentionAt >= 60000)
         && (rule.delivery !== 'routine' || (local.time >= rule.at && config.routineDays[rule.id] !== local.date))
         && (interaction ? this.revealAll || !p.presented : !p.offered && (config.snoozed[rule.id] ?? 0) <= options.now()
           && (!inQuietHours || rule.urgent) && rule.delivery !== 'silent'
           && (rule.delivery !== 'routine' || p.routineDay !== local.date)))
       const popup = eligible.length > 0
+      if (popup && !interaction) this.lastAttentionAt = options.now()
       const proposals = this.list()
       for (const p of eligible) { p.offered = true; if (rule.delivery === 'routine') p.routineDay = local.date }
       try { this.persist() } catch {
@@ -726,14 +759,24 @@ exports.create = context => {
       if (config.suppressed.includes(rule.id) || (config.snoozed[rule.id] ?? 0) > options.now()) { this.emit(); return }
       const evidence = await this.current()
       if (this.closed) return
-      if (!evidence || this.proposals.length) { this.emit(); return }
-      if (this.closed) { this.emit(); return }
-      let advice
-      try { advice = await runtime.agent.phraseProposal({ advice: rule.advice, evidence, signal: controller.signal }) }
-      catch { advice = rule.advice }
+      if (!evidence || !(evidence[0].value < condition.value) || this.proposals.length ||
+          runtime.agent.canExecuteProposal?.(rule.action) !== true) { this.emit(); return }
+      const topics = [{ id: rule.id, goal: rule.advice, ownerConditionMet: true,
+        evidence: [{ id: 'e0', field: 'ownerConditionMet', value: true }], actions: [{ id: 'approved', label: 'Memory update' }] }]
+      let suggestion
+      try {
+        const raw = await runtime.agent.generateProposals({ topics, maxCandidates: 8, recent: [],
+          trigger: { kind: 'heartbeat', readingIds: [] }, signal: controller.signal })
+        suggestion = validateGeneratedBatch(raw, topics, 8)[0]
+      } catch {
+        if (!this.closed) service.propose({ proposals: this.list(), popup: false, error: '部分建议生成暂不可用。' })
+        return
+      }
       if (this.closed) return
-      this.proposals.push({ id: randomUUID(), ruleId: rule.id, ruleVersion: JSON.stringify(rule),
-        subject: rule.id, status: 'pending', evidence, advice, action: structuredClone(rule.action),
+      if (!suggestion) { this.emit(); return }
+      this.proposals.push({ id: randomUUID(), ruleId: rule.id, ruleVersion,
+        subject: rule.id + ':' + suggestion.key, status: 'pending', evidence, advice: suggestion.advice, ui: suggestion.ui,
+        actionId: suggestion.actionId, nextStep: suggestion.nextStep, action: structuredClone(rule.action),
         confirmation: '记住 ' + rule.action.params.category + '：' + rule.action.params.value,
         offered: false, presented: false, createdAt: new Date(options.now()).toISOString(), result: '' })
       this.emit()
@@ -793,18 +836,30 @@ exports.create = context => {
   await writeFile(providerFile, 'exports.options = undefined\n')
   const provider = createRequire(import.meta.url)(providerFile)
   const now = Date.parse('2026-10-02T10:00:00.000Z')
-  const rule = { id: 'dry', urgent: true, delivery: 'immediate', advice: 'Check the soil.',
+  const rule = { id: 'dry', urgent: true, delivery: 'immediate', advice: 'Inspect the pot before watering.',
     conditions: [{ readingId: 'plant', field: 'soil', op: 'lt', value: 20 }],
     action: { tool: 'memory_update', params: { category: 'watering', value: 'Check the soil.' } } }
+  const suggestion = { topicId: rule.id, key: 'inspect', advice: 'Check how dry the soil feels.', actionId: 'approved', evidenceIds: ['e0'] }
+  const batch = openuiBatch([suggestion])
+  const ruleVersion = ({ advice, action, ...scope }) => JSON.stringify({ ...scope, goal: advice,
+    actions: action ? [{ id: 'approved', ...action, label: 'Memory update' }] : [], localCondition: true })
   const reports = []
   let defaultCheckpoint
   for (const external of [false, true]) {
-    let live = false, executions = 0, watch, initialized, releasePending = () => {}
+    let live = false, soil = 4, executions = 0, watch, initialized, releasePending = () => {}
     const frames = []
     const service = new PersonalAgentService({ record: async () => assert.fail('no capture'),
       transcribe: async () => assert.fail('no transcription'), prompt: async () => assert.fail('no voice request') })
     service.subscribe(frame => frames.push(structuredClone(frame)))
-    const runtime = { agent: { phraseProposal: async ({ advice }) => advice,
+    const requests = []
+    const runtime = { agent: {
+      canExecuteProposal: action => action?.tool === 'memory_update',
+      async generateProposals(input) {
+        requests.push(input)
+        if (requests.length === 1) throw Error('private generation failure')
+        if (requests.length === 2) return openuiBatch([])
+        return structuredClone(batch)
+      },
       async executeProposal(tool, params, confirmation) {
         assert.equal(tool, rule.action.tool)
         assert.deepEqual(params, rule.action.params)
@@ -812,16 +867,18 @@ exports.create = context => {
         executions++
         return 'Memory updated.'
       }, abort() {}, close() {} } }
-    provider.options = { config: { version: 1, pollMs: 60000, maxAgeMs: 1800000, cooldownMs: 3600000,
+    provider.options = { validationModule: new URL('../src/recommendations/index.mjs', import.meta.url).href, ruleVersion,
+      config: { version: 1, pollMs: 60000, maxAgeMs: 1800000, cooldownMs: 3600000,
       rules: [rule], suppressed: [], snoozed: {} }, now: () => now,
-      read: async id => ({ id, state: live ? 'live' : 'unavailable', value: { soil: 2, measured_at: new Date(now).toISOString() } }) }
+      read: async id => ({ id, state: live ? 'live' : 'unavailable', value: { soil, measured_at: new Date(now).toISOString() } }) }
     const resident = createPersonalAgentComposition({
       replacementPlugins: external ? loadPersonalAgentReplacements(selected.config, { trusted: true }) : [],
       createService: () => service, openChannel: async () => ({ close() {} }), initialize: async () => runtime,
       createHome: () => ({ start() {}, close() {} }),
       createWatch() {
         assert.equal(external, false, 'selected Watch must not construct the default Watch')
-        return new ProactiveWatch({ ...provider.options, phrase: runtime.agent.phraseProposal,
+        return new ProactiveWatch({ ...provider.options, generate: runtime.agent.generateProposals,
+          canExecute: runtime.agent.canExecuteProposal,
           execute: runtime.agent.executeProposal, publish: frame => service.propose(frame), save: provider.options.save ?? (async () => {}) })
       },
       onWatch(value, current, context) {
@@ -837,9 +894,27 @@ exports.create = context => {
       assert.equal((service.status.proposals ?? []).length, 0)
       live = true
       await watch.tick()
-      assert.equal((service.status.proposals ?? []).length, 1, 'the selected Watch must publish current owner advice')
+      assert.deepEqual(watch.list(), [], 'a failed generation cannot publish the owner goal')
+      assert.match(service.status.proposalError, /生成/)
+      assert.doesNotMatch(service.status.proposalError, /private generation failure/)
+      await watch.tick()
+      assert.deepEqual(watch.list(), [], 'a model abstention cannot publish the owner goal')
+      assert.equal(frames.at(-1).proposalPopup, false)
+      soil = 2
+      await watch.tick()
+      assert.equal((service.status.proposals ?? []).length, 1, 'the selected Watch must publish the model suggestion')
+      assert.equal(requests.length, 3)
+      const [topic] = requests[0].topics
+      assert.equal(topic.goal, rule.advice)
+      assert.equal(topic.ownerConditionMet, true)
+      assert.deepEqual(topic.actions, [{ id: 'approved', label: 'Memory update' }])
+      assert.deepEqual(topic.evidence, [{ id: 'e0', field: 'ownerConditionMet', value: true }])
+      assert.deepEqual(requests[0].recent, [])
+      assert.doesNotMatch(JSON.stringify(requests[0]), /Check the soil|memory_update|plant|measuredAt/)
       const proposal = watch.list()[0]
-      assert.equal(proposal.advice, rule.advice)
+      assert.equal(proposal.advice, suggestion.advice)
+      assert.equal(proposal.actionId, 'approved')
+      assert.deepEqual(proposal.ui, batch.suggestions[0].ui)
       assert.deepEqual(proposal.action, rule.action)
       assert.deepEqual(proposal.evidence, [{ readingId: 'plant', field: 'soil', value: 2, state: 'live',
         measuredAt: new Date(now).toISOString(), ruleId: rule.id }])
@@ -870,14 +945,14 @@ exports.create = context => {
         assert.equal(resident.port(BOT_PORTS[name]), owned[index])
       }
       assert.equal(service.status.proposals[0].status, 'pending')
-      assert.equal(service.status.proposals[0].advice, rule.advice)
+      assert.equal(service.status.proposals[0].advice, suggestion.advice)
       const current = structuredClone(service.status)
       released.emit(true)
       assert.deepEqual(service.status, current)
       reports.push({ advice: proposal.advice, action: proposal.action, evidence: proposal.evidence,
         status: service.status.proposals[0].status, executions })
-      const read = provider.options.read, phrase = runtime.agent.phraseProposal
-      for (const stage of ['reading', 'phrasing']) {
+      const read = provider.options.read, generate = runtime.agent.generateProposals
+      for (const stage of ['reading', 'generation']) {
         await resident.setEnabled('odk.personal-agent.watch', false)
         let enter, observedSignal, cancelled = false
         const ready = new Promise(resolve => { enter = resolve })
@@ -895,7 +970,7 @@ exports.create = context => {
           } finally { signal?.removeEventListener('abort', abort) }
         }
         provider.options.read = stage === 'reading' ? async (id, signal) => hold(await read(id, signal), signal) : read
-        runtime.agent.phraseProposal = stage === 'phrasing' ? ({ advice, signal }) => hold(advice, signal) : phrase
+        runtime.agent.generateProposals = stage === 'generation' ? ({ signal }) => hold(structuredClone(batch), signal) : generate
         const before = frames.length
         const previousProposals = structuredClone(service.status.proposals)
         await resident.setEnabled('odk.personal-agent.watch', true)
@@ -914,11 +989,11 @@ exports.create = context => {
         for (const frame of frames.slice(before)) assert.deepEqual(frame.proposals, previousProposals, `${stage} must not publish suggestions after cancellation`)
         assert.equal(pendingWatch.list().length, 0)
         provider.options.read = read
-        runtime.agent.phraseProposal = phrase
+        runtime.agent.generateProposals = generate
         await resident.setEnabled('odk.personal-agent.watch', true)
         await watch.inflight
         assert.notEqual(watch, pendingWatch)
-        assert.equal(service.status.proposals[0].advice, rule.advice)
+        assert.equal(service.status.proposals[0].advice, suggestion.advice)
         for (const [index, name] of ['service', 'channel', 'runtime', 'home'].entries()) {
           assert.equal(resident.port(BOT_PORTS[name]), owned[index])
         }
@@ -1086,7 +1161,7 @@ exports.create = context => {
         if (invalid === 'rule changed') provider.options.config.rules[0].advice = 'Updated owner advice.'
         if (invalid === 'owner action removed') {
           delete provider.options.config.rules[0].action
-          state.proposals[0].ruleVersion = JSON.stringify(provider.options.config.rules[0])
+          state.proposals[0].ruleVersion = ruleVersion(provider.options.config.rules[0])
         }
         if (invalid === 'saved action changed') state.proposals[0].action.params.value = 'Unapproved saved action.'
         storage.save(state)
@@ -1103,6 +1178,8 @@ exports.create = context => {
       t.diagnostic((external ? 'selected' : 'default') + ' initialization expiry passed')
       const lostAcknowledgements = []
       for (const delivery of ['immediate', 'routine']) {
+        let retryAt = now
+        provider.options.now = () => retryAt
         await resident.setEnabled('odk.personal-agent.watch', false)
         provider.options.config = { ...structuredClone(baseConfig), rules: [{ ...structuredClone(rule), delivery,
           ...(delivery === 'routine' ? { at: '10:00' } : {}) }] }
@@ -1117,6 +1194,10 @@ exports.create = context => {
         assert.equal(storage.load().proposals[0].presented, false)
         await restart()
         assert.equal(watch.list()[0].id, offered.id)
+        assert.equal(frames.at(-1).proposalPopup, false, delivery + ' retains the attention cooldown across restart')
+        retryAt += 60000
+        await watch.tick()
+        assert.equal(watch.list()[0].id, offered.id, 'a retry reuses the original proposal')
         assert.equal(frames.at(-1).proposalPopup, delivery === 'immediate', delivery + ' lost acknowledgement')
         await service.proposalCommand({ type: 'proposal_list' })
         assert.equal(frames.at(-1).proposalPopup, true, delivery + ' explicit recovery')
@@ -1133,6 +1214,7 @@ exports.create = context => {
         assert.equal(checkpointExecutions, 1)
         lostAcknowledgements.push({ delivery, retried: delivery === 'immediate', ownerDays: ownerWrites.map(config => config.routineDays.dry) })
       }
+      provider.options.now = () => now
       reports.at(-1).expiry = expiry
       reports.at(-1).lostAcknowledgements = lostAcknowledgements
       t.diagnostic((external ? 'selected' : 'default') + ' acknowledgement recovery passed')

@@ -54,9 +54,14 @@ While thinking, `message` holds accumulated public text. Idle holds the complete
 
 ## Language and provider contract
 
-Use OpenCC to normalize validated transcripts to Simplified Chinese. Preserve Latin spelling, punctuation and identifiers. Display and agent prompt use the same normalized text. Agent replies default to Simplified Chinese unless the user selects another language. Do not guess recognition substitutions.
+Keep the original characters and punctuation after transcript validation.
+Trim only surrounding whitespace. Use the same text for the display and agent.
+The agent follows the language of the owner.
 
-`ODK_PERSONAL_AGENT_STT_PROMPT` supplies or disables the recognition context. Limit it to 1024 UTF-16 code units. Default language is `zh`. Accept two/three-letter language codes; do not send unsupported `zh-CN` locale tags.
+The default language setting is `auto`.
+Use a two-letter or three-letter lowercase code for an explicit language.
+`ODK_PERSONAL_AGENT_STT_PROMPT` accepts up to 1024 UTF-16 code units of optional context.
+The resident sends no example when this setting is empty or absent.
 
 - Standard OpenAI-style recognition sends multipart audio. Omit language for `auto`.
 - The known loopback whisper.cpp `/inference` endpoint requires explicit `auto`; omission selects its English default. Send `translate=false` only to that local contract.

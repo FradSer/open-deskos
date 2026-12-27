@@ -153,7 +153,7 @@ test('Given a saved Intent, the real Watch generates, grounds and delivers witho
   const options = { config: { version: 2, pollMs: 60000, maxAgeMs: 300000, cooldownMs: 60000, maxCandidates: 8, maxPush: 3, rules: [], suppressed: [], snoozed: {} }, intents: runtime,
     now: () => Date.parse(time), loadState: checkpoint.load, saveState: checkpoint.save, publish: frame => frames.push(frame), save: async () => assert.fail('Intent mute must not modify an owner JSON file'),
     generate: async ({ topics }) => { events.push('generate'); return { suggestions: [{ topicId: topics[0].id, key: 'daily-ride', advice: '查看今天的行程方案。', nextStep: 'Open the referenced source and inspect the pending item.', evidenceIds: topics[0].evidence.map(e => e.id) }] } },
-    read: async () => assert.fail('Intent adapter owns its evidence'), execute: async () => assert.fail('Never order'), phrase: async () => assert.fail('Generated flow unchanged') }
+    read: async () => assert.fail('Intent adapter owns its evidence'), execute: async () => assert.fail('Never order') }
   const watch = new ProactiveWatch(options); t.after(() => watch.close())
   await watch.tick(); assert.deepEqual(events, ['condition', 'preview', 'generate'])
   const p = watch.list()[0]; assert.equal(p.action, null); assert.equal(p.confirmation, ''); assert.equal(p.ridePreview.items[0].priceText, '20元'); assert.equal(frames.at(-1).popup, true)
@@ -271,7 +271,7 @@ test('ordinary model condition identity survives the same bounded Intent occurre
 })
 
 
-async function readyPreviewFixture(t, { conditionGate, discoveryGate, generationGate, observations = [{ readingId: 'owner.context', fields: ['available'] }] } = {}) {
+async function readyPreviewFixture(t, { conditionGate, discoveryGate, generationGate, offers, observations = [{ readingId: 'owner.context', fields: ['available'] }] } = {}) {
   const { ProactiveWatch, proposalStateStore } = await import('../src/recommendations/index.mjs')
   const { createRidePreview } = await import('../src/didi/preview.mjs')
   const store = fixture(t), entry = store.save({ ...wish, observations })
@@ -282,7 +282,7 @@ async function readyPreviewFixture(t, { conditionGate, discoveryGate, generation
     calls.push(name)
     if (name === 'maps_textsearch') { await discoveryGate?.(); return [{ display_name: args.keywords, city: args.city, location: { lng: 1, lat: 2 } }] }
     assert.equal(name, 'taxi_estimate')
-    return { traceId: 'private-provider-trace', items: [{ productName: 'Fixture ride', productCategory: '1', priceText: '20' }] }
+    return { traceId: 'private-provider-trace', items: offers ?? [{ productName: 'Fixture ride', productCategory: '1', priceText: '20' }] }
   } })
   const createRuntime = () => createIntentRuntime({ store, now: () => clock, memory: async () => ({ notes: { habit: 'Habit data only' }, version: String(memoryRevision) }), memoryVersion: () => String(memoryRevision),
     read: async id => ({ id, state: 'live', value: { available: true, measured_at: new Date(clock).toISOString() } }),
@@ -296,7 +296,6 @@ async function readyPreviewFixture(t, { conditionGate, discoveryGate, generation
         const override = await generationGate?.(topics[0])
         return override ?? { suggestions: [{ topicId: topics[0].id, key: 'ride-preview', advice: '今天可以考虑午间健身。', nextStep: '查看当前行程方案。', evidenceIds: topics[0].evidence.map(e => e.id) }] }
       },
-      judge: async ({ candidates }) => ({ model: 'jev-test', answers: Object.fromEntries(candidates.map(c => [c.id, { probability: .95, groundingProbability: .95, threshold: .8 }])) }),
       read: async () => assert.fail('Intent owns evidence'), execute: async () => assert.fail('Preview never executes an action') })
     t.after(() => watch.close())
     return watch
@@ -322,7 +321,7 @@ test('a scheduled ride retries logged generation failures inside its window and 
   let attempts = 0
   const f = await readyPreviewFixture(t, { observations: [], generationGate: () => {
     if (++attempts === 1) throw Object.assign(Error('fixture private failure detail'), { code: 'generation_timeout' })
-    if (attempts === 2) return { suggestions: [] }
+    if (attempts === 2) return { suggestions: [{ topicId: 'invalid' }] }
   } })
   await f.watch.tick()
   assert.equal(f.watch.list().length, 0)
@@ -426,7 +425,7 @@ test('a published ride reminder remains in the window after its preview expires'
   assert.throws(() => f.route(proposal.ridePreview), /expired/)
 })
 
-test('a due ride keeps either generated OpenUI composition and its safe next step', async t => {
+test('a due ride keeps the generated OpenUI composition and any read-only suggestion', async t => {
   for (const layout of ['reading', 'stack']) await t.test(layout, async t => {
     let generated, topic, doc
     const f = await readyPreviewFixture(t, { observations: [], generationGate(inputTopic) {
@@ -434,16 +433,17 @@ test('a due ride keeps either generated OpenUI composition and its safe next ste
       const input = modelInput({ topics: [topic] }).topics[0]
       const route = topic.evidence.find(row => row.field === 'route')
       const note = topic.evidence.find(row => row.field === 'routeNote')
-      assert.deepEqual(input.compactDetails, [route.id, note?.id])
+      assert.deepEqual(input.requiredEvidenceIds, [route.id, note?.id])
+      assert.equal(Object.hasOwn(input, 'scheduledRide'), false)
       doc = [
         'root = Suggestions([s])',
-        `s = Suggestion([a, detail, step],${JSON.stringify(topic.id)},"gym",${JSON.stringify(input.compactDetails)})`,
+        `s = Suggestion([a, detail, step],${JSON.stringify(topic.id)},"gym",${JSON.stringify(input.requiredEvidenceIds)})`,
         'a = Advice("可以安排午间健身。")',
         layout === 'reading' ? 'detail = Stack([readings, hint],"vertical")' : 'detail = Stack([route, hint],"vertical")',
         ...(layout === 'reading' ? ['readings = Readings([route])'] : []),
         layout === 'reading' ? `route = Reading("计划路线",${JSON.stringify(route.value)})` : `route = Text(${JSON.stringify(route.value)})`,
         layout === 'reading' ? `hint = Text(${JSON.stringify(note.value)},"neutral")` : `hint = Badge(${JSON.stringify(note.value)},"neutral")`,
-        'step = OwnerStep("查询最新预估价")',
+        'step = OwnerStep("先核对时间和出发点")',
       ].join('\n')
       const raw = parseSuggestionDocument(doc)
       generated = raw.suggestions[0].ui
@@ -452,18 +452,20 @@ test('a due ride keeps either generated OpenUI composition and its safe next ste
     await f.watch.tick()
     assert.ok(generated)
     const invalid = replacement => validateGeneratedBatch(parseSuggestionDocument(replacement), [topic], 1)
-    assert.throws(() => invalid(doc.replace('查询最新预估价', '立即叫车')), /estimate/i)
+    assert.doesNotThrow(() => invalid(doc.replace('先核对时间和出发点', 'Check the pickup point.')))
     assert.throws(() => invalid(doc.replace(JSON.stringify('公司 → 健身房'), '"另一个地点"')), /display fact/i)
     assert.throws(() => invalid(doc.replace('a, detail, step', 'a, detail, hint, step')), /display fact/i)
     const [proposal] = f.watch.list()
-    assert.equal(proposal.rideEstimateLabel, '查询最新预估价')
+    assert.equal(proposal.nextStep, '先核对时间和出发点')
+    assert.equal(proposal.rideEstimateLabel, '查看预估价')
     assert.deepEqual(proposal.ui, generated)
     assert.equal(proposal.action, null)
   })
 })
 
 test('an offered ride reminder resolves a fresh read-only estimate after the window and restart', async t => {
-  const f = await readyPreviewFixture(t, { observations: [] })
+  const offers = Array.from({ length: 12 }, (_, i) => ({ productName: 'Cab ' + i, productCategory: '1', priceText: String(30 - i) }))
+  const f = await readyPreviewFixture(t, { observations: [], offers })
   await f.watch.tick()
   const [offered] = f.watch.list()
   assert.equal(offered.rideEstimateAvailable, true)
@@ -480,8 +482,7 @@ test('an offered ride reminder resolves a fresh read-only estimate after the win
   stored.ui = ui
   const [projected] = f.watch.list()
   stored.evidence = originalEvidence
-  assert.deepEqual(projected.ui.children.map(node => node.type), ['Advice', 'OwnerStep', 'Text', 'Text'])
-  assert.deepEqual(projected.ui.children.slice(-2).map(node => node.props.value), ['公司 → 健身房', '计划路线 · 起点未核验'])
+  assert.deepEqual(projected.ui, ui)
   assert.ok(f.state.load().proposals[0].evidence.some(row => row.field === 'routeNote'))
   await f.watch.presented([offered.id])
   f.advance(11 * 60000)
@@ -498,7 +499,7 @@ test('an offered ride reminder resolves a fresh read-only estimate after the win
   await assert.rejects(restarted.estimateRide(reminder.id), /unavailable/i)
   const quote = await restarted.estimateRide(reminder.id, new AbortController().signal, true)
   assert.equal(quote.status, 'quoted')
-  assert.deepEqual(quote.items, [{ productName: 'Fixture ride', priceText: '20' }])
+  assert.deepEqual(quote.items, offers.map(({ productName, priceText }) => ({ productName, priceText })))
   assert.ok(quote.expiresAt > offered.ridePreview.expiresAt)
   assert.equal(quote.handle, undefined)
   assert.equal(quote.from, undefined)
@@ -938,7 +939,8 @@ test('an offered reminder starts a current-trip request without reusing preview 
   f.advance(11 * 60000)
   const request = await f.watch.startRide(reminder.id, new AbortController().signal)
   assert.match(request, /测试城市/); assert.match(request, /公司/); assert.match(request, /健身房/)
-  assert.match(request, /本轮不要下单/); assert.match(request, /不代表我的当前位置/)
+  assert.match(request, /起点未核实/)
+  assert.doesNotMatch(request, /请用本次地点搜索|先查询当前车型|确认口令|我要按/)
   assert.doesNotMatch(request, /private-provider-trace|productCategory|confirmationPhrase|from_lng|to_lng/)
   assert.deepEqual(f.calls, calls); assert.deepEqual(f.state.load(), stored)
   f.watch.setBusy(true)

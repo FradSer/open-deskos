@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createWidgetRenderer } from '../src/alma/widget-renderer.mjs'
 import {
   replyProjectionInstructions,
   replyProjectionFormatCorrection,
@@ -33,9 +34,9 @@ test('the projection turn reads the reply as untrusted data and grants no action
   assert.match(replyProjectionInstructions, /Add no actions, promises, new facts, or numbers/)
   assert.match(replyProjectionFormatCorrection(), /ui/)
   for (const prompt of [replyProjectionInstructions, replyProjectionFormatCorrection()]) {
-    assert.match(prompt, /The first visible sentence gives the answer, result, or blocker/)
-    assert.match(prompt, /Put material limitations beside the result/)
-    assert.match(prompt, /the card itself starts with the answer/)
+    assert.doesNotMatch(prompt, /The first visible sentence|The host requires|For prose, including/)
+    assert.match(prompt, /material limitations/)
+    assert.match(prompt, /"ui":null/)
     assert.match(prompt, /Reading and Metric use \{"label":.*"value":/)
     assert.match(prompt, /Text with \{"value":/)
     assert.match(prompt, /leaves have children: \[\]/)
@@ -54,30 +55,26 @@ test('a valid projection keeps a short lead and a read-only detail tree', () => 
   assert.deepEqual(validateReplyProjection(labelled, original, { requireUi: true }), labelled)
 })
 
-test('a repeated conclusion gets a specific correction instead of publishing duplicate content', () => {
+test('a matching lead and detail cannot trigger a second model request', () => {
   const source = '预览已准备好。'
   const duplicate = { ...fallbackReplyProjection(source), text: source }
-  assert.throws(() => validateReplyProjection(duplicate, source), error => {
-    assert.equal(error.code, 'reply_copy_repeated')
-    assert.match(replyProjectionFormatCorrection(error), /repeats a visible detail/)
-    return true
-  })
+  assert.deepEqual(validateReplyProjection(duplicate, source), duplicate)
   assert.doesNotMatch(replyProjectionFormatCorrection(Object.assign(Error('PRIVATE_MODEL_ERROR'), { code: 'unknown' })), /PRIVATE_MODEL_ERROR/)
 })
 
-test('a caption that repeats a complete reading is rejected as duplicate copy', () => {
+test('captions can repeat a source reading in either order', () => {
   const source = 'Windows：已连接。CM5：待现场验证。'
   const reading = { type: 'Reading', props: { label: 'Windows', value: '已连接' }, children: [] }
   const pending = { type: 'Reading', props: { label: 'CM5', value: '待现场验证' }, children: [] }
   const readings = { type: 'Readings', props: {}, children: [reading, pending] }
   for (const caption of ['Windows：已连接。', 'Windows 已连接']) {
-    assert.throws(() => validateReplyProjection({ text: caption, ui: { ...readOnlyUi, children: [readings] } }, source),
-      { code: 'reply_copy_repeated' })
+    const projected = { text: caption, ui: { ...readOnlyUi, children: [readings] } }
+    assert.deepEqual(validateReplyProjection(projected, source), projected)
     for (const type of ['Heading', 'Text']) {
       const node = { type, props: { value: caption }, children: [] }
       for (const children of [[node, readings], [readings, node]]) {
-        assert.throws(() => validateReplyProjection({ text: '', ui: { ...readOnlyUi, children } }, source),
-          { code: 'reply_copy_repeated' })
+        const projected = { text: '', ui: { ...readOnlyUi, children } }
+        assert.deepEqual(validateReplyProjection(projected, source), projected)
       }
     }
   }
@@ -85,16 +82,16 @@ test('a caption that repeats a complete reading is rejected as duplicate copy', 
   assert.deepEqual(validateReplyProjection(distinct, source), distinct)
 })
 
-test('short repeated copy inside a generated tree is rejected without rejecting equal independent readings', () => {
+test('shared words and equal readings survive in source order', () => {
   const node = (type, props) => ({ type, props, children: [] })
   const heading = node('Heading', { value: '验证场' })
   const reading = node('Reading', { label: '验证场', value: '验证场' })
   const ui = children => ({ text: '', ui: { type: 'Suggestion', props: {}, children } })
   for (const children of [[heading, reading], [reading], [heading, node('Text', { value: '验证场。' })],
     [heading, node('Reading', { label: '回复', value: '验证场' })]]) {
-    assert.throws(() => validateReplyProjection(ui(children), '验证场'), error => error.code === 'reply_copy_repeated')
+    assert.deepEqual(validateReplyProjection(ui(children), '验证场'), ui(children))
   }
-  assert.throws(() => validateReplyProjection({ ...ui([heading]), text: '验证场' }, '验证场'), error => error.code === 'reply_copy_repeated')
+  assert.throws(() => validateReplyProjection(ui([reading]), '其他来源'), { code: 'reply_value_unbound' })
   const prices = ui([node('Reading', { label: '车型一', value: '20元' }), node('Reading', { label: '车型二', value: '20元' })])
   assert.deepEqual(validateReplyProjection(prices, '车型一20元，车型二20元。'), prices)
 })
@@ -182,6 +179,28 @@ test('the host rejects changed readings and numbers cut from a longer literal', 
     assert.throws(() => validateReplyProjection({ text: '短句', ui }, original), /source reply/)
   }
   assert.throws(() => validateReplyProjection({ text: '版本为 12.1。', ui: null }, original), /source reply/)
+})
+
+test('conversation widgets copy each complete label and value from one source pair', async () => {
+  const reply = '成功：0\n失败：3\n- Errors: `30`\nNot ready: 4\nPending 5'
+  const rendered = []
+  const renderer = createWidgetRenderer(widget => rendered.push(widget))
+  for (const type of ['Reading', 'Metric']) {
+    const render = (label, value) => renderer.execute('display', { reply, text: '', ui: {
+      type: 'Suggestion', props: {}, children: [
+        { type, props: { label: 'Errors', value: '30' }, children: [] },
+        { type, props: { label, value }, children: [] },
+      ],
+    } })
+    for (const [label, value] of [['成功', '3'], ['Accepted', '3'], ['Errors', '3'], ['ready', '4']]) {
+      await assert.rejects(render(label, value), { code: 'reply_value_unbound' })
+    }
+    assert.equal(rendered.length, 0)
+    await render('成功', '0')
+    await render('Pending', '5')
+    assert.equal(rendered.length, 2)
+    rendered.length = 0
+  }
 })
 
 test('a failed projection publishes the exact original reply unchanged', () => {
@@ -299,12 +318,13 @@ test('bound OpenUI uses immutable shared source leaves without copying their val
   assert.throws(() => parseBoundReplyProjection(JSON.stringify({ openui: lang, action: 'submit' }), source))
 })
 
-test('a model response with a closing delimiter error retains every field and remains strictly validated', async () => {
+test('the host does not repair missing or mismatched layout delimiters', async () => {
   const { parseReplyProjection } = await import('../src/reply-projection.mjs')
   const projection = { text: '', ui: { type: 'Suggestion', props: {}, children: [{ type: 'Text', props: { value: '请选择本次车型。' }, children: [] }] } }
   const raw = JSON.stringify(projection)
-  assert.deepEqual(parseReplyProjection(raw.slice(0, -1)), projection)
-  assert.deepEqual(parseReplyProjection(raw.slice(0, -2) + ']}'), projection)
+  assert.deepEqual(parseReplyProjection(raw), projection)
+  assert.throws(() => parseReplyProjection(raw.slice(0, -1)), SyntaxError)
+  assert.throws(() => parseReplyProjection(raw.slice(0, -2) + ']}'), SyntaxError)
   assert.throws(() => parseReplyProjection(raw.slice(0, -2)))
   assert.throws(() => parseReplyProjection(raw + ' trailing content'))
   assert.throws(() => parseReplyProjection(raw.slice(0, -2) + ']} trailing content'))
@@ -314,4 +334,25 @@ test('a model response with a closing delimiter error retains every field and re
   const unsafe = JSON.stringify({ text: '', ui: { type: 'Button', props: { action: 'submit' }, children: [] } }).slice(0, -1)
   assert.throws(() => validateReplyProjection(parseReplyProjection(unsafe), '请选择本次车型。', { requireUi: true }))
   assert.throws(() => validateReplyProjection(parseReplyProjection(unsafe.slice(0, -1) + ']}'), '请选择本次车型。', { requireUi: true }))
+})
+
+test('a rejected long lead gets a specific correction without weakening the OpenUI limit', () => {
+  const body = 'This entry remains pending inspection. '.repeat(6).trim()
+  const detail = { type: 'Text', props: { value: body }, children: [] }
+  const ui = { type: 'Suggestion', props: {}, children: [detail] }
+  const rejected = { text: body, ui }
+  assert.throws(() => validateReplyProjection(rejected, body), error => {
+    assert.equal(error.code, 'reply_lead_invalid')
+    const correction = replyProjectionFormatCorrection(error)
+    assert.notEqual(correction, replyProjectionInstructions)
+    assert.match(correction, /180/)
+    assert.match(correction, /"text"\s*:\s*""/)
+    assert.match(correction, /nodes/)
+    assert.ok(!correction.includes(body))
+    return true
+  })
+  const corrected = { text: '', ui }
+  assert.deepEqual(validateReplyProjection(corrected, body), corrected)
+  assert.throws(() => validateReplyProjection({ text: body.slice(0, 181), ui }, body), { code: 'reply_lead_invalid' })
+  assert.deepEqual(validateReplyProjection({ text: '', ui: null }, body), { text: body, ui: undefined })
 })

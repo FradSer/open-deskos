@@ -69,6 +69,10 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_SHELL_HEIGHT` | Test | Smoke/acceptance | runtime/shell/src/main.js | — | Window height override. |
 | `ODK_SHELL_KIOSK` | Test | Acceptance | runtime/shell/src/main.js | — | Kiosk mode switch. |
 | `ODK_SHELL_TEST_MODE` | Test | Test process | runtime/shell/src/odk-link-client.js, runtime/shell/src/remote-bridge-client.js | — | Client test mode. |
+| `DASHSCOPE_API_KEY` | Test (sensitive) | Operator | integrations/personal-agent/scripts/test-delegation-live.mjs | Unset | Only the isolated delegation test uses this provider credential. |
+| `AGENT_BROWSER_SESSION` | Runtime | Personal Agent | integrations/personal-agent/src/browser/session.mjs, integrations/personal-agent/scripts/test-resident-live.mjs | Generated | The host gives each browser session a private name. The live test checks the name in the isolated CLI. |
+| `ODK_MCP_EVENTS` | Test | Resident test | integrations/personal-agent/scripts/test-resident-live.mjs | Private temporary file | The test supplies a path for synthetic connector events. |
+| `ODK_PROACTIVE_LIVE_OUTPUT` | Test | Operator | integrations/personal-agent/scripts/test-proactive-live.mjs | Private temporary directory | The test writes the suggestion report here. Use `--run` to authorize model requests. |
 | `ODK_OVERVIEW_LIVE_OUTPUT` | Test | Explicit live Overview harness | integrations/personal-agent/scripts/test-home-briefing-live.mjs | Private temporary directory | Evidence destination; model requests still require `--run`. |
 | `ODK_OVERVIEW_LIVE_DEVICE_ONLY` | Test | Explicit live Overview harness | integrations/personal-agent/scripts/test-home-briefing-live.mjs | Unset | Set `1` to skip synthetic cases and read the configured device sources; requires `--run`. |
 | `ODK_SHELL_WIDTH` | Test | Smoke/acceptance | runtime/shell/src/main.js | — | Window width override. |
@@ -93,18 +97,15 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `MEM0_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | false | The worker disables Mem0 telemetry. |
 | `HF_HUB_DISABLE_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | 1 | The worker disables Hugging Face Hub telemetry. |
 | `FASTEMBED_CACHE_PATH` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | embedding-cache in the private Mem0 state directory | The worker sets the path for the FastEmbed model cache. |
-| `ODK_AGENT_LIVE_IMAGE` | Test | Live test process | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | node:24-trixie-slim | Container image for the Personal Agent live test. Specify the image for a Mem0 live test. |
-| `ODK_AGENT_LIVE_MEM0_PYTHON` | Test | Live test process | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | Unset | Python executable for Mem0 in the live test container. |
-| `ODK_HISTORY_CURL_KEY` | Test (sensitive) | History evaluation process | integrations/personal-agent/scripts/history-eval-curl.mjs | Unset | Provider credential for history evaluation with curl. |
 | `ODK_AGENT_CATALOG_DIR` | CLI | Operator | integrations/personal-agent/src/agent-catalog/cli.mjs | Unset | CLI catalog path. The resident uses its private state directory. |
 | `ODK_AGENT_PACKAGE_CANDIDATES` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | Unset | Private staged package candidates. Required only for candidate inspection and installation. |
 | `ODK_AGENT_PLUGIN_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | 90000 | Completion and learning deadline. Accepts 1000 through 180000 milliseconds. |
 | `ODK_PERSONAL_AGENT_AUDIO_DEVICE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | default | ALSA capture device. Windows requires the exact DirectShow device name. |
 | `ODK_PERSONAL_AGENT_CAPABILITIES` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Empty | Paths to trusted capability modules. |
 | `ODK_PERSONAL_AGENT_STT_KEY_FILE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Unset | Required only for a nonlocal transcription endpoint. |
-| `ODK_PERSONAL_AGENT_STT_LANGUAGE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | zh | Two or three lowercase letters for a language code. |
+| `ODK_PERSONAL_AGENT_STT_LANGUAGE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | auto | Use `auto` or a two-letter or three-letter lowercase language code. |
 | `ODK_PERSONAL_AGENT_STT_MODEL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | whisper-1 | The local bridge ignores this value. No setting is required. |
-| `ODK_PERSONAL_AGENT_STT_PROMPT` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Built-in Chinese context | Maximum 1024 UTF-16 code units. An empty value disables the context. |
+| `ODK_PERSONAL_AGENT_STT_PROMPT` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Unset | Maximum 1024 UTF-16 code units. An empty value disables the context. |
 | `ODK_PERSONAL_AGENT_STT_PROVIDER` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | openai | Declared request shape: openai uses multipart audio; aliyun uses DashScope JSON with inline audio. Never infer the provider from the URL. |
 | `ODK_PERSONAL_AGENT_STT_URL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Cloud OpenAI endpoint | Explicit endpoint. If absent, derive a loopback endpoint from ODK_STT_PORT. |
 | `ODK_WORKSPACE` | L3 device | runtime.env | runtime/shell/src/main.js, runtime/shell/src/user-app-system.js, integrations/personal-agent/src/main.mjs | — | Writable checkout shared by Shell and Personal Agent. |
@@ -182,7 +183,6 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `FASTEMBED_CACHE_PATH` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | Worker embedding cache | Store embedding models in the private worker directory. |
 | `ODK_AGENT_LIVE_IMAGE` | Test | Live Agent verifier environment | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | node:24-trixie-slim | Select the live verifier image. Core mode requires an explicit image with the locked Mem0 environment. |
 | `ODK_AGENT_LIVE_MEM0_PYTHON` | Test | Live Agent verifier environment | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | Unset | Select the Mem0 Python executable in the core verifier image. |
-| `ODK_HISTORY_CURL_KEY` | Test (sensitive) | History evaluation environment | integrations/personal-agent/scripts/history-eval-curl.mjs | Unset | Authenticate the history evaluation to its approved model endpoint. |
 
 ## Weather location and privacy
 
@@ -200,10 +200,10 @@ Host-installed tools and private state remain outside immutable releases.
 `ODK_WORKSPACE` identifies a writable checkout, not the active release or the resident conversation directory.
 
 `ODK_PERSONAL_AGENT_CONFIG` selects a private profile configuration.
-The personal profile uses the canonical `capabilities` map for reviewed `didi` and `browser` declarations.
+The personal profile uses `capabilities` for reviewed `didi`, `browser`, and `desktop` declarations.
 The [profile contract](../../../integrations/personal-agent/docs/CONTRACT.md#profiles-and-memory) owns its example and file rules.
-The host registry owns validation, factories, Skills, intents, workflows, tool prefixes, lifecycle hooks, and `childAllowed`.
-Legacy top-level `didi` and `browser` declarations normalize into that map.
+The host registry defines validation, factories, Skills, lifecycle hooks, and `childAllowed`.
+The host also reads earlier top-level declarations.
 Duplicate declarations fail, including duplicates across legacy and canonical fields.
 The `coding` profile rejects capability declarations.
 Configuration cannot select arbitrary factories or native Pi plugins.
@@ -212,10 +212,10 @@ Configuration cannot select arbitrary factories or native Pi plugins.
 `learning` and `remote_conversation` require `completion`; `mcp` requires `catalog`.
 The [remote conversation contract](../../../integrations/personal-agent/docs/CONTRACT.md#remote-pi-conversation) owns collection, history, and follow-up limits.
 These selections identify reviewed DeskOS modules, not arbitrary Pi packages.
-Runtime Skills and declarative MCP packages retain their catalog and workflow limits.
+Runtime Skills and declarative MCP packages retain their catalog and authorization limits.
 Repository `.agents/skills/` files guide coding agents and grant no resident authority.
 
-After parent admission, the host selects fixed child `agent_execute` dispatch without a second Jev client.
+The host gives each child its own restricted catalog without a second selection request.
 Children cannot inherit DiDi, delegate recursively, change identities, alter packages, or invoke core lifecycle mutations.
 A permitted browser uses a separate session under the child's private `stateDir`.
 The [child contract](../../../integrations/personal-agent/docs/AGENT_TASKS.md) owns identity, storage, completion, and avatar rules.
@@ -227,17 +227,14 @@ The [child contract](../../../integrations/personal-agent/docs/AGENT_TASKS.md) o
 | `XDG_CONFIG_HOME` | device | `~/.config` | integrations/personal-agent/src/overview-preferences.mjs | config | Root for the default Overview preference file on Unix hosts |
 | `ODK_OVERVIEW_PREFERENCES_MD` | device | `~/.config/odk/overview-preferences.md` | integrations/personal-agent/src/overview-preferences.mjs | config | Owner Markdown directives for required, private, and excluded sources; mode `0600` |
 | `ODK_MODEL_CLIENT_NAME` | device | Open deskOS | integrations/personal-agent/src/model-client-identity.mjs | config | Shared client name for gateway requests; its spaces are escaped for Usage |
-| `ODK_JEV_PROVIDER` | device | typesafe | integrations/personal-agent/src/jev-client.mjs | config | Select typesafe or opencode; disabled uses ordinary model judgment |
+| `ODK_JEV_PROVIDER` | device | typesafe | integrations/personal-agent/src/jev-client.mjs | config | Select `typesafe` or `opencode` for saved Intent judgments. Use `disabled` for the configured generation model. |
 | `OPENCODE_API_KEY` | device | none | External consumer: Pi ModelRuntime | config | Native Pi OpenCode environment credential; stored credentials take precedence |
 | `ODK_PERSONAL_AGENT_MAIN_SSH` | device | none | integrations/personal-agent/src/display-client.mjs | config | Windows display requires the fixed odk-cm5-agent SSH alias |
 | `ODK_JEV_MODEL` | device | provider default | integrations/personal-agent/src/jev-client.mjs | config | TypeSafe defaults to jev-latest; OpenCode defaults to jev-1.13; jev-free selects the free model |
 | `ODK_JEV_BASE_URL` | device | provider default | integrations/personal-agent/src/jev-client.mjs | config | Optional System One address; remote addresses require HTTPS and use the selected Pi provider credentials |
-| `ODK_JEV_INTENT_THRESHOLD` | device | 0.8 | integrations/personal-agent/src/intent-routing.mjs | config | Minimum selected probability and confidence; initially uncalibrated, must exceed 0.5 |
-| `ODK_JEV_THRESHOLD` | device | 0.8 | integrations/personal-agent/src/intent-jev.mjs | config | Minimum probability for Intent condition judgments |
 | `ODK_JEV_TIMEOUT_MS` | device | 10000 | integrations/personal-agent/src/jev-client.mjs | config | Judgment deadline, integer 1000 through 30000 milliseconds |
 | `TYPESAFE_API_KEY` | device | none | External consumer: Pi ModelRuntime | config | Private TypeSafe environment credential; never expose its value |
 | `ODK_PROACTIVE_GENERATION_TIMEOUT_MS` | device | 90000 | integrations/personal-agent/src/agent.mjs | config | Total generation deadline, integer 1000 through 180000 |
-| `MAGPIE_API_KEY` | device | none | External consumer: Pi ModelRuntime | config | Shared model gateway key; keep it in `runtime.env` and never in source |
 | `ODK_PERSONAL_AGENT_MODEL` | device | none | integrations/personal-agent/src/main.mjs | config | Resident Pi model at startup; absent uses Pi's new-session selection |
 | `ODK_HOST_PREFLIGHT_DIR` | development host | `$XDG_STATE_HOME/odk/host-preflight` | runtime/shell/scripts/release-host-preflight.js | config | Receipt directory for the content-digest host test gate |
 | `ODK_SKIP_HOST_PREFLIGHT` | development host | none | runtime/shell/scripts/cm5-stage-release.sh | config | Set to 1 to stage without a host test receipt; the device smoke still runs |

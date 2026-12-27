@@ -14,6 +14,11 @@ import { defaultProactiveConfig } from '../../src/recommendations/index.mjs'
 import { proposalStateStore } from '../../src/recommendations/index.mjs'
 import { createConfiguredScheduleConflict } from '../../src/recommendations/index.mjs'
 import { listen } from '../../src/socket.mjs'
+import { createPersonalAgent } from '../../src/agent.mjs'
+import { isolateAgentDirectory } from '../helpers/agent-directory.mjs'
+import { assistant, offlineRuntime, visibleTools } from '../helpers/pi-fixture.mjs'
+import { fixtureMem0 } from './mem0.mjs'
+import { openuiDocuments } from '../openui-fixtures.test.mjs'
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-schedule-e2e-')))
 const socketPath = join(directory, 'agent.sock')
@@ -37,11 +42,34 @@ const send = value => process.stdout.write(JSON.stringify(value) + '\n')
 let forbiddenCalls = 0
 const forbidden = async () => {
   forbiddenCalls++
-  assert.fail('The schedule fixture forbids models, owner turns, recording and execution')
+  assert.fail('The schedule fixture forbids owner turns, recording and execution')
 }
 const checkpoint = proposalStateStore(join(directory, 'checkpoint', 'proposals.json'))
 let server, service, watch, providerFailure, gmailReads = 0, calendarReads = 0, providerAccount = gmailAccount
 
+let agent, restoreEnvironment
+let selections = 0
+const models = offlineRuntime(context => {
+  try {
+    assert.deepEqual(visibleTools(context), [])
+    const input = context.messages.filter(message => message.role !== 'system')
+    assert.deepEqual(input.map(message => message.role), ['user'])
+    const request = JSON.stringify(context)
+    for (const secret of [marker, readingId, gmailAccount, organizer, uid, ...messages.keys()]) assert(!request.includes(secret))
+    const { topics, recent } = JSON.parse(input[0].content.slice(input[0].content.indexOf('{')))
+    assert.deepEqual(recent, [])
+    assert.equal(topics.length, 1)
+    for (const [i, topic] of topics.entries()) {
+      assert.equal(topic.id, 'slot-' + i)
+      assert.deepEqual(topic.evidence, [{ id: 'e' + i, readingId: 'private.schedule', field: 'movedIntoBusySlot', value: true }])
+    }
+    selections++
+    return assistant(openuiDocuments(topics.map(topic => ({
+      topicId: topic.id, key: 'review', advice: 'Decide whether to alert.',
+      nextStep: 'Review the conflict.', evidenceIds: [topic.evidence[0].id],
+    }))))
+  } catch (error) { providerFailure = error; throw error }
+})
 function addMessage({ id, sequence, offset, method = 'REQUEST' }) {
   assert(!messages.has(id), 'Fixture phase may run only once')
   const arrival = Date.now()
@@ -126,7 +154,7 @@ async function boot(grant, createGmailServer, credentialsFile) {
   service = new PersonalAgentService({ record: forbidden, transcribe: forbidden, prompt: forbidden })
   watch = new ProactiveWatch({
     config: defaultProactiveConfig(), scheduleConflict, now: Date.now, loadState: checkpoint.load, saveState: checkpoint.save,
-    generate: forbidden, execute: forbidden,
+    generate: agent.generateProposals, execute: forbidden,
     read: async id => {
       assert.equal(id, readingId)
       calendarReads++
@@ -152,6 +180,9 @@ async function stop() {
 }
 
 try {
+  await isolateAgentDirectory({ after(fn) { restoreEnvironment = fn } }, directory)
+  agent = await createPersonalAgent({ stateDir: directory, env: {}, mem0: fixtureMem0(),
+    personal: { profile: 'personal', skillPaths: [] } }, { createRuntime: async () => models })
   mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
   const source = new URL('../../../gmail/src/', import.meta.url)
   let gmail = source
@@ -168,8 +199,9 @@ try {
     refreshToken: 'fixture-refresh-token', scope: GMAIL_SCOPE })
   addMessage({ id: 'aa1122', sequence: 1, offset: 20 })
   await boot(true, createGmailServer, credentialsFile)
-  assert.equal(watch.proposals.filter(p => p.status === 'pending').length, 1)
   assertBoundaries()
+  assert.equal(selections, 1)
+  assert.equal(watch.proposals.filter(p => p.status === 'pending').length, 1)
   send({ type: 'ready', socketPath, token })
   for await (const line of createInterface({ input: process.stdin })) {
     const { requestId, type, phase, grant = true, ms, account } = JSON.parse(line)
@@ -200,5 +232,7 @@ try {
 } finally {
   await stop()
   mock.timers.reset()
+  await agent?.close()
+  restoreEnvironment?.()
   await rm(directory, { recursive: true, force: true })
 }

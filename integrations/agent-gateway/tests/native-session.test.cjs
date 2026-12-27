@@ -263,3 +263,101 @@ test('ACP load replay cannot replace retained completed answers with partial dra
   assert.equal(output.at(-1).event.stopReason,'stop')
   assert.equal(new Set(output.map(event=>event.event.eventId)).size,1)
 })
+
+const piAssistant = (stopReason, text = '', extra = []) => ({
+  role: 'assistant', stopReason, content: [...(text ? [{ type: 'text', text }] : []), ...extra],
+})
+const piRun = (messages, willRetry = false) => [
+  { type: 'agent_start' },
+  ...messages.map(message => ({ type: 'message_end', message })),
+  { type: 'agent_end', messages, willRetry },
+]
+const piSettled = { type: 'agent_settled', aborted: false }
+const piDraft = { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Draft' } }
+
+async function piPeer(t) {
+  const records = []
+  const runtime = await openNativeSession('pi', { cwd: process.cwd(), command: process.execPath,
+    args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'pi'],
+    protectCommand: (command, args) => ({ command, args }), onEvent: event => records.push(event) })
+  t.after(() => runtime.close())
+  return async (events, disposition = 'started') => {
+    records.length = 0
+    const receipt = await runtime.prompt('rpc:' + JSON.stringify({ events, disposition }))
+    assert.equal(receipt.accepted, true)
+    if (disposition !== 'handled') await until(() => records.some(record => record.type === 'turn-ended'))
+    assert.equal(runtime.snapshot().nativeTurnId, null)
+    return {
+      outcomes: records.filter(record => record.type === 'turn-ended').map(record => record.outcome),
+      messages: records.filter(record => record.type === 'message').map(record => record.event),
+    }
+  }
+}
+
+test('Pi keeps native nonterminal reasons and never promotes a draft or prior answer', async t => {
+  const prompt = await piPeer(t)
+  const cases = [
+    ...['length', 'toolUse', 'error', 'aborted', 'pending', 'deferred', undefined].map(reason => [
+      String(reason), piRun([piAssistant(reason, 'Visible')]), reason === 'aborted' ? 'cancelled' : 'failed', reason,
+    ]),
+    ['draft only', [piDraft, { type: 'agent_end', messages: [], willRetry: false }], 'failed'],
+    ['no response', piRun([]), 'failed'],
+    ['silent error', piRun([piAssistant('stop', 'Earlier'), { ...piAssistant('error'), errorMessage: 'private-failure' }]), 'failed'],
+    ['silent abort', piRun([piAssistant('aborted')]), 'cancelled'],
+    ['empty stop', piRun([piAssistant('stop', '  ')]), 'failed'],
+    ['summary missing tool result', [{ type: 'message_end', message: piAssistant('stop', 'Earlier') },
+      { type: 'agent_end', messages: [piAssistant('toolUse', '', [{ type: 'toolCall', id: 'missing' }]), piAssistant('stop', 'Earlier')], willRetry: false }], 'failed'],
+    ['summary error', [{ type: 'message_end', message: piAssistant('stop', 'Earlier') },
+      { type: 'agent_end', messages: [piAssistant('error')], willRetry: false }], 'failed'],
+  ]
+  for (const [name, events, outcome, reason] of cases) {
+    await t.test(name, async () => {
+      const result = await prompt([...events, piSettled])
+      assert.deepEqual(result.outcomes, [outcome])
+      assert.ok(result.messages.every(message => message.stopReason !== 'stop'))
+      if (reason) assert.deepEqual(result.messages.map(message => message.stopReason), [reason])
+      if (name === 'draft only') assert.equal(result.messages[0].partial, true)
+      assert.ok(!JSON.stringify(result).includes('private-failure'))
+    })
+  }
+  const next = await prompt([...piRun([piAssistant('stop', 'New answer')]), piSettled])
+  assert.deepEqual(next.outcomes, ['finished'])
+  assert.deepEqual(next.messages.map(message => message.stopReason), ['stop'])
+})
+
+test('Pi waits for settlement across retries and continuations and honors the final abort', async t => {
+  const prompt = await piPeer(t)
+  const retry = await prompt([...piRun([piAssistant('error', 'Retrying')], true),
+    ...piRun([piAssistant('stop', 'Recovered')]), piSettled])
+  assert.deepEqual(retry.outcomes, ['finished'])
+  assert.deepEqual(retry.messages.map(message => message.stopReason), ['error', 'stop'])
+  const failed = await prompt([...piRun([piAssistant('stop', 'First step')]), ...piRun([piAssistant('error')]), piSettled])
+  assert.deepEqual(failed.outcomes, ['failed'])
+  assert.ok(!failed.messages.some(message => message.stopReason === 'stop'))
+  const aborted = await prompt([...piRun([piAssistant('stop', 'Interrupted')]), { ...piSettled, aborted: true }])
+  assert.deepEqual(aborted.outcomes, ['cancelled'])
+  assert.ok(!aborted.messages.some(message => message.stopReason === 'stop'))
+})
+
+test('Pi requires all native tool results before a terminal assistant stop', async t => {
+  const prompt = await piPeer(t)
+  const tool = piAssistant('stop', 'Calling', [{ type: 'toolCall', id: 'one', name: 'read' }, { type: 'toolCall', id: 'two', name: 'read' }])
+  const answer = piAssistant('stop', 'Finished')
+  const result = toolCallId => ({ role: 'toolResult', toolCallId, content: [] })
+  for (const [messages, expected] of [[[tool], 'failed'], [[tool, result('one'), answer], 'failed'],
+    [[tool, result('one'), result('two')], 'failed'], [[tool, result('one'), result('two'), answer], 'finished']]) {
+    const turn = await prompt([...piRun(messages), piSettled])
+    assert.deepEqual(turn.outcomes, [expected])
+    assert.deepEqual(turn.messages.filter(message => message.stopReason === 'stop').map(message => message.text),
+      expected === 'finished' ? ['Finished'] : [])
+  }
+})
+
+test('a Pi input handled without a run releases admission and claims no answer', async t => {
+  const prompt = await piPeer(t)
+  const handled = await prompt([], 'handled')
+  assert.equal(handled.outcomes.length, 1)
+  assert.notEqual(handled.outcomes[0], 'finished')
+  assert.deepEqual(handled.messages, [])
+  assert.deepEqual((await prompt([...piRun([piAssistant('stop', 'Next')]), piSettled])).outcomes, ['finished'])
+})

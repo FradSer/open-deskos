@@ -1,22 +1,17 @@
 import { createHash } from 'node:crypto'
 import { defineTool } from '@earendil-works/pi-coding-agent'
+import { createReadTool } from '@earendil-works/pi-durable/tools'
 import { Type } from 'typebox'
 import { loadTargets, taskRequest } from '../task-client.mjs'
 import { validateCompletion } from './completion.mjs'
 
 const hash = text => 'sha256:' + createHash('sha256').update(text).digest('hex')
 const DIGEST = /^sha256:[a-f0-9]{64}$/
-const READS = new Set(['read', 'grep', 'find', 'ls', 'tool_search'])
+// Only Pi's registered file reader is known to preserve the sampled checkout.
+const NATIVE_READ = createReadTool().name
 const LIMITATIONS = 'Historical task evidence only. Matching source samples are not an immutable checkout, current source verification, test adequacy, or physical acceptance.'
 const review = () => ({ status: 'needs_review', summary: 'The finished task lacks complete, stable, supported verification evidence.', checks: [] })
 const checksByResult = new WeakMap()
-const checkLabels = new Map([
-  ['pnpm test', 'Package tests (pnpm test)'],
-  ['pnpm typecheck', 'Type check (pnpm typecheck)'],
-  ['pnpm lint', 'Lint (pnpm lint)'],
-  ['git diff --check', 'Patch whitespace check (git diff --check)'],
-  ['uv run pytest', 'Python tests (uv run pytest)'],
-])
 
 /** Only the host verifier can attach checks; tool details do not grant trust. */
 export function verifiedHostedChecks(result) {
@@ -45,7 +40,7 @@ function checkReceipt(event, project, index) {
   const text = JSON.stringify({ codingCheck: check, output: event.text })
   if (Buffer.byteLength(text) > 32768) throw Error('Check evidence exceeds its budget')
   return { id: `check-${index}`, tool: 'coding_check', status: 'succeeded', text, truncated: false, sourceDigest: check.after.digest,
-    toolCallId: check.toolCallId, checkLabel: checkLabels.get(check.command.trim()) ?? 'Hosted coding check' }
+    toolCallId: check.toolCallId }
 }
 
 function completionReceipts(events, task) {
@@ -76,9 +71,9 @@ function completionReceipts(events, task) {
       // Do not infer nested execution from a script's printed output or prose.
       const nested = event.nestedCalls
       if (event.isError !== false || !nested?.complete || !Array.isArray(nested.calls) || !nested.calls.length
-        || nested.calls.some(call => call.status !== 'ok' || (!READS.has(call.name) && call.name !== 'coding_check'))
+        || nested.calls.some(call => call.status !== 'ok' || (call.name !== NATIVE_READ && call.name !== 'coding_check'))
         || nested.calls.some(call => call.name === 'coding_check' && !checks.some(receipt => receipt.toolCallId === call.id))) checks = []
-    } else if (name !== 'codemode' && !READS.has(name)) checks = []
+    } else if (name !== 'codemode' && name !== NATIVE_READ) checks = []
   }
   if (pending.size || !checks.length || checks.length > 16 || checks.some(receipt => receipt.sourceDigest !== checks.at(-1).sourceDigest)) throw Error('No final candidate checks')
   return { receipts: checks, instructions: users.map(event => event.text) }
@@ -86,7 +81,7 @@ function completionReceipts(events, task) {
 
 /** Read-only host-owned final-result check. No task command or mutation is replayed. */
 export function createHostedCompletionTool({ targets, request = taskRequest, infer }) {
-  return defineTool({ name: 'coding_task_verify', label: 'Check finished coding task', exposure: 'codemode', executionMode: 'sequential',
+  return defineTool({ name: 'coding_task_verify', label: 'Check finished coding task', executionMode: 'sequential',
     description: 'Independently check a finished Hosted Pi result against its original request, later instructions and host coding_check records. Reads bounded status/history only; never executes commands or retries work. Running, unsupported native endpoints or incomplete evidence require review. Reports historical evidence, not the current checkout or physical acceptance. Pass the exact target/project/taskId reported by coding_tasks_list.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     namespace: { name: 'hosted_pi', description: 'Configured Hosted Pi identities and bounded result verification.' },
@@ -153,7 +148,7 @@ export function createHostedCompletionTool({ targets, request = taskRequest, inf
       if (receipts.length) {
         const cited = new Set(verification.checks.flatMap(check => check.evidence.map(evidence => evidence.id)))
         const learningFacts = receipts.filter(receipt => cited.has(receipt.id)).map(receipt => ({
-          text: `${receipt.checkLabel} exited successfully with matching source samples before and after. Source samples establish sampled source consistency only.`,
+          text: 'A hosted check exited successfully with matching source samples before and after. Source samples establish sampled source consistency only.',
           receipt: { target: identity.target, project: identity.project, taskId: identity.taskId, toolCallId: receipt.toolCallId },
         }))
         checksByResult.set(result, { receipts, learningFacts })

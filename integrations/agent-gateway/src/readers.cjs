@@ -198,6 +198,41 @@ function messageText(content) {
   return Array.isArray(content) ? content.filter(part => ['text', 'input_text', 'output_text'].includes(part?.type) && typeof part.text === 'string').map(part => part.text).join('\n') : ''
 }
 
+// A successful model step can still request tools. Match results by Pi's IDs,
+// including messages with no displayable text, before considering a final answer.
+function trackPiMessage(pending, message) {
+  if (!message) return false
+  if (message.role === 'toolResult' || message.role === 'tool') {
+    const id = message.toolCallId || message.tool_call_id
+    if (id) pending.delete(id)
+    return false
+  }
+  if (message.role !== 'assistant') return false
+  if (Array.isArray(message.content)) for (const part of message.content) {
+    if (part?.type === 'toolCall' || part?.type === 'tool_use') pending.add(part.id)
+  }
+  return !pending.size && message.stopReason === 'stop' && !message.partial
+    && message.channel !== 'analysis' && Boolean(messageText(message.content).trim())
+}
+
+function completedPiReplies(rows) {
+  const completed = new Set(), pending = new Set()
+  let answer
+  for (const { row } of rows) {
+    const message = row.type === 'message' ? row.message : undefined
+    if (!message) continue
+    if (message.role === 'user') {
+      if (answer) completed.add(answer)
+      pending.clear()
+      answer = undefined
+    } else if (['assistant', 'toolResult', 'tool'].includes(message.role)) {
+      answer = trackPiMessage(pending, message) ? message : undefined
+    }
+  }
+  if (answer) completed.add(answer)
+  return completed
+}
+
 function uniqueReplies(replies, keyFor) {
   const entries = new Map()
   for (const reply of replies) {
@@ -212,12 +247,13 @@ function linkPersistedPiReplies(root, record, events, completeJournal) {
   const identity = sourceIdentity('pi', native.head)
   if (identity?.nativeSessionId !== record.nativeSessionId || identity.cwd !== record.cwd) return events
   const prompts = new Map(), persisted = [], journal = []
+  const completed = completedPiReplies(native.tail)
   for (const { row } of native.tail) {
     if (typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id)) continue
     const message = row.type === 'message' ? row.message : undefined
     const prompt = message?.role === 'user' ? messageText(message.content) : prompts.get(row.parentId)
     if (prompt) prompts.set(row.id, prompt)
-    if (message?.role === 'assistant' && message.stopReason === 'stop') {
+    if (completed.has(message)) {
       persisted.push({ id: row.id, text: messageText(message.content), prompt, nativeMessageAt: message.timestamp })
     }
   }
@@ -251,6 +287,7 @@ function linkPersistedPiReplies(root, record, events, completeJournal) {
 
 function normalizeEvents(agent, identity, rows) {
   const result = [], fallback = []
+  const piReplies = agent === 'pi' ? completedPiReplies(rows) : null
   const emit = (kind, text, position, index = 0, extra = {}) => {
     if (typeof text !== 'string' || !text.trim()) return
     const body = bounded(text, BODY_LIMITS[kind])
@@ -273,14 +310,30 @@ function normalizeEvents(agent, identity, rows) {
     }
     const role = message.role
     const text = messageText(message.content)
-    const stopReason = message.stopReason ?? message.stop_reason
-    const stop = ['stop', 'end_turn'].includes(stopReason) ? 'stop'
-      : ['length', 'max_tokens'].includes(stopReason) ? 'length'
-        : ['toolUse', 'tool_use'].includes(stopReason) ? 'toolUse'
-          : ['error', 'aborted'].includes(stopReason) ? stopReason : undefined
     if (role === 'user') emit('user', text, offset)
-    if (role === 'assistant' && message.channel !== 'analysis') emit('assistant', text, offset, 0, { ...(stop ? { stopReason: stop } : {}) })
-    if (['toolResult', 'tool'].includes(role)) emit('result', text, offset, 0, { toolCallId: bounded(message.toolCallId || message.tool_call_id || '', 200), ...(message.isError ? { isError: true } : {}) })
+    if (role === 'assistant' && message.channel !== 'analysis') {
+      let stopReason = message.stopReason ?? message.stop_reason
+      if (piReplies) {
+        if (!piReplies.has(message) && !['length', 'toolUse', 'error', 'aborted', 'deferred', 'pending'].includes(message.stopReason)) stopReason = undefined
+      } else {
+        stopReason = ['stop', 'end_turn'].includes(stopReason) ? 'stop'
+          : ['length', 'max_tokens'].includes(stopReason) ? 'length'
+            : ['toolUse', 'tool_use'].includes(stopReason) ? 'toolUse'
+              : ['error', 'aborted'].includes(stopReason) ? stopReason : undefined
+      }
+      emit('assistant', text, offset, 0, {
+        ...(stopReason ? { stopReason } : {}), ...(piReplies && message.partial === true ? { partial: true } : {}),
+      })
+    }
+    if (['toolResult', 'tool'].includes(role)) {
+      const toolCallId = bounded(message.toolCallId || message.tool_call_id || '', 200)
+      // The desk accepts text events. Preserve the native result envelope
+      // for empty or image-only results without forwarding binary content.
+      const body = agent === 'pi' && toolCallId && !text.trim()
+        ? JSON.stringify({ role, toolCallId, ...(typeof message.isError === 'boolean' ? { isError: message.isError } : {}) })
+        : text
+      emit('result', body, offset, 0, { toolCallId, ...(message.isError ? { isError: true } : {}) })
+    }
     for (const [index, part] of (Array.isArray(message.content) ? message.content : []).entries()) {
       if (['toolCall', 'tool_use'].includes(part?.type)) emit('tool', JSON.stringify(part.arguments ?? part.input ?? {}), offset, index + 1, { toolName: bounded(part.name || 'Tool', 200), toolCallId: bounded(part.id || '', 200) })
       if (part?.type === 'tool_result') emit('result', messageText(part.content), offset, index + 1, { toolCallId: bounded(part.tool_use_id || '', 200), ...(part.is_error ? { isError: true } : {}) })
@@ -486,4 +539,4 @@ function createSessionInventory({ roots, env = process.env, home = os.homedir(),
   }
 }
 
-module.exports = { createSessionInventory, createOwnedPiNameReader, sessionIdentity, normalizeEvents, linkPersistedPiReplies, bounded }
+module.exports = { trackPiMessage, createSessionInventory, createOwnedPiNameReader, sessionIdentity, normalizeEvents, linkPersistedPiReplies, bounded }

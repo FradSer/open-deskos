@@ -1,5 +1,12 @@
 Feature: Replace Quota surface while preserving readings and recovery
 
+  Scenario: Shared source updates keep the Personal Agent and selected service independent
+    Given the Personal Agent and display receive source updates
+    When a reading changes
+    Then the Personal Agent receives the original reading identifiers
+    And only a quota change notifies the subscription service
+    And a released subscription cannot refresh its replacement
+
   Scenario: Quota remount consumes the selected shared subscription service
     Given a default, independent, or restored Quota page in the actual Shell
     When the shared subscription service changes and the page remounts

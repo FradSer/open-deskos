@@ -1,3 +1,4 @@
+import { pcm16Header } from './alma/speech.mjs'
 import { randomUUID } from 'node:crypto'
 import { lstatSync, realpathSync, mkdtempSync, openSync, writeFileSync, closeSync, rmSync, constants } from 'node:fs'
 import { join } from 'node:path'
@@ -9,11 +10,7 @@ const MAX_AUDIO=1_920_044
 
 function validWav(bytes) {
  return bytes.length>=46&&bytes.length<=MAX_AUDIO&&(bytes.length-44)%2===0
-  &&bytes.toString('ascii',0,4)==='RIFF'&&bytes.readUInt32LE(4)===bytes.length-8
-  &&bytes.toString('ascii',8,16)==='WAVEfmt '&&bytes.readUInt32LE(16)===16
-  &&bytes.readUInt16LE(20)===1&&bytes.readUInt16LE(22)===1&&bytes.readUInt32LE(24)===16000
-  &&bytes.readUInt32LE(28)===32000&&bytes.readUInt16LE(32)===2&&bytes.readUInt16LE(34)===16
-  &&bytes.toString('ascii',36,40)==='data'&&bytes.readUInt32LE(40)===bytes.length-44
+  &&bytes.subarray(0,44).equals(pcm16Header(bytes.length-44))
 }
 
 /** Connection identities and output callbacks are supplied only by the authenticated host transport. */

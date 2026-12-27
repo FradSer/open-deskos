@@ -11,7 +11,6 @@ function fixture(overrides = {}) {
   const options = { config: config(), now: () => now, read: async id => ({ id, state: 'live', value: { count, measured_at: new Date(now).toISOString() } }),
     canExecute: () => available,
     generate: async input => { requests.push(input); return { suggestions: [{ topicId: 'work', key: 'inspect', advice: 'Review the completed task.', actionId: 'inspect', evidenceIds: ['e0'] }] } },
-    judge: async ({ candidates }) => ({ model: 'jev-fixture', answers: Object.fromEntries(candidates.map(c => [c.id, { probability: .99, groundingProbability: .99, threshold: .8 }])) }),
     execute: async (...args) => { executions.push(args); return { outcome: 'completed', text: 'History inspected.' } },
     publish: frame => frames.push(frame), save: async () => {}, saveState: state => { checkpoint = structuredClone(state) }, loadState: () => structuredClone(checkpoint), ...overrides }
   const watch = new ProactiveWatch(options)
@@ -79,9 +78,35 @@ test('changed observations and withdrawn publication capability cannot execute a
   assert.equal(withdrawn.frames.at(-1).popup, false); assert.equal(withdrawn.watch.list()[0].status, 'expired')
 })
 
-test('an ordinary topic without owner actions never calls generation', async () => {
-  const c = config(); delete c.rules[0].actions
-  const f = fixture({ config: c }); await f.watch.tick(); assert.equal(f.requests.length, 0); assert.equal(f.frames.at(-1).popup, false)
+test('omitting the action list allows only an owner step for a configured goal', async t => {
+  const c = config()
+  delete c.rules[0].actions
+  const requests = []
+  const f = fixture({ config: c, generate: async input => {
+    requests.push(input)
+    const [topic] = input.topics
+    return { suggestions: [{ topicId: topic.id, key: 'check', advice: 'Check the current task.',
+      nextStep: 'Review the result.', evidenceIds: [topic.evidence[0].id] }] }
+  } })
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].topics[0].intentPreview, true)
+  assert.equal(requests[0].topics[0].actions, undefined)
+  const [proposal] = f.watch.list()
+  assert.equal(proposal.action, null)
+  assert.equal(proposal.confirmation, '')
+  assert.equal(f.frames.at(-1).popup, true)
+  await f.watch.presented([proposal.id])
+  await assert.rejects(f.watch.respond(proposal.id, 'accept', ''), /action|read-only/i)
+  assert.deepEqual(f.executions, [])
+
+  const injected = fixture({ config: c })
+  t.after(() => injected.watch.close())
+  await injected.watch.tick()
+  assert.equal(injected.requests.length, 1)
+  assert.deepEqual(injected.watch.list(), [])
+  assert.deepEqual(injected.executions, [])
 })
 
 test('historical read-only records never receive a new action from matching generated text', async () => {
@@ -225,4 +250,163 @@ test('two pending cards cannot replay the same action after the first outcome be
   await f.watch.presented([first.id, second.id]); await f.watch.respond(first.id, 'accept', first.confirmation)
   await assert.rejects(f.watch.respond(second.id, 'accept', second.confirmation), /pending|authorized/)
   assert.equal(executions, 1)
+})
+
+test('reusing a topic identifier does not disclose retired private readings to generation or chat', async t => {
+  const { suggestForOwner } = await import('./helpers/owner-generation.mjs')
+  const { createProposalTools } = await import('../src/proactive-tools.mjs')
+  const { pollMs, maxAgeMs, cooldownMs } = config()
+  const old = fixture({
+    config: { version: 1, pollMs, maxAgeMs, cooldownMs, suppressed: [], snoozed: {},
+      rules: [{ id: 'work', advice: 'Review private facts.', delivery: 'immediate', urgent: false,
+        conditions: [{ readingId: 'private', field: 'detail', op: 'eq', value: 'RETIRED_FACT' }] }] },
+    read: async id => ({ id, state: 'live', value: { detail: 'RETIRED_FACT', measured_at: new Date(time).toISOString() } }),
+    generate: suggestForOwner,
+  })
+  t.after(() => old.watch.close())
+  await old.watch.tick()
+  assert.equal(old.checkpoint().proposals[0].evidence[0].value, 'RETIRED_FACT')
+  const next = fixture({ loadState: () => old.checkpoint() })
+  t.after(() => next.watch.close())
+  await next.watch.tick()
+  assert.deepEqual(next.requests[0].recent, [])
+  const tool = createProposalTools(() => next.watch, () => 'Show suggestions.').find(t => t.name === 'personal_agent_proposals')
+  const read = await tool.execute('read', {})
+  assert.equal(read.structuredContent.proposals.length, 1)
+  assert.doesNotMatch(JSON.stringify(read), /RETIRED_FACT|private facts/)
+  assert.equal(next.watch.list().find(p => p.status === 'expired').evidence[0].value, 'RETIRED_FACT')
+})
+
+test('a changed goal invalidates a selection that is already in flight', async t => {
+  const f = fixture({ generate(input) {
+    f.watch.config.rules[0].goal = 'A replacement goal.'
+    return { suggestions: [{ topicId: 'work', key: 'inspect', advice: 'Review the completed task.', actionId: 'inspect', evidenceIds: [input.topics[0].evidence[0].id] }] }
+  } })
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  assert.equal(f.watch.list().length, 0)
+})
+
+test('switching an approved action for the same occurrence replaces the displayed confirmation', async t => {
+  const c = config()
+  const other = { ...action, id: 'alternate', label: 'Review a different task.', params: { ...action.params, taskId: 'e311a280-c0b9-4411-96cd-4e1e92385350' } }
+  c.rules[0].actions.push(other)
+  let selected = action
+  const f = fixture({ config: c, generate: () => ({ suggestions: [
+    { topicId: 'work', key: 'inspect', advice: 'Review the completed task.', actionId: selected.id, evidenceIds: ['e0'] },
+  ] }) })
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  const old = f.watch.list()[0]
+  await f.watch.presented([old.id])
+  selected = other
+  await f.watch.tick()
+  const next = f.watch.list().find(p => p.status === 'pending')
+  assert.equal(next.actionId, other.id)
+  assert.notEqual(next.id, old.id)
+  assert.equal(next.presented, false)
+  await assert.rejects(f.watch.respond(old.id, 'accept', old.confirmation), /pending/)
+  await assert.rejects(f.watch.respond(next.id, 'accept', next.confirmation), /presented/)
+  await f.watch.presented([next.id])
+  await f.watch.respond(next.id, 'accept', next.confirmation)
+  assert.deepEqual(f.executions.map(e => e[1]), [other.params])
+})
+
+test('a successful abstention withdraws a pending suggestion from a checkpoint without occurrence keys', async t => {
+  const old = fixture()
+  t.after(() => old.watch.close())
+  await old.watch.tick()
+  const state = old.checkpoint()
+  for (const field of ['occurrenceKey', 'observationKey', 'needKey']) delete state.proposals[0][field]
+  const f = fixture({ loadState: () => state, generate: () => ({ suggestions: [] }) })
+  t.after(() => f.watch.close())
+  assert.equal(f.watch.list()[0].status, 'pending')
+  await f.watch.tick()
+  assert.equal(f.watch.list()[0].status, 'expired')
+})
+
+test('restoring a withdrawn capability starts a fresh offer even within the generation interval', async t => {
+  const f = fixture({ config: { ...config(), generationIntervalMs: 300000 } })
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  const first = f.watch.list()[0]
+  await f.watch.presented([first.id])
+  f.available(false)
+  await f.watch.tick()
+  assert.equal(f.watch.list()[0].status, 'expired')
+  f.available(true)
+  await f.watch.tick()
+  assert.equal(f.requests.length, 2)
+  const fresh = f.watch.list().find(p => p.status === 'pending')
+  assert.notEqual(fresh.id, first.id)
+  assert.equal(fresh.presented, false)
+})
+
+test('a large topic saves only cited evidence and rechecks uncited evidence on confirmation', async t => {
+  for (const change of [true, false]) {
+    const c = config()
+    c.rules[0].observations = [{ readingId: 'one', fields: ['a','b','c','d','e','f','g','h'] }, { readingId: 'two', fields: ['count'] }]
+    let count = 1
+    const f = fixture({ config: c, read: async id => ({ id, state: 'live', value: { measured_at: new Date(time).toISOString(),
+      a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, count } }) })
+    t.after(() => f.watch.close())
+    await f.watch.tick()
+    const p = f.watch.list()[0]
+    assert.equal(f.requests[0].topics[0].evidence.length, 9)
+    assert.deepEqual(p.evidence.map(e => e.field), ['a'])
+    await f.watch.presented([p.id])
+    if (change) {
+      count++
+      await assert.rejects(f.watch.respond(p.id, 'accept', p.confirmation), /observations changed/)
+      assert.equal(f.executions.length, 0)
+    } else {
+      await f.watch.respond(p.id, 'accept', p.confirmation)
+      assert.equal(f.executions.length, 1)
+    }
+    assert.deepEqual(f.checkpoint().proposals[0].evidence.map(e => e.field), ['a'])
+  }
+})
+
+test('confirmation reads the original task turn again before a coalesced push can arrive', async t => {
+  for (const project of [true, false]) for (const changed of [true, false]) {
+    const c = config()
+    delete c.rules[0].observations
+    c.rules[0].coding = { ...action.params }
+    if (project) delete c.rules[0].coding.taskId
+    const task = { ...action.params, lifecycle: 'live', activity: 'working', state: 'running', updatedAt: new Date(time).toISOString() }
+    let reads = 0
+    const f = fixture({ config: c, codingList: async () => [task], codingStatus: async () => { reads++; return task } })
+    t.after(() => f.watch.close())
+    f.watch.observeTask(task.target, task)
+    Object.assign(task, { activity: 'idle', state: 'settled', turnOutcome: 'finished', lastTurnId: 'e311a280-c0b9-4411-96cd-4e1e92385350' })
+    await f.watch.tick()
+    const p = f.watch.list()[0]
+    await f.watch.presented([p.id])
+    const initial = reads
+    if (changed) {
+      Object.assign(task, { activity: 'working', state: 'running', turnOutcome: undefined })
+      f.watch.observeTask(task.target, task)
+      f.watch.push(['pi-tasks.cm5'])
+      await assert.rejects(f.watch.respond(p.id, 'accept', p.confirmation), /expired|changed/)
+    } else await f.watch.respond(p.id, 'accept', p.confirmation)
+    assert.equal(reads, initial + 1)
+    assert.equal(f.executions.length, changed ? 0 : 1)
+  }
+})
+
+test('an old action checkpoint without its label cannot restore a displayed confirmation', async t => {
+  const old = fixture()
+  t.after(() => old.watch.close())
+  await old.watch.tick()
+  const first = old.watch.list()[0]
+  await old.watch.presented([first.id])
+  const state = old.checkpoint()
+  for (const k of ['occurrenceKey', 'observationKey', 'needKey', 'nextStep']) delete state.proposals[0][k]
+  const f = fixture({ loadState: () => state })
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  await assert.rejects(f.watch.respond(first.id, 'accept', first.confirmation), /pending/)
+  const next = f.watch.list().find(p => p.status === 'pending')
+  assert.notEqual(next.id, first.id)
+  assert.equal(next.presented, false)
 })

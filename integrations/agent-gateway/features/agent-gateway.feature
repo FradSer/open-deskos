@@ -55,6 +55,19 @@ Feature: One resident gateway for remote coding agents
     Then its response identifies the new mutation
     And an earlier partial draft does not appear after that new response
 
+  Scenario: A native refusal ends only the attempted delivery
+    Given a native Pi connection is idle
+    When Pi refuses the prompt before starting a turn
+    Then the gateway retains the refusal in history without an active turn
+    And the next accepted turn clears the refusal from status
+    But refusing a second message during an active turn preserves its original identity
+
+  Scenario: A new completion subscriber observes only new terminal events
+    Given Pi completed a turn before a desk subscribed
+    When the owner starts another turn on the same connection
+    Then the desk receives only the new completion
+    And a pending message or a native error cannot republish the earlier completion
+
   Scenario: Existing agent configuration remains unchanged
     Given the gateway reads the existing agent roots
     When it discovers history or starts and resumes a native agent
@@ -138,3 +151,39 @@ Feature: One resident gateway for remote coding agents
     When the provider withdraws that approval before the turn ends
     Then the Gateway snapshot no longer lists the request
     And the snapshot still identifies the live turn
+
+  Scenario: Pi ends a run before the native session settles
+    Given the gateway admitted a prompt through Pi RPC
+    When an agent run ends and Pi continues with a retry or follow-up
+    Then the gateway keeps the same owner turn open until Pi reports settlement
+    And only the last complete assistant answer with a native stop can finish the turn
+    And an input handled without a run does not claim an assistant answer
+
+  Scenario: Incomplete Pi work never becomes a successful answer
+    Given Pi streamed a draft or ended an earlier assistant message
+    When Pi reaches a limit, reports an error, aborts, or leaves a tool call unanswered
+    Then the gateway preserves the native reason and never promotes the draft
+    And a failure without visible text invalidates an earlier answer in the same turn
+    And a later owner turn can finish independently
+
+  Scenario: History and reporting preserve native Pi completion evidence
+    Given Pi saved a partial answer or an unresolved tool call
+    When the gateway reads native history or reopens an older journal
+    Then a later synthetic stop cannot override the original native reason
+    And only completed replies receive a persisted reply identity
+    And a desk receives no successful stop for a draft
+    And the original history and journal stay unchanged
+
+  Scenario: A native Pi tool result has no text
+    Given Pi returns a tool result with a call identity and no visible text
+    When the gateway publishes the history to the desk
+    Then the desk can pair the result with the original tool call
+    And the result contains only its native role, identity, and available error flag
+    And the gateway does not include private details or image data
+
+  Scenario: A live Pi check uses an isolated native gateway
+    Given the operator explicitly enables a synthetic test in an empty project
+    When the gateway starts Pi and sends one follow-up
+    Then both turns use one native session
+    And the reported history matches each completed turn
+    And the test uses no existing conversation, external tool or host service

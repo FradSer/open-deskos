@@ -5,6 +5,7 @@ import { validSessionName } from './session-replies.mjs'
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const DIGEST = /^[a-f0-9]{64}$/
 const MUTATIONS = new Set(['start', 'resume', 'prompt', 'cancel', 'respond', 'end'])
+export const DEFAULT_SESSION_AGENT = 'pi'
 
 function task(session) {
   return { taskId: session.sessionId, project: session.cwd, agent: session.agent, nativeSessionId: session.nativeSessionId,
@@ -33,7 +34,7 @@ export async function agentSessionTaskRequest(target, request, signal, timeout =
   const payload = { version: 1, requestId: randomUUID(), command, project: request.project,
     ...(command === 'list' && request.refresh === false ? { refresh: false } : {}),
     ...(sessionId ? { sessionId } : {}), ...(mutationId ? { mutationId } : {}),
-    ...(command === 'start' ? { agent: request.agent || 'pi', text: request.prompt } : {}),
+    ...(command === 'start' ? { agent: request.agent ?? DEFAULT_SESSION_AGENT, text: request.prompt } : {}),
     ...(command === 'resume' && request.prompt !== undefined ? { text: request.prompt } : {}),
     ...(command === 'prompt' ? { text: request.prompt, ...(request.streamingBehavior ? { streamingBehavior: request.streamingBehavior } : {}) } : {}),
     ...(request.expectedRevision ? { expectedRevision: request.expectedRevision } : {}),

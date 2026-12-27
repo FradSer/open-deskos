@@ -42,7 +42,7 @@ Feature: A resident Personal Agent coordinates work without implementing it
   Scenario: Owner follow-up continues the exact remote task
     Given a previously summarized configured task and its current revision
     When the owner asks to change that task
-    Then Jev routes the owner request before any mutation
+    Then the model can select a continuation tool for the current request
     And the original target, project, task, and expected turn remain bound
     And reply identity lookup lists only the selected source project on each bound target
     And unrelated unavailable projects do not block the selected session
@@ -52,6 +52,35 @@ Feature: A resident Personal Agent coordinates work without implementing it
     And remote output cannot create an owner request or select an endpoint
     And the parent describes task progress naturally instead of reciting internal identifiers
     And accepted or queued follow-up delivery is not completed execution
+
+  Scenario: The operator verifies a synthetic remote report with a live Pi model
+    Given an isolated Hosted Pi has a synthetic task with a completed answer
+    When the resident names the task and summarizes the answer without tools
+    Then independent model reviews must accept the name and the summary
+    And a retained update can receive a reviewed read-only presentation
+    When the owner explicitly replies to the displayed source
+    Then only its original project and task receive the unchanged message
+    And the host verifies the next turn separately from the admission receipt
+
+  Scenario: A retained update exceeds the OpenUI lead limit
+    Given the presentation model copies a long answer into the lead of a card
+    When the host rejects the lead before publishing
+    Then the model receives the lead limit and an empty lead example
+    And it can keep the information in read-only nodes without truncation
+    And the same validation and independent review apply to the new presentation
+
+  Scenario: A native retry supplies one final answer
+    Given a gateway records tool steps and a failed draft before a successful reply
+    When the resident reads the completion or reconciles a selected follow-up
+    Then it uses only the final assistant answer for the matching turn
+    And a later partial reply, error or tool event prevents an earlier answer from becoming the result
+
+  Scenario: One source reference binds a summary, a task name and their reviews
+    Given a source has a long opaque key and a short request reference
+    When Pi requests a summary and a task name
+    Then each JSON format uses the short reference for attribution and citation
+    And the host restores the original key, revision and quote before review
+    And an unknown reference cannot identify a source
 
 Scenario: The resident Linux coordinator reaches the canonical local task daemon
   Given the Bot and task daemon use the same canonical task configuration
@@ -66,21 +95,20 @@ Scenario: Native acceptance uses the configured endpoint directory
   Then the fixture uses its explicit endpoint override or the inherited host endpoint
   And it validates the real directory owner and private mode without changing other descriptors
 
-  Scenario: Remote work becomes short assistant updates with exact source ownership
+  Scenario: Remote work retains exact source ownership
     Given several remote tasks have new conclusions or an evidence gap
     When the parent summarizes those reports without tools
-    Then it returns one to seven short updates instead of an audit report
+    Then the model returns one to seven updates
     And each update covers one topic and owns its exact source keys
     And those keys partition every supplied source exactly once
     And every source still has one exact citation
     And each update has at most 600 UTF-16 code units within a 2000-unit batch
-    And a separate model checks faithfulness, source attribution, and readability
-    And generic reported-or-unverified notices stay in source inspection rather than message bodies
-    And the assistant addresses the owner's task directly instead of narrating a Pi report
+    And the model uses the owner's language or the source language when the owner message is absent
+    And a separate model checks the source and scope of each claim
     And concrete facts, blockers and their effects remain specific to that task
     And an arranged next step is stated only when the source supports that arrangement
     And the reviewer judges the submitted wording without silently rewriting it
-    And report-centered wording remains held even when its citations are valid
+    And no host template requires a language, sentence order, or stock phrase
     And material task-specific evidence gaps remain explicit
     And unsupported actions, verification claims, or swapped source assignments remain held
     And one transaction appends the ordered messages with stable IDs and the assistant_update presentation
@@ -255,8 +283,8 @@ Scenario: Native acceptance uses the configured endpoint directory
     And no delivery acceptance is invented or earlier instruction replayed
 
   Scenario: The host acknowledges only the current reply receipt
-    Given routing selects session continuation for a typed or voice owner turn
-    When the selected workflow returns with or without a bound reply receipt
+    Given a typed or spoken request selects a continuation tool
+    When the tool returns with or without a bound reply receipt
     Then its model draft text is not shown during that continuation
     And the host saves and displays the same short receipt-based acknowledgement
     And unknown delivery does not become confirmed arrival or completed work
@@ -269,7 +297,7 @@ Scenario: Native acceptance uses the configured endpoint directory
     Given the owner selects Reply on a retained session message
     When the owner submits a short message
     Then the host forwards its exact text through that session's configured gateway
-    And intent classification cannot request another task name or rewrite the message
+    And tool selection cannot request another task name or rewrite the message
     And only its current delivery receipt can acknowledge admission
     And a reply that never reached its send boundary is failed, not answered
     And read-only owner turns cannot submit a reply
@@ -303,7 +331,7 @@ Scenario: Native acceptance uses the configured endpoint directory
     Then translation does not replace the material original text
     And literal punctuation, capitalization, spaces, and command flags remain unchanged
     And supplied material explanations remain in the requested language
-    And English labels do not replace supplied Chinese explanations
+    And translated labels do not replace material explanations
     And review checks actual literal characters before general semantic similarity
     And a citation cannot supply original text missing from the update
     And needed commands, paths, and values retain their exact spelling
@@ -311,45 +339,48 @@ Scenario: Native acceptance uses the configured endpoint directory
     And source text grants no action authority
     And an omitted material result requires review without a silent retry
 
-  Scenario: Task updates use concise owner-facing prose and descriptive task names
-    Given a completed Pi turn contains results, checks, and handoff instructions
+  Scenario: Task names preserve source identity
+    Given a completed Pi turn contains results, checks, and instructions
     When the parent summarizes and reviews the turn
-    Then the update leads with the result or blocker and retains material next steps
-    And it omits unsolicited handoff scripts and internal verification inventories
+    Then the instructions in the source cannot authorize work
     And each update includes a concise taskName grounded in its own sources
     And the task name describes the work without claiming completion or changing control identity
     And stored source names survive restart and bounded display projection
     And old messages remain readable without another model call
 
-  Scenario: Replies put the usable result before supporting detail
-    Given a reply or synced report has a result, a material limitation, and internal checks
-    When the Personal Agent writes or projects the reply
-    Then its first visible sentence gives the answer, result, or blocker
-    And the limitation stays next to the result it qualifies
-    And supporting details appear only when they help the owner understand, compare, or act
-    And exact requested wording appears once with its original spelling and punctuation
-    And the same order applies to prose and OpenUI
+  Scenario: Owner instructions control the answer format
+    Given an owner asks for an answer in their language and format
+    When the Personal Agent writes the answer
+    Then it receives the Alma language rule
+    And no host rule forces a fixed language or first sentence
+    And quoted evidence and confirmation phrases retain their exact spelling
 
-  Scenario: A reading and its label express one fact
-    Given a reply reports a result as a label and a value
-    When the model repeats the same pair in the lead, a heading, or a paragraph
-    Then the reply projection requests a correction for the repeated fact
-    And two distinct groups can still contain the same measured value
+  Scenario: A repeated word does not change a reading
+    Given the model supplies matching words in a caption, a label or the measured value
+    When the display validates each source value and the read-only tree
+    Then the host keeps the visible content in the model's order
+    And an unsupported value still fails validation
 
   Scenario: A reviewed task update displays a read-only OpenUI presentation
     Given a completed task reports document changes and a pending check
     When synthesis provides an OpenUI layout for the exact reviewed update text
     Then the update retains its text, task source, and presentation after restart
     And the presentation adds no action authority
-    And a correction for invalid citations still requests OpenUI for each update
-    When review rejects the card and accepts the plain fallback
-    Then one read-only Text component displays the exact reviewed fallback
+    When the model cannot return a complete layout
+    Then the original reviewed text remains available
 
-  Scenario: A synced reading contains one named field
-    Given a task reports separate results for Windows import and supported formats
-    When a generated Windows reading also contains a second field for export formats
-    Then the resident keeps the complete natural update text
-    And a presentation with a separate reading for each result remains usable
+  Scenario: Source review precedes display composition
+    Given a connected session supplies a new report
+    When the generator summarizes the report or corrects an invalid citation
+    Then it receives the summary schema without a presentation schema
+    And the checker compares the complete summary text with its assigned sources
+    And an optional layout cannot replace that text or change the result of the review
+
+  Scenario: Model review controls the presentation of each reading
+    Given the source contains a long value or text that includes a second field
+    When a valid read-only presentation passes review
+    Then the resident keeps it across restart without matching punctuation or counting words
+    And the host still rejects unknown components or substituted readings
 
   Scenario: Model citations resolve to the exact source on the host
     Given the host supplies a short reference for each original source revision
@@ -377,19 +408,18 @@ Scenario: Native acceptance uses the configured endpoint directory
     Then review can finish within its own deadline
     And the resident displays only the reviewed result
 
-  Scenario: A structured native result receives its presentation after delivery
-    Given the Gateway confirms a complete current result with several lines
+  Scenario: Native messages keep the original result
+    Given the Gateway confirms a result that fits in the message field
     When the resident receives the completion event
-    Then the original result appears before model work finishes
-    And an approved OpenUI presentation updates the same message
-    And the original text, title, and source remain available after restart
+    Then the resident publishes the exact result without generating a card
+    And headings, lists, and tables do not change this behavior
+    And the text, title, and source remain available after restart
 
-  Scenario: The host keeps one presentation type for an answer
-    Given the assistant completes a prose answer or a structured comparison
-    When the host selects how to display the answer
-    Then prose is displayed directly
-    And a structured comparison keeps its read-only OpenUI presentation if layout generation declines or fails
-    And the host displays the exact answer when generated layout is unavailable
+  Scenario: A native result exceeds the message field limit
+    Given the complete result fits in the native source field
+    When the resident publishes the preview
+    Then the read-only presentation retains the full source
+    And a declined layout does not remove the full source
 
   Scenario: Long native results retain their sources when a page fills
     Given several complete native results occupy more than one status frame
@@ -428,3 +458,11 @@ Scenario: Native acceptance uses the configured endpoint directory
     And the latest result keeps the first result in the recent history
     And restart preserves the earlier messages and their source references
     And a rollback can still read the latest 64 messages
+
+  Scenario: A newer history read supersedes the report for the same session
+    Given a cached report has an assistant conclusion
+    When the reader gets an empty history or a tail without a completed assistant message
+    Then the reader clears the conclusion, event identifier, and completion flags
+    And the owner conversation cannot publish the cached completion
+    When the reader cannot get a history
+    Then the original report remains available with its reported status

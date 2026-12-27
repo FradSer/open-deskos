@@ -2,8 +2,10 @@ import { randomUUID, createHash } from 'node:crypto';
 import { open, unlink, readdir, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openDesktopStore } from './store.mjs';
+import { PRIVATE, screenDecisions } from './alma-screen.mjs';
+import { maxScroll, maxTextLength, maxWaitMs, minWaitMs, shortcuts } from './desktop-input.mjs';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const OWNED = new Set(['queued', 'running', 'pausing', 'cancelling', 'waiting_for_user', 'interrupted', 'reconciling']);
 const STATUSES = new Set([...OWNED, 'completed', 'needs_review', 'failed', 'cancelled']);
 const copy = value => structuredClone(value);
@@ -14,7 +16,10 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 function admission(value) {
-  if (!value || !UUID.test(value.requestId ?? '') || value.desktopId !== 'anonymous-chrome' || typeof value.goal !== 'string' || !value.goal.trim() || value.goal.length > 4096 || Object.keys(value).some(key => !['requestId', 'goal', 'desktopId', 'constraints'].includes(key))) throw Error('Invalid desktop task request.');
+  if (!value || !isUuid(value.requestId) || value.desktopId !== 'anonymous-chrome' || typeof value.goal !== 'string' || !value.goal.trim() || value.goal.length > 4096 || Object.keys(value).some(key => !['requestId', 'goal', 'desktopId', 'constraints'].includes(key))) throw Error('Invalid desktop task request.');
+  const { constraints } = value;
+  if (constraints !== undefined && (!Array.isArray(constraints) || constraints.length > 16
+    || constraints.some(item => typeof item !== 'string' || !item.length || item.length > 1024))) throw Error('Invalid desktop task request.');
   let checked;
   try { checked = JSON.parse(JSON.stringify(value)); } catch { throw Error('Invalid desktop task request.'); }
   if (Buffer.byteLength(JSON.stringify(checked)) > 16384) throw Error('Desktop request exceeds its limit.');
@@ -26,13 +31,13 @@ function validAction(value, frame) {
   if (a.type === 'click') {
     if (![a.x, a.y].every(Number.isInteger) || a.x < 0 || a.x >= frame.width || a.y < 0 || a.y >= frame.height) throw Error('Invalid desktop action.');
   } else if (a.type === 'type') {
-    if (typeof a.text !== 'string' || !a.text || a.text.length > 4096 || /[\x00-\x1f\x7f]/.test(a.text)) throw Error('Invalid desktop action.');
+    if (typeof a.text !== 'string' || !a.text || a.text.length > maxTextLength || /[\x00-\x1f\x7f]/.test(a.text)) throw Error('Invalid desktop action.');
   } else if (a.type === 'key') {
-    if (typeof a.key !== 'string' || !/^[A-Za-z0-9+_-]{1,64}$/.test(a.key)) throw Error('Invalid desktop action.');
+    if (typeof a.key !== 'string' || !Object.hasOwn(shortcuts, a.key)) throw Error('Invalid desktop action.');
   } else if (a.type === 'scroll') {
-    if (!Number.isInteger(a.dy) || Math.abs(a.dy) > 2000) throw Error('Invalid desktop action.');
+    if (!Number.isInteger(a.dy) || a.dy === 0 || Math.abs(a.dy) > maxScroll) throw Error('Invalid desktop action.');
   } else if (a.type === 'wait') {
-    if (!Number.isInteger(a.ms) || a.ms < 1 || a.ms > 5000) throw Error('Invalid desktop action.');
+    if (!Number.isInteger(a.ms) || a.ms < minWaitMs || a.ms > maxWaitMs) throw Error('Invalid desktop action.');
   } else if (!['done', 'private'].includes(a.type)) throw Error('Invalid desktop action.');
   return copy(a);
 }
@@ -60,7 +65,7 @@ export async function openDesktopRuntime({ directory, driver, decide, verify, ma
   let state;
   try {
     state = await store.read();
-    if (state.version !== 1 || !Array.isArray(state.tasks) || state.tasks.length > 128 || state.tasks.some(task => !UUID.test(task.taskId ?? '') || !UUID.test(task.requestId ?? '') || !Number.isInteger(task.epoch) || task.epoch < 1 || !Number.isInteger(task.revision) || task.revision < 1 || !STATUSES.has(task.status) || !['none', 'known', 'unknown'].includes(task.mutationOutcome) || !Array.isArray(task.evidenceRefs) || task.evidenceRefs.some(ref => typeof ref !== 'string' || !/^evidence\/[a-f0-9-]{36}-[a-f0-9-]{36}\.png$/.test(ref)) || (task.status === 'waiting_for_user' && !UUID.test(task.interventionId ?? ''))) || new Set(state.tasks.map(task => task.taskId)).size !== state.tasks.length || new Set(state.tasks.map(task => task.requestId)).size !== state.tasks.length || state.tasks.filter(task => OWNED.has(task.status)).length > 1) throw Error('Invalid desktop runtime state.');
+    if (state.version !== 1 || !Array.isArray(state.tasks) || state.tasks.length > 128 || state.tasks.some(task => !isUuid(task.taskId) || !isUuid(task.requestId) || !Number.isInteger(task.epoch) || task.epoch < 1 || !Number.isInteger(task.revision) || task.revision < 1 || !STATUSES.has(task.status) || !['none', 'known', 'unknown'].includes(task.mutationOutcome) || !Array.isArray(task.evidenceRefs) || task.evidenceRefs.some(ref => typeof ref !== 'string' || !/^evidence\/[a-f0-9-]{36}-[a-f0-9-]{36}\.png$/.test(ref)) || (task.status === 'waiting_for_user' && !isUuid(task.interventionId))) || new Set(state.tasks.map(task => task.taskId)).size !== state.tasks.length || new Set(state.tasks.map(task => task.requestId)).size !== state.tasks.length || state.tasks.filter(task => OWNED.has(task.status)).length > 1) throw Error('Invalid desktop runtime state.');
     for (const task of state.tasks) {
       if (['queued', 'running', 'pausing', 'cancelling'].includes(task.status)) {
         task.epoch++; task.revision++; task.updatedAt = now();
@@ -133,22 +138,18 @@ export async function openDesktopRuntime({ directory, driver, decide, verify, ma
     const context = { taskId: task.taskId, epoch: run.epoch, task: metadata(task), signal };
     const history = [];
     try {
-      for (let step = 0; step < maxSteps; step++) {
+      const decisions = screenDecisions({
+        driver, context, maxSteps, assertCurrent: () => requireCurrent(run),
+        record: capture => saveFrame(run, capture),
+        decide: frame => decide({
+          task: driver.visualTask ? driver.visualTask(metadata(task)) : metadata(task),
+          frame, history: copy(history), signal,
+        }),
+      });
+      for await (const proposal of decisions) {
         requireCurrent(run);
-        const guard = driver.guard ? await driver.guard(context) : {};
-        requireCurrent(run);
-        if (guard?.privacyRequired) { await privateFromRun(run); return; }
-        const capture = await driver.capture(context);
-        requireCurrent(run);
-        const afterCapture = driver.guard ? await driver.guard(context) : {};
-        requireCurrent(run);
-        if (afterCapture?.privacyRequired) { await privateFromRun(run); return; }
-        const frame = await saveFrame(run, capture);
-        const decision = await decide({ task: metadata(task), frame, history: copy(history), signal });
-        requireCurrent(run);
-        const beforeAction = driver.guard ? await driver.guard(context) : {};
-        requireCurrent(run);
-        if (beforeAction?.privacyRequired) { await privateFromRun(run); return; }
+        if (proposal === PRIVATE) { await privateFromRun(run); return; }
+        const { decision, frame } = proposal;
         const action = validAction(decision, frame);
         if (action.type === 'private') { await privateFromRun(run); return; }
         if (action.type === 'done') {
@@ -160,15 +161,22 @@ export async function openDesktopRuntime({ directory, driver, decide, verify, ma
           return;
         }
         // Write intent before dispatch. Unconfirmed effects survive process loss.
+        const previous = { journal: task.journal, mutationOutcome: task.mutationOutcome };
         task.journal = { actionId: randomUUID(), type: action.type, frameId: frame.id, epoch: run.epoch, status: 'dispatching' };
         task.mutationOutcome = 'unknown';
         await persist(task, 'action_dispatch_reserved'); requireCurrent(run);
-        await driver.act(action, context);
+        if (await driver.act(action, context) === PRIVATE) {
+          // Only a confirmed pre-dispatch refusal can undo this reservation.
+          task.journal = previous.journal;
+          task.mutationOutcome = previous.mutationOutcome;
+          await privateFromRun(run);
+          return;
+        }
         // Settlement confirms dispatch only; the verifier establishes task effects.
         task.journal.status = 'known'; task.mutationOutcome = 'known';
         await persist(task);
         requireCurrent(run);
-        history.push({ frameId: frame.id, action, outcome: 'Input dispatched. Inspect the next observation.' });
+        history.push({ action });
       }
       await release(run); requireCurrent(run);
       task.status = 'needs_review'; task.summary = 'The desktop step limit was reached.';

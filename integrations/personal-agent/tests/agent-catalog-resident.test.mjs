@@ -29,7 +29,7 @@ test('actual Durable resident installs a staged Skill and reads its installed re
   const { config, candidates } = await fixture(t)
   let action = 'install', sequence = 0
   const models = runtime(context => {
-    assert.deepEqual(visibleTools(context).map(tool => tool.name), ['codemode'])
+    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer', ...(action === 'install' ? ['agent_package_candidate', 'agent_package_install','agent_packages_list'] : ['agent_skill_read'])].sort())
     if (context.messages.at(-1).role !== 'toolResult') {
       if (action === 'install') return execute(`install-${++sequence}`, 'const c = await tools.agent_package_candidate({id:"report-helper"}); text(await tools.agent_package_install({id:c.value.id,revision:c.value.revision}));')
       assert.match(ownerText(context), /report-helper/)
@@ -40,7 +40,7 @@ test('actual Durable resident installs a staged Skill and reads its installed re
     if (action === 'read') assert.match(JSON.stringify(result.content), /Check every requested region/)
     return assistant(action === 'install' ? '已安装 report-helper。' : '已按已安装技能读取检查要求。')
   })
-  const dependencies = { createRuntime: async () => models, createIntentRouter: () => async () => ({ intent: action === 'install' ? 'package_manage' : 'conversation' }) }
+  const dependencies = { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: action === 'install' ? ['agent_package_candidate', 'agent_package_install','agent_packages_list'] : ['agent_skill_read'] }) }
   let bot = await createPersonalAgent(config, dependencies)
   t.after(() => bot.close())
   assert.match(await bot.prompt('安装 report-helper 技能'), /已安装/)
@@ -51,7 +51,7 @@ test('actual Durable resident installs a staged Skill and reads its installed re
   assert.match(await bot.prompt('读取区域报告技能的检查要求'), /已安装技能/)
 })
 
-test('resident MCP calls use installed metadata, preserve session state, and refuse cross-workflow or duplicate mutations', async t => {
+test('resident MCP calls use installed metadata, preserve session state, and refuse unselected or duplicate mutations', async t => {
   const { root, config } = await fixture(t, ['catalog', 'mcp'])
   const events = join(root, 'events')
   await writeFile(events, '')
@@ -72,9 +72,9 @@ test('resident MCP calls use installed metadata, preserve session state, and ref
     assert.equal(result.isError, true)
     return assistant('该调用未获准，未重放操作。')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => models, createIntentRouter: () => async input => {
-    if (action === 'call') assert.match(JSON.stringify(input.extensionTools), /Offline reporting connector/)
-    return { intent: action === 'deny' ? 'conversation' : 'extension' }
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async input => {
+    if (action === 'call') assert.match(JSON.stringify(input.tools), /Offline reporting connector/)
+    return { tools: action === 'deny' ? [] : ['agent_mcp_tools','agent_mcp_call'] }
   } })
   t.after(() => bot.close())
   assert.match(await bot.prompt('调用报告 MCP'), /已返回结果/)
@@ -121,9 +121,9 @@ test('actual child resident cannot discover an owner-only installed connector', 
     return assistant('该连接器不可用。')
   })
   const bot = await createPersonalAgent({ ...config, childAgent: { role: 'Read permitted sources.', catalogDirectory } }, {
-    createRuntime: async () => models, createIntentRouter: () => async input => {
-      assert.doesNotMatch(JSON.stringify(input.extensionTools), /Private owner source/)
-      return { intent: 'extension' }
+    createRuntime: async () => models, createToolSelector: () => async input => {
+      assert.doesNotMatch(JSON.stringify(input.tools), /Private owner source/)
+      return { tools: ['agent_mcp_tools','agent_mcp_call'] }
     },
   })
   t.after(() => bot.close())

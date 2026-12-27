@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { isLocalAbsolutePath } from './personal-config.mjs'
+import { isLocalAbsolutePath } from './local-file.mjs'
 import { checkProactivePath, createProactiveDirectory, readProactiveFile } from './proactive-private.mjs'
 
 const worker = fileURLToPath(new URL('../mem0/worker.py', import.meta.url))
@@ -90,7 +90,7 @@ export function createMem0Backend({ stateDir, env = process.env }) {
           return items(await call('list_memories', { filters: { ...filters, ...scope }, limit }, signal), limit)
         },
         async search(query, { filters = {}, limit = 32, signal = undefined } = {}) {
-          return items(await call('search_memories', { query, filters: { ...filters, ...scope }, limit }, signal, 10000), limit)
+          return items(await call('search_memories', { query, filters: { ...filters, ...scope }, limit }, signal), limit)
         },
         async put(key, text, metadata = {}, { replace = true, signal = undefined } = {}) {
           const result = await call('put', { scope, key, text, metadata, replace }, signal)

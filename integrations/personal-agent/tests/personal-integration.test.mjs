@@ -3,19 +3,18 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentOptions, sessionAdapter, createResourceLoader } from '../src/agent.mjs'
+import { agentOptions, sessionAdapter, createResourceLoader, personalInstructions } from '../src/agent.mjs'
 import { PersonalAgentService } from '../src/service.mjs'
 
 test('personal SDK options exclude builtin tools and isolate persisted sessions', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'personal-integration-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const options = agentOptions(dir, dir, [{ name: 'ride_status' }], 'personal')
-  assert.equal(options.tools, undefined)
-  assert.equal(options.noTools, undefined)
-  assert.deepEqual(options.settingsManager.getDefaultTools(), ['codemode'])
-  assert.equal(options.customTools[0].exposure, 'codemode')
-  for (const name of ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'powershell']) assert.ok(options.excludeTools.includes(name))
-  assert.ok(options.sessionManager.getSessionDir().includes('personal'))
+  assert.deepEqual(options.tools, ['codemode'])
+  assert.equal(options.customTools[0].name, 'ride_status')
+  assert.equal(options.sessionManager, undefined)
+  assert.equal(options.durableDirectory, join(dir, 'durable', 'personal'))
+  assert.equal(options.legacyDirectory, join(dir, 'personal', 'sessions'))
 })
 
 test('personal resource context excludes inherited coding instructions', async t => {
@@ -26,7 +25,8 @@ test('personal resource context excludes inherited coding instructions', async t
   assert.deepEqual(loader.getAppendSystemPrompt(), [])
   assert.deepEqual(loader.getAgentsFiles().agentsFiles, [])
   assert.deepEqual(loader.getSkills().skills, [])
-  assert.match(loader.getSystemPrompt(), /个人助手/)
+  assert.equal(loader.getSystemPrompt(), personalInstructions)
+  assert.doesNotMatch(loader.getSystemPrompt(), /OLD_CODING_CONTEXT_MARKER/)
   assert.doesNotMatch(loader.getAppendSystemPrompt().join('\n'), /coding coordinator/)
 })
 
@@ -45,11 +45,11 @@ test('ride updates defer during a request and cannot overwrite it or publish aft
   assert.equal(service.status.message, '')
 })
 
-test('transaction-aware failure text does not invite another order', async () => {
-  const service = new PersonalAgentService({ record: async () => ({ stop: async () => '/unused', cleanup: async () => {}, done: new Promise(() => {}) }), transcribe: async () => '确认', prompt: async () => { throw Error('timeout') }, failureMessage: '请求未完成。若涉及打车，请先查询订单状态，不要重复下单。' })
+test('failure text asks for verification before a possible repeat', async () => {
+  const service = new PersonalAgentService({ record: async () => ({ stop: async () => '/unused', cleanup: async () => {}, done: new Promise(() => {}) }), transcribe: async () => '确认', prompt: async () => { throw Error('timeout') }, failureMessage: '请求未完成。若涉及操作，请先核实结果，不要重复执行。' })
   await service.toggle()
   await service.toggle()
-  assert.match(service.status.message, /先查询订单状态/)
+  assert.match(service.status.message, /先核实结果/)
   assert.doesNotMatch(service.status.message, /try again/)
   await service.close()
 })

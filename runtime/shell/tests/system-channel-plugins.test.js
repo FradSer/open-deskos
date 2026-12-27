@@ -421,3 +421,23 @@ test('native Gmail source navigation only opens a currently offered message from
   assert.equal(await open(trusted, p.id, '18b123abcd'), false)
   assert.deepEqual(opened, ['https://mail.google.com/mail/#all/18b123abcd'])
 })
+
+test('only the current trusted Shell frame can request and receive a private bot conversation', async t => {
+  const trusted = {}
+  let current = trusted, calls = 0
+  const f = fixture({ isConsumerFrame: event => event === current })
+  t.after(() => f.host.stop())
+  const privateRead = Promise.withResolvers()
+  f.bot.botCommand = () => { calls++; return privateRead.promise }
+  await f.host.start()
+  const request = f.handlers.get('odk-personal-agent-bot')
+  const command = { action: 'read', id: 'reader' }
+  assert.deepEqual(await request({}, command), { ok: false, reason: 'unavailable' })
+  assert.equal(calls, 0)
+  const reply = request(trusted, command)
+  current = {}
+  privateRead.resolve({ ok: true, role: 'PRIVATE_ROLE' })
+  assert.equal((await reply).ok, false)
+  assert.equal(calls, 1)
+  assert.doesNotMatch(JSON.stringify(f.broadcasts), /PRIVATE_ROLE/)
+})

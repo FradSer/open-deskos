@@ -239,3 +239,51 @@ test('a large partial native record retains state only for the same verified wri
   fs.appendFileSync(file, '"}}\n' + JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-partial' } }) + '\n')
   assert.equal((await inventory.scan()).sessions[0].status, 'settled')
 })
+
+test('Pi native history only marks a complete assistant answer after matched tool results', async t => {
+  const f = fixture(t), id = 'pi-history', file = path.join(f.roots.pi, 'sessions', 'test.jsonl')
+  const assistant = (text, stopReason, extra = {}) => ({ role: 'assistant', content: text, stopReason, ...extra })
+  const user = { role: 'user', content: 'Next' }
+  const call = assistant([{ type: 'text', text: 'Calling' }, { type: 'toolCall', name: 'read', id: 'pending' }], 'stop')
+  const messages = [
+    user, assistant('Earlier valid response', 'stop'),
+    user, assistant('Partial', 'stop', { partial: true }),
+    user, assistant('Superseded', 'stop'), assistant([], 'error', { errorMessage: 'private-failure' }),
+    user, call, { role: 'toolResult', toolCallId: 'wrong', content: 'Mismatch' }, assistant('Unresolved', 'stop'),
+    user, assistant('Incomplete', 'length'),
+    user, call, { role: 'toolResult', toolCallId: 'pending', content: [] }, assistant('Final', 'stop'),
+  ]
+  f.write(file, [{ type: 'session', id, cwd: '/workspace' }, ...messages.map(message => ({ type: 'message', message }))])
+  const original = fs.readFileSync(file)
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => [] })
+  const [session] = (await inventory.scan()).sessions
+  const { events } = await inventory.history(session.sessionId)
+  assert.deepEqual(events.filter(event => event.stopReason === 'stop').map(event => event.text), ['Earlier valid response', 'Final'])
+  assert.equal(events.find(event => event.text === 'Partial').partial, true)
+  assert.equal(events.find(event => event.text === 'Incomplete').stopReason, 'length')
+  assert.ok(!JSON.stringify(events).includes('private-failure'))
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+
+test('a Pi result without text forwards only bounded evidence of the matching call', async t => {
+  const f = fixture(t), file = path.join(f.roots.pi, 'sessions', 'result.jsonl')
+  const hidden = 'private-image-or-details'
+  f.write(file, [
+    { type: 'session', id: 'pi-native', cwd: '/workspace' },
+    { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'empty', name: 'read' }, { type: 'toolCall', id: 'image', name: 'read' },
+    ] } },
+    { type: 'message', message: { role: 'toolResult', toolCallId: 'empty', content: [] } },
+    { type: 'message', message: { role: 'toolResult', toolCallId: 'image', content: [{ type: 'image', data: hidden }], isError: false, details: hidden } },
+    { type: 'message', message: { role: 'assistant', stopReason: 'stop', content: 'Finished' } },
+  ])
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => [] })
+  const [session] = (await inventory.scan()).sessions
+  const { events } = await inventory.history(session.sessionId)
+  assert.deepEqual(events.filter(event => event.kind === 'result').map(event => JSON.parse(event.text)), [
+    { role: 'toolResult', toolCallId: 'empty' }, { role: 'toolResult', toolCallId: 'image', isError: false },
+  ])
+  assert.deepEqual(events.map(event => event.toolCallId), ['empty', 'image', 'empty', 'image', undefined])
+  assert.equal(events.at(-1).stopReason, 'stop')
+  assert.ok(!JSON.stringify(events).includes(hidden))
+})

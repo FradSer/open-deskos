@@ -3,7 +3,7 @@
 
   // Reservations survive page replacement until the resident reports an outcome.
   const executionAttempts = new Map()
-  const rideRequests = new Map()
+  const questionRequests = new Map()
   const rendererWaiters = new Set()
   const globalDocument = typeof document !== 'undefined' ? document : null
   const rendererScriptBase = globalDocument?.currentScript?.src ?? ''
@@ -58,78 +58,13 @@
     return null
   }
 
-  // Stored records keep their old summary/items/place shape. Convert them to the
-  // same generic component tree; the component renderer owns all DOM output.
-  // A stored summary that restates the advice is redundant: the bubble already
-  // draws that sentence. Only a distinct route/place line earns a card Heading.
-  function distinctSummary(summary, advice) {
-    const text = typeof summary === 'string' ? summary.trim() : ''
-    if (!text) return ''
-    const normalize = value => value.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase()
-    const line = normalize(text), sentence = normalize(typeof advice === 'string' ? advice : '')
-    if (line.length >= 4 && sentence.length >= 4 && (line === sentence || sentence.includes(line) || line.includes(sentence))) return ''
-    return text
-  }
-  function legacyPlaceLabel(place) {
-    if (!place || typeof place !== 'object') return ''
-    return [place.name, place.city, place.address].filter(value => typeof value === 'string' && value.trim()).join(' — ')
-  }
-  function legacyOptionSet(key, places) {
-    if (!Array.isArray(places) || !places.length) return null
-    return {
-      type: 'OptionSet',
-      props: {
-        label: key === 'from' ? 'From' : 'To',
-        children: places.slice(0, 8).map(place => ({
-          type: 'Option',
-          props: { label: legacyPlaceLabel(place), value: typeof place?.handle === 'string' ? place.handle : '' },
-        })),
-      },
-    }
-  }
-  function legacyPreviewUI(proposal) {
-    const preview = proposal.preview || proposal.ridePreview
-    if (!preview || typeof preview !== 'object') return null
-    const children = []
-    let summary = distinctSummary(preview.summary, proposal.advice)
-    if (!summary && Array.isArray(preview.from) && Array.isArray(preview.to) && preview.from.length === 1 && preview.to.length === 1) {
-      const from = legacyPlaceLabel(preview.from[0]), to = legacyPlaceLabel(preview.to[0])
-      if (from && to) summary = distinctSummary(`${from} → ${to}`, proposal.advice)
-    }
-    if (summary) children.push({ type: 'Heading', props: { value: summary } })
-    for (const item of Array.isArray(preview.items) ? preview.items.slice(0, 3) : []) {
-      if (!item || typeof item !== 'object') continue
-      const label = item.label ?? item.productName ?? item.name ?? ''
-      const value = item.value ?? item.priceText ?? item.text ?? ''
-      const tone = ['warn', 'good', 'neutral'].includes(item.tone) ? item.tone : undefined
-      if (!label && !value) continue
-      children.push({ type: 'Reading', props: { label, value, ...(tone ? { tone } : {}) } })
-    }
-    for (const key of ['from', 'to']) {
-      const options = legacyOptionSet(key, preview[key])
-      if (options) children.push(options)
-    }
-    return children.length ? { type: 'Suggestion', props: { children } } : null
-  }
-
-  // Stored Intent previews have no OpenUI tree. Their historical controller is
-  // kept only until a stored record is replaced by a generated candidate.
-  function storedRidePreview(proposal) {
-    const candidate = proposal.ridePreview ?? (proposal.preview && typeof proposal.preview.handle === 'string' ? proposal.preview : null)
-    return candidate && typeof candidate === 'object' ? candidate : null
-  }
-
-  function isScheduledRide(proposal) {
-    try { return JSON.parse(proposal.ruleVersion)?.scheduledRide === true } catch { return false }
-  }
-
   // The conversation owns placement; the resident owns proposal state and authority.
   root.odkPersonalAgentSuggestions = {
     mount(surface, { api = root.odkPersonalAgent ?? {}, focusInput = () => {}, createMessage, removeMessage, onState = () => {} } = {}) {
       const elements = { content: surface }
       const messages = new Map()
       const proposalReplies = new Map()
-      let replyExpiry
+      let proposalExpiry
       let replyAnchor
       const create = createMessage ?? (() => {
         const article = document.createElement('article')
@@ -142,8 +77,6 @@
         return { article, body }
       })
       const remove = removeMessage ?? (article => article.remove())
-      const rideQuotePrefix = '\u67e5\u770b\u62a5\u4ef7'
-      const rideRefreshPrefix = '\u5237\u65b0\u884c\u7a0b'
       let closed = false
       let consumerUnavailable = false
       let consumerId
@@ -153,17 +86,17 @@
       // Keep dispatched operations reserved until this ID has an authoritative terminal state.
       const actionConfirmations = new Map()
       const intentResponses = new Map()
-      const rideStatusNodes = new Map()
-      function releaseRideView(id) {
-        const { requests, node } = rideStatusNodes.get(id) ?? {}
+      const questionStatusNodes = new Map()
+      function releaseQuestionView(id) {
+        const { requests, node } = questionStatusNodes.get(id) ?? {}
         if (requests && requests.view === node) delete requests.view
-        rideStatusNodes.delete(id)
+        questionStatusNodes.delete(id)
       }
       function removeEntry(id) {
         const entry = messages.get(id)
         if (!entry) return
         if (entry.advice) { visibility?.unobserve(entry.advice); observedAdvice.delete(entry.advice); visibleAdvice.delete(entry.advice) }
-        releaseRideView(id)
+        releaseQuestionView(id)
         remove(entry.article)
         messages.delete(id)
       }
@@ -251,15 +184,14 @@
         const activeLabels = { executing: 'In progress', unknown: 'Outcome not confirmed' }
         for (const p of visible) {
           if (!p) continue
-          const preview = p.preview || p.ridePreview
           if (executionAttempts.get(p.id)?.uncertain) notes.push({ rank: 2, caption: 'Outcome not confirmed', detail: uncertainActionWarning })
           else if (p.status === 'pending' && executionAttempts.has(p.id)) notes.push({ rank: 3, caption: 'Waiting for result', detail: 'Submitted. Waiting for the result, so do not resend.' })
           if (activeLabels[p.status]) notes.push({ rank: p.status === 'unknown' ? 4 : 5, caption: activeLabels[p.status], detail: activeLabels[p.status] })
           if (p.status === 'pending' && !suggestionCapabilities.respond && typeof p.nextStep === 'string')
             notes.push({ rank: 6, caption: 'Read-only preview', detail: 'Read-only preview; respond from the desk.' })
-          if (p.status === 'pending' && !p.action && !p.ridePreview && !proposalSources(p).length && !isReadOnlyIntent(p))
+          if (p.status === 'pending' && !p.action && !p.questionForm && !proposalSources(p).length && !hasReadOnlyStep(p))
             notes.push({ rank: 7, caption: 'No executable action', detail: 'No executable action is available.' })
-          if (preview?.sandbox === true) notes.push({ rank: 8, caption: 'Sandbox preview', detail: 'Sandbox preview, so no real trip.' })
+          if (p.questionForm?.notice) notes.push({ rank: 8, ...p.questionForm.notice })
           if (p.result) {
             const raw = String(p.result)
             // Technical receipts stay private; a structured or hashed result becomes
@@ -297,139 +229,84 @@
         article.append(card)
         return true
       }
-      function renderLegacyRidePreview(article, proposal, preview, canRespond) {
-        const dom = root.document ?? globalDocument
-        let requests = rideRequests.get(proposal.id)
-        if (preview.handle && requests?.handle !== preview.handle) {
-          requests = { handle: preview.handle, quote: false, refresh: false }
-          rideRequests.set(proposal.id, requests)
+      function renderQuestions(article, proposal) {
+        const form = proposal.questionForm
+        if (!form || !suggestionCapabilities.respond || typeof api.sendText !== 'function') return
+        const { handle, expiresAt, questions, actions } = form
+        let requests = questionRequests.get(proposal.id)
+        if (requests?.handle !== handle) {
+          requests = { handle, submitted: new Set() }
+          questionRequests.set(proposal.id, requests)
         }
-        const hasExpiry = Number.isFinite(preview.expiresAt)
-        const expired = hasExpiry && preview.expiresAt <= Date.now()
-        const current = () => proposal.status === 'pending' && (!hasExpiry || !expired)
-        const card = dom.createElement('div')
-        card.className = 'personal-agent-preview-card personal-agent-ride-card'
-        const summaryText = distinctSummary(preview.summary || (preview.from && preview.to ? [preview.from, preview.to].map(places => Array.isArray(places) && places.length === 1 ? String(places[0].name ?? '').slice(0, 256) : 'Choose a place').join(' → ') : ''), proposal.advice)
-        if (summaryText) {
-          const summary = dom.createElement('p')
-          summary.className = 'personal-agent-preview-summary personal-agent-ride-route-display'
-          summary.textContent = summaryText
-          card.append(summary)
-        }
-        const items = dom.createElement('div')
-        items.className = 'personal-agent-preview-chips personal-agent-ride-items'
-        for (const item of Array.isArray(preview.items) ? preview.items.slice(0, 16) : []) {
-          const line = dom.createElement('span')
-          line.className = 'personal-agent-preview-chip personal-agent-ride-item'
-          if (item.tone === 'warn' || item.tone === 'good') line.dataset.tone = item.tone
-          const name = dom.createElement('span')
-          name.className = 'personal-agent-preview-label personal-agent-ride-product'
-          name.textContent = String(item.productName || item.label || '').slice(0, 256)
-          const price = dom.createElement('span')
-          price.className = 'personal-agent-preview-value personal-agent-ride-price'
-          price.textContent = `${String(item.priceText || item.value || '').slice(0, 256)}`
-          line.append(name, price)
-          items.append(line)
-        }
-        if (items.children.length) card.append(items)
-        const note = dom.createElement('p')
-        note.className = 'personal-agent-preview-notice personal-agent-ride-note'
-        if (preview.sandbox === true) note.textContent = 'Sandbox preview, so no real trip.'
-        else if (hasExpiry && expired) note.textContent = 'Estimate expired.'
-        if (card.children.length) article.append(card)
-
-        const hasSelectors = Boolean(preview.from && preview.to)
-        let panel, selectors = []
-        if (hasSelectors) {
-          panel = dom.createElement('section')
-          panel.className = 'personal-agent-preview-fields personal-agent-ride-route'
-          panel.id = `ride-route-${proposal.id}`
-          panel.setAttribute('aria-label', 'Ride route')
-          panel.hidden = true
-          for (const [key, caption] of [['from', 'Pickup'], ['to', 'Destination']]) {
-            const label = dom.createElement('label')
-            label.textContent = caption
-            const select = dom.createElement('select')
-            select.setAttribute('aria-label', caption)
-            const choices = Array.isArray(preview[key]) ? preview[key].slice(0, 8) : []
-            const blank = dom.createElement('option')
-            blank.value = ''; blank.textContent = `Choose ${caption.toLowerCase()}`
-            select.append(blank)
-            for (const place of choices) {
-              const option = dom.createElement('option')
-              option.value = typeof place.handle === 'string' ? place.handle : ''
-              option.textContent = `${String(place.name ?? '').slice(0, 256)} — ${String(place.city ?? '').slice(0, 80)} ${String(place.address ?? '').slice(0, 256)}`
-              select.append(option)
-            }
-            select.value = choices.length === 1 ? choices[0].handle : ''
-            label.append(select); panel.append(label); selectors.push(select)
+        const panel = document.createElement('section')
+        panel.className = 'personal-agent-preview-fields'
+        panel.hidden = true
+        const current = () => proposal.status === 'pending' && expiresAt > Date.now()
+        const controls = (current() ? questions : []).map(({ header, question, options }) => {
+          const label = document.createElement('label')
+          label.textContent = header
+          const select = document.createElement('select')
+          select.setAttribute('aria-label', header)
+          for (const choice of [{ label: question, value: '' }, ...options]) {
+            const option = document.createElement('option')
+            option.value = choice.value
+            option.textContent = [choice.label, choice.description].filter(Boolean).join(' — ')
+            select.append(option)
           }
+          select.value = options.length === 1 ? options[0].value : ''
+          label.append(select)
+          panel.append(label)
+          return select
+        })
+        const buttons = document.createElement('div')
+        buttons.className = 'personal-agent-proposal-actions personal-agent-question-actions'
+        const status = document.createElement('p')
+        status.className = 'personal-agent-proposal-request-status'
+        status.setAttribute('role', 'status')
+        status.textContent = requests.message ?? ''
+        questionStatusNodes.set(proposal.id, { requests, node: status })
+        requests.view = status
+        const report = text => {
+          requests.message = text
+          if (requests.view) requests.view.textContent = text
         }
-        const actions = dom.createElement('div')
-        actions.className = 'personal-agent-proposal-actions personal-agent-ride-actions'
-        const requestStatus = dom.createElement('p')
-        requestStatus.className = 'personal-agent-proposal-request-status'
-        requestStatus.setAttribute('role', 'status')
-        requestStatus.textContent = requests?.message ?? ''
-        rideStatusNodes.set(proposal.id, { requests, node: requestStatus })
-        if (requests) requests.view = requestStatus
-        const showRequestStatus = text => {
-          if (requests) requests.message = text
-          if (requests?.view) requests.view.textContent = text
-        }
-        let quoteButton
-        const validPreviewHandle = typeof preview.handle === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(preview.handle)
-        if (canRespond && validPreviewHandle && current() && !proposal.action) {
-          quoteButton = button('Get current quote', async function () {
-            if (closed || !surface.contains(quoteButton) || quoteButton.disabled || requests?.quote) return
-            const handles = [preview.handle, ...selectors.map(select => select.value)]
-            if (!current() || !handles.every(value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(value)) || (selectors.length && !selectors.every((select, index) => preview[index === 0 ? 'from' : 'to'].some(p => p.handle === select.value)))) {
-              note.textContent = 'Choose both places.'
-              if (!note.parentElement) card.append(note)
-              if (panel) panel.hidden = false
-              const missing = selectors.find(select => !select.value)
-              if (missing) missing.focus()
-              return
+        for (const action of actions) {
+          if (action.needsAnswers && !current()) continue
+          const control = button(action.label, async () => {
+            if (closed || !suggestionCapabilities.respond || control.disabled || !surface.contains(control)
+                || questionRequests.get(proposal.id) !== requests || requests.submitted.has(action.id)) return
+            const answer = [action.command, handle]
+            if (action.needsAnswers) {
+              if (!current()) return
+              for (const [i, input] of controls.entries()) {
+                const chosen = questions[i].options.find(option => option.value === input.value)
+                if (!chosen) {
+                  panel.hidden = false
+                  input.focus()
+                  return
+                }
+                answer.push(chosen.value)
+              }
+              for (const field of controls) field.disabled = true
             }
-            requests.quote = true
-            for (const control of [...selectors, quoteButton]) control.disabled = true
-            showRequestStatus('Sending quote request…')
+            requests.submitted.add(action.id)
+            control.disabled = true
+            report('Sending request…')
             try {
-              const receipt = await api.sendText(`${rideQuotePrefix} ${handles.join(' ')}`)
+              const receipt = await api.sendText(answer.join(' '))
               if (!receipt?.accepted) throw Error('Unavailable')
-              showRequestStatus('Quote requested.')
-            } catch {
-              showRequestStatus('Delivery is unconfirmed, so check before retrying. No order confirmation was sent.')
-            }
+              report(action.sent)
+            } catch { report('Delivery is unconfirmed, so check before retrying.') }
           })
-          quoteButton.className = 'personal-agent-proposal-primary'
-          quoteButton.disabled = requests?.quote === true
-          quoteButton.dataset.proposalId = proposal.id
-          quoteButton.dataset.proposalAction = 'ride-quote'
-          actions.append(quoteButton)
+          control.dataset.proposalId = proposal.id
+          control.dataset.proposalAction = action.id
+          control.disabled = requests.submitted.has(action.id)
+          if (!buttons.children.length) {
+            control.className = 'personal-agent-proposal-primary'
+            buttons.append(control)
+          } else panel.append(control)
         }
-        if (canRespond && validPreviewHandle && ['pending', 'expired'].includes(proposal.status) && !proposal.action) {
-          const refresh = button('Refresh preview', async () => {
-            if (closed || !surface.contains(refresh) || refresh.disabled || requests?.refresh) return
-            requests.refresh = true
-            refresh.disabled = true
-            showRequestStatus('Sending preview refresh…')
-            try {
-              const receipt = await api.sendText(`${rideRefreshPrefix} ${preview.handle}`)
-              if (!receipt?.accepted) throw Error('Unavailable')
-              showRequestStatus('Refresh requested.')
-            } catch { showRequestStatus('Delivery is unconfirmed, so check before retrying.') }
-          })
-          refresh.dataset.proposalId = proposal.id
-          refresh.disabled = requests?.refresh === true
-          refresh.dataset.proposalAction = 'ride-refresh'
-          if (!quoteButton) refresh.className = 'personal-agent-proposal-primary'
-          else if (panel) panel.append(refresh)
-          if (!quoteButton) actions.append(refresh)
-        }
-        article.append(actions, requestStatus)
-        if (panel) article.append(panel)
-        return actions.children.length > 0
+        article.append(buttons, status, panel)
       }
       function proposalSources(proposal) {
         if (proposal.action !== null || !Array.isArray(proposal.sources) || proposal.sources.length > 8) return []
@@ -458,25 +335,30 @@
         actions.append(open, result)
       }
       function isReadOnlyIntent(proposal) {
-        return proposal.action === null && (!storedRidePreview(proposal) || isScheduledRide(proposal))
+        return proposal.action === null && !proposal.questionForm
           && /^intent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposal.ruleId)
       }
-      function renderProposalUI(article, p) {
+      // The resident binds one OwnerStep to its read-only text. Earlier
+      // proposals without that binding cannot supply a step or a command.
+      function hasReadOnlyStep(p) {
+        if (isReadOnlyIntent(p)) return true
+        if (p.action !== null || p.questionForm || p.status !== 'pending' || !p.nextStep || p.ui?.type !== 'Suggestion') return false
+        const seen = new Set()
+        function matches(node) {
+          if (!node || seen.has(node)) return false
+          seen.add(node)
+          if (node.type === 'OwnerStep') return node.props?.text === p.nextStep
+          const children = node.children ?? node.props?.children
+          return Array.isArray(children) && children.some(matches)
+        }
+        return matches(p.ui)
+      }
+      function renderProposalUI(article, p, expiredForm) {
         const renderer = currentRenderer() ?? requestRenderer(refreshOpenUI)
-        if (renderer && typeof renderer.isOpenUINode === 'function' && renderer.isOpenUINode(p.ui)) {
-          const rendered = renderer.renderOpenUI(p.ui, { button, document: root.document ?? globalDocument })
-          if (appendRendered(article, rendered)) return
+        if (!expiredForm && renderer?.isOpenUINode?.(p.ui)) {
+          appendRendered(article, renderer.renderOpenUI(p.ui, { button, document: root.document ?? globalDocument }))
         }
-        const ride = storedRidePreview(p)
-        if (ride) {
-          if (!isScheduledRide(p)) renderLegacyRidePreview(article, p, ride, suggestionCapabilities.respond && typeof api.sendText === 'function')
-          return
-        }
-        if (!renderer) return
-        const ui = legacyPreviewUI(p)
-        if (!ui || !renderer.isOpenUINode?.(ui)) return
-        const rendered = renderer.renderOpenUI(ui, { button, document: root.document ?? globalDocument })
-        appendRendered(article, rendered)
+        renderQuestions(article, p)
       }
       function appendProposalReply(article, reply, expired) {
         if (!reply || expired) return
@@ -508,7 +390,7 @@
       function renderProposals(status) {
         lastStatus = status
         if (status.state === 'unavailable' || status.proposalCapabilities?.read === false) {
-          clearTimeout(replyExpiry)
+          clearTimeout(proposalExpiry)
           proposalEpoch++
           renderedProposalIds.clear()
           visibility?.disconnect(); observedAdvice.clear(); visibleAdvice.clear(); visibilityAttempts.clear()
@@ -520,7 +402,7 @@
           return
         }
         if (!Array.isArray(status.proposals)) return
-        clearTimeout(replyExpiry)
+        clearTimeout(proposalExpiry)
         renderedProposalIds.clear()
         for (const p of status.proposals) if (p?.id) renderedProposalIds.add(p.id)
         for (const p of status.proposals) if (p && ['completed', 'unknown', 'ignored', 'expired'].includes(p.status)) executionAttempts.delete(p.id)
@@ -551,7 +433,7 @@
         }
         const visible = status.proposals.filter(p => p && typeof p.id === 'string' && typeof p.advice === 'string' &&
           !(isReadOnlyIntent(p) && (p.status === 'ignored' || (p.status === 'expired'
-            && p.rideContinued !== true && p.rideEstimateAvailable !== true && p.rideStartAvailable !== true))) &&
+            && !p.continuation))) &&
           (p.status !== 'pending' || (p.offered === true && !(p.snoozedUntil > Date.now()))))
         const visibleIds = new Set(visible.map(p => p.id))
         for (const id of messages.keys()) if (!visibleIds.has(id)) removeEntry(id)
@@ -562,15 +444,17 @@
             expiresAt: received.expiresAt, validUntil: received.validUntil })
         }
         const now = Date.now()
-        const nextExpiry = Math.min(...[...proposalReplies.values()].map(reply => reply.expiresAt).filter(at => at > now))
+        const deadlines = [...proposalReplies.values()].map(reply => reply.expiresAt)
+        for (const p of visible) if (p.status === 'pending' && p.questionForm) deadlines.push(p.questionForm.expiresAt)
+        const nextExpiry = Math.min(...deadlines.filter(at => at > now))
         if (Number.isFinite(nextExpiry)) {
-          replyExpiry = setTimeout(() => renderProposals({ ...lastStatus, proposals: lastStatus.proposals ?? status.proposals }),
+          proposalExpiry = setTimeout(() => renderProposals({ ...lastStatus, proposals: lastStatus.proposals ?? status.proposals }),
             Math.min(nextExpiry - now, 2147483647))
         }
         proposalCommandError = uncertainExecution ? uncertainActionWarning : ''
         for (const p of visible) {
-            const rideContinued = p.rideContinued === true && isScheduledRide(p) && isReadOnlyIntent(p)
-            const current = p.status === 'pending' && !rideContinued
+            const continued = p.continuation?.completed === true && isReadOnlyIntent(p)
+            const current = p.status === 'pending' && !continued
             const sources = proposalSources(p)
             let entry = messages.get(p.id)
             if (!entry) {
@@ -580,11 +464,12 @@
             }
             const reply = proposalReplies.get(p.id)
             const expiredReply = reply?.expiresAt <= now
-            const snapshot = JSON.stringify([p, suggestionCapabilities, reply, expiredReply])
+            const expiredForm = p.questionForm && (!current || p.questionForm.expiresAt <= now)
+            const snapshot = JSON.stringify([p, suggestionCapabilities, reply, expiredReply, expiredForm])
             if (entry.snapshot === snapshot) continue
             entry.snapshot = snapshot
             if (entry.advice) { visibility?.unobserve(entry.advice); observedAdvice.delete(entry.advice); visibleAdvice.delete(entry.advice); entry.advice = undefined }
-            releaseRideView(p.id)
+            releaseQuestionView(p.id)
             const proposals = entry.body
             proposals.replaceChildren()
             const article = document.createElement('section')
@@ -597,11 +482,8 @@
             const technicalNext = typeof p.nextStep === 'string' && technicalText.test(p.nextStep)
             const executableAction = Boolean(p.action && typeof p.confirmation === 'string' && p.confirmation.trim())
             const nextStep = typeof p.nextStep === 'string' && p.nextStep.length <= 240 && !/[\x00-\x1f\x7f]/.test(p.nextStep) && !technicalNext ? p.nextStep.trim() : ''
-            const readOnlyStep = Boolean(nextStep) && (!suggestionCapabilities.respond || isReadOnlyIntent(p))
-            const rideStartAvailable = p.rideStartAvailable === true && isScheduledRide(p) && isReadOnlyIntent(p)
-              && suggestionCapabilities.respond
-            const estimateAvailable = (rideStartAvailable || p.rideEstimateAvailable === true) && isScheduledRide(p) && isReadOnlyIntent(p)
-              && suggestionCapabilities.respond
+            const readOnlyStep = Boolean(nextStep) && (!suggestionCapabilities.respond || hasReadOnlyStep(p))
+            const followup = !continued && isReadOnlyIntent(p) && suggestionCapabilities.respond ? p.continuation : undefined
             // Advice is model text. Use the shared safe Markdown renderer so
             // strong/code/list emphasis shows, while HTML stays literal and
             // plain text still goes through textContent.
@@ -623,28 +505,28 @@
               })
             }
             article.append(advice)
-            if (estimateAvailable || rideContinued) {
+            if (followup || continued) {
               article.dataset.compact = 'true'
-              if (p.ui || p.preview || p.ridePreview) renderProposalUI(article, p)
+              if (p.ui || p.questionForm) renderProposalUI(article, p, expiredForm)
             }
-            if (estimateAvailable && !technicalAdvice) {
-              const estimate = button(rideStartAvailable ? p.rideStartLabel || 'Ride' : p.rideEstimateLabel || 'Check current estimate', async () => {
-                if (closed || !surface.contains(estimate) || estimate.disabled || !suggestionCapabilities.respond
+            if (followup && !technicalAdvice) {
+              const nextButton = button(followup.label, async () => {
+                if (closed || !surface.contains(nextButton) || nextButton.disabled || !suggestionCapabilities.respond
                     || !['idle', 'error'].includes(lastStatus?.state)) return
-                estimate.disabled = true
+                nextButton.disabled = true
                 replyAnchor = { id: p.id, scrollTop: elements.content.scrollTop }
-                try { await command({ type: 'proposal_respond', id: p.id, decision: rideStartAvailable ? 'ride_start' : 'ride_estimate' }) }
-                finally { estimate.disabled = false }
+                try { await command({ type: 'proposal_respond', id: p.id, decision: followup.decision }) }
+                finally { nextButton.disabled = false }
               })
-              estimate.className = 'personal-agent-proposal-next-step personal-agent-proposal-primary'
-              estimate.dataset.proposalId = p.id
-              estimate.dataset.proposalAction = rideStartAvailable ? 'ride-start' : 'ride-estimate'
-              estimate.disabled = reply?.state === 'thinking'
+              nextButton.className = 'personal-agent-proposal-next-step personal-agent-proposal-primary'
+              nextButton.dataset.proposalId = p.id
+              nextButton.dataset.proposalAction = followup.id
+              nextButton.disabled = reply?.state === 'thinking'
               const actions = document.createElement('div')
               actions.className = 'personal-agent-proposal-actions'
-              actions.append(estimate)
+              actions.append(nextButton)
               article.append(actions)
-            } else if (!rideContinued && (readOnlyStep || (executableAction && !current)) && nextStep && !technicalAdvice) {
+            } else if (!continued && (readOnlyStep || (executableAction && !current)) && nextStep && !technicalAdvice) {
               const next = document.createElement('div')
               next.className = 'personal-agent-proposal-next'
               const step = document.createElement('p')
@@ -653,8 +535,8 @@
               next.append(step)
               article.append(next)
             }
-            if (!estimateAvailable && !rideContinued && (p.ui || p.preview || p.ridePreview)) renderProposalUI(article, p)
-            if (estimateAvailable || rideContinued) appendProposalReply(article, reply, expiredReply)
+            if (!followup && !continued && (p.ui || p.questionForm)) renderProposalUI(article, p, expiredForm)
+            if (followup || continued) appendProposalReply(article, reply, expiredReply)
             if (current && suggestionCapabilities.respond) {
               const actions = document.createElement('div')
               actions.className = 'personal-agent-proposal-actions'
@@ -797,7 +679,7 @@
         async destroy() {
           if (closed) return
           closed = true
-          clearTimeout(replyExpiry)
+          clearTimeout(proposalExpiry)
           proposalReplies.clear()
           rendererWaiters.delete(refreshOpenUI)
           proposalEpoch++
@@ -805,7 +687,7 @@
           renderedProposalIds.clear()
           visibility?.disconnect()
           for (const id of messages.keys()) removeEntry(id)
-          rideStatusNodes.clear()
+          questionStatusNodes.clear()
           observedAdvice.clear(); visibleAdvice.clear(); visibilityAttempts.clear()
           document.removeEventListener('visibilitychange', recheckVisibility)
           document.removeEventListener('visibilitychange', consumerVisibilityChanged)

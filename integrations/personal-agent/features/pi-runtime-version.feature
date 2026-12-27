@@ -1,9 +1,10 @@
-Feature: Open DeskOS uses one tested Pi v1.4 runtime on each Shell Host
+Feature: Open DeskOS uses one tested Pi v1.12 runtime on each Shell Host
   Scenario: The bundled SDK version matches the declared runtime
     Given a staged Personal Agent and Hosted Pi component
     When its dependencies are installed from its frozen lockfile
-    Then the declared and resolved Pi SDK version is 1.4.0
-    And Durable, env, AI, Chord, and Code Mode belong to the same v1.4 release family
+    Then the declared and resolved Pi SDK version is 1.12.0
+    And Durable, env, AI, Chord, and Code Mode belong to the same v1.12 release family
+    And production model turns use one Durable Harness API without a Coding Agent execution fallback
 
   Scenario: CLI version is not proof of the resident SDK version
     Given a host whose CLI is upgraded while its resident SDK is older

@@ -370,11 +370,12 @@ Error text does not enter the briefing paragraph.
 
 ## Home selection declarations
 
-Declare `home` on a Open DeskOS Data registration or an installed package manifest.
+Declare `home` on an Open DeskOS Data registration or an installed package manifest.
 Use [the Personal Agent contract](../../../integrations/personal-agent/docs/CONTRACT.md#home-selection) for its schema and generation rules.
 A renderer statement does not control home selection.
-All visible sources participate; legacy required modes and priorities reserve no display positions.
-The source owner declares semantic fields; the Agent selects current facts across sources.
+All permitted sources participate in selection.
+Required modes and priorities do not reserve display positions.
+The model can omit any source. Only explicit owner settings can pin a permitted fact.
 
 ## Plugin statement store
 

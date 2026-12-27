@@ -19,11 +19,11 @@ Feature: Owner controlled proactive Personal Agent proposals
   Proposals are read-only agent state, never plugin instructions or authorization.
   Generated text never supplies action authority. Owner-approved catalogs define executable actions.
 
-  Scenario: A ride reminder starts the real interactive ride workflow
+  Scenario: A ride reminder opens a read-only owner request
     Given an offered ride reminder belongs to the current enabled Intent
     When the owner presses its ride button
     Then a private owner turn selects that planned route for this trip
-    And the resident searches current places and quotes through the existing DiDi tools
+    And the model can select current place and quote tools without a host script
     And ambiguous pickup places require an explicit selection
     And product selection and a later exact confirmation precede order submission
     And the host restricts the button's preparation turn to read-only tools
@@ -51,8 +51,31 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given the owner authorizes background access to one Gmail account and one calendar
     And the calendar has the prior meeting and a different busy event
     When a newer Gmail scheduling request moves the meeting into that busy interval
-    Then one read-only suggestion in the Personal Agent conversation identifies both sources
-    And no model or mutation tool receives the source data
+    Then one private recommendation request contains only anonymous conflict flags and the delivery context
+    And the host binds each selected suggestion to its two current sources and exact intervals
+    And the model receives no message content, time, account, event identifier or source reference
+    And no model text or action enters the bound reminder
+
+  Scenario: A valid empty conflict selection stays silent
+    Given the host confirms a current schedule conflict
+    When the model selects no conflicts
+    Then no recommendation appears and no error is reported
+    And the next check of that unchanged conflict does not repeat generation
+
+  Scenario: No local conflict suggestion can replace a missing or obsolete decision
+    Given the host confirms a current schedule conflict
+    When generation fails or the calendar changes before the result arrives
+    Then the Watch cannot publish the old decision
+    And a provider failure remains visible until a later check succeeds
+
+  Scenario: A private conflict and ordinary goals share the generation budget
+    Given an owner limits the Watch to one generation request per round
+    And one conflict and one ordinary goal are ready
+    When the first check consumes the request
+    Then the other goal waits for the next check
+    And each request contains only its own evidence
+    When a waiting goal loses its evidence
+    Then that goal cannot block a later conflict check
 
   Scenario: Private observations and generation failures stay within their topics
     Given the Watch observes a private message and an ordinary reading
@@ -104,6 +127,12 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the Watch does not use that source for a calendar suggestion
     And stale or incomplete calendar data cannot establish a conflict
 
+  Scenario: A direct action uses the same catalog as the displayed suggestion
+    Given a reviewed extension is outside the proposal catalog
+    When the host receives a direct call without a proposal context
+    Then it refuses the extension before routing and execution
+    And an authorized extension turn can still use that capability with its own cancellation signal
+
   Scenario: A generated recommendation selects a currently executable owner action
     Given the owner configures a bounded action catalog for a recommendation topic
     And the selected Agent can execute one configured action
@@ -151,10 +180,28 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given a ready Intent has current ride preview evidence
     When the first generated candidate has a next step but omits advice
     Then validation rejects that candidate before publication
-    And one correction identifies the missing advice field with complete valid JSON examples
-    And both ordinary and Intent examples retain advice and their own evidence identifiers
+    And one correction requests a complete OpenUI document with Advice and evidence identifiers
     And only a corrected candidate with advice and a next step can pass
     And two responses without advice fail without a generated fallback or new permission
+
+  Scenario: The format correction uses the current topic's permitted controls
+    Given the host sends only read-only topics to the generator
+    And the first request describes the required pair of Advice and OwnerStep
+    When the first candidate has advice but omits OwnerStep
+    Then the correction requires one OwnerStep and no ApprovedAction per candidate
+    And it states the key syntax without copying the candidate or the owner's private condition
+    And an ordinary topic still requires the supplied ApprovedAction
+
+  Scenario: The sign and unit of a reading agree with its source
+    Given an observation supplies a negative temperature
+    When the model uses a typographic minus sign on the card
+    Then the host checks the signed value and its unit without changing the text
+    And the positive value cannot support that negative claim
+
+  Scenario: A generator has no correction contract
+    Given a caller supplies no format correction
+    When the model returns a malformed response
+    Then the session fails after one attempt without introducing a legacy suggestion format
 
   Scenario: Useful feedback preserves a completed read-only Intent preview
     Given the real Watch presents a completed Intent preview with current route handles
@@ -227,7 +274,8 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the generation model returns zero or more evidence-referencing suggestions
     And every structurally valid candidate becomes a pending proposal without a second model judgment
     And supported candidates remain pending independently of the presentation budget
-    And due time and urgency precede creation time for eligible presentations
+    And the Watch offers eligible proposals in model order within the owner's presentation budget
+    And later selections can change that order without changing occurrence receipts
     And generated advice cannot supply tools, permissions or fabricated evidence
 
   Scenario: The generation Agent investigates through one scoped tool
@@ -283,21 +331,11 @@ Feature: Owner controlled proactive Personal Agent proposals
     And a missing or non-string key is refused
     And a plain key that matches the host allowlist is accepted
 
-  Scenario: A preview carries only the readings behind the advice
-    Given a topic exposes more observations than the advice needs
-    When the generator builds the preview
-    Then preview.items contains at most three pairs that support the stated change
-    And unrelated readings, technical identifiers and diagnostics stay out of the preview
-    And a preview with a fourth pair is rejected before publication
-
-  Scenario: Advice reads as one natural sentence without repeating the action
-    Given a topic supplies an approved action with a visible label
-    When the generator writes advice for that topic
-    Then the advice states what changed in short natural language
-    And the advice does not restate the action label or tell the owner to use the control
-    And the advice uses no report-style phrasing such as a noun plus 为 plus a figure
-    And preview labels read as plain noun phrases without bracketed units
-    And a draft that restates the action label fails validation
+  Scenario: A model controls the wording and layout of a suggestion
+    Given a topic supplies approved observations and an action
+    When the generator returns a card with multiple readings or sentences
+    Then the resident validates the OpenUI tree and cited facts
+    And the host does not rewrite the advice or apply a wording template
 
   Scenario: One generated batch publishes every valid candidate
     Given one round supplies several distinct candidates
@@ -397,6 +435,52 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the outdated result cannot activate a proposal
     And the queued updates are coalesced into another generation with fresh readings
 
+  Scenario: A different trigger arrives during a heartbeat
+    Given the Watch owns a generation and a second request names the same heartbeat
+    When two identical source checks and a due Intent arrive
+    Then the heartbeat runs once
+    And the Watch handles distinct checks in arrival order after the active generation
+    And each check uses the sources that are still eligible when it starts
+    And shutdown discards waiting checks
+
+  Scenario: The queue retains the most recent distinct checks
+    Given a check holds the active slot
+    When more than 64 distinct checks wait
+    Then the oldest waiting checks leave the queue
+    And a failed check does not block the next eligible check
+
+  Scenario: A future Intent exceeds the native timer limit
+    Given the next eligible Intent is more than 2147483647 milliseconds away
+    When the Watch schedules its next wake
+    Then each timer stays within the native limit
+    And the Watch checks the remaining time before running the Intent
+
+  Scenario: A heartbeat reports that nothing needs attention
+    Given the model returns HEARTBEAT_OK at either edge of its plain text response
+    When the Watch validates the result
+    Then no advice, action or invented reading enters a proposal
+    And a qualified reminder can stay silent without a generation failure
+    And text inside a card cannot act as a heartbeat response
+
+  Scenario: The model withdraws pending advice
+    Given current advice is pending for two subscriptions
+    When the model returns an empty selection for one subscription on a source update
+    Then the Watch retires pending advice only for the evaluated subscription
+    And a failed call cannot withdraw previous advice or pass as successful silence
+    And the Watch keeps owner feedback and execution receipts
+
+  Scenario: A legacy rule cannot hide a provider outage
+    Given the owner has a legacy rule and its explicit conditions match
+    When the provider fails to generate a suggestion
+    Then the Watch reports a generation failure without publishing default advice
+    When the model explicitly returns no suggestions
+    Then the Watch reports no failure and publishes no advice
+
+  Scenario: Generated choices stay distinct and contain no commands
+    Given an ordinary topic offers a set of read-only alternatives
+    When the model repeats a choice with different spacing, symbols or case or supplies a command
+    Then the host rejects the card without adding a new action
+
   Scenario: A classifier failure cannot disable recommendations
     Given the Jev classifier is missing, disabled or unavailable
     When a heartbeat or service update occurs
@@ -418,37 +502,44 @@ Feature: Owner controlled proactive Personal Agent proposals
     And the Shell acknowledgement reaches the private checkpoint without another popup
     When an isolated Hydra message reports dry soil through the trusted source callback
     Then a service-push generation reaches the same Electron panel
-    And a UI ignore writes only the isolated owner cooldown
+    And a UI ignore records only the selected occurrence
     And failed inference cannot produce a proposal or action
 
   Scenario: Enabled reading advice is delivered without a question
     Given the example weather or combined soil and weather rule matches fresh readings
     And the Personal Agent service is idle outside quiet hours
     When the watch starts its background polling without any owner input
+    And the model returns an applicable suggestion
     Then an evidence-bearing proposal automatically activates the nonmodal panel
     And later polls refresh that pending proposal without another popup or action
 
   Scenario: Asking for recent suggestions returns current proposals
     Given a current weather proposal and unrelated old session history
     When the owner asks "最近有什么建议"
-    Then the host refreshes the proposal evidence and answers with the current advice and measurement
-    And it does not ask the model to describe capabilities or reuse old tasks
+    Then the model can read current advice and measured evidence with personal_agent_proposals
+    And the host does not compose a fixed answer or truncate the model's choices
     And it does not execute any proposed action
 
   Scenario: No current suggestion is reported truthfully
-    Given no pending proposal or an unavailable proposal store
+    Given no pending proposal, a disabled Watch or an unavailable proposal store
     When the owner asks for suggestions
-    Then the answer reports no current suggestion or unavailable data respectively
+    Then the proposals tool distinguishes an empty list, a disabled Watch and a read failure
     And ignored, expired and completed advice is not recommended again
 
   Scenario: A suggestion query waits for an active source refresh
     Given a source refresh is already in progress
     When the owner asks for suggestions
-    Then the answer waits for that refresh instead of reporting the previous reading
+    Then the proposals tool waits for that refresh and returns the new measurement
+
+  Scenario: Local advice stays out of model conversations
+    Given a schedule conflict and a private Widget Intent are in the conversation list
+    When the model uses the proposal tools
+    Then neither local card appears in the tool result
+    And the tools reject responses to either card
 
   Scenario: Dry soil creates a read-only proposal
     Given live Hydra soil below an owner threshold with a recent measured time
-    When the watch polls Open DeskOS Data
+    When the Watch gets current data and the model selects a read-only step
     Then one evidence-bearing proposal appears and no action tool runs
 
   Scenario: A previously live measurement expires
@@ -480,7 +571,8 @@ Feature: Owner controlled proactive Personal Agent proposals
   Scenario: Ignore and mute belong to the owner
     Given a displayed proposal
     When the owner ignores it or chooses never suggest this category
-    Then ignore cooldown or rule suppression is saved in the private owner configuration
+    Then ignore saves the occurrence without changing the owner configuration
+    And mute saves rule suppression in the private owner configuration
 
   Scenario: Suggestions are answered from agent state
     Given pending, ignored and expired proposals
@@ -505,8 +597,8 @@ Feature: Owner controlled proactive Personal Agent proposals
   Scenario: Hosted Pi turn completion is separate from verification
     Given a configured session was observed working
     When coding_task_status reports a finished idle turn
-    Then a proposal names target, project, task identity and observed outcome
-    And it states verification separately and offers to read coding_task_history
+    Then the host can bind a generated proposal to that task and turn
+    And verification remains separate without an automatic history action
 
   Scenario: Restoration initialization does not establish a new coding turn
     Given a saved turn finished before its session expired
@@ -528,7 +620,7 @@ Feature: Owner controlled proactive Personal Agent proposals
   Scenario: Lost delivery recovers without repeating a routine schedule
     Given a popup was checkpointed but never acknowledged
     When the service restarts
-    Then immediate delivery retries while routine delivery waits for explicit interaction
+    Then immediate delivery retries after the cooldown while routine delivery waits for explicit interaction
 
   Scenario: Saved proposal state cannot authorize a new action
     Given saved proposal action parameters disagree with the current owner rule
@@ -677,9 +769,9 @@ Feature: Owner controlled proactive Personal Agent proposals
     And a new Intent cannot bind an unverified reading field
 
   Scenario: Conversational Intent conditions precede ride discovery
-    Given the owner saves a natural language daily Intent through a Jev-routed turn
+    Given the owner saves a daily Intent through the current editing tool
     When the existing heartbeat enters its local time window
-    Then Jev checks the condition against relevant Memory and fresh observations before MCP discovery
+    Then the selected judge checks permitted notes and current observations before discovery
     And unknown conditions cause no ride search or estimate
     And a missed window does not trigger late catch-up
 
@@ -713,18 +805,19 @@ Feature: Owner controlled proactive Personal Agent proposals
     And the request does not publish another reminder or authorize an order
     And a muted, changed, or previous-day rule cannot supply the route
 
-  Scenario: A ride reminder presents the planned route concisely
-    Given a scheduled ride suggestion cites a planned route
-    When the resident projects the suggestion for display
-    Then the route and its pickup qualification use shared OpenUI text
-    And technical evidence stays available in the stored suggestion
+  Scenario: Scheduled reminders use shared presentation rules
+    Given an Intent supplies planned endpoints and the pickup qualification as evidence
+    When the model composes a reminder from public OpenUI primitives
+    Then the model chooses the text, group structure, and read-only next step
+    And visible bound values must match their cited evidence
+    And model text cannot label, select, or authorize a host control
+    And a stored reminder cannot acquire a new layout from a host template
 
-  Scenario: A short ride reminder keeps its generated OpenUI layout
-    Given the resident supplies a planned route and its pickup qualification as evidence
-    When OpenUI composes either a reading group or a text and badge stack
-    Then the resident publishes the validated tree without changing its structure
-    And the next step can name only the read-only estimate lookup
-    And unbound, repeated, or extra detail cannot publish
+  Scenario: The generator receives a neutral schema
+    Given a permitted goal and evidence
+    When the resident requests a selection
+    Then the prompt does not prescribe a subject, action label, or category layout
+    And the model can choose no suggestions
 
   Scenario: Terminal history leaves room for a current estimate request
     Given the private status frame cannot fit all historical suggestions
@@ -737,7 +830,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     When the owner opens the ride suggestion
     Then the view shows actual candidates and quote expiry without ordering
     And ambiguous places require an explicit owner choice
-    And continuing enters the Jev-routed ride workflow with reviewed handles
+    And the assistant can use the current preview and endpoint handles
     And only a later exact owner confirmation can submit an order
 
   Scenario: Intent windows and history remain safe across days
@@ -771,7 +864,7 @@ Feature: Owner controlled proactive Personal Agent proposals
   Scenario: The owner refreshes restored ride details without replaying a scheduled offer
     Given a restart expired a saved ride preview and its volatile handles
     When the owner explicitly reads suggestions and selects Refresh preview
-    Then the request enters the normal Jev-routed owner text channel
+    Then the request enters the ordinary owner text channel
     And current unchanged Intent data supplies a fresh read-only MCP search
     And new place handles require a new owner selection
     And manual reading works after the daily offer window without adding an occurrence or automatic popup
@@ -808,29 +901,40 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given the Jev classifier is unavailable for the resident runtime
     When the Watch generates and validates a batch of candidates
     Then only structurally valid candidates with bound facts become proposals
-    And intent routing and Overview keep their separate Jev-enabled clients
+    And tool selection and Overview each use the configured generation model
     And malformed generation cannot grant action permission
 
-  Scenario: First startup keeps bound source facts visible when synthesis fails
+  Scenario: First startup does not select facts when synthesis fails
     Given current declared Home sources have exact supported template variables
     And no earlier briefing exists
     When the generation service fails
-    Then validated source-bound facts remain visible with an error state
+    Then Overview reports an error without choosing any new facts
     And no invented values or successful model summary are reported
 
-  Scenario: First startup shows bound facts before synthesis finishes
+  Scenario: First startup waits for the model's selection
     Given no earlier briefing exists and current Home facts pass the original binding validator
     When the generation service is still pending
-    Then the loading briefing already shows those exact source facts
+    Then Overview shows a loading state without selecting any new facts
     And generatedAt remains zero until a model summary succeeds
     And source changes are checked again before the generated template is accepted
-    And oversized or unsupported facts do not bypass the existing required source budget
+    And oversized or unsupported facts cannot bypass the display budget
 
-  Scenario: A recovered model template replaces the source-only presentation state
-    Given a cached model template becomes applicable after source-only facts were shown
-    When that template is resolved against current sources
-    Then it becomes the model briefing rather than a source-only fallback
-    And a later generation failure retains its complete items as stale
+  Scenario: A cached selection survives a failed refresh
+    Given a cached model template still matches eligible current sources
+    When the provider fails to refresh the selection
+    Then Overview reports the error and rebinds only previously selected facts
+    And it never substitutes another fact for a lost selection
+
+  Scenario: A successful Overview abstention clears earlier facts
+    Given the model previously selected a fact and no owner directives apply
+    When the model returns an empty selection
+    Then Overview reports an empty result with a successful generation time
+    And no earlier facts return during cooldown
+
+  Scenario: A lost selection differs from deliberate abstention
+    Given a selected source becomes hidden or loses its reading
+    When Overview refreshes again before the next model call
+    Then the lost selection remains stale without a successful generation time
 
   Scenario: Overview selection compiles source-bound facts without copying reference syntax
     Given the host supplies a finite catalog of declared Home sources
@@ -838,9 +942,27 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the host compiles the captured catalog into the existing bound template
     And only current declared source values supply text, icons, and measurement units
     And duplicate, unknown, or stale selections cannot bind another source
-    And up to sixteen required sources fit within two items without raising the existing per-item bounds
-    And required coverage, output budgets, and late source changes retain their existing guards
+    And up to sixteen selectors fit within two items without raising the existing per-item bounds
+    And output budgets and late source changes retain their existing guards
     And generatedAt becomes nonzero only after an actual model selection succeeds
+
+  Scenario: A source requests Overview again during preparation
+    Given the resident has begun to read the eligible source catalog
+    When a source calls refresh before it returns its first result
+    Then the caller joins the active briefing
+    And only one model selection can publish its result
+    And the briefing keeps compact content hashes for later comparisons
+
+  Scenario: A late source refresh cannot change confirmed coverage
+    Given Overview refreshes measurements while a model selection is pending
+    When the final source check completes before the earlier refresh
+    Then the confirmed coverage and displayed facts survive the late result
+
+  Scenario: A model wraps an Overview selection in text
+    Given the model response contains one JSON object with selectors
+    When the host extracts the selection
+    Then the usual source, grouping and visibility checks apply
+    And invalid, ambiguous or fabricated selections cannot supply display text
 
   Scenario: Compiled Overview facts keep their icon attached to their own label
     Given the model selects several source-bound facts in one item
@@ -880,10 +1002,10 @@ Feature: Owner controlled proactive Personal Agent proposals
     And quiet, busy, routine, snooze and dismissal policies remain effective
     And diagnostic status queries do not request recovery
 
-  Scenario: Generated advice leads with one concise recommendation
+  Scenario: The model selects the wording for a recommendation
     Given the topic includes detailed observations and an approved next action
     When ordinary generation or schema correction requests a suggestion
-    Then advice requests one short sentence focused on what the owner should do
+    Then the model supplies one Advice component without a sentence template
     And detailed source values and itemized quotes remain available in the cited observations
     And existing stored advice retains its original length and evidence validation
 
@@ -998,14 +1120,13 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given the advice reports a source request that contains words from the approved action label
     When the host validates the generated card
     Then the card retains its advice and one approved action
-    And advice that repeats the action label as a separate instruction is refused
+    And phrases in any language cannot add a second action or authorize its execution
 
   Scenario: A composed card keeps its own structure and honest numbers
     Given a generated candidate carries advice and a freely composed OpenUI tree
     When the host validates that candidate before publication
-    Then a prose node that contains the complete advice is refused
-    And a concise heading or badge can use words from the advice
-    And a repeated reading or metric pair is refused
+    Then the host accepts repeated wording inside schema-valid components
+    And a second Advice or additional action remains invalid
     And every number the owner can see resolves to a host-issued observation value
     And headings, prose, badges, stacks and option sets remain available to the model
     And retained Stack direction strings remain valid
@@ -1031,7 +1152,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given the resident starts the proactive suggestion chain
     When it builds the generation session and the host validator
     Then neither path constructs a judgment client for proposals
-    And the Jev selection only governs intent routing and Overview
+    And a saved Intent can still use the optional judgment provider
     And stored proposals with an older judgment record still load
 
   Scenario: Host validation binds measured values
@@ -1050,11 +1171,10 @@ Feature: Owner controlled proactive Personal Agent proposals
     And measured card values are bound mechanically
     And the model remains free to choose order, nesting and prose
 
-  Scenario: The host restores an unambiguous measurement unit
+  Scenario: Measurement formatting stays with the model
     Given a Reading or Metric shows only a number
-    When every cited observation that supplies that number agrees on its unit
-    Then the card shows the number with that unit
-    And a number with an ambiguous unit stays unchanged
+    When the host verifies the cited measurement
+    Then the host preserves the supplied value without adding a unit
 
   Scenario: A measured value cannot borrow another observation's unit
     Given the cited temperature is 20 degrees Celsius and the humidity is 60 percent
@@ -1062,7 +1182,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the host rejects the suggestion
 
   Scenario: The model composes varied generic trees
-    Given the generation contract supplies several example documents
+    Given the test fixtures use several example documents
     When the model writes suggestions for different topics
     Then the examples show distinct compositions of the shared primitives
     And no rule caps the card at one sentence plus a flat chip list
@@ -1089,7 +1209,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given the operator sets ODK_JEV_PROVIDER to disabled
     When the resident selects its startup components
     Then the Watch is an active component and its factory is registered
-    And intent routing and Overview use their ordinary-model fallback
+    And tool selection and Overview continue to use the configured model
     And no proposal relevance or factual-support judgment is constructed
 
   Scenario: An owner configuration file keeps its explicit heartbeat
@@ -1105,11 +1225,10 @@ Feature: Owner controlled proactive Personal Agent proposals
     And a configured Intent condition uses the ordinary-model judgment fallback
     And no proposal classifier request starts
 
-  Scenario: Read-only Widget Intent model work uses a bounded response budget
+  Scenario: A read-only Widget Intent retains the Pi model settings
     Given the selected model serves a Widget Intent through the ordinary judgment fallback
     When the resident verifies the owner's request, checks its condition, and generates the suggestion
-    Then it uses the selected model for each step with a bounded response budget
-    And it requests direct answers from a configured transport that otherwise enables reasoning
+    Then the configured model handles each step without provider-specific overrides
     And the interactive owner turn retains its configured model settings
     And the resident still checks authorization, source freshness, and cited evidence
 
@@ -1117,7 +1236,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given current observations satisfy an ordinary owner preference
     When the model proposes a read-only suggestion
     Then the advice relates the observed situation to the owner's next step
-    And routine preferences use a neutral tone
+    And the model chooses the tone and layout
     And warnings require cited urgency or risk
 
   Scenario: Recommendation modules have one subsystem boundary
@@ -1159,3 +1278,130 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the same recommendation appears without another generation
     And feedback is saved before its background memory write finishes
     And the composer remains editable during the memory write
+
+  Scenario: An owner file from version 1 uses the current recommendation engine
+    Given a version 1 rule has owner conditions and an optional approved action
+    When all conditions match current readings
+    Then the same Alma queue sends the goal and a condition receipt to Pi Durable
+    And no reading, condition, action parameter, or prior measurement goes to the model
+    And a topic without an approved action can only offer a read-only step
+    And an empty response or provider failure cannot publish the old advice
+    And the host binds a generated proposal to the original evidence for confirmation
+
+  Scenario: A local task observation has no implicit action
+    Given a version 1 owner rule observes a coding project
+    When a task finishes after observation starts
+    Then the model can propose a read-only step or stay silent
+    And completion does not authorize a history request
+    And an old pending proposal cannot retain an implicit action after restart
+
+  Scenario: An explicit list request is separate from automatic attention
+    Given the owner requested the suggestion list while the resident was busy
+    When the resident becomes idle during the automatic notification cooldown
+    Then it shows the requested list once
+    And a request for an empty list cannot show a future silent suggestion
+
+  Scenario: A proposal tool cannot export a host binding
+    Given the owner requests the current suggestions or responds to a displayed one
+    When a proposal tool returns the requested facts
+    Then the result can show the advice, measured evidence, and execution outcome
+    And it omits the owner rule, saved parameters, private source binding, and internal receipts
+
+  Scenario: The schedule panel uses the same private generator as the resident
+    Given a synthetic mailbox and calendar show a conflict
+    When the resident sends a private request through Pi Durable
+    Then the model receives anonymous flags with no tools or message data
+    And the Shell can present only the host-bound schedule facts
+
+  Scenario: A schedule conflict decision survives a resident restart
+    Given the model selected or declined a private schedule conflict
+    When the restarted resident verifies both live sources with unchanged slots
+    Then it preserves the decision without another generation or repeated offer
+    And a change to either slot requires a fresh decision
+    And the checkpoint stores only a digest and the choice for each decision
+
+  Scenario: A goal with no action list can get a read-only suggestion
+    Given the owner supplies a goal with observations and omits the action list
+    When the model chooses to offer a suggestion
+    Then the host accepts only a read-only next step
+    And the model cannot add a tool or grant permission
+    And an unavailable configured action does not turn into a read-only substitute
+
+  Scenario: Tasks that finish together do not block later completions
+    Given a subscribed project has more completed tasks than fit in one evidence batch
+    When the resident checks the same inventory again
+    Then the next batch includes the remaining completions before any earlier offer
+    And unchanged receipts do not cause another submission
+    And a stale completion cannot consume a newer turn with the same timestamp
+
+  Scenario: A replacement topic has its own private context
+    Given a saved suggestion has measurements for a previous topic
+    When the owner uses the same identifier with a new source
+    Then generation and conversation tools exclude the previous suggestion
+    And a topic that changes during generation cannot publish that result
+
+  Scenario: An action changes or becomes unavailable
+    Given the owner saw a suggestion for an approved action
+    When the model selects a different action or permission is restored
+    Then the resident issues a new suggestion that requires presentation and confirmation
+    And the original confirmation cannot execute the new action
+
+  Scenario: A model withdraws an old suggestion
+    Given an earlier checkpoint has a pending suggestion without an occurrence identifier
+    When the model returns no suggestions for that topic
+    Then the resident withdraws the earlier suggestion
+
+  Scenario: Feedback must identify a displayed suggestion
+    Given two pending suggestions are in the conversation
+    When the owner says ignore or mute without selecting one
+    Then neither suggestion changes
+    And an undisplayed suggestion cannot receive feedback by identifier
+
+  Scenario: An action depends on more fields than a card can show
+    Given the model cites one field of a topic with nine fields
+    When the owner confirms the action
+    Then the resident checks all nine fields
+    And the frame and the checkpoint contain only the selected evidence
+
+  Scenario: A task starts again before confirmation
+    Given an action refers to a completed task turn
+    When the owner confirms it after the task starts a new turn
+    Then the resident reads the task again and rejects the old confirmation
+
+  Scenario: A later completion batch fails
+    Given a fresh task suggestion is still pending
+    When generation fails for the next group of tasks
+    Then the pending suggestion stays in the checkpoint until a successful evaluation
+
+  Scenario: The operator verifies proactive generation with synthetic sources
+    Given the operator explicitly starts a live acceptance run
+    And the resident has isolated state, synthetic readings, and read-only synthetic mail and calendar tools
+    When the Watch checks a local owner condition, an approved action, and a quiet heartbeat
+    Then the real Pi generation sessions supply the OpenUI candidates or explicit silence
+    And a scoped proactive_read gives the model the release code meaning before it selects an action
+    And the Watch confirms only the approved synthetic action and keeps its receipt after restart
+    And a silent heartbeat stays silent after restart
+    And a pending schedule conflict survives a verified restart without another model request
+    And a real Jev condition decision can lead to a read-only OwnerStep
+    And Gmail and calendar checks send no messages and make no changes
+    And the report contains model and tool evidence without private text
+
+  Scenario: A daily time is distinct from an interval
+    Given the owner requests a reminder at one time each day
+    When Pi prepares the tool call
+    Then the schema describes one clock time separately from repeated checks in a range
+    And the host checks the proposed schedule against the original request
+
+  Scenario: Capture uses the resident acceptance path
+    Given four read-only scenarios with synthetic readings
+    When the operator selects the proactive corpus
+    Then every scenario reads from the Data Link and retains its validated status frame
+    And each frame has the resident judgment status for the connection indicator
+    And a failed generation stops publication of the corpus
+
+  Scenario: Intent uses the local time zone for a new schedule
+    Given the desk uses a time zone with a fractional UTC offset
+    When the owner requests a schedule without specifying a zone
+    Then the saved schedule uses the desk time zone
+    And an explicit zone overrides the desk setting
+    And editing an existing schedule without a zone keeps its saved zone

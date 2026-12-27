@@ -12,6 +12,7 @@ import { RfbFixtureInspector } from './lib/rfb-inspector.mjs';
 import { runDesktopDelegation } from '../../personal-agent/scripts/test-desktop-delegation-live.mjs';
 import { createDesktopAgentClient } from '../../personal-agent/src/desktop-agent/client.mjs';
 import { FIXTURE_GOAL } from '../src/driver.mjs';
+import { privateJson } from '../src/main.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { values } = parseArgs({ options: { config: { type: 'string' }, directory: { type: 'string' }, cases: { type: 'string', default: 'baseline,private,cancel,recovery' }, 'synthetic-worker': { type: 'boolean', default: false } }, strict: true });
@@ -19,7 +20,7 @@ if (!values.config || !values.directory) throw Error('Private --config and --dir
 process.umask(0o077);
 const synthetic = values['synthetic-worker'];
 const decisionStarted = row => row.event === (synthetic ? 'synthetic_step' : 'request_started');
-const template = JSON.parse(await readFile(values.config, 'utf8'));
+const template = await privateJson(values.config);
 const directory = resolve(values.directory);
 await mkdir(directory, { recursive: true, mode: 0o700 });
 const report = { startedAt: new Date().toISOString(), scope: synthetic ? 'Real CM5 KVM XFCE Chromium fixture; synthetic fixed coordinate controller and synthetic Pi Durable coordinator; no visual model inference' : 'Real CM5 KVM XFCE Chromium fixture, real visual worker, synthetic Pi Durable coordinator', cases: [] };
@@ -45,7 +46,7 @@ async function start(config, configFile) {
   const exit = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
   await until(async () => { if (child.exitCode !== null) throw Error('Isolated worker startup failed: ' + stderr.slice(-500)); return stdout; }, text => text.includes('"ready":true'), 20000);
   const client = createDesktopAgentClient({ socketPath: config.rpcSocket });
-  const key = JSON.parse(await readFile(join(config.stateDirectory, 'operator-key.json'), 'utf8')).operatorKey;
+  const key = (await privateJson(join(config.stateDirectory, 'operator-key.json'))).operatorKey;
   const operator = async (taskId, method, input = {}, verb = 'POST') => {
     const response = await fetch(`http://127.0.0.1:${config.operatorPort}/operator/tasks/${taskId}/${method}`, {
       method: verb, headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, ...(verb === 'POST' ? { body: JSON.stringify(input) } : {}), signal: AbortSignal.timeout(15000),
@@ -61,7 +62,7 @@ async function start(config, configFile) {
   };
 }
 async function delegation(worker, config, phase, request) {
-  const receipt = await runDesktopDelegation({ socket: config.rpcSocket, directory: join(directory, 'pi'), phase, request });
+  const receipt = await runDesktopDelegation({ socket: config.rpcSocket, directory: join(directory, 'pi'), phase, request, synthetic: true });
   assert.equal(receipt.nestedExecutions, 1); assert.deepEqual(receipt.modelFacingTools, ['codemode']);
   assert.equal(receipt.coordinator.synthetic, true);
   assert.ok(!JSON.stringify(receipt).includes('interventionId'));
@@ -184,15 +185,21 @@ try {
     if (name !== 'cancel') assert.equal(outcome.verification.passed, true);
     const modelRecords = await records(stateDirectory);
     assert.ok(synthetic ? modelRecords.some(row => row.observedFrames === 1 && row.synthetic === true) : modelRecords.some(row => row.payloadImages === 1));
-    report.cases.push({ name, taskId, status: final.status, details, verification: outcome.verification, evidenceRefs: outcome.evidenceRefs,
-      visualWorker: synthetic ? { modelInference: false, controller: 'synthetic-fixed-fixture-plan', decisions: modelRecords.filter(decisionStarted).length, paidModelCalls: 0 } : { model: 'bailian/gpt-6-luna', requested: modelRecords.filter(row => row.event === 'request_started').length, completed: modelRecords.filter(row => row.event === 'request_completed').length, allCompletedRequestsCarryOneImage: modelRecords.filter(row => row.event === 'request_completed').every(row => row.payloadImages === 1) } });
+    const started = modelRecords.filter(decisionStarted);
+    const completed = modelRecords.filter(row => row.event === 'request_completed');
+    const visualWorker = synthetic
+      ? { modelInference: false, controller: 'synthetic-fixed-fixture-plan', decisions: started.length, paidModelCalls: 0 }
+      : { model: [...new Set(started.map(row => row.provider + '/' + row.model))].join(', '),
+        requested: started.length, completed: completed.length,
+        allCompletedRequestsCarryOneImage: completed.every(row => row.payloadImages === 1) };
+    report.cases.push({ name, taskId, status: final.status, details, verification: outcome.verification, evidenceRefs: outcome.evidenceRefs, visualWorker });
     await active.stop(); active = undefined;
     if (privateInputs) {
       await noCanary(stateDirectory, privateInputs); await noCanary(join(directory, 'pi'), privateInputs);
       details.syntheticInputsAbsentFromFinalStateLogsAndCoordinator = true;
     }
     await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2), { mode: 0o600 });
-    console.log(JSON.stringify({ case: name, status: final.status, workerMode: synthetic ? 'synthetic' : 'gpt-6-luna', decisions: synthetic ? report.cases.at(-1).visualWorker.decisions : report.cases.at(-1).visualWorker.requested }));
+    console.log(JSON.stringify({ case: name, status: final.status, workerMode: synthetic ? 'synthetic' : visualWorker.model, decisions: started.length }));
   }
   report.completedAt = new Date().toISOString();
   await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2), { mode: 0o600 });

@@ -123,7 +123,7 @@ export async function writeOwnerMarkdown({ alwaysShow = [], neverDisclose = [], 
 
 /** A source in this set may contribute only its aggregate count. */
 export function isPrivateOverviewSource(id, preferences = DEFAULT_OVERVIEW_PREFERENCES) {
-  return preferences.privateSources.includes(id)
+  return preferences.privateSources.some(source => canonicalSource(source) === canonicalSource(id))
 }
 
 const canonicalSource = id => id === 'odk.service.futu-main' ? 'futu-poller' : id
@@ -131,9 +131,10 @@ const canonicalSource = id => id === 'odk.service.futu-main' ? 'futu-poller' : i
 /** Exclusion also covers subordinate readings and takes precedence over slots. */
 export function isExcludedOverviewSource(source, preferences = DEFAULT_OVERVIEW_PREFERENCES) {
   const identities = typeof source === 'string' ? [source] : [source.id, source.serviceId]
-  return (preferences.excludedSources ?? []).some(excluded => identities.some(id => typeof id === 'string' && (id === excluded || id.startsWith(excluded + '.'))))
+  return (preferences.excludedSources ?? []).some(excluded => identities.some(id => typeof id === 'string'
+    && (canonicalSource(id) === canonicalSource(excluded) || id.startsWith(excluded + '.'))))
 }
 
-export function isRequiredOverviewSource(source, preferences = DEFAULT_OVERVIEW_PREFERENCES) {
-  return preferences.mustShow.some(id => [source.id, source.serviceId].some(value => value && canonicalSource(value) === canonicalSource(id)))
+export function matchesOverviewSource(source, id) {
+  return [source.id, source.serviceId].some(value => value && canonicalSource(value) === canonicalSource(id))
 }

@@ -9,7 +9,7 @@
 //   node src/transcribe-cli.mjs capture.wav
 //   node src/transcribe-cli.mjs --url https://.../multimodal-generation/generation capture.wav
 //
-// It prints the normalized transcript and nothing else: no credential, no
+// It prints the provider transcript and nothing else: no credential, no
 // provider response body, and no invented text when a provider fails. A file that
 // does not exist, an unreadable credential or a provider error is one line of
 // reason on standard error and a non-zero exit.

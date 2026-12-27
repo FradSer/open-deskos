@@ -1,3 +1,4 @@
+import { externalPiSession } from './helpers/external-pi.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -6,7 +7,7 @@ import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
-import { assistant, offlineSession, until } from './helpers/pi-fixture.mjs'
+import { assistant, until } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { observeAcceptanceFrame } from './helpers/acceptance-frame.mjs'
 
@@ -107,7 +108,7 @@ test('OPTIONAL installed Windows coding tools continue an isolated original Mac 
     followUp: '继续原来的任务，把 followUp-marker.txt 写成 followUp-delivered，下一轮执行。',
     steer: '继续原来的任务，把 steer-marker.txt 写成 steer-delivered。',
   }
-  worker = await offlineSession({ cwd: project, agentDir, resourceLoader: loader, tools: ['write'],
+  worker = await externalPiSession({ cwd: project, agentDir, resourceLoader: loader, tools: ['write'],
     sessionManager: SessionManager.create(project, join(project, 'sessions')) }, async context => {
     const user = context.messages.filter(message => message.role === 'user').at(-1)
     const text = typeof user?.content === 'string' ? user.content : user?.content?.map(part => part.text || '').join('')

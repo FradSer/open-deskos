@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDesktopAgentClient } from '../src/desktop-agent/client.mjs'
 import { createDesktopAgentTools } from '../src/desktop-agent/tools.mjs'
-import { normalizeCapabilityDeclarations, childCapabilityDeclarations, capabilityIntentAllows, createReviewedCapabilities } from '../src/reviewed-capabilities.mjs'
-import { guardIntentTools } from '../src/intent-routing.mjs'
+import { normalizeCapabilityDeclarations, childCapabilityDeclarations, createReviewedCapabilities } from '../src/reviewed-capabilities.mjs'
+import { guardTurnTools } from '../src/turn-tools.mjs'
 import { durableCapability } from '../src/durable-runtime.mjs'
 const requestId = '12345678-1234-4234-8234-123456789abc'
 async function fixture(t, handler) {
@@ -53,14 +53,12 @@ test('Given private intervention or arbitrary controls When tool arguments suppl
   assert.equal(calls,0)
   assert.deepEqual(tools.map(t=>t.name),['desktop_task_start','desktop_task_status','desktop_task_result','desktop_task_cancel','desktop_task_resume'])
 })
-test('Given reviewed desktop When composed Then only desktop workflow has task controls and children inherit none', async () => {
+test('Given reviewed desktop When composed Then selected desktop tools have task controls and children inherit none', async () => {
   const desktop={socketPath:'/private/desktop-agent.sock'}
   const declarations=normalizeCapabilityDeclarations({profile:'personal',capabilities:{desktop}})
   assert.deepEqual(childCapabilityDeclarations(declarations),{})
-  assert.equal(capabilityIntentAllows('desktop_task_start','desktop_work'),true)
-  assert.equal(capabilityIntentAllows('desktop_task_start','agent_execute'),false)
   const runtime=await createReviewedCapabilities({declarations,stateDir:'/private/test'})
-  const guarded=guardIntentTools(runtime.tools,()=> 'conversation')
+  const guarded=guardTurnTools(runtime.tools,()=> new Set())
   await assert.rejects(guarded[0].execute('x',{}),/unavailable/)
   await runtime.close()
   for(const bad of [{socketPath:'relative'},{socketPath:'/private/a',url:'https://evil'},{socketPath:'/private/a',timeoutMs:0}]) assert.throws(()=>normalizeCapabilityDeclarations({profile:'personal',capabilities:{desktop:bad}}))
@@ -98,13 +96,13 @@ test('Given desktop tools When routed through Durable Then admission remains sep
   let calls=0
   const config=await fixture(t,async (req,res)=>{for await(const _ of req){};calls++;res.end(JSON.stringify({ok:true,result:{taskId:requestId,status:'queued',revision:1,mutationOutcome:'none'}}))})
   const runtime=await createReviewedCapabilities({declarations:{desktop:config},stateDir:'/private/test'})
-  let intent='desktop_work'
-  const tools=guardIntentTools(runtime.tools,()=>intent)
+  const selected = new Set(runtime.tools.map(tool => tool.name))
+  const tools=guardTurnTools(runtime.tools,()=>selected)
   const durable=durableCapability(tools[0])
   const output=await durable.execute({requestId,goal:'Search for a cable',desktopId:'anonymous-chrome'},{callId:'submission'}, {})
   assert.equal(output.structuredOutput.admissionOnly,true)
   assert.equal(output.structuredOutput.reportedOnly,true)
-  intent='agent_execute'
+  selected.clear()
   await assert.rejects(durable.execute({requestId,goal:'Search for a cable',desktopId:'anonymous-chrome'},{callId:'refused'}, {}),/unavailable/)
   assert.equal(calls,1)
   await runtime.close()

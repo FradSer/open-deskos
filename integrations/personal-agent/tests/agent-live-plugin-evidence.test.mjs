@@ -46,12 +46,16 @@ test('live tool diagnostics retain fixed identities and failure categories witho
     ['Cannot read properties of undefined private-marker', 'code_entry'],
     ['Tool arguments do not match its declared schema private-marker', 'arguments'],
     ['Agent package operation is unavailable private-marker', 'unavailable'],
+    ['Capability unavailable for this turn private-marker', 'authority'],
+    ['Synthetic workflow private-marker', 'unknown'],
     ['private-marker', 'unknown'],
   ]) {
     context.messages[1].content[0].text = text
     assert.equal(toolExecutionMetadata(context).error, category)
   }
+  context.messages[0].content[0].arguments.code = 'const list = await tools.agent_list({}); text(await tools.agent_input({request:"private-marker"}))'
   context.messages[1].isError = false
+  assert.deepEqual(toolExecutionMetadata(context), { tools: ['agent_list', 'agent_input'] })
   assert.equal(toolExecutionMetadata(context).error, undefined)
   assert.equal(toolExecutionMetadata({ messages: [] }), undefined)
 })

@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {generationDeadlineMs, generateWithinDeadline} from '../src/proactive-generation-session.mjs'
+import {openuiFormatCorrection, parseSuggestionDocument} from '../src/recommendations/index.mjs'
 import {AgentValidationError, pluginFormatCorrection} from '../src/agent-plugins/completion.mjs'
 import {renderPluginInput, parsePluginInput} from '../src/agent-plugins/prompt.mjs'
 
@@ -91,19 +92,33 @@ test('owner cancellation disposes sessions created after cancellation', async ()
  await new Promise(r=>setImmediate(r));assert.equal(disposed,1)
 })
 
+test('a missing correction contract never supplies legacy suggestion instructions', async () => {
+ let calls = 0
+ await assert.rejects(generateWithinDeadline({
+   create: async () => ({ dispose: async () => {}, abort: async () => {} }),
+   prompt: async () => { calls++; return '{invalid' },
+ }, {}), SyntaxError)
+ assert.equal(calls, 1)
+})
+
 test('one malformed structured response is corrected inside the same deadline', async () => {
  let calls=0,disposed=0
- const result=await generateWithinDeadline({create:async()=>({dispose:()=>{disposed++},abort:async()=>{}}),prompt:async(_s,text)=>{
+ const result=await generateWithinDeadline({parse:parseSuggestionDocument,formatCorrection:openuiFormatCorrection,
+  create:async()=>({dispose:()=>{disposed++},abort:async()=>{}}),prompt:async(_s,text)=>{
   calls++;if(calls===1)return '{"suggestions":[{"advice":"check"}]}'
-  assert.match(text,/formatCorrection/)
-  return '{"suggestions":[]}'
- },validate:raw=>{if(raw.suggestions.some(s=>!s.evidenceIds))throw Error('Invalid generated suggestion')}},{topics:[],maxCandidates:8})
+  const {formatCorrection}=JSON.parse(text)
+  assert.match(formatCorrection,/OpenUI/)
+  assert.match(formatCorrection,/Advice/)
+  assert.match(formatCorrection,/evidence/)
+  assert.doesNotMatch(formatCorrection,/JSON/)
+  return 'root = Suggestions([])'
+ }},{topics:[],maxCandidates:8})
  assert.deepEqual(result,{suggestions:[]});assert.equal(calls,2);assert.equal(disposed,1)
 })
 
 test('persistent malformed JSON stops after one correction and disposes', async () => {
  let calls=0,disposed=0
- await assert.rejects(generateWithinDeadline({create:async()=>({dispose:()=>{disposed++},abort:async()=>{}}),prompt:async()=>{calls++;return 'invalid JSON'}},{}))
+ await assert.rejects(generateWithinDeadline({formatCorrection:'Return valid JSON.',create:async()=>({dispose:()=>{disposed++},abort:async()=>{}}),prompt:async()=>{calls++;return 'invalid JSON'}},{}))
  assert.equal(calls,2);assert.equal(disposed,1)
 })
 

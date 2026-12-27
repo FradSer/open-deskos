@@ -24,9 +24,11 @@ const base = extra => ({
   id: `${String(++serial).padStart(8, '0')}-1111-4111-8111-${String(serial).padStart(12, '0')}`,
   status: 'pending', offered: true, presented: true,
   advice: '通勤比平时多28分钟，建议打开计划查看安排。',
-  preview: { summary: '通勤时长对比', items: [
-    { label: '当前通勤（分钟）', value: '52', tone: 'warn' },
-    { label: '平时通勤（分钟）', value: '24' } ] },
+  ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Heading', props: { value: '通勤时长对比' } },
+    { type: 'Reading', props: { label: '当前通勤（分钟）', value: '52', tone: 'warn' } },
+    { type: 'Reading', props: { label: '平时通勤（分钟）', value: '24' } },
+  ] },
   nextStep: '打开计划', action: { tool: 'memory_update', params: { category: 'note', value: 'opened' } },
   confirmation: '记住 note：opened', createdAt: stamp(),
   evidence: [{ readingId: 'fixture', field: 'value', value: 1, state: 'live', measuredAt: stamp() }],
@@ -42,8 +44,11 @@ const cases = [
   { key: 'unknown', expected: 'Outcome not confirmed', proposal: () => base({ status: 'unknown' }), capabilities: full },
   { key: 'read-only', expected: 'Read-only preview', proposal: () => base(), capabilities: readOnly },
   { key: 'no-action', expected: 'No executable action', proposal: () => base({ action: null, confirmation: '' }), capabilities: full },
-  { key: 'sandbox', expected: 'Sandbox preview', proposal: () => base({ preview: { ...base({}).preview, sandbox: true } }), capabilities: full },
-  { key: 'background-preview-expired', expected: '', proposal: () => base({ preview: { ...base({}).preview, expiresAt: Date.now() - 1000 } }), capabilities: full },
+  { key: 'sandbox', expected: 'Sandbox preview', proposal: () => base({ action: null, confirmation: '',
+    ridePreview: { handle: 'active', from: [], to: [], sandbox: true, expiresAt: Date.now() + 60000 } }), capabilities: full },
+  { key: 'background-preview-expired', expected: '', proposal: () => base({ action: null, confirmation: '',
+    ruleId: 'intent-2111a280-1111-4111-8111-000000000000', ruleVersion: JSON.stringify({ scheduledRide: true }),
+    ridePreview: { handle: 'expired', from: [], to: [], expiresAt: Date.now() - 1000 } }), capabilities: full },
 ]
 
 const BANNED = [/suggest(ed|ion)/i, /Dismissed/i, /Expired/i, /In progress/i, /Completed/i,
@@ -75,7 +80,9 @@ app.whenReady().then(async () => {
     const built = c.proposal()
     win.webContents.send('odk-personal-agent-status', { ...idle, proposals: [], proposalCapabilities: c.capabilities })
     await delay(90)
-    win.webContents.send('odk-personal-agent-status', { ...idle, proposals: [built], proposalCapabilities: c.capabilities })
+    win.webContents.send('odk-personal-agent-status', require('../src/personal-agent-frame').projectConversationFrame({
+      ...idle, proposals: [built], proposalCapabilities: c.capabilities,
+    }))
     await delay(260)
     const measured = await run(`(() => {
       const bubble = document.querySelector('.agent-recommendation .agent-message-bubble')

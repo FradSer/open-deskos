@@ -23,3 +23,10 @@ Feature: Delegate isolated desktop work
     When the native Pi Durable harness attaches its model identity
     Then the supplied model interface supports the native authentication contract
     And no provider credential, paid inference, screenshot, or input control reaches the coordinator
+
+  Scenario: The synthetic coordinator selects one installed desktop tool
+    Given an explicit phase and the reviewed desktop catalog
+    When the coordinator runs a single Durable turn
+    Then Code Mode can call only the tool selected for that phase
+    And the coordinator rejects an uninstalled phase before dispatch
+    And the report distinguishes synthetic selection from the worker result

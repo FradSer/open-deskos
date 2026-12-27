@@ -1,4 +1,4 @@
-import { estimateStepLabel, isIntentRuleId, isScheduledRideProposal, projectScheduledRideReminder } from './intents.mjs'
+import { isIntentRuleId, isScheduledRideProposal, projectScheduledRideReminder } from './intents.mjs'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { rename, unlink } from 'node:fs/promises'
@@ -7,10 +7,11 @@ import { writeFileSync, fsyncSync, closeSync } from 'node:fs'
 import { readProactiveFile, openProactiveTemporary } from '../proactive-private.mjs'
 import { isScheduleProposal } from './schedule-conflict.mjs'
 import { pollGenerated } from './proactive-generation.mjs'
-import { queueFeedback, scheduleFeedback, resumePrivateFeedback, validateFeedbackState, feedbackPending } from './proactive-feedback-memory.mjs'
+import { AlmaBriefPipeline } from './alma-heartbeat.mjs'
+import { queueFeedback, scheduleFeedback, resumePrivateFeedback, validateFeedbackState } from './proactive-feedback-memory.mjs'
 import {privateRule,privateEventReceiptKey} from './private-proposal-sources.mjs'
 import { GMAIL_ROUTINE_SUGGESTION_AGE_MS, isGmailRoutineSource, pruneGmailRoutineBindings } from './gmail-routines.mjs'
-import { generationKey, observationKey, observationField as field, observationMeasuredAt, handledReceipt, proposalPriority, PROPOSAL_DECISIONS } from './proactive-lifecycle.mjs'
+import { generationKey, observationKey, readOnlyTopic, observationField as field, observationMeasuredAt, handledReceipt, PROPOSAL_DECISIONS } from './proactive-lifecycle.mjs'
 export { PROPOSAL_DECISIONS } from './proactive-lifecycle.mjs'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -22,6 +23,15 @@ const pending = p => p.status === 'pending'
 const storageError = error => error?.message === 'Handled recommendation receipt capacity reached'
   ? '建议历史容量已满。请修改或移除旧的建议主题配置，再重启服务。已有私有记录和未知执行状态均已保留。'
   : 'Suggestions unavailable: private proposal state could not be saved. No proposal action will run.'
+const codingReadingId = (target, taskId, turn) => `pi-tasks:${target}:${taskId}:${turn.lastTurnId ?? turn.updatedAt}`
+const codingFinished = task => task.turnOutcome === 'finished' && (task.activity === 'idle'
+  || (task.lifecycle === 'ended' && task.state === 'finished') || task.lifecycle === 'interrupted')
+function codingFacts(rule, task) {
+  const readingId = codingReadingId(rule.coding.target, task.taskId, task)
+  const fact = { readingId, state: 'live', measuredAt: task.updatedAt, ruleId: rule.id }
+  return [{ ...fact, field: 'turnOutcome', value: 'finished' },
+    { ...fact, field: 'verification', value: task.verification ?? 'not_run' }]
+}
 const codingWorking = task => task.lifecycle === undefined
   ? task.activity === 'working' || task.state === 'running'
   : task.lifecycle === 'live' && task.activity === 'working'
@@ -113,9 +123,19 @@ function localTime(now, zone) {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}` }
 }
 
+// Translate the owner file at the boundary. Keep its original representation
+// for atomic preference updates. A task subscription grants no tool permission.
+function ownerTopic(rule) {
+  if (!Object.hasOwn(rule, 'advice')) return rule
+  const { advice, action, ...scope } = rule
+  const actions = action ? [{ id: 'approved', ...action,
+    label: action.tool[0].toUpperCase() + action.tool.slice(1).replaceAll('_', ' ') }] : []
+  return { ...scope, goal: advice, actions, localCondition: true }
+}
+
 /** The model decides which suggestions exist; code owns observations, delivery, facts and explicit actions. */
 export class ProactiveWatch {
-  constructor({ config, intents = undefined, privateSources = undefined, scheduleConflict = undefined, read, publish, save, phrase, execute, prepareReply = undefined, canExecute = undefined, generate = undefined, onGeneration = (_record) => {}, onFeedback = (_record) => {}, feedbackStore = undefined, feedbackMemoryEnabled = undefined, canRefineFeedbackMemory = (_proposal) => true, codingStatus = undefined, codingList = undefined, loadState = () => ({ version: 1, proposals: [] }), saveState = (_state) => {}, now = Date.now }) {
+  constructor({ config, intents = undefined, privateSources = undefined, scheduleConflict = undefined, read, publish, save, execute, prepareReply = undefined, canExecute = undefined, generate = undefined, onGeneration = (_record) => {}, onFeedback = (_record) => {}, feedbackStore = undefined, feedbackMemoryEnabled = undefined, canRefineFeedbackMemory = (_proposal) => true, codingStatus = undefined, codingList = undefined, loadState = () => ({ version: 1, proposals: [] }), saveState = (_state) => {}, now = Date.now }) {
     this.config = validateOwnerConfig(config)
     this.intents = intents
     this.privateSources = privateSources
@@ -123,7 +143,6 @@ export class ProactiveWatch {
     this.read = read
     this.publish = publish
     this.save = save
-    this.phrase = phrase
     this.execute = execute
     this.prepareReply = prepareReply
     this.canExecute = canExecute
@@ -148,8 +167,7 @@ export class ProactiveWatch {
     this.gmailRoutineState = structuredClone(restored.gmailRoutines ?? {})
     this.observationEpisodes = structuredClone(restored.observationEpisodes ?? {})
     this.isolatedTopics = new Set(restored.isolatedTopics ?? [])
-    this.generationAttempts = new Map()
-    this.generationSequence = 0
+    this.queuedTopics = new Set()
     this.lastAttentionAt = restored.lastAttentionAt ?? 0
     this.hasIntentState = Boolean(intents || restored.intentClaims)
     this.intentClaims = structuredClone(restored.intentClaims ?? [])
@@ -180,30 +198,28 @@ export class ProactiveWatch {
     this.storageFailure = false
     this.busy = false
     this.revealAll = false
-    this.running = false
+    this.pipeline = new AlmaBriefPipeline()
     this.started = false
     this.closed = false
     this.controller = new AbortController()
-    this.timer = undefined
-    this.inflight = Promise.resolve()
     this.responding = false
     this.revision = 0
     this.interactionRevision = 0
     this.sourceRevisions = new Map()
     this.pushIds = new Set()
-    this.pushTimer = undefined
     this.generationError = ''
     this.failedGeneration = new Set()
     this.seenTurns = new Map()
   }
-  rules() { return [...this.config.rules, ...(this.intents?.rules() ?? []), ...(this.privateSources?.rules() ?? [])] }
+  rules() { return [...this.config.rules.map(ownerTopic), ...(this.intents?.rules() ?? []), ...(this.privateSources?.rules() ?? [])] }
+  get inflight() { return this.pipeline.current ?? Promise.resolve() }
   persist() {
     const active = new Set(this.rules().map(rule => rule.id))
     const versions = new Map(this.rules().map(rule => [rule.id, generationKey(JSON.stringify(rule))]))
     this.generationCache = Object.fromEntries(Object.entries(this.generationCache).filter(([id]) => active.has(id)))
     this.isolatedTopics = new Set([...this.isolatedTopics].filter(id => active.has(id)))
     for (const id of this.failedGeneration) if (!active.has(id)) this.clearGenerationFailure(id)
-    for (const id of this.generationAttempts.keys()) if (!active.has(id)) this.generationAttempts.delete(id)
+    for (const id of this.queuedTopics) if (!active.has(id)) this.queuedTopics.delete(id)
     this.observationEpisodes = Object.fromEntries(Object.entries(this.observationEpisodes).filter(([id]) => active.has(id)))
     this.handledOccurrences = Object.fromEntries(Object.entries(this.handledOccurrences).filter(([, record]) => versions.get(record.ruleId) === record.ruleVersionKey))
     for (const p of this.proposals) if (p.occurrenceKey && ['ignored', 'completed'].includes(p.status) && versions.get(p.ruleId) === generationKey(p.ruleVersion)) {
@@ -227,17 +243,13 @@ export class ProactiveWatch {
     this.started = true
     scheduleFeedback(this)
     this.scheduleDeadline()
-    const poll = () => {
-      this.inflight = this.tick().catch(() => { /* One failed source is unavailable, never a guessed reading. */ })
-      void this.inflight.finally(() => { if (!this.closed) this.timer = setTimeout(poll, this.config.pollMs) })
-    }
-    poll()
+    this.pipeline.startTimer(this.config.pollMs, () => {
+      if (!this.pipeline.current) void this.tick().catch(() => { /* No guessed reading after a failed check. */ })
+    })
   }
   async close() {
     this.closed = true
-    clearTimeout(this.timer)
-    clearTimeout(this.pushTimer)
-    clearTimeout(this.scheduleTimer)
+    this.pipeline.close()
     clearTimeout(this.feedbackTimer)
     this.controller.abort()
     await Promise.allSettled([this.inflight, this.feedbackInflight])
@@ -245,7 +257,7 @@ export class ProactiveWatch {
   }
   setBusy(busy) {
     this.busy = busy
-    if (!busy && !this.closed) this.emit(this.config.version !== 2 && !this.consumerRecovery?.size)
+    if (!busy && !this.closed) this.emit(this.revealAll)
     if (!busy && this.pushIds.size) this.schedulePush()
   }
   push(readingIds) {
@@ -270,34 +282,31 @@ export class ProactiveWatch {
     return new Set([...(this.scheduleConflict ? [this.scheduleConflict.calendarReadingId] : []), ...(this.intents?.sources() ?? []), ...this.rules().flatMap(rule => rule.coding ? [`pi-tasks.${rule.coding.target}`] : (rule.observations ?? rule.conditions).map(c => c.readingId))])
   }
   schedulePush() {
-    if (this.closed || this.pushTimer) return
-    this.pushTimer = setTimeout(() => {
-      this.pushTimer = undefined
+    this.pipeline.schedule('service_push', 1000, () => {
       if (this.closed || !this.pushIds.size) return
-      if (this.running || this.responding || this.busy) { this.schedulePush(); return }
-      const readingIds = [...this.pushIds].slice(0, 32)
-      for (const id of readingIds) this.pushIds.delete(id)
-      void this.tick({ kind: 'service_push', readingIds }).catch(() => {})
-    }, 1000)
+      if (this.pipeline.current || this.responding || this.busy) { this.schedulePush(); return }
+      const selected = this.selectedSources()
+      const batch = [...this.pushIds].slice(0, 32)
+      for (const id of batch) this.pushIds.delete(id)
+      const readingIds = batch.filter(id => selected.has(id))
+      if (readingIds.length) void this.tick({ kind: 'service_push', readingIds }).catch(() => {})
+      if (this.pushIds.size) this.schedulePush()
+    })
   }
   scheduleDeadline() {
-    clearTimeout(this.scheduleTimer)
+    this.pipeline.cancel('deadline')
     if (!this.started || this.closed || this.storageFailure) return
     const scheduleAt = this.scheduleConflict?.nextWake(this) ?? Infinity
     const intentAt = Math.min(this.intents?.nextWake?.() ?? Infinity, this.privateSources?.nextWake?.(this) ?? Infinity)
     const next = Math.min(scheduleAt, intentAt)
     if (!Number.isFinite(next)) return
     const hasPendingSchedule = this.proposals.some(p => isScheduleProposal(p) && pending(p))
-    const delay = Math.max(100, next - this.now())
-    this.scheduleTimer = setTimeout(() => {
-      // Host sleep can advance wall time without advancing the timer's clock.
-      if (hasPendingSchedule && this.now() < next) { this.scheduleDeadline(); return }
+    this.pipeline.scheduleAt('deadline', next, this.now, () => {
       const trigger = { kind: intentAt <= scheduleAt ? 'intent_due' : 'schedule_due', readingIds: [] }
       // A source read or response may already own the Watch when a deadline passes.
       if (this.scheduleConflict?.hasExpiry(this) || this.intents?.hasExpiry?.()) this.emit()
-      const work = this.running ? this.inflight.catch(() => {}).then(() => this.tick(trigger)) : this.tick(trigger)
-      void work.catch(() => {}).finally(() => this.scheduleDeadline())
-    }, hasPendingSchedule ? Math.min(1000, delay) : delay)
+      void this.tick(trigger).catch(() => {}).finally(() => this.scheduleDeadline())
+    }, hasPendingSchedule)
   }
   quiet() {
     const q = this.config.quietHours
@@ -325,7 +334,7 @@ export class ProactiveWatch {
         if (this.scheduleConflict.expire(p, this.now())) p.status = 'expired'
       } else if (p.privateData === true && !this.privateSources?.valid(p.sourceSnapshot) && this.privateSources?.canRestore?.(p, this)) {
         if (!this.evidenceFresh(p)) p.status = 'expired'
-      } else if (!this.fresh(p) || (this.config.version === 2 && p.action !== null
+      } else if (!this.fresh(p) || (p.action !== null
           && !this.authorizedAction(p, this.rules().find(rule => rule.id === p.ruleId)))) p.status = 'expired'
     }
     return structuredClone(this.proposals.filter(p => !isScheduleProposal(p)
@@ -333,7 +342,7 @@ export class ProactiveWatch {
       .map(p => {
         const reminder = projectScheduledRideReminder(p, this.now())
         if (this.storageFailure || !this.intents?.canEstimateRide?.(p)) return reminder
-        const rideEstimateLabel = estimateStepLabel(p.nextStep) ?? (/\p{Script=Han}/u.test(p.advice) ? '查看预估价' : 'Check current estimate')
+        const rideEstimateLabel = (/\p{Script=Han}/u.test(p.advice) ? '查看预估价' : 'Check current estimate')
         return { ...reminder, rideStartAvailable: true, rideStartLabel: '打车', rideEstimateAvailable: true, rideEstimateLabel }
       }))
   }
@@ -389,22 +398,29 @@ export class ProactiveWatch {
     if (this.consumerRecovery) for (const id of this.consumerRecovery) {
       if (!this.proposals.some(p => p.id === id && pending(p) && p.offered && !p.presented)) this.consumerRecovery.delete(id)
     }
-    const generated = this.config.version === 2
-    const available = p => !isScheduleProposal(p) && (!generated || (!this.failedGeneration.has(p.ruleId) && (this.rules().find(r => r.id === p.ruleId)?.intentRevision || (p.action !== null && this.authorizedAction(p, this.rules().find(r => r.id === p.ruleId))))))
+    const available = p => {
+      if (isScheduleProposal(p) || this.failedGeneration.has(p.ruleId)) return false
+      const rule = this.rules().find(r => r.id === p.ruleId)
+      return rule && (readOnlyTopic(rule) ? p.action === null : p.action !== null && this.authorizedAction(p, rule))
+    }
     const recovering = p => this.consumerRecovery?.has(p.id) && p.offered && !p.presented && this.deliverable(p, false, true)
-    let eligible = this.busy || this.storageFailure || (!generated && this.generationError) ? [] : this.proposals.filter(p => pending(p) && available(p) && (p.snoozedUntil ?? 0) <= this.now() && (recovering(p) || (this.revealAll && this.recoverable(p)) || (!p.offered && (!consumerReady || p.feedback === 'snooze') && this.deliverable(p, interaction)) || (interaction && p.offered && !p.presented && this.recoverable(p))))
-    if (generated) {
-      eligible.sort((a, b) => proposalPriority(this, a, b))
-      if (!interaction && this.now() >= this.lastAttentionAt && this.now() - this.lastAttentionAt < (this.config.attentionCooldownMs ?? 60000)) eligible = eligible.filter(recovering)
-      eligible = eligible.slice(0, this.config.maxPush)
-    }
+    let eligible = this.busy || this.storageFailure ? [] : this.proposals.filter(p => pending(p) && available(p) && (p.snoozedUntil ?? 0) <= this.now() && (recovering(p) || (this.revealAll && this.recoverable(p)) || (!p.offered && (!consumerReady || p.feedback === 'snooze') && this.deliverable(p, interaction)) || (interaction && p.offered && !p.presented && this.recoverable(p))))
+    if (!interaction && this.now() >= this.lastAttentionAt && this.now() - this.lastAttentionAt < (this.config.attentionCooldownMs ?? 60000)) eligible = eligible.filter(recovering)
+    eligible = eligible.slice(0, this.config.maxPush ?? 3)
     if (interaction && this.revealAll && !this.busy && !this.storageFailure && !this.generationError) eligible.push(...this.proposals.filter(p => p.status === 'expired' && p.ridePreview?.handle))
-    const priority = p => pending(p) && !p.offered ? 0 : pending(p) || p.rideEstimateAvailable === true ? 1 : 2
-    const display = []
-    for (const p of this.presentableProposals().sort((a, b) => priority(a) - priority(b) || (generated ? proposalPriority(this, a, b) : 0))) {
-      if (Buffer.byteLength(JSON.stringify([...display, p])) > 48000) continue
-      display.push(p)
+    // Reserve transport space for this offer before including old receipts.
+    // Filtering the original list keeps the model order on screen.
+    const presentable = this.presentableProposals()
+    const visible = new Set()
+    let bytes = 2
+    for (const p of [...presentable.filter(p => eligible.some(item => item.id === p.id)), ...presentable]) {
+      if (visible.has(p.id)) continue
+      const size = Buffer.byteLength(JSON.stringify(p)) + Number(visible.size > 0)
+      if (bytes + size > 48000) continue
+      visible.add(p.id)
+      bytes += size
     }
+    const display = presentable.filter(p => visible.has(p.id))
     const recovery = eligible.length > 0 && eligible.every(recovering)
     const popup = !this.busy && eligible.some(p => display.some(d => d.id === p.id))
     if (popup) for (const p of eligible) if (display.some(d => d.id === p.id)) {
@@ -412,19 +428,20 @@ export class ProactiveWatch {
       if (!recovering(p) && this.rules().find(r => r.id === p.ruleId)?.delivery === 'routine') p.routineDay = localTime(this.now(), this.config.quietHours?.timeZone ?? 'UTC').date
       Object.assign(display.find(d => d.id === p.id), { offered: p.offered, ...(p.routineDay ? { routineDay: p.routineDay } : {}) })
     }
-    if (popup && !interaction && !recovery && generated) this.lastAttentionAt = this.now()
+    if (popup && !interaction && !recovery) this.lastAttentionAt = this.now()
     try { this.persist() } catch (error) {
       this.storageFailure = true
       this.publish({ proposals: display.filter(p => !isScheduleProposal(p) && !isScheduledRideProposal(p)),
         popup: false, interaction, hiddenCount: this.proposals.length - display.length, error: storageError(error) })
       return
     }
+    if (!this.busy) this.revealAll = false
     if (popup) {
-      this.revealAll = false
       for (const p of eligible) if (display.some(d => d.id === p.id)) this.consumerRecovery?.delete(p.id)
     }
+    const error = this.generationError || this.scheduleConflict?.error
     this.publish({ proposals: display, popup, interaction, ...(recovery ? { recovery: true } : {}), hiddenCount: this.proposals.length - display.length,
-      ...(this.generationError ? { error: this.generationError, ...(generated ? { partialFailure: true } : {}) } : {}) })
+      ...(error ? { error, partialFailure: true } : {}) })
   }
   interact(revealAll = false) { this.revealAll ||= revealAll; this.emit(true) }
   recoverable(p) {
@@ -464,21 +481,12 @@ export class ProactiveWatch {
       return p.privateData === true && this.privateSources?.valid(p.sourceSnapshot) === true && !!action && p.ruleVersion === JSON.stringify(rule) && p.nextStep === action.label
         && JSON.stringify(p.action) === JSON.stringify({tool:action.tool,params:action.params})
     }
-    if (rule.intentRevision) return p.action === null
-    if (this.config.version === 2) {
-      // Legacy read-only receipts retain feedback, but never acquire a new action.
-      if (p.action === null) return true
-      const action = this.availableActions(rule, p).find(action => action.id === p.actionId)
-      return !!action && p.ruleVersion === JSON.stringify(rule) && p.nextStep === action.label
-        && JSON.stringify(p.action) === JSON.stringify({ tool: action.tool, params: action.params })
-    }
-    if (!rule.coding) return JSON.stringify(p.action ?? null) === JSON.stringify(rule.action ?? null)
-    const params = p.action?.params
-    const scope = rule.coding
-    return p.action?.tool === 'coding_task_history' && params?.target === scope.target && params.taskId === p.subject &&
-      (!scope.taskId || params.taskId === scope.taskId) && typeof params.project === 'string' &&
-      (params.project === scope.project || (!scope.taskId && params.project.startsWith(scope.project.replace(/\/$/, '') + '/'))) &&
-      Object.keys(params).every(key => ['target', 'project', 'taskId'].includes(key))
+    // Read-only receipts retain feedback. They cannot acquire a new action.
+    if (p.action === null) return true
+    if (readOnlyTopic(rule)) return false
+    const action = this.availableActions(rule, p).find(action => action.id === p.actionId)
+    return !!action && p.ruleVersion === JSON.stringify(rule) && p.nextStep === action.label
+      && JSON.stringify(p.action) === JSON.stringify({ tool: action.tool, params: action.params })
   }
   deliverable(p, interaction = false, recovery = false) {
     const rule = this.rules().find(r => r.id === p.ruleId)
@@ -490,17 +498,16 @@ export class ProactiveWatch {
     }
     if (interaction) return true
     if ((this.config.snoozed[rule.id] ?? 0) > this.now() || (this.quiet() && !rule.urgent)) return false
-    if (rule.delivery === 'silent' || (!recovery && this.config.version === 1 && this.proposals.some(q => q !== p && q.ruleId === p.ruleId && pending(q) && q.offered))) return false
-    return true
+    return rule.delivery !== 'silent'
   }
-  async evidence(rule, enforceCriteria = false) {
+  async evidence(rule, signal = this.controller.signal) {
     if (privateRule(rule)) return this.privateSources?.evidence(rule) ?? null
     if (rule.intentRevision) return this.intents?.evidence(rule.id) ?? null
     if (rule.observations) {
       const evidence = []
       for (const o of rule.observations) {
         let reading
-        try { reading = await this.read(o.readingId, this.controller.signal) } catch { return null }
+        try { reading = await this.read(o.readingId, signal) } catch { return null }
         if (reading?.state !== 'live' || reading.id !== o.readingId || (o.liveWhen && field(reading.value, o.liveWhen.field) !== o.liveWhen.value)) return null
         for (const name of o.fields) {
           const value = field(reading.value, name)
@@ -513,14 +520,14 @@ export class ProactiveWatch {
     }
     const readings = new Map()
     const ids = [...new Set(rule.conditions.map(c => c.readingId))]
-    const results = await Promise.allSettled(ids.map(id => this.read(id, this.controller.signal)))
+    const results = await Promise.allSettled(ids.map(id => this.read(id, signal)))
     results.forEach((r, i) => { if (r.status === 'fulfilled') readings.set(ids[i], r.value) })
     const evidence = []
     for (const c of rule.conditions) {
       const reading = readings.get(c.readingId)
       if (reading?.state !== 'live' || (reading.id !== undefined && reading.id !== c.readingId)) return null
       const value = field(reading.value, c.field)
-      if (typeof value !== typeof c.value || (typeof value === 'number' && !Number.isFinite(value)) || (typeof value === 'string' && value.length > 256) || (enforceCriteria && !OPS[c.op](value, c.value))) return null
+      if (typeof value !== typeof c.value || (typeof value === 'number' && !Number.isFinite(value)) || (typeof value === 'string' && value.length > 256) || !OPS[c.op](value, c.value)) return null
       const measuredAt = observationMeasuredAt(reading, c.field, c.measuredAtField)
       if (typeof measuredAt !== 'string') return null
       evidence.push({ readingId: c.readingId, field: c.field, value, state: reading.state, measuredAt, ruleId: rule.id })
@@ -542,6 +549,29 @@ export class ProactiveWatch {
       })
     }
   }
+  async codingIdentities(rule, signal = this.controller.signal) {
+    const scope = rule.coding
+    if (scope.taskId) return [scope]
+    const tasks = await this.codingList?.(scope, signal) ?? []
+    return tasks.filter(t => typeof t.project === 'string' && (t.project === scope.project || t.project.startsWith(scope.project.replace(/\/$/, '') + '/'))
+      && /^([0-9a-f]{8}-)([0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(t.taskId))
+      .slice(0, 16).map(t => ({ target: scope.target, project: t.project, taskId: t.taskId }))
+  }
+  // Re-read the displayed turns without consuming new completion notifications.
+  async confirmationEvidence(rule, proposal, signal) {
+    if (!rule.coding) return this.evidence(rule, signal)
+    const evidence = []
+    try {
+      for (const identity of await this.codingIdentities(rule, signal)) {
+        if (!proposal.evidence.some(e => e.readingId.startsWith(`pi-tasks:${identity.target}:${identity.taskId}:`))) continue
+        signal.throwIfAborted()
+        const task = await this.codingStatus?.(identity, signal)
+        if (task?.taskId !== identity.taskId || task.project !== identity.project || !codingFinished(task)) return null
+        evidence.push(...codingFacts(rule, task))
+      }
+    } catch { return null }
+    return evidence.length && this.fresh({ evidence }) ? evidence : null
+  }
   async codingEvidence(rule, identity) {
     if (!this.codingStatus) return null
     let task
@@ -550,8 +580,7 @@ export class ProactiveWatch {
     if (task?.taskId !== identity.taskId || task.project !== identity.project) return null
     const previous = this.seenTurns.get(key)
     const working = codingWorking(task)
-    const finished = task.turnOutcome === 'finished' && (task.activity === 'idle' || (task.lifecycle === 'ended' && task.state === 'finished') ||
-      task.lifecycle === 'interrupted')
+    const finished = codingFinished(task)
     const newTerminalTurn = previous !== undefined && typeof task.lastTurnId === 'string' && task.lastTurnId !== previous.lastTurnId
     const finishedPending = finished && (!task.lastTurnId || task.lastTurnId !== previous?.deliveredTurnId) &&
       (previous?.working || newTerminalTurn || (previous?.finishedPending &&
@@ -561,15 +590,19 @@ export class ProactiveWatch {
     this.seenTurns.set(key, { working, updatedAt: task.updatedAt, finished, finishedPending,
       lastTurnId: task.lastTurnId, deliveredTurnId: previous?.deliveredTurnId,
     })
-    const existing = this.proposals.some(p => p.ruleId === rule.id && p.subject === identity.taskId && pending(p))
+    const readingId = codingReadingId(rule.coding.target, task.taskId, task)
+    const existing = this.proposals.some(p => p.ruleId === rule.id && pending(p) && p.evidence.some(e => e.readingId === readingId))
     if (!finished || (!finishedPending && !existing)) return null
-    return [{ readingId: `pi-tasks:${rule.coding.target}:${task.taskId}`, field: 'turnOutcome', value: 'finished', state: 'live', measuredAt: task.updatedAt, ruleId: rule.id },
-      { readingId: `pi-tasks:${rule.coding.target}:${task.taskId}`, field: 'verification', value: task.verification ?? 'not_run', state: 'live', measuredAt: task.updatedAt, ruleId: rule.id }]
+    return codingFacts(rule, task)
+  }
+  pendingCoding(rule, identity) {
+    return this.seenTurns.get(`${rule.id}:${identity.taskId}`)?.finishedPending
   }
   consumeCoding(rule, identity, evidence) {
     if (!rule.coding) return
     const receipt = this.seenTurns.get(`${rule.id}:${identity.taskId}`)
-    if (receipt?.updatedAt === evidence[0].measuredAt) {
+    if (receipt?.finishedPending && receipt.updatedAt === evidence[0].measuredAt
+      && evidence[0].readingId === codingReadingId(rule.coding.target, identity.taskId, receipt)) {
       receipt.finishedPending = false
       receipt.deliveredTurnId = receipt.lastTurnId
     }
@@ -587,109 +620,59 @@ export class ProactiveWatch {
   }
   async readProposals() {
     await this.inflight
-    if (this.closed || this.storageFailure || (this.generationError && (this.config.version !== 2 || !this.presentableProposals().some(pending)))) throw Error('Suggestions unavailable')
+    const error = this.generationError || this.scheduleConflict?.error
+    if (this.closed || this.storageFailure || (error && !this.presentableProposals().some(pending))) throw Error('Suggestions unavailable')
     this.interact(true)
     if (this.storageFailure) throw Error('Suggestions unavailable')
-    return this.presentableProposals()
+    const versions = new Map(this.rules().map(rule => [rule.id, JSON.stringify(rule)]))
+    return this.presentableProposals().filter(p => versions.has(p.ruleId) && versions.get(p.ruleId) === p.ruleVersion)
   }
   tick(trigger = { kind: 'heartbeat', readingIds: [] }) {
     const selected = this.selectedSources()
     if (!trigger || Object.keys(trigger).some(key => !['kind', 'readingIds'].includes(key)) || !['heartbeat', 'service_push', 'schedule_due', 'intent_due'].includes(trigger.kind) || !Array.isArray(trigger.readingIds) || trigger.readingIds.length > 32 || (trigger.kind !== 'service_push' && trigger.readingIds.length) || (trigger.kind === 'service_push' && !trigger.readingIds.length) || !trigger.readingIds.every(id => typeof id === 'string' && ID.test(id) && selected.has(id))) return Promise.reject(Error('Invalid generation trigger'))
     trigger = { kind: trigger.kind, readingIds: [...new Set(trigger.readingIds)] }
-    if (this.closed || this.storageFailure || this.responding) return Promise.resolve()
-    if (this.running) return this.inflight
-    this.running = true
-    this.inflight = this.pollRules(trigger).finally(() => { this.running = false; if (this.pushIds.size) this.schedulePush() })
-    return this.inflight
+    const key = [trigger.kind, ...trigger.readingIds.toSorted()].join(':')
+    return this.pipeline.enqueue(key,
+      () => !this.closed && !this.storageFailure && !this.responding,
+      () => {
+        if (trigger.kind === 'service_push') {
+          const current = this.selectedSources()
+          trigger.readingIds = trigger.readingIds.filter(id => current.has(id))
+          if (!trigger.readingIds.length) return
+        }
+        return this.pollRules(trigger)
+      })
   }
   async pollRules(trigger) {
+    let budget = this.config.maxGenerationCalls ?? 4
     if (this.scheduleConflict) {
-      await this.scheduleConflict.refresh(this, trigger)
+      budget -= await this.scheduleConflict.refresh(this, trigger) ?? 0
       if (this.closed || this.responding) return
       this.emit()
     }
     if (trigger.kind === 'schedule_due') return
+    const generate = (rules = this.rules()) => pollGenerated(this, trigger, {
+      now: new Date(this.now()).toISOString(), local: localTime(this.now(), this.config.quietHours?.timeZone ?? 'UTC'),
+      quiet: this.quiet(), busy: this.busy,
+    }, rules, budget)
     if (trigger.kind === 'intent_due') {
       await this.intents?.prepare(this, { timedOnly: true })
       await this.privateSources?.prepare(this.controller.signal, this, { scheduledOnly: true })
-      if (!this.closed && !this.responding) await pollGenerated(this, trigger, {
-        now: new Date(this.now()).toISOString(), local: localTime(this.now(), this.config.quietHours?.timeZone ?? 'UTC'),
-        quiet: this.quiet(), busy: this.busy,
-      }, [...(this.intents?.rules({ timedOnly: true }) ?? []), ...(this.privateSources?.rules({ scheduledOnly: true }) ?? [])])
+      if (!this.closed && !this.responding) await generate([...(this.intents?.rules({ timedOnly: true }) ?? []), ...(this.privateSources?.rules({ scheduledOnly: true }) ?? [])])
       return
     }
     await this.privateSources?.prepare(this.controller.signal, this, { includeScheduled: trigger.kind !== 'service_push' })
     resumePrivateFeedback(this)
     await this.intents?.prepare(this, trigger.kind === 'service_push' ? { readingIds: trigger.readingIds } : undefined)
     if (this.closed || this.responding) return
-    if (this.config.version === 1 && (this.intents || this.privateSources)) await pollGenerated(this, trigger, { now: new Date(this.now()).toISOString(), local: localTime(this.now(), this.config.quietHours?.timeZone ?? 'UTC'), quiet: this.quiet(), busy: this.busy }, [...(this.intents?.rules() ?? []), ...(this.privateSources?.rules() ?? [])])
-    if (this.config.version === 2) return pollGenerated(this, trigger, { now: new Date(this.now()).toISOString(), local: localTime(this.now(), this.config.quietHours?.timeZone ?? 'UTC'), quiet: this.quiet(), busy: this.busy })
-    const revision = this.revision
-    const candidates = []
-    for (const rule of this.config.rules) {
-      const dependencies = rule.coding ? [`pi-tasks.${rule.coding.target}`] : rule.conditions.map(c => c.readingId)
-      if (trigger.kind === 'service_push' && !dependencies.some(id => trigger.readingIds.includes(id))) continue
-      if (this.closed || this.responding || revision !== this.revision) return
-      if (this.config.suppressed.includes(rule.id) || (this.config.snoozed[rule.id] ?? 0) > this.now()) { this.clearGenerationFailure(rule.id); continue }
-      let identities = [rule.coding]
-      if (rule.coding && !rule.coding.taskId) {
-        try {
-          const tasks = await this.codingList?.(rule.coding, this.controller.signal) ?? []
-          identities = tasks.filter(task => typeof task.project === 'string' &&
-            (task.project === rule.coding.project || task.project.startsWith(rule.coding.project.replace(/\/$/, '') + '/')) &&
-            /^([0-9a-f]{8}-)([0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(task.taskId))
-            .map(task => ({ target: rule.coding.target, project: task.project, taskId: task.taskId }))
-        } catch { identities = [] }
-      }
-      if (this.closed || this.responding || revision !== this.revision) return
-      if (!identities.length) { this.clearGenerationFailure(rule.id); continue }
-      for (const identity of identities) {
-        if (this.closed || this.responding || revision !== this.revision) return
-        const evidence = rule.coding ? await this.codingEvidence(rule, identity) : await this.evidence(rule, true)
-        if (this.closed || this.responding || revision !== this.revision) return
-        const current = this.proposals.find(p => p.ruleId === rule.id && p.subject === (identity?.taskId ?? rule.id) && pending(p))
-        if (!evidence || !this.fresh({ evidence })) {
-          if (current && !rule.coding) current.status = 'expired'
-          // A rule the round does not generate for cannot hold an older failure.
-          this.clearGenerationFailure(rule.id)
-          continue
-        }
-        if (this.proposals.some(p => p.ruleId === rule.id && p.subject === (identity?.taskId ?? rule.id) && (['executing', 'unknown'].includes(p.status) || (p.status === 'completed' && this.now() - Date.parse(p.completedAt) < this.config.cooldownMs)))) continue
-        candidates.push({ id: `c${candidates.length}`, ruleId: rule.id, rule, identity, current, advice: rule.advice, criteria: rule.conditions ?? [], evidence })
-      }
-    }
-    if (this.closed || this.responding || revision !== this.revision) return
-    for (const c of candidates) this.clearGenerationFailure(c.ruleId)
-    if (!this.failedGeneration.size) this.generationError = ''
-    for (const { rule, identity, current, evidence } of candidates) {
-        if (this.closed || this.responding || revision !== this.revision) return
-        if (!this.fresh({ evidence })) { if (current) current.status = 'expired'; this.consumeCoding(rule, identity, evidence); continue }
-        if (current) { current.evidence = evidence; this.consumeCoding(rule, identity, evidence); continue }
-        const id = randomUUID()
-        const action = rule.coding ? { tool: 'coding_task_history', params: identity } : rule.action
-        const confirmation = action?.tool === 'memory_update'
-          ? `记住 ${action.params.category}：${action.params.value}` : `确认执行 ${id}`
-        const proposal = { id, ruleId: rule.id, ruleVersion: JSON.stringify(rule), subject: identity?.taskId ?? rule.id, status: 'pending', evidence, advice: rule.advice,
-          action: action ?? null, confirmation: action ? confirmation : '', offered: false, presented: false, createdAt: new Date(this.now()).toISOString(), result: '' }
-        try { proposal.advice = await this.phrase({ evidence: structuredClone(evidence), advice: rule.advice, signal: this.controller.signal }) } catch { proposal.advice = rule.advice }
-        if (typeof proposal.advice !== 'string' || !proposal.advice.trim()) proposal.advice = rule.advice
-        proposal.advice = proposal.advice.slice(0, 1000)
-        if (this.closed || this.responding || revision !== this.revision || this.config.suppressed.includes(rule.id) || (this.config.snoozed[rule.id] ?? 0) > this.now()) continue
-        if (!this.fresh(proposal)) proposal.status = 'expired'
-        this.proposals.push(proposal)
-        this.consumeCoding(rule, identity, evidence)
-        if (this.proposals.length > 64) {
-          const removable = this.proposals.findIndex(p => !feedbackPending(this, p) && !['pending', 'executing', 'unknown'].includes(p.status))
-          if (removable >= 0) this.proposals.splice(removable, 1)
-          else this.proposals.pop()
-        }
-    }
-    this.emit()
+    return generate()
   }
-  async respond(id, decision, confirmation = '', ownsAgentTurn = false) {
+  async respond(id, decision, confirmation = '', ownsAgentTurn = false, ownerSignal = undefined) {
+    const signal = ownerSignal ? AbortSignal.any([ownerSignal, this.controller.signal]) : this.controller.signal
+    ownerSignal?.throwIfAborted()
     if (!PROPOSAL_DECISIONS.includes(decision)) throw Error('Invalid proposal decision')
     const p = this.proposals.find(p => p.id === id)
-    const generationBlocked = this.generationError && (this.config.version !== 2 || this.failedGeneration.has(p?.ruleId))
+    const generationBlocked = this.failedGeneration.has(p?.ruleId)
     if (this.closed || this.storageFailure || (decision === 'accept' && generationBlocked) || this.responding || (this.busy && !ownsAgentTurn)) throw Error('Proposal response busy or unavailable')
     if (isScheduleProposal(p)) {
       if (!this.fresh(p) || !pending(p) || !p.offered || !['ignore', 'snooze'].includes(decision)) throw Error('Suggestion response unavailable')
@@ -715,7 +698,7 @@ export class ProactiveWatch {
     this.responding = true
     let completed = false
     try {
-      if (completedFeedback || ['done', 'snooze', 'useful', 'irrelevant', 'incorrect'].includes(decision) || (decision === 'ignore' && this.config.version === 2)) {
+      if (completedFeedback || ['done', 'snooze', 'useful', 'irrelevant', 'incorrect', 'ignore'].includes(decision)) {
         const committed = structuredClone(p), handled = structuredClone(this.handledOccurrences), feedbackMemory = structuredClone(this.feedbackMemory)
         queueFeedback(this, p, decision)
         p.feedback = decision
@@ -737,9 +720,9 @@ export class ProactiveWatch {
           this.generationError = storageError(error)
           throw error
         }
-      } else if (['ignore', 'mute'].includes(decision)) {
+      } else if (decision === 'mute') {
         if (isIntentRuleId(p.ruleId)) {
-          if (decision === 'mute') this.intents.mute(p.ruleId)
+          this.intents.mute(p.ruleId)
           for (const related of this.proposals) if (related.ruleId === p.ruleId && pending(related)) related.status = 'ignored'
           queueFeedback(this, p, decision)
           this.persist()
@@ -747,16 +730,17 @@ export class ProactiveWatch {
           return structuredClone(p)
         }
         const next = structuredClone(this.config)
-        if (decision === 'mute') next.suppressed = [...new Set([...next.suppressed, p.ruleId])]
+        next.suppressed = [...new Set([...next.suppressed, p.ruleId])]
         next.snoozed[p.ruleId] = this.now() + next.cooldownMs
         await this.save(next)
         this.config = next
         p.status = 'ignored'
         queueFeedback(this, p, decision)
-        if (decision === 'mute') for (const related of this.proposals) if (related.ruleId === p.ruleId && pending(related)) related.status = 'ignored'
+        for (const related of this.proposals) if (related.ruleId === p.ruleId && pending(related)) related.status = 'ignored'
       } else if (decision === 'accept') {
         if (!p.presented) throw Error('Proposal must be presented before confirmation')
-        if (!p.action || confirmation !== p.confirmation) throw Error('Exact confirmation required')
+        if (!p.action) throw Error('A read-only proposal has no action to confirm')
+        if (confirmation !== p.confirmation) throw Error('Exact confirmation required')
         const rule = this.rules().find(r => r.id === p.ruleId)
         if (!this.authorizedAction(p, rule)) { p.status = 'expired'; throw Error('Proposal action no longer authorized') }
         const expectedConfirmation = p.action.tool === 'memory_update' ? `记住 ${p.action.params.category}：${p.action.params.value}` : `确认执行 ${p.id}`
@@ -765,19 +749,24 @@ export class ProactiveWatch {
         const revisions = [...new Set(sources)].map(source => [source, this.sourceRevisions.get(source) ?? 0])
         const sourcesCurrent = () => revisions.every(([source, revision]) => (this.sourceRevisions.get(source) ?? 0) === revision)
         const bindingCurrent = () => {
-          if (this.closed || this.controller.signal.aborted || !this.proposals.includes(p) || !sourcesCurrent() || !this.fresh(p)) return false
+          if (this.closed || signal.aborted || !this.proposals.includes(p) || !sourcesCurrent() || !this.fresh(p)) return false
           const selected = this.rules().find(current => current.id === p.ruleId)
           return !!selected && p.ruleVersion === JSON.stringify(selected) && p.confirmation === confirmation && this.authorizedAction(p, selected)
         }
-        const evidence = rule.coding ? (this.fresh(p) ? p.evidence : null) : await this.evidence(rule, true)
+        const evidence = await this.confirmationEvidence(rule, p, signal)
+        ownerSignal?.throwIfAborted()
         if (!evidence) { p.status = 'expired'; throw Error('Proposal expired; read fresh data before another action') }
-        if ((this.config.version === 2 || p.privateData === true) && p.actionId && observationKey(evidence) !== p.observationKey) {
+        if (observationKey(evidence) !== (p.observationKey ?? observationKey(p.evidence))) {
           p.status = 'expired'; throw Error('Proposal observations changed; generate a fresh action')
         }
         // Source reads can outlive this Watch or its selected capability.
         if (this.closed || this.controller.signal.aborted) throw Error('Proposal Watch stopped during confirmation')
         if (!sourcesCurrent()) { p.status = 'expired'; throw Error('Proposal source changed during confirmation') }
-        p.evidence = evidence
+        if (evidence.length > 8) {
+          const cited = evidence.filter(fact => p.evidence.some(old => old.readingId === fact.readingId && old.field === fact.field))
+          if (cited.length !== p.evidence.length) { p.status = 'expired'; throw Error('Proposal evidence changed') }
+          p.evidence = cited
+        } else p.evidence = evidence
         if (!bindingCurrent()) { p.status = 'expired'; throw Error('Proposal action no longer authorized') }
         const isCurrent = () => {
           try { return p.status === 'executing' && bindingCurrent() } catch { return false }
@@ -790,10 +779,10 @@ export class ProactiveWatch {
         try {
           if (!isCurrent()) throw Error('Proposal Watch stopped or action changed before execution')
           const result = p.action.tool === 'private_source_prepare_reply'
-            ? await this.preparePrivateReply(structuredClone(p.action.params), { signal: this.controller.signal, isCurrent, sourceSnapshot: structuredClone(p.sourceSnapshot) })
+            ? await this.preparePrivateReply(structuredClone(p.action.params), { signal, isCurrent, sourceSnapshot: structuredClone(p.sourceSnapshot) })
             : p.action.tool === 'private_source_review'
-            ? await this.privateSources.executeReview(structuredClone(p.action.params),{signal:this.controller.signal,isCurrent,sourceSnapshot:structuredClone(p.sourceSnapshot)})
-            : await this.execute(p.action.tool, structuredClone(p.action.params), confirmation, { signal: this.controller.signal, isCurrent })
+            ? await this.privateSources.executeReview(structuredClone(p.action.params),{signal, isCurrent,sourceSnapshot:structuredClone(p.sourceSnapshot)})
+            : await this.execute(p.action.tool, structuredClone(p.action.params), confirmation, { signal, isCurrent })
           if (typeof result === 'string') {
             p.result = result.slice(0, 4096); p.status = 'completed'
           } else {

@@ -73,7 +73,7 @@ async function createProactiveReconnectFixture(options = {}) {
       return { suggestions: topics.map(topic => ({ topicId: topic.id, key: 'inspect-reconnect-fixture',
         advice: 'Synthetic fixture: save a note confirming this recovered suggestion.', actionId: action.id, evidenceIds: [topic.evidence[0].id] })) }
     },
-    phrase: forbidden, canExecute: candidate => candidate.tool === memoryTool.name,
+    canExecute: candidate => candidate.tool === memoryTool.name,
     execute: async (name, params, confirmation) => {
       assert.equal(name, memoryTool.name)
       assert.equal(confirmation, `记住 ${params.category}：${params.value}`)
@@ -135,7 +135,7 @@ async function createProactiveReconnectFixture(options = {}) {
       const id = proposal.id
       assert.equal(received.filter(command => command.type === 'proposal_presented').length, 0)
       await reconnect()
-      await until(() => evaluate(`(() => { const advice = document.querySelector('.personal-agent-proposal-advice'); return !!advice?.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !advice.closest('.agent-composer') && !document.getElementById('personal-agent-status') && !document.querySelector('.personal-agent-proposal-sources, .personal-agent-ride-details') && advice.checkVisibility() && advice.textContent === ${JSON.stringify(proposal.advice)} && advice.closest('[data-proposal-id]')?.dataset.proposalId === ${JSON.stringify(id)} })()`),
+      await until(() => evaluate(`(() => { const advice = document.querySelector('.personal-agent-proposal-advice'); return !!advice?.closest('.agent-conversation .agent-message-assistant .agent-message-bubble') && !advice.closest('.agent-composer') && !document.getElementById('personal-agent-status') && !document.querySelector('.personal-agent-proposal-sources, .personal-agent-question-details') && advice.checkVisibility() && advice.textContent === ${JSON.stringify(proposal.advice)} && advice.closest('[data-proposal-id]')?.dataset.proposalId === ${JSON.stringify(id)} })()`),
         'Reconnected unread advice must become naturally visible without an explicit list request')
       assert.equal(await evaluate(`document.querySelector('.agent-composer textarea').value`), 'Keep reconnect draft.')
       assert.equal(await evaluate(`document.activeElement === document.querySelector('.agent-composer textarea')`), true, 'Reconnect cannot steal the existing draft focus')

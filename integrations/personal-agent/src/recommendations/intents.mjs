@@ -27,12 +27,11 @@ export const validGmailBinding = gmail => exact(gmail, ['label', 'labelId', 'acc
 function validate(entry) {
   if (!exact(entry, ['id', 'revision', 'enabled', 'wish', 'condition', 'at', 'timeZone', 'windowMinutes', 'memoryKeys', 'observations', 'ride', 'ownerText', 'schedule', 'gmail']) ||
     !UUID.test(entry.id) || !Number.isInteger(entry.revision) || entry.revision < 1 || typeof entry.enabled !== 'boolean' || !bounded(entry.wish) || !bounded(entry.condition) || !bounded(entry.ownerText, 4096) ||
-    (entry.at !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(entry.at)) || !bounded(entry.timeZone, 80) || !Number.isInteger(entry.windowMinutes) || entry.windowMinutes < 1 || entry.windowMinutes > 30 ||
+    (entry.at !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(entry.at)) || !bounded(entry.timeZone, 80) || (entry.schedule === undefined && (!Number.isInteger(entry.windowMinutes) || entry.windowMinutes < 1 || entry.windowMinutes > 30)) ||
     !Array.isArray(entry.memoryKeys) || entry.memoryKeys.length > 8 || !entry.memoryKeys.every(key => /^[\p{L}\p{N}_-]{1,40}$/u.test(key)) ||
     !Array.isArray(entry.observations) || entry.observations.length > 4 || !entry.observations.every(validObservation)) throw Error('Invalid Intent')
   try { new Intl.DateTimeFormat('en', { timeZone: entry.timeZone }).format() } catch { throw Error('Invalid Intent time zone') }
-  if (entry.schedule !== undefined && (!validInterval(entry.schedule) || entry.at !== undefined || entry.ride !== undefined
-    || entry.windowMinutes !== 10)) throw Error('Invalid interval routine')
+  if (entry.schedule !== undefined && (!validInterval(entry.schedule) || entry.at !== undefined || entry.ride !== undefined)) throw Error('Invalid interval routine')
   if (entry.gmail !== undefined && (!entry.schedule || !validGmailBinding(entry.gmail) || entry.observations.length
     || entry.memoryKeys.length || entry.wish.length + entry.condition.length > 800)) throw Error('Invalid Gmail routine')
   if (entry.ride !== undefined && (!exact(entry.ride, ['city', 'from', 'to', 'cityMemoryKey', 'fromMemoryKey', 'toMemoryKey']) || !['from', 'to'].every(k => (entry.ride[k] !== undefined ? bounded(entry.ride[k], 120) : /^[\p{L}\p{N}_-]{1,40}$/u.test(entry.ride[`${k}MemoryKey`] ?? ''))) || !['cityMemoryKey', 'fromMemoryKey', 'toMemoryKey'].every(k => entry.ride[k] === undefined || /^[\p{L}\p{N}_-]{1,40}$/u.test(entry.ride[k])) || (entry.ride.city !== undefined && !bounded(entry.ride.city, 80)))) throw Error('Invalid Intent route')
@@ -93,7 +92,7 @@ function readRoutine(record, version) {
   const { observations, gmail } = legacy ? scope : readInputs(scope.inputs)
   return validate({
     id, revision, enabled, ownerText,
-    ...(when.at === undefined ? {} : { at: when.at }), timeZone: when.timeZone, windowMinutes: interval ? 10 : when.windowMinutes,
+    ...(when.at === undefined ? {} : { at: when.at }), timeZone: when.timeZone, ...(interval ? {} : { windowMinutes: when.windowMinutes }),
     ...(interval ? { schedule: { days: when.days, start: when.start, end: when.end, everyMinutes: when.everyMinutes } } : {}),
     ...(gmail ? { gmail } : {}),
     condition: scope.condition, observations, memoryKeys: scope.memoryKeys,
@@ -214,7 +213,8 @@ export function createIntentStore(file) {
       const { entries } = snapshot
       const previous = input.id ? entries.find(e => e.id === input.id) : undefined
       if (input.id && (!previous || previous.revision !== input.revision)) throw Error('Intent changed; read its current revision')
-      const entry = validate({ ...input, id: previous?.id ?? randomUUID(), revision: (previous?.revision ?? 0) + 1, enabled: input.enabled ?? true,
+      const { windowMinutes, ...rule } = input
+      const entry = validate({ ...rule, ...(rule.schedule === undefined ? { windowMinutes } : {}), id: previous?.id ?? randomUUID(), revision: (previous?.revision ?? 0) + 1, enabled: input.enabled ?? true,
         ownerText: input.ownerText ?? input.wish })
       if (!previous && entries.length >= 16) throw Error('Intent limit reached')
       persist(previous ? entries.map(e => e.id === entry.id ? entry : e) : [...entries, entry], snapshot)
@@ -288,28 +288,10 @@ const pickupNote = text => inChinese(text) ? '计划路线 · 起点未核验' :
 
 export const scheduledRideDetails = evidence => evidence.filter(row => row.field === 'route' || row.field === 'routeNote')
 
-export function estimateStepLabel(text) {
-  const label = typeof text === 'string' ? text.trim().replace(/[。.!！]$/, '') : ''
-  const chinese = /^(?:查看|查询)(?:滴滴|当前|最新|行程|打车){0,3}(?:预估价|估价|报价)$/
-  const english = /^(?:check|view|get|see) (?:the )?(?:(?:current|latest|ride) ){0,2}(?:estimate|estimated fare)$/i
-  return label.length <= 40 && (chinese.test(label) || english.test(label)) ? label : undefined
-}
-
 export function projectScheduledRideReminder(proposal, instant) {
-  if (!isScheduledRideProposal(proposal)) return proposal
-  const reminder = { ...proposal }
-  if (previewExpired(reminder.ridePreview, instant)) delete reminder.ridePreview
-  if (proposal.evidence.some(row => row.field === 'routeNote')) return reminder
-  // Older records can contain the discovery diagnostics as prose. New records
-  // have already passed the compact evidence contract and keep their tree.
-  const route = proposal.evidence.find(row => row.field === 'route' && row.state === 'live' && typeof row.value === 'string')
-  if (!route || proposal.ui?.type !== 'Suggestion' || !Array.isArray(proposal.ui.children)) return reminder
-  const children = proposal.ui.children.filter(node => ['Advice', 'OwnerStep'].includes(node.type))
-  children.push(
-    { type: 'Text', props: { value: route.value }, children: [] },
-    { type: 'Text', props: { value: pickupNote(proposal.advice), tone: 'neutral' }, children: [] },
-  )
-  return { ...reminder, ui: { type: 'Suggestion', props: {}, children } }
+  if (!isScheduledRideProposal(proposal) || !previewExpired(proposal.ridePreview, instant)) return proposal
+  const { ridePreview, ...reminder } = proposal
+  return reminder
 }
 
 const freshMeasurement = (measuredAt, now, maxAge) => {
@@ -471,7 +453,7 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
           || !scheduledRideEntry(p) || (version !== undefined && memoryVersion?.(keys) !== version)) throw Error('Ride unavailable')
       const route = Object.fromEntries(Object.entries(rideRoute(entry, notes))
         .filter(([key, value]) => bounded(value, key === 'city' ? 80 : 120)))
-      return `我要按这条提醒的计划路线打车：${JSON.stringify(route)}。这是本次拟选的路线，不代表我的当前位置。请用本次地点搜索核实城市和具体起终点；信息不完整或存在歧义时先让我明确选择。先查询当前车型和预估价，再让我选择车型，并在后续一轮完整回复确认口令后叫车。本轮不要下单，不要使用历史预览价格或坐标。`
+      return `打车\n计划路线（起点未核实）：${JSON.stringify(route)}`
     },
     async estimateRide(p, watch, signal) {
       const entry = scheduledRideEntry(p)
@@ -488,7 +470,7 @@ export function createIntentRuntime({ store, memory, memoryVersion = undefined, 
       const preview = await previewRide(route, signal, valid)
       if (!valid() || previewExpired(preview, now())) throw Error('Ride estimate unavailable')
       const { status, sandbox, expiresAt } = preview
-      const items = preview.items?.slice(0, 3).map(({ productName, priceText }) => ({ productName, priceText }))
+      const items = preview.items?.map(({ productName, priceText }) => ({ productName, priceText }))
       return { status, sandbox, expiresAt, items, timeZone: entry.timeZone }
     },
     async refreshPreview(handle, watch, ownerText, signal, ownerCurrent = () => true) {

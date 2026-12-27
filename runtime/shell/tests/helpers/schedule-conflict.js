@@ -108,9 +108,9 @@ async function verifyScheduleConflict(ipcMain, win, evaluate) {
     assert.equal(await visibleProposal(original), original)
 
     await evaluate(`(() => {
-      const menu = document.querySelector('.personal-agent-proposal-more')
-      if (!menu.open) menu.querySelector('summary').click()
-      document.querySelector('button[data-proposal-action="snooze"]').scrollIntoView({ block: 'center', behavior: 'instant' })
+      const later = document.querySelector('button[data-proposal-action="snooze"]')
+      if (!later?.checkVisibility() || later.disabled || later.closest('details')) throw Error('Missing inline Later')
+      later.scrollIntoView({ block: 'center', behavior: 'instant' })
     })()`)
     await wait(() => evaluate(`(() => {
       const control = document.querySelector('button[data-proposal-action="snooze"]')
@@ -118,7 +118,7 @@ async function verifyScheduleConflict(ipcMain, win, evaluate) {
       const bounds = control.getBoundingClientRect()
       const viewport = control.closest('.agent-conversation').getBoundingClientRect()
       return bounds.height > 0 && bounds.top >= Math.max(0, viewport.top) && bounds.bottom <= Math.min(innerHeight, viewport.bottom)
-    })()`), 'Later did not become visible inside More')
+    })()`), 'Later did not enter the conversation viewport')
     await evaluate(`document.querySelector('button[data-proposal-action="snooze"]').click()`)
     await wait(async () => client.snapshot().proposals?.some(p => p.id === original && !p.offered)
       && !(await readCards()).some(card => card.id === original), 'Later did not remove the current card')

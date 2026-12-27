@@ -49,6 +49,14 @@ async function rejected(web) {
   return new Promise(resolve => { web.on('unexpected-response', (_request, response) => { response.resume(); web.terminate(); resolve(response.statusCode); }); web.on('error', () => {}); web.on('open', () => { web.terminate(); resolve(101); }); });
 }
 
+test('a server cancellation interrupts the running epoch before waiting for input release', async t => {
+  const order = [];
+  const f = await fixture(t, { release: () => order.push('release'), transition: () => order.push('cancel') });
+  f.setStatus('running');
+  assert.equal((await f.rpc({ method: 'cancel', params: { taskId: f.taskId } })).ok, true);
+  assert.equal(order[0], 'cancel');
+});
+
 test('Given no session When loading the operator Then its login script loads and cookie-authorized noVNC assets share its path', async t => {
   const f = await fixture(t);
   assert.equal((await f.request('/operator/app.js', undefined, {})).status, 200);

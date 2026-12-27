@@ -61,7 +61,7 @@ Keep the Pi extension directory at `pi-packages/packages/open-deskos`.
 
 **Open DeskOS Workspace**: The shared writable checkout for development and automation. Voice is one entry point; it is separate from the immutable release and conversation/session storage.
 
-**Personal Agent**: The CM5 resident component that transcribes, coordinates, and responds. Windows displays its state and relays input. Configured typed routing precedes capabilities. Jev is optional. Low confidence asks; inference failure stops dispatch. Hosted Pi implements source changes.
+**Personal Agent** is the CM5 service for speech, text, and task coordination. Windows displays its state and relays input. The configured model selects installed tools through Alma. Pi Durable runs the request. Hosted Pi implements authorized source changes.
 
 **Pi Configuration**: Native Pi `settings.json`, `auth.json`, and `models.json` own model selection and authentication. The service uses `PI_CODING_AGENT_DIR`. The composer provides `/login`, `/model`, and `/thinking` through the Command Menu. Jev resolves classifier authentication through Pi. Service settings use the exact filename `perosnal-agent.env`.
 
@@ -77,9 +77,9 @@ Keep the Pi extension directory at `pi-packages/packages/open-deskos`.
 
 **Hidden Voice Interaction**: Activated feedback hidden without cancelling work. MIC restores its latest state before any recording action, including background completion.
 
-**Voice Transcript**: Recognized and normalized speech for the current turn, shown before agent output. It is separate from interpretation and response.
+**Voice Transcript**: The transcript of the current turn after the host trims outer whitespace. The Shell shows it before the reply. It is separate from interpretation and response.
 
-**Transcription Provider**: The explicitly configured local/cloud recognition contract. Never infer its request shape from a URL. All providers return the same normalized transcript or honest failure; credentials remain host-owned.
+**Transcription Provider**: The explicitly configured local/cloud recognition contract. Never infer its request shape from a URL. The host preserves the transcript or reports failure. It keeps all credentials local.
 
 **Streaming Reply**: Actual public assistant text for the current in-progress request. It excludes internal thinking/tool records and becomes a completed result only when that request finishes.
 

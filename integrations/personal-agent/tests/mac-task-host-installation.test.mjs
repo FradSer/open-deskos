@@ -98,7 +98,6 @@ exports.create = async () => createTaskService(await loadTaskConfig(), {
       history() { return { events: [], entries: [], boundary: 0, continuation: null }; },
     };
   },
-  async runTask({ task }) { return { text: 'completed: ' + task.prompt, stopReason: 'stop' }; },
 });
 `)
   writeFileSync(config, JSON.stringify({ schemaVersion: 1, replacements: [

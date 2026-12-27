@@ -106,13 +106,11 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     Then it displays the original phrase once without a presentation model call
     And a failed or unnecessary projection preserves the original reply
 
-  Scenario: OpenUI is optional and must improve the reply
-    Given a completed reply can use a structured read-only presentation
-    When the presentation model returns no UI
+  Scenario: Only a completed tool supplies a conversation widget
+    Given an owner request can use a read-only presentation
+    When the model does not call widgetRenderer
     Then the original reply remains available as ordinary text
-    And a generated heading must not repeat a reading value
-    And a reading label must not repeat its own value
-    And distinct readings can have equal values
+    And the host does not infer a presentation from the wording
 
   Scenario: A completed reply keeps its OpenUI presentation in public history
     Given a public owner turn has a completed text reply and a validated OpenUI presentation
@@ -129,13 +127,13 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
 
   Scenario: Normal replies can compare supported alternatives with shared primitives
     Given a completed reply contains alternatives and material qualifications
-    When the tool-free OpenUI model composes its presentation
+    When the model composes its presentation
     Then it can use text, readings, or read-only option lists without a fixed layout
     And material qualifications survive even when they exceed a short copy target
     And options grant no action authority
     And visible numbers and code identifiers remain bound to the original reply
     And display labels can describe exact source values without copying source wording
-    And a conclusion that repeats a visible detail requires correction
+    And repeated words do not trigger a correction
 
   Scenario: Mem0 extracts and recalls completed conversations
     Given an eligible completed owner exchange in the resident conversation
@@ -145,7 +143,7 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When the owner asks about a past exchange
     Then the model gets bounded dated Mem0 facts from the current conversation scope
     And the model checks each requested event and qualifier before using a fact
-    And the history workflow cannot read or change saved notes
+    And a history search cannot read or change saved notes
     And past event evidence comes from the current Mem0 history scope
 
   Scenario: Private data and reset boundaries limit history memory
@@ -167,7 +165,7 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When a request does not match any saved note
     Then the model receives only the selected standing notes that fit the context budget
     And an unrelated unselected note is absent from the request
-    And the current memory workflow can still read the complete map
+    And the current notes tool can still read the complete map
 
   Scenario: Private notes cannot become automatic procedural experience
     Given an owner turn reads or receives private note context

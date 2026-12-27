@@ -103,7 +103,7 @@ async function resize(width, height) {
   }
   assert.fail(`Agent viewport did not settle at ${width}x${height}`)
 }
-function publishStatus(frame) { win.webContents.send('odk-personal-agent-status', {jev:{status:'verified'},...frame}) }
+function publishStatus(frame) { win.webContents.send('odk-personal-agent-status', require('../src/personal-agent-frame').projectConversationFrame({jev:{status:'verified'},...frame})) }
 async function send(briefing) {
   publishStatus({ state: 'idle', message: '', briefing })
   await evaluate(`new Promise(resolve => setTimeout(resolve, 30))`)
@@ -129,20 +129,33 @@ async function assertAllSourceOverview() {
     createTaskReadings({ list: () => ({ tasks: [task], total: 1 }), status: () => task }),
   ] })
   const seen = new Set()
-  const home = new HomeBriefing({ requireBindings: true, list: access.list, read: access.read, publish() {},
+  const makeBriefing = includeAll => new HomeBriefing({ list: access.list, read: access.read, publish() {},
     generate: input => generateHomeSelection(input.readings, { choose: async request => {
-      for (const variable of request.variables) seen.add(variable.factId)
+      for (const variable of request.variables) seen.add(variable.serviceId)
       const failed = request.variables.find(variable => variable.icon === 'tasks' && variable.text.includes('state: failed'))
       const quota = request.variables.find(variable => variable.icon === 'quota' && variable.text.includes('remaining percentage:'))
-      return { items: [{ sources: [failed.selector, quota.selector] }] }
+      const chosen = [failed, quota]
+      if (includeAll) for (const candidate of request.variables) {
+        if (candidate.displayable && !chosen.some(item => item.serviceId === candidate.serviceId)) chosen.push(candidate)
+      }
+      return { items: [{ sources: chosen.map(item => item.selector) }] }
     } }) })
+  const partial = makeBriefing(false)
+  const home = makeBriefing(true)
   try {
+    await partial.refresh()
+    const subset = parseHomeBriefing(partial.frame)
+    assert.equal(subset.coverage.readSources, 7)
+    assert.equal(subset.coverage.selectedSources, 2)
+    assert.deepEqual(subset.items.flatMap(item => item.segments.map(segment => segment.icon)), ['tasks', 'quota'])
+    assert.equal(seen.size, 7, 'Each service reaches the model under an anonymous identity')
+    await send(subset)
+    assert.equal(await evaluate("document.querySelector('#dash-narrative').textContent"), subset.items[0].text)
     await home.refresh()
     const frame = parseHomeBriefing(home.frame)
     assert.equal(frame.state, 'live')
     assert.equal(frame.coverage.readSources, 7)
-    assert.equal(frame.coverage.selectedSources, 7, 'every current service contributes one bound fact')
-    assert.ok(seen.size >= 7, 'All source facts reach analysis under anonymous identities')
+    assert.equal(frame.coverage.selectedSources, 7, 'the model explicitly selected a fact from each service')
     assert.match(frame.items[0].text, /failed.*\b2\.00%/)
     assert.match(frame.items.map(item => item.text).join(' '), /Today change is \+0\.02%/)
     assert.match(frame.items.map(item => item.text).join(' '), /25\.00°C/)
@@ -283,6 +296,7 @@ async function assertAllSourceOverview() {
       }
     }
   } finally {
+    partial.close()
     home.close()
     access.close()
     await resize(previousView.width, previousView.height)
@@ -1846,6 +1860,15 @@ app.whenReady().then(async () => {
   }
   if (process.argv.includes('--onee-flow-only')) {
     await until(`typeof odkOneeSdk?.create==='function'&&!!document.querySelector('.agent-avatar .bs-avatar svg')`, 'local Onee engine loads under CSP')
+    const fallback = fs.readFileSync(path.join(__dirname, '../src/renderer/avatars/onee.svg'), 'utf8')
+    const neutral = await evaluate(`(()=>{
+      const host = document.createElement('span')
+      const avatar = odkOneeSdk.create(host, { defaultExpression: 'neutral' })
+      const paths = [...host.querySelectorAll('path[fill]')].map(path => [path.getAttribute('d'), path.getAttribute('fill')])
+      avatar.destroy()
+      return paths
+    })()`)
+    assert.deepEqual(neutral, [...fallback.matchAll(/<path d="([^"]+)" fill="([^"]+)"/g)].map(([,d,fill])=>[d,fill]), 'Onee keeps the saved neutral outline, asymmetric eyes and colors')
     await evaluate(`window.oneeSvg=document.querySelector('.agent-avatar svg');window.oneePolicyErrors=[];document.addEventListener('securitypolicyviolation',event=>oneePolicyErrors.push(event.violatedDirective));window.oneePaths=()=>[...document.querySelectorAll('.agent-avatar svg path')].map(n=>n.getAttribute('d')).join('|');void 0`)
     for(const [state,phase]of [['starting','preparing'],['recording','listening'],['transcribing','transcribing'],['thinking','thinking']]) {
       const before=await evaluate('oneePaths()')
@@ -1860,9 +1883,12 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('.agent-avatar').dataset.phase==='replying'`, 'Onee follows streamed output')
     assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...','streaming caption and avatar follow the same phase')
     assert.equal(await evaluate(`document.querySelector('.agent-mic-label').textContent`),'Tap to talk','voice field does not repeat reply progress')
+    const reactionStart = Date.now()
     publishStatus({state:'idle',message:'Synthetic completed reply'})
     await until(`document.querySelector('.agent-avatar').dataset.phase==='complete'`, 'completion reaction starts')
     await until(`document.querySelector('.agent-avatar').dataset.phase==='idle'`, 'completion reaction returns to idle')
+    const reaction = require('../src/renderer/avatars/onee.avatar.json').animations['response-complete']
+    assert.ok(Date.now() - reactionStart >= reaction.steps.reduce((ms, step) => ms + step.transitionMs + step.holdMs, 0), 'completion plays every step')
     publishStatus({state:'idle',agents:{state:'live',tasks:[{taskId:'synthetic',identity:{name:'Synthetic checker',avatar:'code'},state:'running'}]}})
     await until(`document.querySelector('.agent-avatar').dataset.phase==='working'`, 'running child keeps the working pose')
     assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...','running child caption matches the working avatar')

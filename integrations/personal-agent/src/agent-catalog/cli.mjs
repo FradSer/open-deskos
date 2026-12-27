@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url'
 import { openAgentCatalog } from './catalog.mjs'
-import { readLocalFile } from '../personal-config.mjs'
+import { readLocalFile } from '../local-file.mjs'
 
 /** Operator entry point. It never loads the resident, credentials, models, or MCP processes. */
 export async function runAgentCatalogCli(argv, { env = process.env, output = text => process.stdout.write(`${text}\n`) } = {}) {

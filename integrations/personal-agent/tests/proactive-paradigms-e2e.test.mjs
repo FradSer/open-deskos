@@ -1,3 +1,4 @@
+import { OPENUI_EXAMPLE } from './fixtures/suggestion-examples.mjs'
 // End-to-end coverage for the four information-value paradigms.
 // Generation, validation, judgment, and proposal construction all run through the
 // production pipeline; only the model calls are supplied by this file.
@@ -5,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ProactiveWatch } from '../src/recommendations/index.mjs'
 import { validateGeneratedBatch } from '../src/recommendations/index.mjs'
-import { generationSystemPrompt, parseSuggestionDocument, openuiFormatCorrection, OPENUI_EXAMPLE } from '../src/recommendations/index.mjs'
+import { generationSystemPrompt, parseSuggestionDocument, openuiFormatCorrection } from '../src/recommendations/index.mjs'
 import {
   FULL_TREE_DOCUMENT, FULL_TREE_TYPE_COUNTS, componentNames,
   openuiBatch, openuiSuggestion, uiTypes, uiTypeCounts,
@@ -91,7 +92,7 @@ function fixture() {
     read: async id => ({ id, state: 'live', value: readings[id] }),
     generate: async ({ topics }) => generatedFor(topics),
     publish: frame => frames.push(frame), save: async () => {}, saveState: () => {},
-    execute: async () => 'done', phrase: async ({ advice }) => advice,
+    execute: async () => 'done',
   })
   return { watch, frames }
 }
@@ -110,14 +111,16 @@ test('the generated contract declares composable primitives and host authority',
   assert.ok(componentNames(OPENUI_EXAMPLE).length >= 6, 'OPENUI_EXAMPLE uses composable primitives')
 })
 
-test('advice reads as natural content and never repeats the action label', () => {
+test('advice can quote a button without authorizing its action', () => {
   const desktopAction = { id: action.id, label: '打开计划' }
   const topics = [{ id: 'commute-anomaly', actions: [desktopAction], evidence: [{ id: 'e0', readingId: 'r', field: 'minutes', value: 52, state: 'live', measuredAt: stamp }] }]
   const candidate = advice => openuiSuggestion({ topicId: 'commute-anomaly', key: 'primary', advice, actionId: action.id, evidenceIds: ['e0'] })
   assert.doesNotThrow(() => validateGeneratedBatch({ suggestions: [candidate('通勤比平时慢了不少。')] }, topics, 8))
-  assert.throws(() => validateGeneratedBatch({ suggestions: [candidate('通勤变慢了，请打开计划。')] }, topics, 8), /action label/i)
-  assert.match(generationSystemPrompt, /Advice is one short sentence/i)
-  assert.match(generationSystemPrompt, /one short sentence/i)
+  const words = '通勤变慢了，请打开计划。'
+  const [value] = validateGeneratedBatch({ suggestions: [candidate(words)] }, topics, 8)
+  assert.equal(value.advice, words)
+  assert.equal(value.nextStep, desktopAction.label)
+  assert.doesNotMatch(generationSystemPrompt, /one short sentence|Start with the useful result|neutral tone/i)
 })
 
 test('the full OpenUI tree survives host validation without a preview projection', () => {
@@ -160,7 +163,7 @@ test('an OpenUI candidate publishes without a judgment gate', async () => {
     config: { ...config(), rules: [structuredClone(rules[0])] }, now: () => Date.parse(stamp), canExecute: () => true,
     read: async id => ({ id, state: 'live', value: readings[id] }),
     generate: async () => openuiBatch([{ topicId: 'commute-anomaly', key: 'primary', advice: '通勤明显慢于常态。', actionId: action.id, evidenceIds: ['e0'] }]),
-    publish: () => {}, save: async () => {}, saveState: () => {}, execute: async () => 'done', phrase: async ({ advice }) => advice,
+    publish: () => {}, save: async () => {}, saveState: () => {}, execute: async () => 'done',
   })
   await watch.tick()
   assert.equal(watch.list().filter(p => p.status === 'pending').length, 1, 'a supported candidate publishes without a judgment')
@@ -177,7 +180,7 @@ test('a full OpenUI tree publishes on the two host gates', async () => {
       generated = openuiBatch([{ topicId: 'commute-anomaly', key: 'primary', advice: '通勤与常态一致。', actionId: action.id, evidenceIds: topics[0].evidence.map(entry => entry.id) }])
       return generated
     },
-    publish: () => {}, save: async () => {}, saveState: () => {}, execute: async () => 'done', phrase: async ({ advice }) => advice,
+    publish: () => {}, save: async () => {}, saveState: () => {}, execute: async () => 'done',
   })
   await watch.tick()
   const proposals = watch.list().filter(p => p.status === 'pending')
@@ -227,7 +230,7 @@ test('an unparsable OpenUI document fails closed without publishing', async () =
     read: async id => ({ id, state: 'live', value: readings[id] }),
     generate: async () => parseSuggestionDocument('root = Unknown([])'),
     publish: frame => frames.push(frame), save: async () => {}, saveState: () => {},
-    execute: async () => 'done', phrase: async ({ advice }) => advice,
+    execute: async () => 'done',
   })
   await watch.tick()
   assert.equal(watch.list().length, 0, 'an invalid OpenUI document blocks publication')

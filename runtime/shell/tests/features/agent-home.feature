@@ -76,7 +76,7 @@ Feature: Personal Agent home briefing
   Scenario: Overview survives a failing selection model
     Given current sources provide facts
     When the selection model fails
-    Then Overview shows current local facts with the existing failure indicator
+    Then Overview reports the failure and retains only compatible earlier selections and explicit pins
     And it records no successful generation timestamp
     And the failure does not stop later refreshes
 
@@ -86,18 +86,18 @@ Feature: Personal Agent home briefing
     Then it states how many sessions share that state once
     And it does not repeat the same state for every session
 
-  Scenario: Selection covers every service across a large inventory
+  Scenario: Selection considers all eligible readings across a large inventory
     Given visible sources provide more than one generation batch of facts
     When the generation model selects their current facts
-    Then one complete fact from every service fits the display budget
-    And a fact too long for the remaining budget cannot hide a later short fact
+    Then the model can omit services and select several distinct facts from one service
+    And the host keeps the chosen order and display budget
     And each selected fact still binds to its local source
 
-  Scenario: An empty model selection cannot blank the desk
+  Scenario: An empty model selection remains empty without owner pins
     Given visible sources provide current facts
     When the selection model returns no items
-    Then Overview still shows the most important current facts
-    And those facts bind to their local sources
+    Then Overview respects the empty selection and records the successful generation
+    And only an explicit owner pin can add a permitted fact
 
   Scenario: Concise holdings copy still generates
     Given a holding reports a daily change
@@ -211,14 +211,11 @@ Feature: Personal Agent home briefing
     And compact inventories use one request within the input byte budget
     And independent batches run concurrently within the shared deadline
 
-  Scenario: Overview selection bounds provider reasoning
-    Given the configured Model Studio model enables thinking by default
+  Scenario: Overview selection retains native Pi configuration
+    Given a configured model and thinking level
     When Overview starts an isolated selection
-    Then its provider request disables thinking and bounds output tokens
-    And virtual model defaults retain a positive output bound
-    And the resident Agent keeps its original model configuration
-    And a gateway alias cannot inherit prolonged conversation reasoning
-    And a routing group receives the required JSON response format
+    Then Pi resolves capabilities and output limits for the selected model
+    And the resident settings remain unchanged
 
   Scenario: Busy Pi activity does not starve Overview
     Given a model selection is pending while Pi activity changes
@@ -881,6 +878,13 @@ Scenario: Hidden previews capture the current native viewport
     Then another batch mounts without replacing existing nodes
     And the draft and viewport anchor remain unchanged
 
+  Scenario: The current avatar engine renders Onee locally
+    Given the Shell has the saved Onee definition
+    When the Shell builds the avatar with the current Avatar Lab packages
+    Then the static and live neutral poses have matching outlines and colors
+    And the engine preserves the saved eye shapes, expressions, and reaction timing
+    And no schema compiler or dynamic code execution is required in the renderer
+
   Scenario: Onee animates the complete Personal Agent interaction
     Given the local Onee definition and animation engine are available
     When input starts, voice records, transcription runs, and a reply streams
@@ -1082,3 +1086,10 @@ Scenario: Hidden previews capture the current native viewport
     When the resident identifies the report as a duplicate
     Then the Shell removes the duplicate and keeps the original reply
     And a later native title update keeps the original reply in place
+
+  Scenario: Overview separates available sources from selected facts
+    Given the model can read seven services
+    When it selects two services
+    Then the display shows the two selected services without filling the other slots
+    When the model selects one fact from each of the seven services
+    Then the display shows all seven facts in the selected order

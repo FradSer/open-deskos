@@ -19,11 +19,11 @@ Feature: Reviewed resident capabilities
     Then only the browser declaration is inherited
     And its session belongs to the child's private state directory
 
-  Scenario: Keep reviewed workflow gates
+  Scenario: Enforce the current tool selection
     Given a reviewed capability tool
-    When a different intent requests that tool
+    When a later turn omits that tool
     Then the capability remains unavailable
-    And generic extension routing cannot bypass the workflow gate
+    And a remembered tool name cannot bypass selection
 
   Scenario: Preserve uncertain cleanup across repeated disposal
     Given a reviewed capability cannot confirm resource cleanup

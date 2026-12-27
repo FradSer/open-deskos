@@ -8,14 +8,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRideEngine } from '../src/didi/engine.mjs';
 
-async function fixture(t) {
+async function fixture(t, productName = '快车') {
   const dir = await mkdtemp(join(tmpdir(), 'didi-test-'));
   if (process.platform === 'win32') protectProactivePath(dir);
   const calls = []; let failCreate = false; let now = 100; let statusCode = 0; const timers = [];
   const call = async (name,args) => {
     calls.push({name,args});
     if(name==='maps_textsearch') return [{display_name:args.keywords,location:{lng:1,lat:2}}];
-    if(name==='taxi_estimate') return {traceId:'trace',items:[{productName:'快车',productCategory:'1',priceText:'20元'}]};
+    if(name==='taxi_estimate') return {traceId:'trace',items:[{productName,productCategory:'1',priceText:'20元'}]};
     if(name==='taxi_create_order') { assert.equal(JSON.parse(await readFile(join(dir,'state.json'),'utf8')).phase,'submitting'); if(failCreate) throw Error('secret'); return {orderId:'order',statusCode:0,status:'created'}; }
     if(name==='taxi_query_order') return {orderId:args.order_id || 'unrelated',statusCode};
     if(name==='taxi_cancel_order') return {success:true};
@@ -29,6 +29,19 @@ async function fixture(t) {
 test('only subsequent host confirmation permits one create; state is private',async t=>{
  const f=await fixture(t);const p=await f.quote();await assert.rejects(f.engine.submit());f.engine.beginTurn(p.confirmationPhrase);await f.engine.submit();await assert.rejects(f.engine.submit());assert.equal(f.calls.filter(x=>x.name==='taxi_create_order').length,1);if(process.platform==='win32') checkProactivePath(join(f.dir,'state.json'));else assert.equal((await stat(join(f.dir,'state.json'))).mode&0o777,0o600);
 });
+test('an exact product label with punctuation can be confirmed once by its host action', async t => {
+  const f = await fixture(t, '快车 2.0')
+  const proposal = await f.quote()
+  const confirm = f.engine.replyActions().find(action => action.label === '确认叫车')
+  assert.equal(confirm.text, proposal.confirmationPhrase)
+  f.engine.beginTurn(confirm.text.replace('2.0', '20'))
+  await assert.rejects(f.engine.submit())
+  assert.ok(!f.calls.some(call => call.name === 'taxi_create_order'))
+  await confirm.perform()
+  await assert.rejects(confirm.perform())
+  assert.deepEqual(f.calls.filter(call => call.name === 'taxi_create_order').map(call => call.args.product_category), ['1'])
+})
+
 test('host reply actions complete selection and separate confirmations without model generation',async t=>{
  const f=await fixture(t);await f.quote(false);
  const selection=f.engine.replyActions().find(action=>action.label.startsWith('选择快车'));

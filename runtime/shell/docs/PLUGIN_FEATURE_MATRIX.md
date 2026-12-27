@@ -107,12 +107,12 @@ Native Shell bundles and installed HTML packages retain separate authority contr
 | P4 camera and microphone | [typed plugin ports](../../../peripherals/esp32-p4-camera/main/p4_plugin_ports.h) | [Behavior](../../../peripherals/esp32-p4-camera/tests/features/p4-camera.feature) | Physical camera, microphone, USB, DMA, and replacement lifecycle acceptance |
 
 The selected Agent checks cover the actual voice service and transcription consumer with synthetic recording and controlled provider responses.
-The [resident entry point](../../../integrations/personal-agent/src/main.mjs) also consumes runtime STT configuration, Home generation, and optional proposal generation, phrasing, and execution.
+The [resident entry point](../../../integrations/personal-agent/src/main.mjs) also consumes runtime STT configuration, Home generation, suggestion generation, and execution.
 Those consumers retain separate compatibility requirements; voice response and cancellation checks do not certify them.
 The selected Home check covers template binding, cached value updates, generation failure and recovery, pending cancellation, and runtime restart through the actual consumer.
-The selected proactive check covers owner rule phrasing, exact confirmed memory updates, replay refusal, and owner goal generation through the actual Watch.
-It also covers phrasing fallback, generation failure and recovery, and uncertain execution without replay after memory storage recovers.
-Runtime disable during generation or phrasing settles pending Watch work, releases the default auxiliary session, and fences late callbacks after enable.
+The proactive check uses the Watch to verify generated suggestions, exact memory confirmation, and replay prevention.
+It checks provider failures, recovery, and uncertain execution without replay.
+Disabling the runtime cancels generation and releases its session. Late callbacks cannot change a new instance.
 These checks do not certify every Home or proactive scenario.
 They replace the Agent runtime while retaining the default Home and Watch implementations.
 The existing external Home startup check supplies lifecycle methods without briefing generation, binding, or publication behavior.
@@ -136,9 +136,9 @@ The independent Watch comparison supplies one owner rule through a separate fact
 It covers unavailable evidence, matching advice and actions, exact confirmation, replay refusal, resource identities, disable, and fresh enable.
 The comparison passed locally, on CM5, and on Windows with controlled execution.
 Separate Windows checks passed actual confirmed memory execution through the default and selected Agent.
-The extended comparison disables Watch during reading, judgment, or phrasing and observes provider cancellation and settled polling.
+The extended comparison disables Watch during reading or generation and checks provider cancellation.
 After enable, late completion cannot change the new suggestion or publish another service frame.
-The extended check passed locally, on CM5, and on Windows with cooperative controlled providers.
+Earlier runs used controlled providers. They do not establish device acceptance for the current generation path.
 Ten owner-rule delivery cases also compare automatic presentation and explicit service-list requests.
 They cover silent delivery, quiet hours in UTC and New York, and urgent advice.
 Other cases cover routine due times, acknowledged days, snoozing, suppression, and busy recovery.

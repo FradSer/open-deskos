@@ -12,7 +12,7 @@ const RENDERER = path.join(__dirname, '../src/renderer/core/openui-dom.js')
 
 // A composable primitive is a plain JSON node: { type, props: { children } }.
 // Children may also live at the top level; the adapter reads both. These helpers
-// build nodes exactly like parseSuggestionDocument / legacyPreviewUI emit them.
+// build nodes exactly like parseSuggestionDocument emits them.
 const node = (type, props = {}, children) => children
   ? { type, props: { ...props, children } }
   : { type, props }
@@ -197,12 +197,13 @@ test('message alternatives render all labels as an inert list', () => {
   assert.ok(!doc.setAttributes.some(attribute => ['tabindex', 'value'].includes(attribute.name)))
 })
 
-test('a masked label and value form one withheld reading, and repeated labels are shown once', () => {
+test('private fields stay masked and a visible value cannot remove its label', () => {
   const ctx = contextFor(makeDocument())
   const masked = api.renderOpenUI(leaf('Reading', { label: 'SHA-256', value: 'a'.repeat(64) }), ctx)
   assert.equal(masked.textContent, 'Value withheld.')
-  const repeat = api.renderOpenUI(leaf('Metric', { label: 'typecheck', value: 'typecheck passed' }), ctx)
-  assert.equal(repeat.textContent, 'typecheck passed')
+  const repeat = api.renderOpenUI(leaf('Metric', { label: 'US', value: 'US Dollar' }), ctx)
+  assert.equal(repeat.children[0].textContent, 'US')
+  assert.equal(repeat.children[1].textContent, 'US Dollar')
   const pair = api.renderOpenUI(leaf('Reading', { label: 'Typecheck', value: 'passed' }), ctx)
   assert.equal(pair.children[0].textContent, 'Typecheck')
   assert.equal(pair.children[1].textContent, 'passed')

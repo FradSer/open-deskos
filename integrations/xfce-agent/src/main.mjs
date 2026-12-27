@@ -16,10 +16,12 @@ async function privateDirectory(path) {
   const info = await lstat(path);
   if (!info.isDirectory() || (info.mode & 0o077) || info.uid !== process.getuid()) throw Error('Private user-owned directory required');
 }
-async function privateJson(filename) {
+export async function privateJson(filename) {
   const info = await lstat(filename);
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 16384 || info.uid !== process.getuid() || (info.mode & 0o077)) throw Error('Private configuration required');
-  return JSON.parse(await readFile(filename, 'utf8'));
+  const data = await readFile(filename, 'utf8');
+  try { return JSON.parse(data); }
+  catch { throw Error('Invalid private configuration'); }
 }
 export async function initializeWorker({ driver, createDecision, openRuntime, openServer, recordInvalidation }) {
   let runtime, server, closing, invalidated = false, initializing = true, recording = Promise.resolve();
@@ -51,13 +53,28 @@ async function durableMarker(filename, value) {
   const parent = await open(dirname(filename), 'r');
   try { await parent.sync(); } finally { await parent.close(); }
 }
+export function workerModelOptions(config) {
+  const fields = ['stateDirectory', 'rpcSocket', 'qmpSocket', 'vncSocket', 'fixtureEndpoint', 'modelsFile', 'operatorPort', 'assetsDirectory'];
+  const optional = ['providerId', 'modelId', 'thinkingLevel'];
+  if (!config || Object.keys(config).some(key => !fields.includes(key) && !optional.includes(key))
+    || fields.some(key => key !== 'operatorPort' && typeof config[key] !== 'string')
+    || !Number.isInteger(config.operatorPort) || config.operatorPort < 0 || config.operatorPort > 65535
+    || (config.providerId === undefined) !== (config.modelId === undefined)) throw Error('Invalid worker configuration');
+  for (const field of ['stateDirectory', 'rpcSocket', 'qmpSocket', 'vncSocket', 'modelsFile', 'assetsDirectory']) if (!isAbsolute(config[field])) throw Error('Absolute worker paths required');
+  const options = { modelsFile: config.modelsFile };
+  for (const key of optional) {
+    if (!Object.hasOwn(config, key)) continue;
+    if (typeof config[key] !== 'string' || !config[key].trim()) throw Error('Invalid worker model selection');
+    options[key] = config[key];
+  }
+  return options;
+}
+
 export async function startWorker(configFile, { createDecision = createVisualDecision } = {}) {
   process.umask(0o077);
   if (!isAbsolute(configFile)) throw Error('Absolute private configuration path required');
   const config = await privateJson(configFile);
-  const fields = ['stateDirectory', 'rpcSocket', 'qmpSocket', 'vncSocket', 'fixtureEndpoint', 'modelsFile', 'operatorPort', 'assetsDirectory'];
-  if (!config || Object.keys(config).some(key => !fields.includes(key)) || fields.some(key => key !== 'operatorPort' && typeof config[key] !== 'string') || !Number.isInteger(config.operatorPort) || config.operatorPort < 0 || config.operatorPort > 65535) throw Error('Invalid worker configuration');
-  for (const field of ['stateDirectory', 'rpcSocket', 'qmpSocket', 'vncSocket', 'modelsFile', 'assetsDirectory']) if (!isAbsolute(config[field])) throw Error('Absolute worker paths required');
+  const modelOptions = workerModelOptions(config);
   if (process.getuid() === 0) throw Error('Run the desktop worker as an ordinary user');
   const nativeRuntime = `/run/user/${process.getuid()}/`;
   if (![config.rpcSocket, config.qmpSocket, config.vncSocket].every(path => resolve(path) === path && path.startsWith(nativeRuntime))) throw Error('Private native runtime sockets required');
@@ -94,7 +111,7 @@ export async function startWorker(configFile, { createDecision = createVisualDec
   };
   const driver = await createQmpDesktopDriver({ ...config, captureDirectory });
   const worker = await initializeWorker({ driver,
-    createDecision: () => createDecision({ modelsFile: config.modelsFile, onRequest: log }),
+    createDecision: () => createDecision({ ...modelOptions, onRequest: log }),
     openRuntime: decide => openDesktopRuntime({ directory: config.stateDirectory, driver, decide, verify: context => driver.verify(context), validateSubmission: task => driver.validateSubmission(task) }),
     openServer: runtime => startDesktopServer({ runtime, driver, rpcSocket: config.rpcSocket, operatorKey, operatorPort: config.operatorPort, vncSocket: config.vncSocket, assetsDirectory: config.assetsDirectory, operatorHtml: new URL('../web/operator.html', import.meta.url) }),
     async recordInvalidation(event) {

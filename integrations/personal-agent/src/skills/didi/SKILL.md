@@ -4,7 +4,6 @@ description: Use controlled DiDi tools to search places, quote a ride, select a 
 ---
 # DiDi rides
 
-Use Simplified Chinese for user replies unless the user selects another language.
 Use only the available `didi_*` tools.
 If tools are absent, ask the operator to configure them.
 Do not claim that an order exists without a confirmed result.
@@ -48,7 +47,7 @@ The preview excludes account details, provider trace identifiers, and external l
 
 The suggestion opens a read-only route view.
 The owner selects both actual place handles before requesting a current quote.
-That control sends an actual owner text turn through Jev.
+That control sends the selected handles through the ordinary owner text channel.
 Use `didi_estimate_preview` with its exact preview and endpoint handles.
 The host requires the actual selection request and rejects stale, muted, changed, or expired handles.
 It obtains a new interactive quote; the preview price cannot authorize a purchase.

@@ -33,8 +33,8 @@ Keep any local bridge port consistent. `ODK_PERSONAL_AGENT_STT_KEY_FILE` is not 
 
 An invalid `ODK_STT_PORT` fails startup instead of falling back to a cloud endpoint, so a typo can never send audio off the device.
 
-The Personal Agent defaults to Chinese (`zh`), supplies a short mixed-language vocabulary prompt, and normalizes Chinese transcription to Simplified Chinese while keeping Latin terms. `ODK_PERSONAL_AGENT_STT_PROMPT` overrides that context; an explicitly empty value disables it.
-Context is limited to 1024 characters.
+The Personal Agent uses automatic language identification and preserves the provider transcript.
+See [transcription language and context](../personal-agent/README.md#transcription-language-and-context) for optional language and vocabulary settings.
 For this loopback `/inference` endpoint, `ODK_PERSONAL_AGENT_STT_LANGUAGE=auto` sends `language=auto` explicitly because omitting it uses whisper.cpp's English default.
 Local transcription sends `translate=false`; it must not translate English words into another language.
 Use `zh`, not the unsupported locale tag `zh-CN`.

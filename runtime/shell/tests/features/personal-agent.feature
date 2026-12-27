@@ -1,5 +1,108 @@
 Feature: Independent resident Personal Agent
 
+  # The resident supplies bot profiles and status changes to odk.page.personal-agent.
+  # Bots uses the existing panel insets, packaged icons, message text and fixed composer.
+  # Check the list, forms and chat at compact and desktop sizes in each theme.
+  Scenario: The owner selects a saved bot for a direct conversation
+    Given the resident supports bot conversations and the owner has a Personal Agent draft
+    When the owner opens Bots in the resident panel
+    Then the list shows each saved bot and the state of its latest turn
+    And each active saved bot has a direct link from its activity row
+    When the owner opens one bot and sends a message
+    Then only the selected bot receives the message with its current revision and conversation cursor
+    And its conversation shows the request, the answer and the verification state
+    And each assignment from the Personal Agent names that sender
+    And Stop applies only to the current task and turn of that bot
+    And Back restores the draft and keyboard focus without a popup
+
+  Scenario: A long bot name fits beside its Open button
+    Given a running bot has a long name on a narrow display
+    When the Personal Agent shows the active bot
+    Then the name and state stay above the composer
+    And the Open button is visible and accepts a pointer
+
+  Scenario: The owner creates or edits a bot
+    Given a resident with no saved bots
+    When the owner saves a name, an identifier, a role and a packaged avatar
+    Then the resident returns the saved bot before the conversation opens
+    When the owner edits the bot
+    Then the update uses the stored revision and keeps the identifier
+    And a refused update keeps the form available
+
+  Scenario: A bot finishes while another conversation is open
+    Given two saved bots with separate conversations and drafts
+    When one bot finishes while the owner reads the other conversation
+    Then the list indicates the new result without interrupting the open conversation
+    And a late response cannot replace a different conversation
+    And a disconnect preserves the draft and prevents sending
+    And reconnection refreshes the conversation without repeating a message
+    And simultaneous status changes request one more list after the current read
+
+  Scenario: The owner returns to a long bot conversation
+    Given earlier answers fill more than one screen
+    When the owner opens the conversation
+    Then the latest answer and verification state end above the composer
+    When the owner scrolls to an earlier answer and the bot finishes another turn
+    Then the update keeps the earlier answer in view
+
+  Scenario: The owner starts a room with saved bots
+    Given the resident offers rooms and at least two bots
+    When the owner names a room and selects two to four different bots
+    Then the room opens with its members and a discussion-only notice
+    And the list separates rooms from direct conversations
+
+  Scenario: One damaged room does not disable the bot list
+    Given the resident reports an unavailable room
+    When the owner opens Bots
+    Then that room has an unavailable status and no message controls
+    And the owner can still use the other conversations
+
+  Scenario: A room survives a resident process restart
+    Given an authenticated Shell creates a room and receives two completed replies
+    When a new resident opens the same private state
+    Then the Shell can reopen both replies through its ordinary IPC channel
+    And the public status contains no room or private message text
+    And the list, member controls and conversation fit all four themes on compact and desktop displays
+
+  Scenario: The last preview contains the full answer
+    Given a direct message or a room reply shows the full answer as a draft
+    When the resident finishes the turn
+    Then the display replaces the draft with the completed reply
+    And the restart check accepts only completed replies from the expected authors
+
+  Scenario: A room keeps one question and one reply per invited member
+    Given a room with a draft and two saved bots
+    When the owner sends a question to the room
+    Then the room displays the question once and identifies each reply by its saved author
+    And Stop cancels the current round even if another member has finished
+    When the owner selects a member or all members
+    Then the composer inserts the corresponding mention into the draft
+    And a refused mention keeps the draft without sending it again
+    And a direct conversation with the same identifier has a separate draft
+
+  Scenario: A draft answer updates in the selected conversation
+    Given a direct conversation or room has a running turn
+    When the resident signals a new preview
+    Then the conversation labels the preview as a draft
+    And updates preserve the composer, earlier messages and scroll position
+    And completion replaces the draft with the answer and verification state
+    And a failed turn removes the preview
+    And previews do not enter the public activity frame or the list
+
+  Scenario: Room replies stay within the requested room and round
+    Given a room read has a bounded member list and at most 32 replies
+    When a reply has another room, an unknown member, a conflicting question or a duplicate author
+    Then the Shell rejects the result
+    And an unrelated receipt cannot acknowledge a send or cancellation
+
+  Scenario: The resident cannot read a bot conversation
+    Given a saved bot with unavailable history
+    When the owner opens the bot
+    Then the conversation reports unavailable history
+    And it does not indicate an empty history or accept a new message
+    When the history becomes available and all workers are busy
+    Then the owner keeps the draft and sees that a task must finish first
+
   Scenario: Current host actions complete a ride without voice input
     Given a generated reply and current host-owned reply actions
     When the owner selects a product with a standard message button
@@ -143,14 +246,18 @@ Feature: Independent resident Personal Agent
     And long labels and values wrap within the card
     And the card uses the same type scale as the conversation
 
-  Scenario: An OpenUI message states its advice once and nests one card
+  Scenario: The Shell displays one surface for a recommendation
     Given a recommendation message renders a composed OpenUI tree
     When the owner reads the bubble
-    Then the advice sentence appears exactly once in the bubble
-    And the preview has one card surface, not a card inside another card
-    And every reading is still visible with its label and value
-    And the mounted DOM harness counts the whole sentence once across the bubble
-    And a restated sentence in a card Heading is refused before publication
+    Then each visible component appears once on the same card
+    And the renderer keeps each reading label and value
+    And the host checks the numbers in headings against the evidence
+
+  Scenario: A reading label can also occur in its value
+    Given a validated reading has a label that starts its value
+    When the Shell renders the reading
+    Then the owner sees both exact fields
+    And the Shell still masks private fields
 
   Scenario: Generated advice and conversation messages render safe Markdown
     Given a recommendation advice and a remote conversation message contain strong text and a code span
@@ -916,3 +1023,36 @@ Feature: Independent resident Personal Agent
     Then the reminder remains in history without a ride button
     And the current action is the only next step for that route
     And a reminder for a different route keeps its button
+
+  Scenario: The host supplies questions for a stored read-only preview
+    Given a saved preview has place options and an expiration time
+    When the Shell publishes the conversation to the renderer
+    Then the host supplies labeled questions and the permitted read requests
+    And the renderer uses shared OpenUI components and standard controls
+    And the renderer cannot turn model text or an old preview object into an action
+
+  Scenario: A choice must match a current question
+    Given the owner has a displayed question with two or more options
+    When an unknown option is submitted or the question has expired
+    Then the Shell sends no answer
+    And a replacement question cannot reuse a pending request
+
+  Scenario: An open question expires before the next resident status
+    Given the owner sees the current readings and two choices in an open form
+    When its validity period ends without a new status
+    Then the Shell removes the readings and disables submission of the old options
+    And the owner can request fresh information once
+
+  Scenario: A generated read-only suggestion shows its next step
+    Given a Suggestion has an OwnerStep that matches the resident next step
+    And the suggestion has no executable action or question form
+    When the conversation shows a suggestion from any topic
+    Then the suggestion shows the step once as text without an execution control
+    And a mismatched step stays hidden
+    And short reading labels stay intact in adjacent groups
+
+  Scenario: Each headless suggestion check removes its temporary profile
+    Given the Shell opens a private profile for a test or a corpus capture
+    When the check exits after success or failure
+    Then the temporary profile is removed
+    And only the requested captures remain in the output directory

@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { transcribe } from '../src/transcribe.mjs'
 import { PersonalAgentService } from '../src/service.mjs'
 
-const defaultPrompt = '在 Open DeskOS 的 CM5 上，用 Pi Agent 检查 ESP32-P4。按 MIC 说话，按 Back 返回。查看 Markdown、GitHub 和 TypeScript。'
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'voice-language-'))
@@ -29,7 +28,7 @@ test('local whisper.cpp explicitly detects language and never translates', async
   ]) {
     for (const language of [undefined, 'zh', 'en', 'auto']) {
       await transcribe(path, { ...config, url, language }, undefined, async (_url, options) => {
-        assert.equal(options.body.get('language'), language ?? 'zh')
+        assert.equal(options.body.get('language'), language ?? 'auto')
         assert.equal(options.body.get('translate'), 'false')
         return new Response(JSON.stringify({ text: 'Use GitHub.' }))
       })
@@ -55,12 +54,12 @@ test('other endpoints omit automatic language and local-only translation options
   }
 })
 
-test('multipart context uses exact default, override and empty opt-out', async t => {
+test('multipart requests send only explicit nonempty vocabulary', async t => {
   const { path, config } = await fixture(t)
   for (const url of [config.url, 'http://127.0.0.1:17840/inference']) {
     for (const prompt of [undefined, '', ' Open DeskOS 的 GitHub issue #42。\nTypeScript ', 'a'.repeat(1024)]) {
       await transcribe(path, { ...config, url, prompt }, undefined, async (_url, options) => {
-        assert.equal(options.body.get('prompt'), prompt === '' ? null : prompt ?? defaultPrompt)
+        assert.equal(options.body.get('prompt'), prompt || null)
         return new Response(JSON.stringify({ text: 'Use GitHub.' }))
       })
     }
@@ -73,19 +72,18 @@ test('oversize prompts fail before I/O without revealing context', async () => {
   }, undefined, async () => assert.fail('Network must not be used')), { message: 'Invalid transcription prompt' })
 })
 
-test('real conversion normalizes complete Chinese text while preserving English and punctuation', async t => {
+test('transcription preserves Chinese characters, English and punctuation', async t => {
   const { path, config } = await fixture(t)
   const mixed = '請在 Open DeskOS 的 CM5 上，檢查 ESP32-P4、Pi Agent；按 MIC / Back。\n開啟 Markdown、GitHub 和 TypeScript，修復網絡與軟件問題！'
-  const simplified = '请在 Open DeskOS 的 CM5 上，检查 ESP32-P4、Pi Agent；按 MIC / Back。\n开启 Markdown、GitHub 和 TypeScript，修复网络与软件问题！'
   const english = 'Open DeskOS: CM5, ESP32-P4, Pi Agent, MIC / Back.\nReview Markdown, GitHub & TypeScript; don\'t rename `myAPI`!'
-  for (const [text, expected] of [[mixed, simplified], [english, english]]) {
-    assert.equal(await transcribe(path, config, undefined, async () => new Response(JSON.stringify({ text: ` ${text} ` }))), expected)
+  for (const text of [mixed, english]) {
+    assert.equal(await transcribe(path, config, undefined, async () => new Response(JSON.stringify({ text: ` ${text} ` }))), text)
   }
 })
 
-test('display and agent share normalized text after the complete provider response', async t => {
+test('display and agent share the exact text after the complete provider response', async t => {
   const { path, config } = await fixture(t)
-  const expected = '请检查 Open DeskOS 的网络和 TypeScript。'
+  const expected = '請檢查 Open DeskOS 的網絡和 TypeScript。'
   const bytes = Buffer.from(JSON.stringify({ text: '請檢查 Open DeskOS 的網絡和 TypeScript。' }))
   const service = new PersonalAgentService({
     record: async () => ({ stop: async () => path, cleanup: async () => {}, done: new Promise(() => {}) }),

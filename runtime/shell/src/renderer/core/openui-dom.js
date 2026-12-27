@@ -140,18 +140,15 @@
     if (!chip) return null
     chip.className = 'personal-agent-preview-chip'
     applyTone(chip, props)
-    const labelText = textOf(props, ['label', 'name', 'productName', 'key'])
-    const valueText = textOf(props, ['value', 'priceText', 'text', 'reading', 'metric'])
+    const labelText = textOf(props, ['label', 'name', 'key'])
+    const valueText = textOf(props, ['value', 'text', 'reading', 'metric'])
     // Give prose and long values their own line. CJK glyphs occupy more of the
     // reading measure than Latin glyphs at the same body size.
     const wideGlyphs = valueText.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0
     if (/[\r\n。！？]/.test(valueText) || valueText.length + wideGlyphs > 48) chip.dataset.longValue = 'true'
-    const prefix = labelText.normalize('NFKC').toLowerCase()
-    const reading = valueText.normalize('NFKC').toLowerCase()
-    const repeatsLabel = reading === prefix || reading.startsWith(prefix + ' ') || reading.startsWith(prefix + ':')
     if (labelText === WITHHELD_TEXT && valueText === WITHHELD_TEXT) chip.dataset.withheld = 'true'
     const label = createElement('span', context), value = createElement('span', context)
-    if (label && labelText && labelText !== WITHHELD_TEXT && !repeatsLabel) {
+    if (label && labelText && labelText !== WITHHELD_TEXT) {
       label.className = 'personal-agent-preview-label'
       label.textContent = labelText
       append(chip, label)

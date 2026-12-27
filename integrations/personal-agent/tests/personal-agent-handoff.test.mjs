@@ -1,3 +1,4 @@
+import { hostedSession } from './helpers/hosted-session.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, realpath, mkdir, rm, writeFile } from 'node:fs/promises'
@@ -19,10 +20,10 @@ test('a coding handoff frees the next Spoken Turn while the Hosted Pi remains wo
   let started
   const working = new Promise(resolve => { started = resolve })
   let stopped = false
-  const host = await createTaskService(config, { runTask: ({ signal }) => new Promise(resolve => {
+  const host = await createTaskService(config, hostedSession(({ signal }) => new Promise(resolve => {
     started()
     signal.addEventListener('abort', () => { stopped = true; resolve({ text: '', stopReason: 'aborted' }) }, { once: true })
-  }) })
+  })))
   const server = await serveTasks(config.socketPath, (request, context) => host.handle(request, context))
   const helper = join(dir, 'helper')
   await writeFile(helper, '#!' + process.execPath + '\n' +

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from anyio import Lock, to_thread
+from anyio.lowlevel import checkpoint_if_cancelled
 from mcp.server.fastmcp import FastMCP
 from portalocker import Lock as ProcessLock
 
@@ -36,11 +37,15 @@ def tool(function: Any, *, writable: bool = False) -> Any:
     @wraps(function)
     async def invoke(*args: Any, **kwargs: Any) -> Any:
         call = partial(function, *args, **kwargs)
-        if writable:
-            # Cancellation can remove a queued operation before it acquires the lock.
-            async with write_lock:
-                return await to_thread.run_sync(call)
-        return await to_thread.run_sync(call)
+        try:
+            if writable:
+                async with write_lock:
+                    return await to_thread.run_sync(call)
+            return await to_thread.run_sync(call)
+        finally:
+            # A synchronous SDK call can outlive an MCP cancellation. The
+            # responder already replied, so deliver cancellation before returning.
+            await checkpoint_if_cancelled()
 
     return server.tool()(invoke)
 
@@ -53,6 +58,26 @@ def backend() -> Memory:
     if memory is None:
         raise RuntimeError("Mem0 is not configured")
     return memory
+
+
+def limit_embedding_batches(embedder: Any, size: int | None) -> None:
+    """Apply the endpoint's input limit to this worker's SDK instance."""
+    if size is None:
+        return
+    embed = embedder.embed_batch
+
+    @wraps(embed)
+    def embed_batch(texts: list[str], memory_action: str = "add") -> list[Any]:
+        vectors = []
+        for start in range(0, len(texts), size):
+            batch = texts[start:start + size]
+            result = embed(batch, memory_action)
+            if len(result) != len(batch):
+                raise ValueError("Embedding batch returned the wrong number of vectors")
+            vectors.extend(result)
+        return vectors
+
+    embedder.embed_batch = embed_batch
 
 
 @mutation
@@ -70,6 +95,12 @@ def configure(config: dict[str, Any]) -> dict[str, bool]:
             not provider["config"].get("openai_base_url") or not provider["config"].get("api_key")
         ):
             raise ValueError("Set the model endpoint and credential explicitly")
+    thinking = config["llm"].pop("enable_thinking", None)
+    if thinking is not None and (type(thinking) is not bool or config["llm"]["provider"] != "openai"):
+        raise ValueError("Use a boolean thinking setting with the OpenAI-compatible extraction endpoint")
+    batch_size = config["embedder"].pop("max_batch_size", None)
+    if batch_size is not None and (type(batch_size) is not int or batch_size <= 0):
+        raise ValueError("The embedding batch size must be a positive integer")
     vector_store = config["vector_store"]
     if vector_store["provider"] != "qdrant":
         raise ValueError("Use a Qdrant store")
@@ -80,6 +111,15 @@ def configure(config: dict[str, Any]) -> dict[str, bool]:
         store["path"] = str(state_dir / "vectors")
     config["history_db_path"] = str(state_dir / "history.sqlite")
     candidate = Memory.from_config(config)
+    if thinking is not None:
+        # Mem0 forwards provider arguments on its standard OpenAI path.
+        # Scope the option to extraction in this Memory instance.
+        if candidate.llm._is_reasoning_model(config["llm"]["config"]["model"]):
+            raise ValueError("The reasoning API does not forward enable_thinking")
+        candidate.llm.generate_response = partial(
+            candidate.llm.generate_response, extra_body={"enable_thinking": thinking}
+        )
+    limit_embedding_batches(candidate.embedding_model, batch_size)
     if not candidate.vector_store._has_bm25_slot or candidate.vector_store._get_bm25_encoder() is None:
         raise RuntimeError("Mem0 keyword search is unavailable")
     if get_nlp_full() is None or get_nlp_lemma() is None:
@@ -95,7 +135,11 @@ def list_memories(filters: dict[str, Any], limit: int) -> dict[str, Any]:
 
 @tool
 def search_memories(query: str, filters: dict[str, Any], limit: int) -> dict[str, Any]:
-    return backend().search(query=query, filters=filters, top_k=limit)
+    # Alma memories/retrieve.go skips the embedding when the store is empty.
+    sdk = backend()
+    if not sdk.get_all(filters=filters, top_k=1)["results"]:
+        return {"results": []}
+    return sdk.search(query=query, filters=filters, top_k=limit)
 
 
 def by_key(scope: dict[str, str], key: str) -> list[dict[str, Any]]:

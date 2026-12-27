@@ -14,6 +14,7 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
   const clients = new Set()
   const cache = new Map()
   const configOwners = new Map()
+  const botOwners = new Map()
   let loginOwner
   let upstream, voice, registered = !applications, ready = false, stopped = false, retry, deadline, attempt = 0
   let status = unavailable()
@@ -30,6 +31,7 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
     if (active !== upstream) return
     upstream = undefined
     configOwners.clear();loginOwner=undefined
+    botOwners.clear()
     ready = false
     registered = !applications
     clearTimeout(deadline)
@@ -87,6 +89,14 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
         }
         return
       }
+      if (frame.type === 'bot_result') {
+        const pending = botOwners.get(frame.requestId)
+        if (!pending) return
+        botOwners.delete(frame.requestId)
+        const { client, requestId } = pending
+        void writeFrame(client, { ...frame, requestId }).catch(() => client.destroy())
+        return
+      }
       if (frame.type === 'pi_config_result') {
         const pending = configOwners.get(frame.requestId)
         configOwners.delete(frame.requestId)
@@ -126,7 +136,16 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
   const listener = await listenChannel({ endpoint, stateDir, token, platform, onConnection(client) {
     if (clients.size >= 32) { client.destroy(); return }
     clients.add(client)
-    client.once('close', () => {clients.delete(client);if(loginOwner===client){loginOwner=undefined;void send({v:1,type:'pi_config',requestId:randomUUID(),command:{action:'cancel'}}).catch(()=>{})}for(const [id,owner] of configOwners)if(owner.client===client)configOwners.delete(id)})
+    client.once('close', () => {
+      clients.delete(client)
+      if (loginOwner === client) {
+        loginOwner = undefined
+        void send({ v: 1, type: 'pi_config', requestId: randomUUID(), command: { action: 'cancel' } }).catch(() => {})
+      }
+      for (const owners of [configOwners, botOwners]) {
+        for (const [id, owner] of owners) if (owner.client === client) owners.delete(id)
+      }
+    })
     void writeFrame(client, registered ? status : unavailable()).catch(() => client.destroy())
     if (registered) for (const frame of cache.values()) void writeFrame(client, frame).catch(() => client.destroy())
     readFrames(client, async frame => {
@@ -139,6 +158,21 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
       if (frame.type === 'toggle') {
         if (ready && registered && voice) await voice.toggle()
         else await writeFrame(client, registered ? status : unavailable())
+        return
+      }
+      if (frame.type === 'bot_command') {
+        const { requestId } = frame
+        if (typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId)
+          || Object.keys(frame).some(key => !['v', 'type', 'requestId', 'command'].includes(key))) return client.destroy()
+        if (!ready || !registered || !status.agents?.botRevision || botOwners.size >= 32) {
+          await writeFrame(client, { v: 1, type: 'bot_result', requestId, result: { ok: false, reason: botOwners.size >= 32 ? 'busy' : 'unavailable' } })
+          return
+        }
+        // Two local clients can supply the same id. Only the relay chooses the upstream id.
+        const upstreamId = randomUUID()
+        botOwners.set(upstreamId, { client, requestId })
+        try { await send({ ...frame, requestId: upstreamId }) }
+        catch { botOwners.delete(upstreamId); client.destroy() }
         return
       }
       if (!FORWARD.has(frame.type)) { client.destroy(); return }

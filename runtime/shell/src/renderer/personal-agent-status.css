@@ -182,44 +182,29 @@
 .personal-agent-proposals button:disabled { color: var(--odk-secondary-strong); }
 
 /* Generic structured preview primitives for generative agent content */
-.personal-agent-preview-card,
-.personal-agent-ride-card { min-width: 0; max-inline-size: 100%; display: grid; gap: var(--agent-gap-block); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 65%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-card); margin-block: 2px; }
-.personal-agent-preview-summary,
-.personal-agent-ride-route-display { margin: 0; font-size: var(--agent-text-body); font-weight: 500; line-height: var(--agent-line-body); color: var(--odk-primary); overflow-wrap: anywhere; }
-.personal-agent-preview-chips,
-.personal-agent-ride-items { display: flex; flex-wrap: wrap; gap: var(--agent-gap-inline); }
-.personal-agent-preview-chip,
-.personal-agent-ride-item { display: inline-flex; align-items: baseline; gap: var(--agent-gap-chip) var(--agent-gap-inline); padding: var(--agent-gap-chip) var(--agent-pad-card); background: var(--odk-surface); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-chip); font-size: var(--agent-text-control); line-height: var(--agent-line-body); }
-.personal-agent-preview-label,
-.personal-agent-ride-product { color: var(--odk-secondary-strong); }
-.personal-agent-preview-value,
-.personal-agent-ride-price { color: var(--odk-primary); font-size: var(--agent-text-body); font-weight: 600; font-variant-numeric: tabular-nums; }
+.personal-agent-preview-card { min-width: 0; max-inline-size: 100%; display: grid; gap: var(--agent-gap-block); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 65%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-card); margin-block: 2px; }
+.personal-agent-preview-summary { margin: 0; font-size: var(--agent-text-body); font-weight: 500; line-height: var(--agent-line-body); color: var(--odk-primary); overflow-wrap: anywhere; }
+.personal-agent-preview-chips { display: flex; flex-wrap: wrap; gap: var(--agent-gap-inline); }
+.personal-agent-preview-chip { display: inline-flex; align-items: baseline; gap: var(--agent-gap-chip) var(--agent-gap-inline); padding: var(--agent-gap-chip) var(--agent-pad-card); background: var(--odk-surface); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-chip); font-size: var(--agent-text-control); line-height: var(--agent-line-body); }
+.personal-agent-preview-label { color: var(--odk-secondary-strong); }
+.personal-agent-preview-value { color: var(--odk-primary); font-size: var(--agent-text-body); font-weight: 600; font-variant-numeric: tabular-nums; }
 /* Optional change-of-state emphasis. The label keeps the meaning when color is unavailable. */
-.personal-agent-preview-chip[data-tone='warn'] .personal-agent-preview-value,
-.personal-agent-ride-item[data-tone='warn'] .personal-agent-ride-price { color: var(--odk-accent-red); }
-.personal-agent-preview-chip[data-tone='good'] .personal-agent-preview-value,
-.personal-agent-ride-item[data-tone='good'] .personal-agent-ride-price { color: var(--odk-accent-green); }
+.personal-agent-preview-chip[data-tone='warn'] .personal-agent-preview-value { color: var(--odk-accent-red); }
+.personal-agent-preview-chip[data-tone='good'] .personal-agent-preview-value { color: var(--odk-accent-green); }
 /* A neutral tone keeps the default value color; only warn and good carry a hue. */
-.personal-agent-preview-notes,
-.personal-agent-ride-notes { display: grid; gap: 2px; }
-.personal-agent-preview-notice,
-.personal-agent-ride-note,
-.personal-agent-ride-sandbox { margin: 0; font-size: var(--agent-text-label); line-height: var(--agent-line-body); color: var(--odk-secondary-strong); }
+.personal-agent-preview-notes { display: grid; gap: 2px; }
+.personal-agent-preview-notice { margin: 0; font-size: var(--agent-text-label); line-height: var(--agent-line-body); color: var(--odk-secondary-strong); }
 
-.personal-agent-preview-fields,
-.personal-agent-ride-route { display: grid; gap: var(--agent-gap-block); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 45%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-inset); margin-block: 4px; }
-.personal-agent-preview-fields[hidden],
-.personal-agent-ride-route[hidden] { display: none; }
-.personal-agent-preview-fields label,
-.personal-agent-ride-route label { display: grid; gap: 4px; font-size: var(--agent-text-label); color: var(--odk-secondary-strong); }
-.personal-agent-preview-fields select,
-.personal-agent-ride-route select { width: 100%; font-size: var(--agent-text-control); border-radius: var(--agent-radius-inset); }
-.personal-agent-preview-fields select:focus-visible,
+.personal-agent-preview-fields { display: grid; gap: var(--agent-gap-block); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 45%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-inset); margin-block: 4px; }
+.personal-agent-preview-fields[hidden] { display: none; }
+.personal-agent-preview-fields label { display: grid; gap: 4px; font-size: var(--agent-text-label); color: var(--odk-secondary-strong); }
+.personal-agent-preview-fields select { width: 100%; font-size: var(--agent-text-control); border-radius: var(--agent-radius-inset); }
+.personal-agent-preview-fields select:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; }
 
 .personal-agent-proposal-advice { min-width: 0; overflow-wrap: anywhere; font-size: var(--agent-text-body); line-height: var(--agent-line-body); color: var(--odk-primary); }
 .personal-agent-proposal-advice[data-long='true'] { max-block-size: min(12rem, 30vh, 60cqh); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-inline-end: var(--odk-space-2); }
 .personal-agent-proposal-advice:focus-visible { outline: 2px solid var(--odk-stroke-focus); outline-offset: 2px; }
-.personal-agent-ride-actions .personal-agent-proposal-primary { min-width: min(100%, 220px); justify-content: center; text-align: center; }
+.personal-agent-question-actions .personal-agent-proposal-primary { min-width: min(100%, 220px); justify-content: center; text-align: center; }
 .personal-agent-proposal-request-status { color: var(--odk-secondary-strong); font-size: var(--agent-text-label); line-height: var(--agent-line-body); margin: 0; }
 .personal-agent-proposal-request-status:empty { display: none; }
 .personal-agent-proposal-next { display: grid; gap: var(--agent-gap-chip); padding: var(--agent-pad-card); background: color-mix(in srgb, var(--odk-elevated) 40%, transparent); border: 1px solid var(--odk-stroke); border-radius: var(--agent-radius-card); }
@@ -433,6 +418,13 @@
   border-radius: var(--agent-radius-inset);
   color: inherit;
   white-space: normal;
+}
+
+/* Adjacent groups share the row. Wrap a group before splitting short labels. */
+.openui-row > :is(.openui-stack, .openui-readings) {
+  flex: 1 1 12ch;
+  align-self: flex-start;
+  max-inline-size: 100%;
 }
 
 .openui-option-set {
