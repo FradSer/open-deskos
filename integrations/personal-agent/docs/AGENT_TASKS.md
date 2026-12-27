@@ -24,6 +24,9 @@ Learning requires passed completion checks and excludes admission-only checks.
 Set `run_in_background` to `true` for immediate admission.
 A running state confirms admission only.
 A finished state includes the response and its separate verification state.
+Earlier answers remain in the conversation as history.
+For a new assignment, the parent sends the current request to the child.
+The parent receives reporting instructions only after a verified child result arrives in this turn.
 The task tools keep the assignment, role and verification summary in the local record.
 Each foreground task needs a completion check that cites a verified `child_result` from its latest assigned turn.
 The verifier checks the task ID, turn number, and exact quotation.
@@ -167,7 +170,9 @@ It cannot grant permissions or replace the actual task request.
 
 The main conversation uses [tool selection](CONTRACT.md#tool-selection) for delegation.
 For a direct message, the owner selects the bot in the Shell.
-The child uses a separate catalog that the host restricts before registration.
+The host restricts the child catalog before registration.
+The host uses the same tool list for the current request and the Pi configuration.
+The list includes the [script executor](https://github.com/yetone/alma/blob/3bf6b2f674418c2fb5240bb81598e7f439d32ed7/electron/tools/agentExecutor.ts#L565-L581), which DeskOS implements with Pi `codemode`.
 It does not run a second selector.
 Task text, saved role text, and model output cannot select this host-only mode.
 The child finds available tools and examines the evidence.
@@ -182,8 +187,11 @@ An inherited browser uses a separate session under the child's private `stateDir
 It does not share the parent's browser session.
 
 Children share the installed declarative Skill and MCP catalog with the resident.
-Each child owns its MCP connections and closes them after its turn.
-Its explicit notes and learned experience use its own home.
+The child can inspect and call an installed MCP server.
+The host closes the connections when the child stops.
+The child stores its notes and learned experience in its own home.
+The host omits the experience tools when the child has no visible entries.
+A search with no matches cannot establish that the store is empty.
 Ride transactions and proactive proposal execution are not inherited.
 The child cannot load arbitrary Pi packages or extensions.
 Repository `.agents/skills/` files guide coding agents and grant no resident or child authority.

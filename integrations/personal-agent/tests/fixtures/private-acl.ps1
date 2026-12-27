@@ -30,7 +30,8 @@ if($Mode -eq 'NullDacl'){
 } elseif($Mode -eq 'Unprotected'){
  [PrivateAclFixture]::Unprotect($Path)
 } else {
- $acl=Get-Acl -LiteralPath $Path
+ # Do not depend on module discovery when pwsh starts Windows PowerShell.
+ $acl=[Security.AccessControl.FileSecurity]::new($Path,[Security.AccessControl.AccessControlSections]::Access)
  $raw=New-Object Security.AccessControl.RawSecurityDescriptor($acl.GetSecurityDescriptorBinaryForm(),0)
  $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
  $ace=New-Object Security.AccessControl.CommonAce([Security.AccessControl.AceFlags]::None,[Security.AccessControl.AceQualifier]::AccessAllowed,1,$sid,$true,([byte[]]@()))

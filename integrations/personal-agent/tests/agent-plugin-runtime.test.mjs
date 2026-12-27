@@ -665,6 +665,42 @@ async function checkDelegation(calls, citations, scope = 'completion') {
   return { ...input, judgment, verification }
 }
 
+test('only a current verified child result enables a handoff instruction', async () => {
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['subagents'] }, infer: assert.fail })
+  const report = /Relay the finished child result.*once.*template/i
+  const selected = new Set(['agent_start', 'agent_input', 'agent_status'])
+  const observe = async (name, value, params = {}) => {
+    const [tool] = runtime.observeTools([{ name, execute: async () => {
+      if (value instanceof Error) throw value
+      return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value } }
+    } }])
+    await tool.execute('id', params)
+  }
+  for (const name of selected) {
+    runtime.beginTurn('New work.', new Set([name]))
+    assert.match(runtime.taskContext, new RegExp(name))
+    assert.doesNotMatch(runtime.taskContext, report)
+    await observe(name, finishedChild)
+    assert.match(runtime.taskContext, report)
+    assert.doesNotMatch(runtime.taskContext, /Child observation/)
+    await runtime.finishTurn('Reported.')
+    assert.equal(runtime.taskContext, '')
+  }
+  runtime.beginTurn('New work.', selected)
+  await observe('agent_start', runningChild, { run_in_background: true })
+  assert.doesNotMatch(runtime.taskContext, report)
+  await observe('agent_status', finishedChild)
+  assert.match(runtime.taskContext, report)
+  await observe('agent_input', { ...unverifiedChild, turn: 2 })
+  assert.doesNotMatch(runtime.taskContext, report)
+  await observe('agent_status', finishedChild)
+  assert.doesNotMatch(runtime.taskContext, report, 'an older result cannot finish a continuation')
+  await assert.rejects(observe('agent_start', Error('No admission')))
+  assert.doesNotMatch(runtime.taskContext, report)
+  runtime.beginTurn('List assignments.', new Set(['agent_list']))
+  assert.equal(runtime.taskContext, '')
+})
+
 test('an unverified child status can substantiate its state but never its response', async () => {
   const { receipts, verification } = await checkDelegation([['agent_status', unverifiedChild]], [[1, 'needs_review']])
   assert.equal(verification.status, 'passed')

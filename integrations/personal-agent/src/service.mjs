@@ -573,9 +573,16 @@ export class PersonalAgentService {
   async promptResponse(text, reply = undefined, owner = undefined) {
     let active = true
     let latest = ''
+    let published = false
     let timer
     const stop = () => { active = false; clearTimeout(timer); timer = undefined }
     this.cancelStreaming = stop
+    const finishGeneration = () => {
+      stop()
+      if (!owner || this.generation?.id !== owner.id) return
+      this.generation = undefined
+      if (!this.closed && this.status.stopInput) this.setState('thinking', this.status.message)
+    }
     let bound=reply
     let acknowledge=Boolean(reply)
     const clearDraft=()=>{
@@ -583,7 +590,7 @@ export class PersonalAgentService {
       this.generation = undefined
       if(this.status.message || this.status.stopInput)this.setState('thinking','')
     }
-    const currentOwner=owner?Object.freeze({...owner,requireDeliveryAcknowledgement:()=>{
+    const currentOwner=owner?Object.freeze({...owner,finishGeneration,requireDeliveryAcknowledgement:()=>{
       if(!active || this.closed || this.status.state!=='thinking' || this.replyFrame.ownerTurnId!==owner.id)throw Error('Owner reply binding is no longer active')
       acknowledge=true;clearDraft()
     },bind:value=>{
@@ -598,21 +605,22 @@ export class PersonalAgentService {
         if (!active || this.closed || acknowledge) return
         latest = boundedText(snapshot, 16_384, 'Response')
         if (timer || latest === this.status.message) return
+        // Durable already coalesces drafts. Let a stoppable turn show its first
+        // text on the next tick so a display can cancel outside this callback.
+        const first = !published && this.status.stopInput
         timer = setTimeout(() => {
           timer = undefined
-          if (active && !this.closed && !acknowledge && latest !== this.status.message) this.setState('thinking', latest)
-        }, 100)
+          if (!active || this.closed || acknowledge || latest === this.status.message || (first && !latest.trim())) return
+          published = true
+          this.setState('thinking', latest)
+        }, first ? 0 : 100)
       },reply,currentOwner) || ''
       if(!acknowledge || !bound)return response
       if(this.closed || !owner || bound.id!==owner.id || this.replyFrame.ownerTurnId!==owner.id)throw Error('Owner reply binding is no longer active')
       return replyAcknowledgement(this.remote?.replyOutcome?.(owner.id),owner.id)
     } finally {
-      stop()
+      finishGeneration()
       this.cancelStreaming = () => {}
-      if (this.generation) {
-        this.generation = undefined
-        if (!this.closed && this.status.stopInput) this.setState('thinking', this.status.message)
-      }
     }
   }
 

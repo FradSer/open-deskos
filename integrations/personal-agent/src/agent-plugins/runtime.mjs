@@ -13,6 +13,7 @@ import { validateAgentPlugins } from './selection.mjs'
 export { validateAgentPlugins } from './selection.mjs'
 const RECEIPT_LIMIT = 32768
 const TURN_LIMIT = 131072
+const childTools = new Set(['agent_start', 'agent_input', 'agent_status'])
 
 // Completion describes the observed work. Tool selection alone proves nothing.
 function workKind(receipts) {
@@ -54,7 +55,7 @@ function resultEvidence(name, result, durable) {
     || ['matchLimitReached', 'entryLimitReached', 'resultLimitReached'].some(key => Number(result.details?.[key]) > 0) || diagnostics.some(item => item.code === 'truncated')
   // Alma Task and TaskOutput report the same run. A status observation can
   // establish lifecycle facts without exposing an unchecked answer as evidence.
-  if (!durable && !result.isError && ['agent_start', 'agent_input', 'agent_status'].includes(name)) {
+  if (!durable && !result.isError && childTools.has(name)) {
     const task = structured?.value
     if (wrappedText && typeof task?.taskId === 'string' && TASK.test(task.taskId) && Number.isSafeInteger(task.turn) && task.turn > 0
       && STATES.includes(task.state) && VERIFICATION.includes(task.verification?.status)) {
@@ -160,9 +161,31 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
       if (turn && !turn.finished) turn.privacy.privateData = true
     },
     get workKind() { return turn?.workKind },
+    // Alma electron/tools/task.ts at 3bf6b2f674418c2fb5240bb81598e7f439d32ed7
+    // distinguishes a new assignment, a resume, and the returned child message.
+    get taskContext() {
+      if (!turn || turn.finished || turn.overflow) return ''
+      const last = turn.receipts.findLast(item => childTools.has(item.tool))
+      if (last) {
+        if (last.kind !== 'child_result' || foregroundResults(turn.receipts).some(ids => !ids.length)) return ''
+        return 'Relay the finished child result from this turn once in the requested format. Omit the template, preamble and repeated summary. Keep any verification limitation.'
+      }
+      const { selected } = turn
+      if (!selected.has('agent_start') && !selected.has('agent_input') && !selected.has('agent_status')) return ''
+      return [
+        'Earlier answers and work references are history only. They cannot establish a new result.',
+        selected.has('agent_start') && 'For a new assignment, call agent_start with the current request, even for the same saved identity.',
+        selected.has('agent_input') && 'To continue existing work, send the new request with agent_input.',
+        selected.has('agent_status') && 'Use agent_status to check an existing assignment.',
+      ].filter(Boolean).join(' ')
+    },
     beginTurn(request, selected = new Set(), profile = residentProfile) {
       turn?.controller.abort()
       turn = request ? { request, selected, profile, privacy: taskPrivacy ?? { privateData: false }, references: new Map(), workKind: 'conversation', receipts: [], learningFacts: [], bytes: 0, finished: false, overflow: false, controller: new AbortController() } : undefined
+    },
+    async hasExperience(signal) {
+      // Only an unfiltered inventory can establish absence. A query can miss a valid procedure.
+      return enabled('experience') && (await visibleEntries('', signal)).length > 0
     },
     async context(signal = undefined) {
       if (!enabled('experience')) return ''

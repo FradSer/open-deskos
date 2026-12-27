@@ -27,6 +27,53 @@ test('one citation correction identifies all mismatches without returning source
   assert.equal(validateCompletion(answer, input.receipts).status, 'passed')
 })
 
+test('a single correction locates wrong quotes and uncited returned results across passed checks', () => {
+  const receipts = [...input.receipts,
+    { ...input.receipts[1], id: 'tool-3', truncated: true },
+    { ...input.receipts[1], id: 'tool-4', status: 'failed' },
+    { ...input.receipts[1], id: 'PRIVATE_ID' }]
+  const source = { id: 'tool-1', quote: 'mean' }
+  const computed = { id: 'tool-2', quote: 'computed total: 6' }
+  const read = { requirement: 'Read', scope: 'completion', status: 'passed', evidence: [{ ...source, quote: 'PRIVATE_QUOTE' }] }
+  const derive = { requirement: 'Compute', scope: 'derivation', status: 'passed', evidence: [computed] }
+  const answer = { status: 'passed', summary: 'PRIVATE_SUMMARY', checks: [read, derive,
+    { requirement: 'PRIVATE_FORMAT', scope: 'completion', status: 'passed', evidence: [] }] }
+  assert.throws(() => validateCompletion(answer, receipts), error => {
+    assert.deepEqual(error.positions, ['checks[0].evidence[0]', 'checks[2]'])
+    const correction = pluginFormatCorrection(error, receipts)
+    assert.match(correction, /checks\[0\]\.evidence\[0\]/)
+    assert.match(correction, /checks\[2\]/)
+    assert.match(correction, /one to four/i)
+    assert.match(correction, /derivation/)
+    assert.match(correction, /tool-2/)
+    assert.doesNotMatch(correction, /PRIVATE_|tool-[34]|computed total|fixture/)
+    return error.code === 'citation'
+  })
+  read.evidence = [source]
+  assert.throws(() => validateCompletion(answer, receipts), { code: 'citation', positions: ['checks[2]'] })
+  const combined = { ...derive, requirement: 'Compute and return the answer', evidence: [source, computed] }
+  assert.equal(validateCompletion({ ...answer, checks: [combined] }, receipts).status, 'passed')
+})
+
+test('missing, malformed, empty and oversized evidence arrays require a check-level correction', () => {
+  const check = { requirement: 'Read', status: 'passed', scope: 'completion' }
+  const valid = { id: 'tool-1', quote: 'mean' }
+  for (const patch of [{}, { evidence: 'PRIVATE_TEXT' }, { evidence: [] }, { evidence: Array(5).fill(valid) }]) {
+    const answer = { status: 'passed', summary: 'Read', checks: [{ ...check, ...patch }] }
+    assert.throws(() => validateCompletion(answer, input.receipts.slice(0, 1)), error => {
+      assert.deepEqual(error.positions, ['checks[0]'])
+      const correction = pluginFormatCorrection(error, input.receipts.slice(0, 1))
+      assert.match(correction, /checks\[0\]/)
+      assert.match(correction, /one to four/i)
+      assert.match(correction, /needs_review/)
+      assert.doesNotMatch(correction, /PRIVATE_|tool-2|\.evidence\[|mismatched quote/i)
+      return error.code === 'citation'
+    })
+  }
+  const review = { status: 'needs_review', summary: 'Unconfirmed', checks: [{ ...check, status: 'needs_review', evidence: [] }] }
+  assert.equal(validateCompletion(review, []).status, 'needs_review')
+})
+
 test('literal framing preserves every field, Unicode and misleading headers without inventing receipts', () => {
   const before = structuredClone(input)
   const rendered = renderPluginInput(input)

@@ -1104,6 +1104,21 @@ test('the final delegated answer excludes tool narration from snapshots and comp
   assert.equal(snapshots.at(-1), 'RESULT=6')
 })
 
+test('a final generation replaces trailing text in a prior tool message', async () => {
+  for (const [progress, final] of [['Checking', '{"answer":"seven"}'], ['{"answer":', '"seven"}']]) {
+    const snapshots = []
+    const fixture = streamingSession(async emit => {
+      const message = assistant('Before the call', 'toolUse')
+      message.content.push({ type: 'text', text: progress })
+      emit({ type: 'message_end', message })
+      update(emit, final)
+      emit({ type: 'message_end', message: assistant(final) })
+    })
+    assert.equal(await fixture.adapter.prompt('request', value => snapshots.push(value)), final)
+    assert.deepEqual(snapshots, [progress, final])
+  }
+})
+
 test('the last tool boundary is inside the parts array and a tool-only ending keeps the literal fallback', async () => {
   for (const final of ['', '  # checked\n\n  details  ']) {
     const fixture = streamingSession(async emit => {

@@ -726,6 +726,11 @@ Feature: Owner controlled proactive Personal Agent proposals
     And changed or missing access rules are refused without repair
     And new files receive private permissions before content is written
 
+  Scenario: Windows rejects an unsupported access rule in a private file
+    Given the Windows test host cannot load the Get-Acl command
+    When the test fixture adds a callback rule to a private file
+    Then the native reader rejects the file until the fixture restores its private permissions
+
   Scenario: Windows stores owner rules and action receipts with private ACLs
     Given the Windows Shell Host runs under its configured user
     When proactive owner rules and checkpoint state are read or written

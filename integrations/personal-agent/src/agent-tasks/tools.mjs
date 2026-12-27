@@ -36,7 +36,7 @@ export function createAgentTaskTools(runtime) {
     tool('agent_identity_save', 'Create or update an explicitly requested saved child identity with a role and built-in avatar. Updates require the current revision.',
       Type.Object({ id: identityId, name: Type.String({ minLength: 1, maxLength: 120 }), role: Type.String({ minLength: 1, maxLength: 4096 }),
         avatar: Type.Union(AGENT_AVATARS.map(value => Type.Literal(value))), expectedRevision: Type.Optional(digest) }, { additionalProperties: false }), false, value => runtime.saveIdentity(value)),
-    tool('agent_start', 'Delegate to an isolated temporary child or the selected saved identity. Each new task starts fresh. Supply the full request, named sources and exact criteria. Wait for its result by default. For background work, wait with agent_status and block true. Report the returned result once in the requested format. Keep any verification limitation. Children cannot spawn children.',
+    tool('agent_start', 'Delegate to an isolated temporary child or the selected saved identity. Each new task starts fresh. Supply the full request, named sources and exact criteria. Wait for its result by default. For background work, wait with agent_status and block true. Children cannot spawn children.',
       Type.Object({ request, role: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: 'Temporary children only. Omit role with a saved identityId.' })), identityId: Type.Optional(identityId),
         max_steps: stepBudget, run_in_background: runInBackground }, { additionalProperties: false }), false,
       ({ max_steps, run_in_background, ...value }, signal) => taskRun(runtime, runtime.start({ ...value, maxSteps: max_steps }), run_in_background, signal)),

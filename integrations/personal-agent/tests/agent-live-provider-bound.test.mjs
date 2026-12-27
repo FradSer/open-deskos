@@ -87,7 +87,9 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
     }, { maxRetries: 0, fetch: async (url, options) => {
       requests++
       sent = { url: String(url), headers: new Headers(options.headers) }
-      const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'fixture', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, completion_tokens_details: { reasoning_tokens: 1 } } }
+      const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'fixture', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }], usage: {
+        prompt_tokens: 1037, prompt_tokens_details: { cached_tokens: 1024, cache_write_tokens: 8 },
+        completion_tokens: 2, total_tokens: 1039, completion_tokens_details: { reasoning_tokens: 1 } } }
       return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } })
     } })
     const result = await stream.result()
@@ -99,6 +101,7 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
     if (mode !== 'direct') assert.equal(sent.headers.has('x-odk-live-relay-key'), true)
     const usage = {}; recordLiveGenerationUsage(usage, result)
     assert.equal(usage.reasoningTokens, 1); assert.equal(usage.outputTokens, 2)
+    assert.equal(usage.promptTokens, 1037); assert.equal(usage.cacheReadTokens, 1024); assert.equal(usage.cacheWriteTokens, 8)
     assert.equal(result.usage.input, 5); assert.equal(result.usage.output, 2); assert.equal(requests, 1)
     assert.equal(envelope.provider, 'offline-config'); assert.equal(envelope.model.id, selected.id)
     for (const key of ['api', 'reasoning', 'input', 'contextWindow', 'maxTokens']) assert.deepEqual(envelope.model[key], selected[key])

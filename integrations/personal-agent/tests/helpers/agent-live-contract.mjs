@@ -167,11 +167,14 @@ export function createBudgetedFetch({ budget, kind, phase, signal, maxOutputToke
 /** Retain usage metadata without retaining generated content. */
 export function recordLiveGenerationUsage(call, message) {
   if (!call) return
-  call.stopReason = message.stopReason
-  call.inputTokens = message.usage?.input
-  call.outputTokens = message.usage?.output
-  const reasoning = message.usage?.reasoning
-  if (Number.isFinite(reasoning) && reasoning >= 0) call.reasoningTokens = reasoning
+  if (['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred'].includes(message.stopReason)) call.stopReason = message.stopReason
+  for (const key of ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite']) {
+    const count = message.usage?.[key]
+    if (Number.isSafeInteger(count) && count >= 0) call[key + 'Tokens'] = count
+  }
+  // Pi excludes cache hits and writes from input. Missing components leave the total unknown.
+  const prompt = call.inputTokens + call.cacheReadTokens + call.cacheWriteTokens
+  if (Number.isSafeInteger(prompt)) call.promptTokens = prompt
 }
 
 /** One new handle or one exact continuation is a fresh host admission. */

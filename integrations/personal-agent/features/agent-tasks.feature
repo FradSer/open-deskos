@@ -207,6 +207,22 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     Then the child reads the relevant full experience before concluding that the procedure is unavailable
     And an absent or unsupported method still requires review
 
+  Scenario: A delegated child receives the tools that it can use
+    Given the child has an installed connector and no visible learned experience
+    When Pi prepares the assignment
+    Then the tool list includes the same Code Mode executor that Pi activates
+    And the child can discover and call the connector but cannot disconnect it
+    And neither direct calls nor Code Mode can access an empty experience store
+    And a search with no matches cannot hide a nonempty experience store
+
+  Scenario: A delegated child has enough evidence to report a result
+    Given the assigned source supplies the inputs and method
+    And the child has run the calculation in Code Mode
+    When the child checks the output against all requested criteria
+    Then it returns the supported result once without repeating discovery or searching experience
+    And it can still use an admitted tool for a missing input
+    And the completion check receives the original source and calculation receipts
+
   Scenario: A cancelled child cannot report successful completion
     Given a child is starting or working
     When the owner cancels its exact task handle
@@ -327,6 +343,14 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     Then the plan lists the selected paths and their call limits
     And the check opens no account, conversation or gateway
 
+  Scenario: A saved identity receives a new assignment after a restart
+    Given the parent and a saved child finished an earlier assignment
+    When the owner requests new work from that child after a restart
+    Then the parent sees the previous answer as history only
+    And the current request identifies how to start the new assignment
+    And the parent gets the reporting instruction only after the current tool returns a verified result
+    And a running, failed, or incomplete assignment cannot activate that instruction
+
   Scenario: A foreground delegation returns the actual child result
     Given an owner selects an installed child tool
     When the model starts or resumes a child without requesting background work
@@ -347,6 +371,13 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     When the parent reads the task
     Then the answer contains only the original result
     And the task still reports the review requirement separately
+
+  Scenario: A parent relays a requested format once
+    Given a child can return an answer in the format that the owner specified
+    When the parent starts, continues, or reads that task
+    Then the current turn directs the parent to send the result once without repeating the template
+    And the parent must keep any verification limitation
+    And an unrelated turn receives no delegation guidance
 
   Scenario: A background delegation supports one bounded wait
     Given a child is still running in the background

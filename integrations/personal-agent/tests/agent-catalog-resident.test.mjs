@@ -29,10 +29,14 @@ test('actual Durable resident installs a staged Skill and reads its installed re
   const { config, candidates } = await fixture(t)
   let action = 'install', sequence = 0
   const models = runtime(context => {
-    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer', ...(action === 'install' ? ['agent_package_candidate', 'agent_package_install','agent_packages_list'] : ['agent_skill_read'])].sort())
+    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer', ...(action === 'install' ? ['agent_package_candidate', 'agent_package_install'] : ['agent_skill_read'])].sort())
+    if (action === 'install') assert.doesNotMatch(ownerText(context), /agent_packages_list/)
     if (context.messages.at(-1).role !== 'toolResult') {
       if (action === 'install') return execute(`install-${++sequence}`, 'const c = await tools.agent_package_candidate({id:"report-helper"}); text(await tools.agent_package_install({id:c.value.id,revision:c.value.revision}));')
       assert.match(ownerText(context), /report-helper/)
+      const metadata = JSON.stringify(context.messages).match(/<agent_packages>.*?<\/agent_packages>/g)
+      assert.ok(metadata?.length)
+      for (const block of metadata) assert.doesNotMatch(block, /agent_package_install|agent_packages_list/)
       return execute(`read-${++sequence}`, 'text(await tools.agent_skill_read({id:"report-helper",path:"checks.md"}));')
     }
     const result = context.messages.at(-1)
@@ -40,7 +44,7 @@ test('actual Durable resident installs a staged Skill and reads its installed re
     if (action === 'read') assert.match(JSON.stringify(result.content), /Check every requested region/)
     return assistant(action === 'install' ? '已安装 report-helper。' : '已按已安装技能读取检查要求。')
   })
-  const dependencies = { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: action === 'install' ? ['agent_package_candidate', 'agent_package_install','agent_packages_list'] : ['agent_skill_read'] }) }
+  const dependencies = { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: action === 'install' ? ['agent_package_install'] : ['agent_skill_read'] }) }
   let bot = await createPersonalAgent(config, dependencies)
   t.after(() => bot.close())
   assert.match(await bot.prompt('安装 report-helper 技能'), /已安装/)

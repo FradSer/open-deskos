@@ -58,6 +58,98 @@ for (const source of ['text', 'voice']) test('stop only the active ' + source + 
   await service.close()
 })
 
+for (const source of ['text', 'voice']) test('first visible ' + source + ' draft can stop a short stream before its terminal event', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ready = Promise.withResolvers(), response = Promise.withResolvers()
+  let terminal, stopped, emit
+  const finish = reason => { terminal ??= reason; response.resolve('finished') }
+  const { service } = fixture({
+    prompt: (_text, snapshot) => {
+      emit = snapshot
+      snapshot('partial')
+      setTimeout(() => finish('stop'), 60)
+      ready.resolve()
+      return response.promise
+    },
+    stopTurn: () => { finish('aborted'); return true },
+  })
+  service.subscribe(status => {
+    if (status.stopInput && status.message) stopped = service.stopTurn(status.ownerTurnId)
+  })
+  if (source === 'text') service.sendText('first')
+  else { await service.toggle(); void service.toggle() }
+  await ready.promise
+  assert.equal(stopped, undefined, 'publishing a draft must not reenter the prompt callback')
+  t.mock.timers.tick(100)
+  assert.equal(terminal, 'aborted')
+  assert.equal(stopped, true)
+  emit('late')
+  t.mock.timers.tick(100)
+  assert.equal(service.status.message, '')
+  await service.pending
+  assert.match(service.status.message, /已停止生成/)
+  await service.close()
+})
+
+test('only the first stoppable draft bypasses the update interval', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const done = Promise.withResolvers()
+  let emit
+  const { service } = fixture({
+    prompt: (_text, snapshot) => { emit = snapshot; return done.promise },
+    stopTurn: () => true,
+  })
+  service.sendText('stream')
+  emit('first')
+  t.mock.timers.tick(0)
+  assert.equal(service.status.message, 'first')
+  emit('second')
+  emit('third')
+  t.mock.timers.tick(99)
+  assert.equal(service.status.message, 'first')
+  t.mock.timers.tick(1)
+  assert.equal(service.status.message, 'third')
+  emit('pending')
+  assert.equal(service.stopTurn(service.status.ownerTurnId), true)
+  t.mock.timers.tick(100)
+  assert.equal(service.status.message, '')
+  done.resolve('late')
+  await service.pending
+  await service.close()
+})
+
+test('the display withdraws Stop before asynchronous completion cleanup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const cleanup = Promise.withResolvers(), release = Promise.withResolvers()
+  let notify
+  const adapter = sessionAdapter({
+    subscribe(fn) { notify = fn; return () => {} },
+    async prompt() { notify({ type: 'message_end', message: {
+      role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Final only' }],
+    } }) },
+    abort() { assert.fail('A terminal answer cannot be cancelled') },
+  }, { async beginTurn(text) {
+    if (!text) { cleanup.resolve(); await release.promise }
+  } })
+  const { service } = fixture(adapter)
+  t.after(() => service.close())
+  service.sendText('short reply')
+  await cleanup.promise
+  const id = service.status.ownerTurnId
+  try {
+    t.mock.timers.tick(100)
+    assert.equal(service.status.stopInput, undefined)
+    assert.equal(service.status.message, '', 'a completed answer cannot appear as a stoppable draft')
+    assert.equal(service.stopTurn(id), false)
+    assert.equal(service.sendText('too early'), false)
+  } finally {
+    release.resolve()
+    await service.pending
+  }
+  assert.equal(service.status.message, 'Final only')
+  assert.equal(service.status.state, 'idle')
+})
+
 test('a failed delegation stop cannot reverse the owner stop or republish its control', async t => {
   const log = t.mock.method(console, 'warn', () => {})
   const ready = Promise.withResolvers(), release = Promise.withResolvers()
@@ -87,15 +179,18 @@ test('a failed delegation stop cannot reverse the owner stop or republish its co
   assert.match(service.status.message, /已停止生成/)
 })
 
-test('a delivery acknowledgment revokes the ordinary stop control', async () => {
+test('a delivery acknowledgment revokes the ordinary stop control and queued first draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let owner, complete
   const { service } = fixture({
-    prompt: (_text, _emit, _reply, current) => { owner = current; return new Promise(resolve => { complete = resolve }) },
+    prompt: (_text, emit, _reply, current) => { owner = current; emit('draft'); return new Promise(resolve => { complete = resolve }) },
     stopTurn: () => assert.fail('delivery cannot be undone by a generation stop'),
   })
   service.sendText('follow up')
   assert.equal(service.status.stopInput, true)
   owner.requireDeliveryAcknowledgement()
+  t.mock.timers.tick(100)
+  assert.equal(service.status.message, '')
   assert.equal(service.status.stopInput, undefined)
   assert.equal(service.stopTurn(owner.id), false)
   complete('delivery tracked')

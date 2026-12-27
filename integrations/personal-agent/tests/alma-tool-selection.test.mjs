@@ -69,6 +69,11 @@ test('the installed catalog can combine tools without a label and keep analysis 
   assert.deepEqual(callable[0], ['coding_task_status', 'odk_data'])
   assert.deepEqual(callable[1], [])
   assert.deepEqual(visibleTools(generations[1]).map(t => t.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer'])
+  for (const generation of generations) {
+    const user = generation.messages.findLast(message => message.role === 'user').content
+    const advertised = JSON.parse(/Available tools for this turn: (\[.*\])\./.exec(user)[1])
+    assert.deepEqual(advertised.sort(), visibleTools(generation).map(tool => tool.name).sort())
+  }
   assert.doesNotMatch(JSON.stringify(generations), /private-selection-marker|generation quality brief/)
 })
 
@@ -225,6 +230,29 @@ test('tool selection uses one presentable snapshot and excludes stale confirmati
   assert.deepEqual(input.references.confirmations, [{ id: shown.id, confirmation: shown.confirmation }])
   assert.doesNotMatch(JSON.stringify(input), /PRIVATE_HIDDEN/)
   turn.clear()
+})
+
+test('selecting a delegation tool alone never tells the parent to relay an old result', async () => {
+  const tools = ['agent_start', 'agent_input', 'agent_status', 'agent_list']
+  const catalog = () => tools.map(name => ({ name, annotations: { readOnlyHint: name === 'agent_status' } }))
+  let selected
+  const turn = createToolTurn({ catalog, select: async () => ({ tools: [selected] }) })
+  for (selected of tools) {
+    const { context } = await turn.prepare('Check my assignment.')
+    assert.doesNotMatch(context, /Relay the finished child result|requested format|template/i)
+  }
+})
+
+test('a staged installation needs candidate inspection, while installed inventory remains independently selectable', async () => {
+  const install = 'agent_package_install', inspect = 'agent_package_candidate', list = 'agent_packages_list'
+  const catalog = () => [install, inspect, list].map(name => ({ name, annotations: { readOnlyHint: name !== install } }))
+  let tools = [inspect, install]
+  const turn = createToolTurn({ catalog, select: async () => ({ tools }) })
+  await turn.prepare('Install the staged package.')
+  assert.deepEqual([...turn.getSelected()], [inspect, install])
+  tools = [list]
+  await turn.prepare('Which packages are installed?')
+  assert.deepEqual([...turn.getSelected()], [list])
 })
 
 test('Alma pairs an operation only with installed read-only discovery or result tools', async () => {

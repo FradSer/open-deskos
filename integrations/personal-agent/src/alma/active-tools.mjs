@@ -12,7 +12,7 @@ export function isPtcDenylisted(name) {
 const TOOL_COMPANIONS = {
   agent_start: ['agent_status'],
   agent_input: ['agent_status'],
-  agent_package_install: ['agent_package_candidate', 'agent_packages_list'],
+  agent_package_install: ['agent_package_candidate'],
   agent_mcp_call: ['agent_mcp_tools'],
   intent_save: ['odk_data'],
   coding_task_start: ['coding_task_status'],

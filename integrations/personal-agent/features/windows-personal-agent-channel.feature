@@ -128,6 +128,13 @@ Feature: The voice control channel is a named pipe gated by the shared channel t
     And resident startup checks report an explicit Windows role skip
     And extracted configuration checks still run on each host
 
+  Scenario: The Windows display can stop only the current owner turn
+    Given the Windows display receives a partial reply through the private named pipe
+    When the owner stops that turn and sends a new request
+    Then the simulated central host receives the stop once
+    And a late stop for the first turn only refreshes the current status
+    And the second reply reaches the display without recording audio
+
   Scenario: The central display modules load from a flattened release
     Given the current Personal Agent sources and Shell modules in the release layout
     And the release has no repository runtime/shell directory

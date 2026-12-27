@@ -14,11 +14,11 @@ import { projectModelMethods, selectDurableModel } from './durable-model.mjs'
 import { importLegacyContext } from './durable-legacy-context.mjs'
 import { bindConnectorAdmission } from './connector-admission.mjs'
 import { stripLegacyMemoryContext } from './memory.mjs'
-import { readAnalysisContext, readResidentHistory } from './history-evidence.mjs'
+import { historyReportStep, readAnalysisContext, readResidentHistory } from './history-evidence.mjs'
 
 /** @typedef {{status: 'succeeded'|'failed', output: string, diagnostics: {severity: 'info'|'warn'|'error', code?: string, message: string}[], truncated: boolean}} ComputationOutcome */
 /** @typedef {{requestId: string, taskId: string, callId: string, source: string, truncated: boolean, kind: 'computation', learningEligible: false}} ComputationStart */
-/** @typedef {{read: (signal?: AbortSignal) => Promise<{content: string, privateData: boolean}>, currentOnly: boolean, onPrivateData?: () => void}} OwnerMemoryProjection */
+/** @typedef {{read: (signal?: AbortSignal) => Promise<{content: string, privateData: boolean}>, currentOnly: boolean, historyExhausted?: boolean, onPrivateData?: () => void}} OwnerMemoryProjection */
 
 const Thread = defineDoc({
   kind: 'odk.bot-thread', version: 1, scope: 'conversation', history: 'latest', fork: 'current',
@@ -94,7 +94,7 @@ function residentModels(source, admissions, current) {
     }
     if (!approval || !current(approval.requestId)) throw Error('Missing current model admission')
     const events = source.streamSimple(model, context, approval.toolChoice ? { ...options, toolChoice: approval.toolChoice } : options)
-    return approval.privateRounds ? privateResponseStream(events, approval.privateRounds) : events
+    return approval.privateRounds ? privateResponseStream(events, approval.privateRounds, approval.historyReport) : events
   }
   return projectModelMethods(source, key => key === 'streamSimple' ? stream : undefined)
 }
@@ -182,11 +182,14 @@ function restorePrivateThinking(messages, start, privateRounds) {
 
 /** @param {ReturnType<import('@earendil-works/pi-ai').Models['streamSimple']>} events
  * @param {PrivateRounds} privateRounds */
-function privateResponseStream(events, privateRounds) {
+function privateResponseStream(events, privateRounds, historyReport = false) {
   const withoutThinking = message => ({ ...message, content: message.content.filter(part => part.type !== 'thinking') })
   return new Proxy(events, { get(target, key) {
     if (key === 'result') return async () => {
       const response = await target.result()
+      if (historyReport && (response.stopReason === 'toolUse' || hasToolCall(response))) {
+        throw Error('The final history answer cannot request more tools')
+      }
       // Some providers need their own reasoning on tool continuation. Retain
       // it only in the active request, never in the journal or recovery state.
       if (response.stopReason === 'toolUse' && hasToolCall(response)) {
@@ -238,6 +241,7 @@ function inspectionTools(cwd, target) {
  * customTools?: import('@earendil-works/pi-coding-agent').ToolDefinition[], tools?: string[],
  * thinkingLevel?: import('@earendil-works/pi-ai').ModelThinkingLevel, instructions?: string, legacyDirectory?: string,
  * thread?: string, requestId?: string, discussion?: boolean,
+ * taskContext?: () => string,
  * subagent?: {takeSteers: () => string[], touchActivity?: () => void, maxSteps?: number},
  * durableDirectory?: string, ephemeral?: boolean, available?: readonly import('@earendil-works/pi-ai').Model<import('@earendil-works/pi-ai').Api>[], signal?: AbortSignal,
  * observeInspectionTools?: (tools: import('@earendil-works/pi-durable').ToolRegistration[]) => import('@earendil-works/pi-durable').ToolRegistration[],
@@ -352,7 +356,9 @@ export async function createDurableAgentSession(options, { createTarget = create
       const run = await ownedRun(requestId, api, context)
       if (!run) return undefined
       const bound = ownerMemory
-      const currentInput = activeInput
+      const historyReport = bound?.projection.historyExhausted
+      // The saved request omits the original list of available tools.
+      const currentInput = historyReport ? undefined : activeInput
       let projected = [...messages]
       const saved = currentInput?.saved ?? bound?.text
       const index = saved === undefined ? -1 : await inputPosition(projected, saved, run, api, context)
@@ -375,7 +381,7 @@ export async function createDurableAgentSession(options, { createTarget = create
           projected[index] = { ...message }
           applyTurnContext(projected[index], { memory: current.content })
         }
-        if (bound.privateResponse) restorePrivateThinking(projected, index + 1, bound.privateRounds)
+        if (bound.privateResponse && !historyReport) restorePrivateThinking(projected, index + 1, bound.privateRounds)
         if (bound.projection.currentOnly) projected = [...projected.slice(0, index).filter(item => item.role === 'system'), ...projected.slice(index)]
       }
       if (codeMode && !bound?.projection.currentOnly) {
@@ -383,11 +389,15 @@ export async function createDurableAgentSession(options, { createTarget = create
         if (end < 0) throw Error('Current owner request is missing')
         projected = placePackageContexts(priorTurns(projected, end))
       }
-      if (clock) {
+      // Add current task guidance to the provider view only. Old receipts
+      // in the journal cannot trigger a handoff on the next owner request.
+      const taskContext = currentInput && options.taskContext?.()
+      if (clock || taskContext) {
         const index = projected.findLastIndex(item => item.role === 'user')
         if (index < 0) throw Error('Current owner request is missing')
         const message = projected[index] = { ...projected[index] }
-        applyTurnContext(message, { dynamic: clock })
+        if (taskContext) applyTurnContext(message, { dynamic: taskContext })
+        if (clock) applyTurnContext(message, { dynamic: clock })
       }
       // Pi stores system sections as patches. A bot can change its name or
       // instructions while old messages keep their original public author.
@@ -395,13 +405,14 @@ export async function createDurableAgentSession(options, { createTarget = create
         projected = collapseSystemMessages(normalizeContext({ messages: projected })).messages
       }
       if (projectSteers) projected = projectSteers(projected)
-      const step = maxSteps === undefined ? null : budgetStep(run.turns, maxSteps, projected)
+      const step = historyReport ? historyReportStep(projected)
+        : maxSteps === undefined ? null : budgetStep(run.turns, maxSteps, projected)
       if (step) projected = step.messages
       if (connector) await connector.check()
       if (!isActive(requestId, context)) return undefined
       const last = { ...projected.at(-1) }
       projected[projected.length - 1] = last
-      admissions.set(last, { requestId, toolChoice: step?.toolChoice, privateRounds: bound?.privateResponse ? bound.privateRounds : undefined })
+      admissions.set(last, { requestId, toolChoice: step?.toolChoice, historyReport, privateRounds: bound?.privateResponse ? bound.privateRounds : undefined })
       return { messages: projected }
     },
   }), hook(ToolTask, {
@@ -465,6 +476,9 @@ export async function createDurableAgentSession(options, { createTarget = create
       env: target ? () => target.env : undefined, extensions: [authority],
       thinkingLevel, maxTurns: options.discussion ? 1 : maxSteps,
       settings: { retry: settingsManager?.getRetrySettings() ?? { enabled: false },
+        // The owner must see short drafts before the display's 100 ms refresh.
+        // Let Pi publish progress in memory. Keep its deferred storage policy.
+        progress: options.thread?.startsWith('owner/') ? { partialIntervalMs: 25 } : undefined,
         compaction: { enabled: codeMode }, stream: { timeoutMs: 90000 } },
     })
     options.signal?.throwIfAborted()

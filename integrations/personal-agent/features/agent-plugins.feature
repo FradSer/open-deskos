@@ -201,6 +201,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     When the real model installs packages and delegates saved and temporary reports
     Then all six core scenarios retain host grading and completion checks
     And the MCP report does not create automatic experience
+    And the offline provider calls experience tools only when Pi offers them
     And a restarted saved child retrieves a full seeded experience fixture
     And plan inspection makes no external request and reads no credentials
 
@@ -302,11 +303,25 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then it retains only bounded status, count, and evidence-match facts
     And it identifies the configured model used in that attempt
     And it excludes generated text, quoted text, and receipt content
-    And generation diagnostics retain only reported reasoning counts and output truncation counts
+    And generation diagnostics retain reported token counts and output truncation counts
     And plugin failures retain only fixed host validation categories
     And tool failures retain only fixed tool identities and error categories
     And a tool outside the current selection reports an authorization failure
     And report grading retains only a fixed marker category without answer text
+
+  Scenario: Live generation separates cached input from the full prompt
+    Given Pi reports uncached input, cache reads, cache writes, and output
+    When the runner records generation usage
+    Then the prompt count includes all three input counts and excludes output
+    And missing or invalid counts cannot create a prompt total
+
+  Scenario: Live tool diagnostics count completed results from the current round
+    Given a failed tool result precedes a successful Code Mode result in the same round
+    And a nested call failed while the script completed
+    When the runner records tool diagnostics
+    Then it counts direct and nested results and errors separately
+    And it groups unknown tool names as other
+    And earlier rounds, script text, arguments, and private output supply no tool identities
 
   Scenario: An owner replies to the original Pi session message
     Given a durable completion message retains its exact source and session
@@ -463,6 +478,14 @@ Feature: Personal Agent owns a bounded plugin runtime
     When the host checks the evidence
     Then the correction identifies the check and citation by position
     And it contains no receipt text or model output
+
+  Scenario: A passed check has no valid evidence array
+    Given the verifier marks an answer as passed without one to four citations
+    When the host requests its single correction
+    Then it identifies the check and each incorrect citation in other passed checks
+    And formatting and returning one calculated result belong to the same derivation
+    And the correction can identify eligible computations without quoting private text
+    And a check without supporting evidence still requires review
 
   Scenario: A calculation uses one derivation check
     Given a child retrieves a method and computes the requested answer

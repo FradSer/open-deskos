@@ -130,12 +130,16 @@ It refuses unsupported model configuration instead of selecting another provider
 Credentials enter the container through standard input.
 Credentials and provider responses do not enter host logs or evidence.
 The report retains request counts, token counts, stage outcomes, scores, and source fingerprints.
+Pi reports uncached input, cache reads, and cache writes separately.
+The report includes `promptTokens` only when Pi supplies all three counts.
 It retains reported reasoning counts and counts generation calls that reach the output limit.
 Missing reasoning counts remain unknown.
 Plugin diagnostics retain bounded statuses, receipt-match facts, and counts without generated explanations or receipt text.
 Fixed host validation categories identify rejected structure, scope, citations, and lesson text.
 Report grading identifies missing, multiple, invalid, or valid result markers without retaining answer text.
 Tool diagnostics retain fixed capability identities and failure categories without source, arguments, or error text.
+The report counts direct and nested tool results and errors separately for each round.
+Only completed calls in the Code Mode result identify nested tools.
 The controller compares source fingerprints before and after the run.
 A changed source sample prevents a passed result.
 Container results remain provisional until the host completes source validation.

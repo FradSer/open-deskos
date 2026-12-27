@@ -402,7 +402,13 @@ The worker records completed source IDs to avoid duplicate imports.
 Each Durable reset selects a separate Mem0 scope.
 
 The `history_search` tool uses Mem0 search and dated facts.
-It keeps up to 32 KiB of facts and permits two targeted searches within that limit.
+An explicit history request starts with up to 16 facts in relevance order.
+The model can make two more searches with five results by default and a maximum of 16 each.
+The preview and both searches share a 32 KiB limit.
+The preview and search results keep the Mem0 `user` and `assistant` labels when available.
+Mem0 estimates the source. An assistant suggestion cannot establish that the owner completed an action.
+When the turn reaches either limit, the resident sends the collected facts once and removes the tools and scripts.
+The model must answer from the available evidence. The resident rejects further tool calls for that turn.
 The model checks the event and each required value before it gives an answer.
 It reports missing evidence when it cannot establish the requested fact.
 The automatic memory projection stays outside the transcript.
@@ -602,7 +608,7 @@ The host controls access to data, tools, devices, and credentials.
 | Limit a temporary model request | `electron/network.ts`, `electron/pre-turn-analysis.ts` | [Deadline](../src/alma/isolated-generation.mjs) and [Durable session](../src/durable-generation.mjs) |
 | Accept speech and text | `electron/speech`, `electron/send-dedupe.ts`, `server-go/internal/threads/idleturn.go` | [Speech](../src/alma/speech.mjs), [request IDs](../src/alma/send-dedupe.mjs), and [resident input](../src/service.mjs) |
 | Analyze a request and restrict tools | `electron/tool-analysis.ts`, `pre-turn-analysis.ts`, `analysis-input.ts`, `turn-tool-gate.ts`, `server-go/internal/toolanalysis` | [Analysis](../src/alma/tool-analysis.mjs), [deadline](../src/alma/pre-turn.mjs), and [admission](../src/turn-tools.mjs) |
-| Retrieve private memory | `electron/pre-turn-analysis.ts` and `server-go/internal/memories/retrieve.go` | [Deadline](../src/alma/pre-turn.mjs) and [Mem0 worker](../mem0/worker.py) |
+| Retrieve private memory | `electron/pre-turn-analysis.ts`, `memory-service.ts`, `tools/recall.ts`, and `server-go/internal/memories/retrieve.go` | [Deadline](../src/alma/pre-turn.mjs), [history](../src/history-evidence.mjs), and [Mem0 worker](../mem0/worker.py) |
 | Place context and filter output | `electron/turnContext.ts`, `turn-prompt.ts`, `server.ts`, `assistantOutput.ts` | [Turn context](../src/alma/turn-context.mjs) and [assistant output](../src/alma/assistant-output.mjs) |
 | Set direct and script access | `electron/tools/activeToolSet.ts`, `ptcExecutorTool.ts` | [Active tools](../src/alma/active-tools.mjs) |
 | Wait for a child | `electron/tools/task.ts`, `taskOutput.ts`, `foregroundTaskPromotion.ts`, `agentExecutor.ts` | [Task output](../src/alma/task-output.mjs) |
@@ -710,6 +716,11 @@ Direct SSH task-control targets use the same environment allowlist.
 Local control helpers retain their application environment for existing endpoint configuration.
 
 The resident sends drafts only for the active submission.
+For owner threads, Pi can publish a draft every 25 milliseconds with its usual deferred storage.
+The display shows the first draft on the next event loop turn.
+It groups later updates in intervals of 100 milliseconds.
+The host removes the stop control before it starts final cleanup.
+It admits the next turn after cleanup.
 The host uses the [text after the last tool call](../src/alma/assistant-output.mjs) for display, speech, and completion checks.
 If no text follows that call, the host uses the committed assistant text for this submission.
 Earlier progress cannot duplicate a final answer.

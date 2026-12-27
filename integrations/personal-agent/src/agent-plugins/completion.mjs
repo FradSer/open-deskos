@@ -4,7 +4,7 @@ const VALIDATION_CORRECTIONS = Object.freeze({
   schema: 'Use exactly status, summary, and checks. Overall status must be passed or needs_review. Supply a nonempty summary and one to 32 checks.',
   check_schema: 'Every check must contain a nonempty requirement, a valid scope, status passed or needs_review, and an evidence array. Use no extra fields.',
   scope: 'Use only admission, completion, or derivation. Formatting or returning calculated output belongs to derivation, not external completion. Computation receipts can support derivation only. Cite underlying tool receipts for external completion or admission.',
-  citation: 'Replace each mismatched quote with a short exact substring of the corresponding successful nontruncated receipt. Prefer a distinctive literal value or phrase from a single line. Preserve every quote, backslash, and space. Do not reconstruct or decode text. Use needs_review when evidence is insufficient.',
+  citation: 'Copy each id and a short exact substring from the corresponding successful, nontruncated receipt. Preserve quotes, backslashes, and spaces. Never quote headers or the answer. If evidence is insufficient, use needs_review with empty evidence and set the overall status to needs_review.',
   computation_required: 'Merge the inputs, method, computation and formatting of one requested result into one derivation check. EVERY passed derivation must cite an actual computation. For a simple observation use completion and cite the observation.',
   handoff_required: 'A passed foreground handoff requires a completion citation from the matching child_result. Parent work and admissions cannot substitute for a child result. Use needs_review if a result is missing.',
   unresolved: 'Overall status must be needs_review when a requested check lacks eligible evidence. Truncated receipts cannot support a passed check. Do not convert insufficient evidence into success.',
@@ -25,6 +25,18 @@ export function pluginFormatCorrection(error, receipts = []) {
   const base = 'Return only the exact completion JSON schema. Both status fields permit only passed or needs_review. Check requested outcomes only. Preserve evidence and scope requirements.'
   if (!(error instanceof AgentValidationError) || !Object.hasOwn(VALIDATION_CORRECTIONS, error.code)) return base
   const positions = error.positions.filter(item => /^checks\[\d+\](?:\.evidence\[\d+\])?$/.test(item))
+  if (error.code === 'citation') {
+    const checks = positions.filter(item => !item.includes('.evidence'))
+    const citations = positions.filter(item => item.includes('.evidence'))
+    const usable = eligibleReceipts(receipts)
+    return [
+      base,
+      checks.length && `Invalid evidence array at ${checks.join(', ')}. Every passed check requires an array of one to four citations.`,
+      citations.length && `Replace invalid citations at ${citations.join(', ')}. Copy a distinctive value or phrase directly from a single line of the matching receipt.`,
+      VALIDATION_CORRECTIONS.citation,
+      usable.some(item => item.kind === 'computation') && `For a calculated result, verify the inputs, method, formatting and returned answer in one derivation check. Cite the computation and its supporting source. ${computationHint(usable)}`,
+    ].filter(Boolean).join(' ')
+  }
   const location = positions.length ? ` Check ${positions.join(', ')}.` : ''
   const eligible = error.code === 'computation_required' ? ` ${computationHint(eligibleReceipts(receipts))}`
     : error.code === 'handoff_required' ? ` ${handoffHint(foregroundResults(receipts))}` : ''
@@ -114,6 +126,7 @@ export function validateCompletion(value, receipts) {
   if (!exactKeys(value, ['status', 'summary', 'checks']) || !['passed', 'needs_review'].includes(value.status)
     || typeof value.summary !== 'string' || !value.summary.trim() || value.summary.length > 1000
     || !Array.isArray(value.checks) || value.checks.length < 1 || value.checks.length > 32) throw new AgentValidationError('schema')
+  const invalidCitations = []
   for (const [index, check] of value.checks.entries()) {
     if (!exactKeys(check, ['requirement', 'scope', 'status', 'evidence']) || typeof check.requirement !== 'string'
       || !check.requirement.trim() || check.requirement.length > 1000 || !['passed', 'needs_review'].includes(check.status)) throw new AgentValidationError('check_schema')
@@ -127,11 +140,14 @@ export function validateCompletion(value, receipts) {
         const invalid = Array.isArray(check.evidence) && check.evidence.length <= 4
           ? check.evidence.flatMap((citation, i) => validateCitations([citation], receipts, check.scope === 'admission', check.scope === 'derivation')
             ? [] : [`checks[${index}].evidence[${i}]`]) : []
-        throw new AgentValidationError('citation', invalid)
+        if (invalid.length) invalidCitations.push(...invalid)
+        else invalidCitations.push(`checks[${index}]`)
+        continue
       }
       if (check.scope === 'derivation' && !check.evidence.some(citation => receipts.find(receipt => receipt.id === citation.id)?.kind === 'computation')) throw new AgentValidationError('computation_required', `checks[${index}]`)
     } else if (!Array.isArray(check.evidence) || check.evidence.length > 4) throw new AgentValidationError('check_schema')
   }
+  if (invalidCitations.length) throw new AgentValidationError('citation', invalidCitations)
   if (value.status === 'passed') {
     if (value.checks.some(check => check.status !== 'passed')) throw new AgentValidationError('unresolved')
     const cited = new Set(value.checks.filter(check => check.scope === 'completion').flatMap(check => check.evidence.map(item => item.id)))

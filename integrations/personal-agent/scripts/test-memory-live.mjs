@@ -3,13 +3,13 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { createHistoryEvidence } from '../src/history-evidence.mjs'
+import { createHistoryEvidence, historyIngestionPrompt } from '../src/history-evidence.mjs'
 import { createMem0Backend } from '../src/mem0.mjs'
 import { createMemoryStore } from '../src/memory.mjs'
 import { readProactiveFile } from '../src/proactive-private.mjs'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { withOpenDeskOSClient } from '../src/model-client-identity.mjs'
-import { answerHistoryQuestion } from './history-eval-durable.mjs'
+import { evaluateHistoryQuestion } from './history-eval-durable.mjs'
 
 const { values } = parseArgs({ options: {
   dataset: { type: 'string' }, question: { type: 'string' }, 'bm25-cache': { type: 'string' },
@@ -63,8 +63,7 @@ try {
   let facts = 0
   for (const [ordinal, { index, date }] of order.entries()) {
     const messages = row.haystack_sessions[index].map(({ role, content }) => ({ role, content }))
-    const result = await history.ingest(String(index + 1), messages, { created_at: date },
-      `The messages were recorded at ${date}. Use this as their observation date. Preserve distinct events, completed actions, plans, and estimates.`)
+    const result = await history.ingest(String(index + 1), messages, { created_at: date }, historyIngestionPrompt(date))
     facts += result.length
     if ((ordinal + 1) % 10 === 0 || ordinal + 1 === order.length) console.log(JSON.stringify({ indexed: ordinal + 1, total: order.length, facts }))
   }
@@ -83,8 +82,10 @@ try {
     const answerStarted = performance.now()
     const modelRuntime = withOpenDeskOSClient(await ModelRuntime.create({ signal: AbortSignal.timeout(45000) }))
     try {
-      output.answer = await answerHistoryQuestion({ cwd: stateDir, modelRuntime, selected: values['answer-model'],
-        evidence, question: row.question, questionDate: row.question_date })
+      const evaluation = await evaluateHistoryQuestion({ cwd: stateDir, modelRuntime, selected: values['answer-model'],
+        evidence, question: row.question, questionDate: row.question_date }, row.answer)
+      Object.assign(output, evaluation)
+      if (evaluation.answerStatus !== 'complete') process.exitCode = 1
       output.model = values['answer-model']
       output.reference = row.answer
       output.answerMs = performance.now() - answerStarted
