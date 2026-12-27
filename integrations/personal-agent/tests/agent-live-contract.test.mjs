@@ -112,6 +112,23 @@ test('generation usage records reported reasoning only and excludes message cont
   }
 })
 
+test('generation usage restores cached prompt tokens without counting output or unreported fields', () => {
+  const usage = { input: 208, cacheRead: 1024, cacheWrite: 16, output: 131, reasoning: 9 }
+  const call = {}
+  recordLiveGenerationUsage(call, { stopReason: 'toolUse', usage })
+  assert.deepEqual(call, { stopReason: 'toolUse', inputTokens: 208, cacheReadTokens: 1024, cacheWriteTokens: 16,
+    promptTokens: 1248, outputTokens: 131, reasoningTokens: 9 })
+  for (const invalid of [undefined, null, -1, NaN, Infinity, 0.5, Number.MAX_SAFE_INTEGER, 'private', { text: 'private' }]) {
+    const entry = {}
+    recordLiveGenerationUsage(entry, { stopReason: 'private', usage: { ...usage, input: 'private', output: 'private', cacheWrite: invalid } })
+    assert.equal(entry.promptTokens, undefined)
+    assert.doesNotMatch(JSON.stringify(entry), /private/)
+    const incomplete = {}
+    recordLiveGenerationUsage(incomplete, { stopReason: 'stop', usage: { ...usage, cacheRead: invalid } })
+    assert.equal(incomplete.promptTokens, undefined)
+  }
+})
+
 test('child acceptance binds one fresh admission to its exact turn and identity revision', () => {
   const identity = { id: 'reporter', revision: 'a'.repeat(64) }
   const before = new Map([['existing', 1]])
@@ -266,10 +283,15 @@ for (const resources of ['default', 'explicit']) test(`the delivery core runner 
   assert.equal(report.coverage, 'delivery_core')
   assert.deepEqual(report.toolSelections.map(entry => entry.phase), report.scenarios.map(entry => entry.name))
   assert(report.calls.every(call => call.kind === 'generation'))
+  assert(report.calls.every(call => call.promptTokens === 0 && call.cacheReadTokens === 0 && call.cacheWriteTokens === 0))
+  assert(report.toolChecks.some(check => check.phase === 'saved-training' && check.tools.includes('agent_mcp_call')
+    && check.nestedResults > 0 && check.nestedErrors === 0))
+  assert(!report.toolChecks.some(check => check.phase === 'saved-training' && check.tools.some(name => name.startsWith('experience_'))))
+  assert.equal(report.toolChecks.filter(check => check.phase === 'saved-restart' && check.tools.includes('experience_read')).length, 1)
   assert(report.toolSelections.every(entry => entry.valid && entry.catalogSize > entry.tools.length))
   assert.deepEqual(report.toolSelections.find(entry => entry.phase === 'saved-restart').tools, ['agent_list', 'agent_input'])
   assert.doesNotMatch(JSON.stringify(report), /private-selection|unknown_fixture|task_query|Host-admitted workflow/)
-  assert(restart.experienceReads > 0)
+  assert.equal(restart.experienceReads, 1)
   assert.equal(report.taskChecks.find(check => check.phase === 'saved-training').learning, 'skipped')
   assert.deepEqual(report.restartExperience, { source: 'host_fixture', entries: 1 })
 })
