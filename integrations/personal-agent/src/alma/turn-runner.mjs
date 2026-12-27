@@ -138,6 +138,9 @@ function responseSnapshots(onSnapshot) {
       } else if (event.type === 'message_end') {
         failed = ['error', 'aborted', 'length'].includes(event.message.stopReason)
         if (!failed) {
+          // Pi ends each tool step with a separate assistant message. A final
+          // reply replaces all of its progress, including text after a call.
+          if (event.message.stopReason === 'stop' && getFinalResponseText(event.message).trim()) completed.length = 0
           // Never retain thinking, arguments or the contents of a tool result.
           for (const part of event.message.content) {
             if (part.type === 'text') completed.push({ type: 'text', text: part.text })

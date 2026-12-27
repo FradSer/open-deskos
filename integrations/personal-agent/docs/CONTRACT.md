@@ -403,6 +403,8 @@ Each Durable reset selects a separate Mem0 scope.
 
 The `history_search` tool uses Mem0 search and dated facts.
 It keeps up to 32 KiB of facts and permits two targeted searches within that limit.
+When the turn reaches either limit, the resident removes all tools from the next model request.
+The model must answer from the available evidence. The resident rejects further tool calls for that turn.
 The model checks the event and each required value before it gives an answer.
 It reports missing evidence when it cannot establish the requested fact.
 The automatic memory projection stays outside the transcript.

@@ -324,6 +324,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the bot displays the model response in the owner's language
     And the next tool selection has no copy of the private request
 
+  Scenario: The initial history search fails after tool selection
+    Given the resident selected conversation history for a question
+    When Mem0 cannot return the initial preview
+    Then the model receives the question and the unavailable state without tools
+    And a new owner question can search again
+
   Scenario: Live verification uses the same configured model as Pi
     Given a model uses environment references for the provider key and request headers
     When the host prepares the isolated live check
@@ -418,13 +424,50 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the initial description is available only when no final text follows the tools
     And failed attempts and tool results never supply answer text
 
+  Scenario: A final generation replaces all progress from earlier tool messages
+    Given a tool message contains visible text after its tool call
+    When the model returns a separate final generation
+    Then the resident shows only the new answer in the final snapshot
+    And the evaluation cannot assemble a valid answer from two incomplete generations
+
   Scenario: Public history evaluation uses the resident reader
     Given a public question has dated evidence and an answer key
     When the operator selects a Pi model to answer the question
     Then an isolated Durable turn receives the question and the resident evidence projection
     And only the bounded history search tool is available
     And the answer key and unrelated owner data never enter generation
+    And the requested answer format follows the dated question
     And an unavailable model fails before generation
+
+  Scenario: A history turn reserves a final answer after the search budget ends
+    Given a resident or an evaluation has the dated history preview
+    When the model uses both follow-up searches in one round or consumes the remaining bytes
+    Then the next generation receives the available evidence and no tools
+    And the model must give a final answer or identify missing facts
+    And a provider that requests another tool cannot start a new search or generation
+    And the next owner question has a separate search budget
+
+  Scenario: Both history readers retain the same checks in the final request
+    Given the resident and the evaluation need several dated facts for a total
+    When each reader uses its last permitted search
+    Then its final request retains the instructions to check each value and separate completed actions from plans
+    And only the earlier requests tell the model to search for missing facts
+    And the answer key stays outside the evaluation request
+
+  Scenario: Complete retrieval does not establish a complete answer
+    Given the reader has retrieved every reference source
+    When the provider reports a normal stop midway through the final answer
+    Then the evaluation reports an incomplete answer and exits with a failure
+    And the report keeps the retrieval counts without the partial reply or private evidence
+    And the scorer does not compare that fragment with the reference
+
+  Scenario: The evaluation separates stream completion from answer quality
+    Given a model can search history before it answers
+    When the reader receives an interrupted stream, a token limit or a tool boundary
+    Then the report identifies the cause without publishing tool arguments or provider errors
+    And an intermediate tool message cannot supply the answer
+    When the model returns a complete answer after the search
+    Then the scorer reports an exact reference match or asks for review of different wording
 
   Scenario: Mem0 sends batches that fit the selected embedding endpoint
     Given the operator configures a maximum of ten texts per request

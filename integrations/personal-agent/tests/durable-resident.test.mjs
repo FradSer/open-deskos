@@ -575,9 +575,101 @@ test('Mem0 history projection keeps dated facts and bounds follow-up searches', 
   assert.deepEqual(evidence.preview.map(item => item.source), ['launch', 'training'])
   assert.match(evidence.preview[0].text, /17 credits/)
   assert.match(evidence.preview[1].text, /42 credits/)
+  assert.equal(evidence.exhausted, false)
   assert((await evidence.search('training')).some(item => item.source === 'training'))
+  assert.equal(evidence.exhausted, false)
   await evidence.search('launch')
+  assert.equal(evidence.exhausted, true)
   await assert.rejects(evidence.search('launch'), /budget/)
+})
+
+test('history evaluation reserves a tool-free final generation after a batch of searches', async t => {
+  const { evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { dir } = await fixture(t)
+  const scope = fixtureMem0().scope('fixture', 'history')
+  await scope.put('hours', 'Each shift took seven hours.', { created_at: '2026-01-01' })
+  const calls = [1, 2].map(i => ({ type: 'toolCall', name: 'history_search', id: 'hours-' + i, arguments: { query: 'shift' } }))
+  for (const ignore of [false, true]) {
+    const evidence = await createHistoryEvidence(scope, 'initial')
+    const choices = []
+    const modelRuntime = runtime((_context, n, options) => {
+      choices.push(options.toolChoice)
+      if (n === 1) return assistant(calls, 'toolUse')
+      if (ignore && n === 2) return assistant([{ ...calls[0], id: 'ignored' }], 'toolUse')
+      return assistant('{"answer":"Seven hours."}')
+    })
+    const result = await evaluateHistoryQuestion({ cwd: dir, modelRuntime, selected: fixtureModel.provider + '/' + fixtureModel.id,
+      question: 'How long was each shift?', evidence, questionDate: '2026-04-01' }, 'Seven hours.')
+    assert.equal(modelRuntime.requests.length, 2)
+    const [first, final] = modelRuntime.requests
+    assert.deepEqual(visibleTools(first).map(tool => tool.name), ['history_search'])
+    assert.equal(choices[1], 'none')
+    assert.deepEqual(visibleTools(final), [])
+    assert.match(JSON.stringify(final.messages), /seven hours/)
+    assert.match(final.messages.at(-1).content, /final answer/i)
+    assert.equal(result.answerStatus, ignore ? 'tool_boundary' : 'complete')
+  }
+})
+
+test('a failed history preview removes tools only for the current question', async t => {
+  const { config } = await fixture(t)
+  const scope = config.mem0.scope
+  config.mem0.scope = (owner, kind) => ({
+    ...scope(owner, kind),
+    search: async query => {
+      if (query === 'First question') throw Error('PRIVATE_BACKEND_ERROR')
+      return []
+    },
+  })
+  const models = runtime(() => assistant('Unknown.'))
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools: ['history_search'] }) })
+  t.after(() => bot.close())
+  await bot.prompt('First question')
+  await bot.prompt('Next question')
+  const [failed, next] = models.requests
+  assert.deepEqual(visibleTools(failed), [])
+  assert.match(JSON.stringify(failed), /unavailable[\s\S]*First question/)
+  assert.doesNotMatch(JSON.stringify(failed), /history_search|PRIVATE_BACKEND_ERROR/)
+  assert.deepEqual(visibleTools(next).map(tool => tool.name).sort(), ['codemode', 'history_search'])
+  assert.doesNotMatch(JSON.stringify(next), /unavailable|First question/)
+})
+
+test('resident history stops offering direct and Code Mode searches when the available bytes run out', async t => {
+  const { config } = await fixture(t)
+  const date = '2026-02-01T07:00:00Z', source = '1'
+  const overhead = Buffer.byteLength(JSON.stringify([{ date, source, text: '' }]))
+  const searches = []
+  const scope = config.mem0.scope
+  config.mem0.scope = (owner, kind) => ({
+    ...scope(owner, kind),
+    search: async query => {
+      searches.push(query)
+      const bytes = query === 'detail' ? 1024 : 31 * 1024 - 1
+      return [{ created_at: date, id: source, memory: 'x'.repeat(bytes - overhead) }]
+    },
+  })
+  const choices = []
+  const models = runtime((_context, n, options) => {
+    choices.push(options.toolChoice)
+    if (n === 1) return assistant([{ type: 'toolCall', name: 'codemode', id: 'search',
+      arguments: { code: 'text(await tools.history_search({query:"detail"}))' } }], 'toolUse')
+    return assistant('No further evidence.')
+  })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools: ['history_search'] }) })
+  t.after(() => bot.close())
+  await bot.prompt('Original question')
+  await bot.prompt('Next question')
+  assert.deepEqual(searches, ['Original question', 'detail', 'Next question'])
+  const [first, final, next] = models.requests
+  assert.deepEqual(visibleTools(first).map(tool => tool.name).sort(), ['codemode', 'history_search'])
+  assert.deepEqual(visibleTools(final), [])
+  assert.equal(choices[1], 'none')
+  assert.doesNotMatch(JSON.stringify(final.messages.filter(m => ['system', 'user'].includes(m.role))), /history_search/)
+  assert.match(JSON.stringify(final.messages), /Original question/)
+  assert.deepEqual(visibleTools(next).map(tool => tool.name).sort(), ['codemode', 'history_search'])
+  assert.doesNotMatch(JSON.stringify(next), /Original question|final answer now/)
 })
 
 test('Durable generation isolates owner conditions and briefing from scoped reading access', async t => {
@@ -1182,7 +1274,7 @@ test('old entries need an explicit scope before tool analysis can use them', asy
 })
 
 test('public history evaluation uses a private Durable question and only the resident search tool', async t => {
-  const { answerHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { answerHistoryQuestion, evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
   const { dir } = await fixture(t)
   const selected = fixtureModel.provider + '/' + fixtureModel.id
   const evidence = { preview: [{ text: 'The first reading was twelve.', source: '1' }], search: async query => {
@@ -1193,16 +1285,139 @@ test('public history evaluation uses a private Durable question and only the res
     assert.deepEqual(visibleTools(context).map(tool => tool.name), ['history_search'])
     const request = JSON.stringify(context.messages)
     assert.match(request, /second measurement/)
+    const question = context.messages.find(message => message.role === 'user').content
+    assert.match(question, /second measurement[\s\S]*\{"answer":"\.\.\."\}/)
     assert.match(request, /first reading was twelve/)
     assert.doesNotMatch(request, /REFERENCE_ANSWER|Isolated fixture skill/)
     if (count === 1) return assistant([{ type: 'toolCall', id: 'evidence', name: 'history_search', arguments: { query: 'second reading' } }], 'toolUse')
     assert.match(request, /second reading was five/)
-    return assistant('Five.')
+    return assistant('{"answer":"Five."}')
   })
   const input = { cwd: dir, modelRuntime: models, selected, evidence,
     question: 'What was the second measurement?', questionDate: '2026-03-10', answer: 'REFERENCE_ANSWER' }
   await assert.rejects(answerHistoryQuestion({ ...input, selected: 'missing/model' }), /unavailable/)
   assert.equal(models.requests.length, 0)
-  assert.equal(await answerHistoryQuestion(input), 'Five.')
+  const result = await evaluateHistoryQuestion(input, 'REFERENCE_ANSWER')
+  assert.equal(result.answer, 'Five.')
+  assert.equal(result.answerStatus, 'complete')
+  assert.equal(result.correctness, 'needs_review')
+  assert.deepEqual(result.turns.map(turn => [turn.stream, turn.stopReason, turn.toolCalls]),
+    [['done', 'toolUse', 1], ['done', 'stop', 0]])
   assert.equal(models.requests.length, 2)
 })
+
+test('history scoring reads only the final generation after a tool with trailing text', async t => {
+  const { evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { dir } = await fixture(t)
+  for (const [trailing, final, expected] of [
+    ['Checking', '{"answer":"seven"}', 'complete'],
+    ['{"answer":', '"seven"}', 'incomplete_answer'],
+  ]) {
+    const modelRuntime = runtime((_context, count) => count === 1
+      ? assistant([{ type: 'toolCall', id: 'search', name: 'history_search', arguments: { query: 'reading' } },
+        { type: 'text', text: trailing }], 'toolUse')
+      : assistant(final))
+    const result = await evaluateHistoryQuestion({ cwd: dir, modelRuntime, selected: fixtureModel.provider + '/' + fixtureModel.id,
+      evidence: { preview: [], search: async () => [] }, question: 'What was the reading?', questionDate: '2026-04-18' }, 'seven')
+    assert.equal(result.answerStatus, expected)
+    assert.equal(result.correctness, expected === 'complete' ? 'exact_match' : 'not_scored')
+    assert.equal(modelRuntime.requests.length, 2)
+  }
+})
+
+test('public history evaluation rejects a normal stop midway through the answer after full recall', async t => {
+  const { answerHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { dir } = await fixture(t)
+  const modelRuntime = runtime(() => assistant('{"answer":"The first visit took two hours. The second visit took'))
+  const evidence = { preview: ['Two hours.', 'Five hours.', 'A future visit.'].map((text, i) => ({ text, source: String(i + 1) })) }
+  const input = { cwd: dir, modelRuntime, selected: fixtureModel.provider + '/' + fixtureModel.id,
+    evidence, question: 'What was the total time for the completed visits?', questionDate: '2026-04-18' }
+  await assert.rejects(answerHistoryQuestion(input), /incomplete/i)
+  assert.equal(modelRuntime.requests.length, 1)
+})
+
+test('public history evaluation distinguishes transport, limits, tools and answer correctness', async t => {
+  const { evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { dir } = await fixture(t)
+  const input = { cwd: dir, selected: fixtureModel.provider + '/' + fixtureModel.id, question: 'How long?',
+    evidence: { preview: [{ text: 'PRIVATE_FACT', source: '1' }] }, questionDate: '2026-04-18' }
+  const complete = '{"answer":"Seven hours."}'
+  const cases = [
+    [assistant(complete), 'complete'],
+    [assistant('{"answer":"PRIVATE_FRAGMENT'), 'incomplete_answer'],
+    [assistant('{"answer":""}'), 'incomplete_answer'],
+    [assistant(complete, 'length'), 'output_limit'],
+    [assistant(complete, 'toolUse'), 'tool_boundary'],
+    [assistant([{ type: 'text', text: complete },
+      { type: 'toolCall', name: 'history_search', id: 'call', arguments: { query: 'PRIVATE_QUERY' } }]), 'tool_boundary'],
+    [assistant('PRIVATE_FRAGMENT', 'aborted'), 'aborted'],
+    [{ ...assistant('', 'error'), errorMessage: 'PRIVATE_ERROR' }, 'provider_error'],
+    [{ ...assistant('', 'error'), errorMessage: 'Stream ended without finish_reason' }, 'truncated_stream'],
+    [{ ...assistant('', 'error'), errorMessage: 'Stream ended before a terminal response event' }, 'truncated_stream'],
+  ]
+  for (const [message, expected] of cases) {
+    const modelRuntime = runtime(() => message)
+    const result = await evaluateHistoryQuestion({ ...input, modelRuntime }, 'Seven hours.')
+    assert.equal(result.answerStatus, expected)
+    assert.equal(result.correctness, expected === 'complete' ? 'exact_match' : 'not_scored')
+    assert.equal(result.answer, expected === 'complete' ? 'Seven hours.' : undefined)
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/)
+    assert.equal(modelRuntime.requests.length, 1)
+  }
+  const interim = runtime((_context, n) => n === 1
+    ? assistant([{ type: 'text', text: complete },
+      { type: 'toolCall', name: 'history_search', id: 'call', arguments: { query: 'PRIVATE_QUERY' } }], 'toolUse')
+    : assistant(''))
+  const emptyFinal = await evaluateHistoryQuestion({ ...input, modelRuntime: interim,
+    evidence: { ...input.evidence, search: async () => [] } }, 'Seven hours.')
+  assert.equal(emptyFinal.answerStatus, 'incomplete_answer')
+  assert.equal(emptyFinal.correctness, 'not_scored')
+  assert.equal(interim.requests.length, 2)
+  for (const failure of ['eof', 'disconnect', 'error']) {
+    const error = { ...assistant('', 'error'), rawStopReason: 'PRIVATE_REASON', errorMessage: 'PRIVATE_ERROR' }
+    const modelRuntime = { ...runtime(), streamSimple: () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'start', partial: assistant('PRIVATE_FRAGMENT') }
+        if (failure === 'disconnect') throw Error('PRIVATE_ERROR')
+        if (failure === 'error') yield { type: 'error', reason: 'error', error }
+      },
+      result: async () => failure === 'error' ? error : assistant(complete),
+    }) }
+    const result = await evaluateHistoryQuestion({ ...input, modelRuntime }, 'Seven hours.')
+    assert.equal(result.answerStatus, failure === 'error' ? 'provider_error' : 'truncated_stream')
+    assert.equal(result.correctness, 'not_scored')
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/)
+  }
+})
+
+for (const reader of ['resident', 'evaluation']) {
+  test(`the ${reader} retains the history verification instructions without inviting further searches`, async t => {
+    const { config, dir } = await fixture(t)
+    const question = 'How many hours did the completed sessions take in total?'
+    const models = runtime((_context, n) => n === 1
+      ? assistant(['first', 'second'].map(query => ({ type: 'toolCall', name: 'history_search', id: query, arguments: { query } })), 'toolUse')
+      : assistant(reader === 'resident' ? 'Unknown.' : '{"answer":"Unknown."}'))
+    if (reader === 'resident') {
+      const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+        createToolSelector: () => async () => ({ tools: ['history_search'] }) })
+      t.after(() => bot.close())
+      await bot.prompt(question)
+    } else {
+      const { evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+      const evidence = await createHistoryEvidence(config.mem0.scope('fixture', 'history'), question)
+      const result = await evaluateHistoryQuestion({ cwd: dir, modelRuntime: models, evidence, question,
+        selected: fixtureModel.provider + '/' + fixtureModel.id, questionDate: '2026-03-10' }, 'PRIVATE_KEY_VALUE')
+      assert.equal(result.answerStatus, 'complete')
+    }
+    assert.equal(models.requests.length, 2)
+    const [first, final] = models.requests.map(request => JSON.stringify(
+      request.messages.filter(message => message.role === 'user' || message.role === 'system')))
+    assert.match(first, /Use history_search for a missing part/)
+    assert.doesNotMatch(final, /history_search|PRIVATE_KEY_VALUE/)
+    for (const prompt of [first, final]) {
+      assert.match(prompt, /verify each required value separately/)
+      assert.match(prompt, /Keep completed actions separate from plans and estimates/)
+      assert.match(prompt, /A related event cannot fill a gap/)
+    }
+  })
+}

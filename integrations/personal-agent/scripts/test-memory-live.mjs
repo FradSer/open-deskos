@@ -9,7 +9,7 @@ import { createMemoryStore } from '../src/memory.mjs'
 import { readProactiveFile } from '../src/proactive-private.mjs'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { withOpenDeskOSClient } from '../src/model-client-identity.mjs'
-import { answerHistoryQuestion } from './history-eval-durable.mjs'
+import { evaluateHistoryQuestion } from './history-eval-durable.mjs'
 
 const { values } = parseArgs({ options: {
   dataset: { type: 'string' }, question: { type: 'string' }, 'bm25-cache': { type: 'string' },
@@ -83,8 +83,10 @@ try {
     const answerStarted = performance.now()
     const modelRuntime = withOpenDeskOSClient(await ModelRuntime.create({ signal: AbortSignal.timeout(45000) }))
     try {
-      output.answer = await answerHistoryQuestion({ cwd: stateDir, modelRuntime, selected: values['answer-model'],
-        evidence, question: row.question, questionDate: row.question_date })
+      const evaluation = await evaluateHistoryQuestion({ cwd: stateDir, modelRuntime, selected: values['answer-model'],
+        evidence, question: row.question, questionDate: row.question_date }, row.answer)
+      Object.assign(output, evaluation)
+      if (evaluation.answerStatus !== 'complete') process.exitCode = 1
       output.model = values['answer-model']
       output.reference = row.answer
       output.answerMs = performance.now() - answerStarted

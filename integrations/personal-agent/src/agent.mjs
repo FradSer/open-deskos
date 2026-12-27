@@ -46,7 +46,7 @@ import { createAgentCatalogRuntime } from './agent-catalog/tools.mjs'
 import { loadPrivateRecommendationConfig, createConfiguredPrivateSources, createConfiguredScheduleConflict, createGmailRoutineSources, createPrivateMcpObserver } from './recommendations/index.mjs'
 import { openAgentTasks } from './agent-tasks/runtime.mjs'
 import { createAgentTaskTools } from './agent-tasks/tools.mjs'
-import { HISTORY_INSTRUCTIONS, createHistoryEvidence, createHistoryIndexer, createHistoryTools, renderHistoryPreview } from './history-evidence.mjs'
+import { createHistoryEvidence, createHistoryIndexer, createHistoryTools, historyProjection } from './history-evidence.mjs'
 
 const PROPOSAL_ACTIONS = new Set(['memory_update', 'user_app_install', 'coding_task_start', 'coding_task_history'])
 const PROPOSAL_TASK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -515,17 +515,14 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         }
       },
       context: async () => {
-        if (readingHistory()) return historyEvidence ? HISTORY_INSTRUCTIONS + '\n' : ''
+        if (readingHistory()) return ''
         const destination = ownerTurn?.applications
           ? `Application tools address the originating desk ${JSON.stringify(ownerTurn.applications.host)}. Connection loss cannot redirect them.\n` : ''
         const data = reviewed?.context?.(toolTurn.getSelected()) ?? ''
         return packageReference(packages?.context()) + destination + data + remoteContext()
       },
       memory: () => {
-        if (readingHistory()) {
-          const content = historyEvidence ? renderHistoryPreview(historyEvidence.preview) : 'Mem0 conversation memory is unavailable for this request. State that you cannot verify the requested past event.\n'
-          return { currentOnly: true, read: async () => ({ content, privateData: true }), onPrivateData: () => plugins?.markPrivateData() }
-        }
+        if (readingHistory()) return historyProjection(historyEvidence, () => plugins?.markPrivateData())
         const previous = config.childAgent?.previousAnswer
         if (!memory && !plugins && !previous) return undefined
         // Project only the displayed result for this turn. Keep the parent request out of the private journal.
