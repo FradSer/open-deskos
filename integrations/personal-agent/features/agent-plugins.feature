@@ -1,16 +1,16 @@
 Feature: Personal Agent owns a bounded plugin runtime
   Scenario: Conversation does not claim task verification
-    Given the selected workflow is conversation and completion is enabled
+    Given a turn invokes no tools and completion is enabled
     When the Agent answers without an execution request
     Then completion remains not_run without a verification model request
     And the reply contains no unfinished-task or learning warning
 
   Scenario: A read-only query verifies evidence without automatic procedural learning
-    Given the selected workflow reads current data or retained task status
+    Given a read-only call retrieves current data or retained task status
     When completion checks the actual source receipts
     Then its result describes the query evidence rather than an external effect
     And automatic procedural learning remains skipped
-    And an execution request without receipts still requires review
+    And selection alone cannot certify that an operation occurred
 
   Scenario: Plugin models receive literal receipt text at the provider boundary
     Given a tool returns JSON with quotes, backslashes, Unicode, and misleading receipt headers
@@ -30,7 +30,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     And successful computation still cannot prove an external action
 
   Scenario: Explicit owner notes enter current model context after restart
-    Given the owner saved a note through the routed memory tool
+    Given the owner saved a note through the selected memory tool
     When the resident restarts and receives another owner request
     Then the actual Durable model request contains that private note as reference data
     And later updates and deletion change the next request's memory block
@@ -153,12 +153,12 @@ Feature: Personal Agent owns a bounded plugin runtime
     And it reads the installed Skill resources through fixed DeskOS tools
     And source draft changes do not replace the installed content
 
-  Scenario: MCP calls retain the discovered installed revision and workflow authority
+  Scenario: MCP calls use the discovered installed revision and the current grant
     Given a requested task matches an installed MCP connector
     When the resident discovers and calls its tool through Durable Code Mode
     Then it passes the discovered installed revision and schema-valid arguments
     And a replaced revision requires new discovery before invocation
-    And a conversation or inventory-only workflow cannot invoke the connector
+    And a turn without the selected call tool cannot invoke the connector
     And duplicate mutations share the existing turn-level replay reservation
 
   Scenario: Temporary and saved agents execute separate tasks
@@ -168,6 +168,33 @@ Feature: Personal Agent owns a bounded plugin runtime
     And temporary children have no durable identity memory
     And saved identities preserve their identity and experience across restarts
     And a running saved child displays its avatar in the conversation
+
+  Scenario: Inspect tool selection without executing an owner request
+    Given a synthetic case and the installed capability catalog
+    When the operator selects a live tool check
+    Then Pi uses the configured model for one private analysis per case
+    And the report contains only installed names and bounded metadata
+    And the runner accepts a valid empty selection and rejects an unavailable analysis
+    And it never dispatches a tool or starts a conversation
+    And plan inspection and invalid case IDs require no credentials or inference
+
+  Scenario: Overview acceptance follows the current Pi configuration
+    Given an operator selected a model and a thinking level
+    When the live runner checks an isolated Overview generation
+    Then the provider receives that selection within its native output limit
+    And the model can omit a synthetic source or select no facts
+    And displayed facts must bind to current readings and respect owner preferences
+    And no tool is available to the generator
+
+  Scenario: Agent acceptance uses the resident tool selector
+    Given a delivery core or saved report evaluation without a Jev credential
+    When the coordinator receives a synthetic owner request
+    Then the current Pi model selects capabilities from the installed catalog
+    And analysis shares the request budget with worker and completion generation
+    And the report excludes private analysis and unknown tool names
+    And no classifier credential enters the isolated runner
+    And only a coordinator request can admit the child
+    And the host grades actual child receipts and results
 
   Scenario: Delivery core acceptance checks saved experience after restart
     Given the default live evaluation and isolated synthetic state
@@ -246,7 +273,7 @@ Feature: Personal Agent owns a bounded plugin runtime
   Scenario: Explicit live request resources retain the default and execution bounds
     Given the default live request allowance is 80 shared requests
     When an operator explicitly selects an allowance up to 256 requests
-    Then generation and Jev share that exact allowance
+    Then tool analysis, generation and explicit provider probes share that exact allowance
     And invalid, duplicate, and excessive options fail before dispatch
     And deadlines, output limits, scenarios, and quality checks remain unchanged
     And request exhaustion requires a refused dispatch, not only an exactly used allowance
@@ -278,12 +305,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And generation diagnostics retain only reported reasoning counts and output truncation counts
     And plugin failures retain only fixed host validation categories
     And tool failures retain only fixed tool identities and error categories
+    And a tool outside the current selection reports an authorization failure
     And report grading retains only a fixed marker category without answer text
 
   Scenario: An owner replies to the original Pi session message
     Given a durable completion message retains its exact source and session
     When the owner sends text with that message, source key, and source revision
-    Then the resident resolves the saved reference before Jev routes the owner text
+    Then the resident resolves the saved reference and forwards the owner text without model routing
     And only the uniquely configured matching project and session can receive a follow-up
     And stale, ambiguous, unavailable, or unknown delivery references cannot send or replay a prompt
     And native list summaries and full status records can differ without changing the original session
@@ -342,12 +370,11 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then readiness immediately names the ordinary model without another Jev request
     And Jev responses expose only validated answer fields and their real model identity
 
-  Scenario: Ordinary typed routing does not require a generated probability table
-    Given the ordinary model selects among many fixed route criteria
+  Scenario: An ordinary typed judgment preserves the supplied confidence
+    Given the generation model evaluates one typed question
     When it returns one exact choice and a bounded confidence
-    Then the host derives the compatibility distribution without changing confidence
-    And low confidence cannot pass the existing decision gates
-    And the host does not label derived values as calibrated provider probabilities
+    Then the host keeps both fields without deriving a probability table
+    And the decision uses the chosen value without a confidence cutoff
     And Jev retains full typed primitive validation
 
   Scenario: A new owner request follows a later completed session message
@@ -363,7 +390,7 @@ Feature: Personal Agent owns a bounded plugin runtime
   Scenario: AI selects an existing task for a new owner message
     Given a displayed Pi completion and its configured control binding
     When the owner names that task without a reply reference
-    Then initial AI classification can read bounded untrusted task context
+    Then tool analysis can read bounded untrusted task context
     And missing or stale source choices create no reply and can be corrected within that turn
     And the host binds the selected source to the original owner text
     And a valid source reserves its single attempt before saving or publishing
@@ -386,11 +413,9 @@ Feature: Personal Agent owns a bounded plugin runtime
   Scenario: Fresh Pi work differs from reading retained task results
     Given an owner names an existing Pi task without a reply reference
     When the owner asks that Pi to inspect a file again
-    Then classification selects the existing-session workflow even for read-only work
-    And a request for retained status or results selects the task-query workflow
-    And confidence measures workflow meaning rather than session control authority
-    And confidence below 0.8 still requires clarification
-    And the selected handler must validate the exact session and permission before delivery
+    Then the model can choose a continuation tool for new work
+    And it can choose a read-only status tool for retained results
+    And the host must validate the current session and permission before delivery
 
   Scenario: A selected task retains one owner message in its thread
     Given an owner instruction without a reply reference
@@ -426,3 +451,108 @@ Feature: Personal Agent owns a bounded plugin runtime
     When its exact task and project return confirmed admission
     Then the reply reports admission without claiming completion
     And an unknown or mismatched receipt remains unknown without retry
+
+  Scenario: A short experience reference resolves only within its own turn
+    Given the host shows a reference in an experience index
+    When the model requests that reference
+    Then the runtime reads the same active entry from the current scope
+    And a changed turn or a withdrawn entry invalidates the reference
+
+  Scenario: The verifier can identify an incorrect citation without private text
+    Given the verifier cites an unknown receipt or a changed quote
+    When the host checks the evidence
+    Then the correction identifies the check and citation by position
+    And it contains no receipt text or model output
+
+  Scenario: A calculation uses one derivation check
+    Given a child retrieves a method and computes the requested answer
+    When the verifier treats the calculation as an external effect
+    Then the host identifies the citation with the conflicting scope
+    And the answer still needs review until the verifier checks the actual derivation
+
+  Scenario: An observation requires evidence from the source
+    Given successful observation receipts without a computation
+    When the verifier checks the reported value
+    Then its example uses a source receipt with completion scope
+    And the host rejects a derivation without a computation
+
+  Scenario: A foreground result belongs to both the child and the owner turn
+    Given the parent delegates a calculation and waits for the result
+    When the host observes a finished child with a passed verification
+    Then the parent can cite the child result for the requested handoff
+    And an active or unverified child cannot prove a completed handoff
+    And acceptance checks the exact answer and verification of both participants
+
+  Scenario: Each foreground task requires its own result
+    Given the host admitted a foreground task and the wait expired
+    When the parent reads a source or computes the answer independently
+    Then those receipts cannot substitute for the child's verified answer
+    And a completion check can cite a later verified status for that exact task and turn
+    And a different task or an earlier turn cannot satisfy the handoff
+
+  Scenario: A retry replaces only its previous foreground turn
+    Given the parent admitted two foreground tasks
+    When the parent resumes one task and obtains a verified answer
+    Then completion requires a citation for the latest foreground turn of each task
+    And an unsuccessful tool call without an admission cannot change the required turns
+
+  Scenario: A status query can report an unverified state
+    Given the parent reads an unverified child task
+    When the host prepares the status receipt
+    Then the verifier can cite the observed state but cannot cite the unverified answer
+    And a status query, background launch or steering message creates no foreground handoff
+    And the parent can still confirm a background admission
+
+  Scenario: A private child result stays out of independent completion checks
+    Given a delegated child uses a private connector
+    When the parent reports the child's answer or reads it again after restart
+    Then no separate completion request receives the private answer
+    And the host keeps the privacy flag out of task status, lists and tool content
+    And continuing that task preserves its privacy
+    And a new assignment can still provide a verified result
+
+  Scenario: A stored answer without a privacy flag stays private
+    Given an earlier version stored a child answer and its verification status
+    When the parent reads the answer after restart or continues that task
+    Then the owner can still read the answer and its original verification status
+    And no independent completion request receives the old answer
+
+  Scenario: An interrupted task can have private history
+    Given a child read private data before the process stopped
+    And the last saved task record still marked its input as public
+    When the owner continues the interrupted task after restart
+    Then the host treats the retained task history as private
+    And a separate new public assignment can still use independent verification after restart
+
+  Scenario: The owner can see an unresolved handoff without another model request
+    Given the parent has private context or selected the note reader
+    When a foreground task lacks a verified answer
+    Then the owner sees that the delegated result still needs review
+    And no private text enters the notice or an independent check
+    And a background admission alone requires no foreground notice
+
+  Scenario: An admission check cannot certify a delegated result
+    Given a child has only confirmed that a request was accepted
+    When the parent reads the child's answer
+    Then the owner can see that delivery still needs review
+    And the parent has no verified result for that handoff
+
+  Scenario: The parent cites a literal child answer
+    Given a finished and verified child returns quoted text on several lines
+    When the completion checker reads the task receipt
+    Then the receipt contains the original response once with its line breaks and quotes
+    And a different response in structured metadata cannot certify the handoff
+
+  Scenario: A verifier separates a calculation into dependent checks
+    Given the host observes a source read and a completed computation
+    When a passed derivation cites only the read
+    Then the correction identifies the failed check and the available computation IDs
+    And neither the correction nor the instructions contain source text
+    And each passed derivation must still cite a literal part of the computation
+
+  Scenario: Only the child's own answer can substantiate a handoff
+    Given a verified child result with a task identifier and a multiline answer
+    When a completion check cites the identifier or verification metadata
+    Then the host rejects the citation
+    And an exact excerpt from the child's answer is eligible evidence
+    And a truncated response cannot establish completion

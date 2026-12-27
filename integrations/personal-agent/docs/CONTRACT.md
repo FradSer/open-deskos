@@ -1,7 +1,7 @@
 # Personal Agent contract
 
 Read [README](../README.md) for installation, STT configuration, the status protocol, and runtime limits.
-This file owns authorization, intent routing, Hosted Pi control, proposals, and open acceptance limits.
+This file defines authorization, tool selection, Hosted Pi control, proposals, and acceptance limits.
 Read the host deployment runbook before activation or service operations.
 Git history preserves past plans and acceptance runs.
 
@@ -54,7 +54,7 @@ Runtime disable cancels cooperative initialization through its existing cancella
 Default Agent initialization passes this signal to model setup and credential availability checks.
 Cancellation checks stop later startup stages after pending acquisition settles.
 Late session acquisition and failed extension binding abort and dispose the acquired session before initialization rejects.
-Session cancellation requests do not establish immediate interruption of SDK extension binding.
+Cancellation can take time during model and resource setup.
 The management plugin refuses self-disable and unknown component identities.
 Failed lifecycle operations return bounded errors without private component details.
 
@@ -217,7 +217,7 @@ Diagnosis does not extend task service availability or alter ordinary task respo
 
 ## Profiles and memory
 
-Both resident profiles use mandatory typed intent routing and Pi Durable 1.4.0 Code Mode.
+Both resident profiles use Alma tool selection and Pi Durable Code Mode.
 Neither profile has TTS.
 The coding coordinator has `read`, `grep`, `find`, and `ls` plus reviewed system capabilities.
 It has no generic `write`, `edit`, `bash`, or `powershell`, including after resume.
@@ -249,9 +249,9 @@ Set `ODK_PERSONAL_AGENT_CONFIG` to a private absolute path. Use a JSON file.
 The service user owns the configuration directory and key file. Use mode 0700 for the directory and 0600 for the key file.
 Windows uses protected user ACLs.
 Only operator configuration selects production; sandbox and production keep separate transaction states.
-`capabilities` selects only host-reviewed `didi` and `browser` declarations.
-[reviewed-capabilities.mjs](../src/reviewed-capabilities.mjs) owns their validation, factories, Skills, intents, workflows, tool prefixes, lifecycle, and `childAllowed` policy.
-Legacy top-level `didi` and `browser` keys normalize into that map.
+The personal profile accepts `didi`, `browser`, and `desktop` in its `capabilities` map.
+[Reviewed capabilities](../src/reviewed-capabilities.mjs) define validation, factories, Skills, receipts, lifecycle, and child access.
+The host also reads earlier top-level declarations for these capabilities.
 Declaring the same capability in both locations fails validation.
 Capability declarations in the `coding` profile fail validation.
 Unknown identities and factory paths fail validation.
@@ -283,6 +283,11 @@ uv sync --locked --no-install-project --python 3.12
 Use the [Mem0 provider configuration](https://docs.mem0.ai/open-source/configuration) format.
 Supply the extraction model, embedding model, and Qdrant collection in the file.
 The embedding dimensions must match the model.
+Set `embedder.max_batch_size` to the maximum number of texts per request if the endpoint has a lower limit than Mem0.
+The worker uses the SDK default when you omit this positive integer.
+For compatible endpoints, `llm.enable_thinking` sets the extraction request flag on the standard OpenAI API path.
+Omit this boolean to keep the provider default.
+This setting does not change the Pi model or the embedding requests.
 With no Qdrant host or URL, the worker stores vectors in its private state directory.
 Select a new collection for the native keyword and entity indexes.
 Use private model endpoints approved for the data in this service.
@@ -340,13 +345,13 @@ The current-turn command permits one exact write.
 The worker stores the exact owner text and searches it with Mem0.
 The complete note map has a 16 KiB limit.
 Automatic note context has a 4096-byte limit.
-The saved-note workflow reads the current notes outside earlier conversation context.
-Other workflows can include up to eight `pinnedMemoryCategories`.
+A saved-note request reads the current notes in isolation.
+Other requests can include up to eight `pinnedMemoryCategories`.
 The `memory_read` tool lists exact notes or searches them by query.
 Notes are reference data. Only the current owner command supplies permission.
 The host rejects common secret patterns before it writes a note.
 Forget removes the active note from Mem0 recall.
-Durable transcripts and the SDK history follow their own retention rules.
+Durable transcripts and the Console history have separate retention rules.
 
 Retain `memoryFile` in an existing profile to import its private note map.
 The first memory operation imports each legacy name and value once.
@@ -377,10 +382,13 @@ The remember and forget commands change the named notes in Mem0.
 The resident skips an empty, unsafe, or oversized file.
 It also skips a file that matches a common credential pattern or the configured legacy `memoryFile` path.
 Ordinary turns can use the file while Mem0 is unavailable.
+A request for disabled notes or history still uses one isolated Pi generation.
+The model receives the unavailable state without a grant to read or change the disabled store.
+The host cannot confirm a note action through a suggestion while Mem0 is disabled.
 The host passes the file to the model as private reference data for the current request.
 The snapshot stays outside the persisted input.
 Background history extraction receives only the owner text for a turn that uses the file.
-The history workflow uses dated Mem0 facts for past events.
+Conversation history provides dated Mem0 facts for past events.
 
 ### Conversation memory
 
@@ -393,12 +401,12 @@ On start, the worker can import eligible retained turns from the latest 2048 tra
 The worker records completed source IDs to avoid duplicate imports.
 Each Durable reset selects a separate Mem0 scope.
 
-The history workflow uses Mem0 search and dated facts.
+The `history_search` tool uses Mem0 search and dated facts.
 It keeps up to 32 KiB of facts and permits two targeted searches within that limit.
 The model checks the event and each required value before it gives an answer.
 It reports missing evidence when it cannot establish the requested fact.
 The automatic memory projection stays outside the transcript.
-Hosted Pi history uses its own `task_query` workflow.
+A Hosted Pi session has a separate history tool.
 
 ### Experience and feedback
 
@@ -456,66 +464,63 @@ Use the DiDi app when structured state is absent.
 Payment and unpaid-account handling remain in DiDi's account/app flow.
 Never restore transaction state from before a possibly accepted order.
 
-## Intent routing
+## Tool selection
 
-Every resident owner turn receives a typed intent judgment before turn state, memory reads, suggestion queries, conversation inference, or capabilities.
-Touch proposal confirmation also classifies its actual phrase before execution.
-No regex shortcut bypasses routing.
-The TypeSafe Choice API selects a closed intent; code owns dispatch.
-Router state contains unchanged user text, bounded previous-turn context, available tools, and displayed proposal phrases.
-Private memory files, credentials, and live readings are excluded.
+The [turn runner](../src/alma/turn-runner.mjs) accepts typed text and the original voice transcript.
+A [private Durable task](../src/durable-private-task.mjs) asks the active Pi model which installed tools the request needs.
+[Alma tool analysis](../src/alma/tool-analysis.mjs) reads the last complete selection object.
+The [host](../src/turn-tools.mjs) resolves names against the current catalog.
+It accepts an exact match or a unique match without regard to case.
+It removes duplicates and unknown names.
+A request can use tools from several capabilities.
 
-| Intent | Allowed workflow |
-| --- | --- |
-| `session_continue` | Resolve the exact existing session or retained remote source reference, then prompt it |
-| `task_query` | Read targets, session status, history, and retained remote Pi conclusions |
-| `intent_manage` | Create, edit, mute, or read owner-authored natural-language Intents; a wish does not authorize an order |
-| `session_control` | Cancel a turn or end a resolved session |
-| `coding_work` | Start work on an explicit configured target/project |
-| `agent_work` | Admit or continue a general DeskOS child task |
-| `agent_identity` | Save or update an explicitly requested child identity |
-| `widget_create`, `app_create` | Draft/check; install only when requested |
-| `app_query` | Read installed packages and placement |
-| `app_manage` | Explicit existing package lifecycle/placement changes |
-| `package_query` | Read installed agent packages and named candidates |
-| `package_manage` | Apply requested Skill or MCP package lifecycle changes |
-| `suggestions` | Read private proposals without conversation inference |
-| `proposal_response` | Validate the displayed phrase and subsequent turn |
-| `odk_data` | Read current measurements, state, and time |
-| `memory` | Apply explicit current-turn remember/forget policy |
-| `history` | Read dated evidence from past exchanges in the current resident conversation |
-| `ride` | Use the reviewed quote/order transaction |
-| `browse` | Use the reviewed browser session and requested page actions |
-| `extension` | Invoke reviewed capabilities or installed MCP tools |
-| `conversation` | Converse without specialized mutations |
-| `clarify` | Ask; invoke no downstream model or capability |
+Selection receives descriptions, both ends of long messages, and bounded references.
+References can include current tasks, displayed confirmations, and visible feedback IDs.
+The host reads the [last eligible exchange](../src/history-evidence.mjs) from the current Durable journal.
+Each excerpt has a limit of 500 UTF-16 code units.
+A tool exchange can supply the owner request only.
+A reset, private lookup, or incomplete turn stops the search.
+The host supplies no private notes, proposal evidence, or credentials to the selector.
+The assistant receives the full original request.
+A previous clarification cannot extend the current request or authorize an operation.
 
-Restrict capabilities to the selected workflow at execution time.
-The `extension` handler receives registered names and bounded descriptions.
-It cannot substitute task, application, proposal, or package lifecycle mutations.
-The package-management workflow permits MCP calls only for an explicitly requested connector action.
-The [agent package contract](AGENT_CATALOG.md) owns installation, revision, credential, and connector lifecycle rules.
-The [child task contract](AGENT_TASKS.md) owns general task execution and saved identities.
-After parent admission, the host selects the fixed internal `agent_execute` workflow for that child.
-A child creates no Jev client and performs no second intent classification.
-Only the composition root can select child execution.
-Task text and role guidance cannot select it or expand its tools.
-Tool discovery and evidence collection occur during execution; admission does not certify feasibility or completion.
-Hosted Pi retains its separate full coding capability.
+An empty `tools` list selects no capabilities.
+The 30-second analysis budget includes the history read and tool selection.
+The provider has up to 25 seconds within that budget.
+If the deadline expires during the history read, the host skips the selection request.
+After an analysis error or a timeout, the fallback selects only installed read-only `read`, `skill_read`, and `agent_skill_read` tools.
+Cancellation withdraws the selection immediately.
+The assistant can ask the owner for clarification or use `personal_agent_proposals` to inspect suggestions.
+A history search excludes all other capabilities for that turn.
 
-Register each reviewed capability once as an initially inactive Durable tool.
-Activate the current intent's execution allowlist.
-The provider transport advertises only `codemode`.
-The persisted execution configuration retains active reviewed names for historical direct calls.
-Exact historical direct calls use the same parameter validation and executor as nested calls.
-Inactive tools cannot be discovered or executed.
-Completion, failure, and cancellation deactivate the selected entries.
-Startup and failed inference retain no prior intent.
-Wrong-entry errors do not authorize wrappers, substitution, replay, or mutation retry.
+A confirmed button uses the exact current action and destination that the host reserved.
+A reply to a bound Pi message uses its retained source and the current owner text.
+Neither operation needs speculative tool selection.
+A text confirmation still needs the selected tool and the exact displayed phrase.
 
-Reserve identical mutations before execution, once per actual user turn, across both entries.
+The [agent package contract](AGENT_CATALOG.md) defines installation, revision, credential, and connector limits.
+The [child task contract](AGENT_TASKS.md) defines task execution and saved identities.
+Only the host can start a child with its own restricted catalog.
+A child uses that catalog directly. Role text and task text cannot expand it.
+Hosted Pi retains its separate coding environment.
+
+The resident registers each reviewed tool once.
+Pi exposes the selected tools directly and through `codemode`.
+The [active set](../src/alma/active-tools.mjs) adds installed read-only companions for results and prerequisite inspections.
+For `intent_save`, the model can inspect the installed `odk_data` catalog and copy exact field names.
+The model must call `agent_start`, `widgetReadme`, and `widgetRenderer` directly.
+Scripts cannot call these tools.
+In Code Mode only, Pi supplies script declarations and keeps the direct-only tools available.
+A private lookup or a child has no display tools.
+The same validation and execution checks apply to direct calls and nested calls.
+Completion, failure, and cancellation withdraw active tools.
+Historical calls cannot restore permission.
+Direct calls, Code Mode calls, and confirmed proposal actions share one mutation reservation per owner turn.
 Canonical argument digests avoid retaining private arguments.
-Reject repeats after success, partial side effects, failure, or while pending.
+A change to waiting options or an inspected revision cannot authorize the same operation twice.
+The host can release a reservation after a local precondition rejects the request before dispatch.
+After dispatch, reject repeats during execution and after any outcome.
+This includes failure and an unknown outcome.
 Reviewed `readOnlyHint: true` queries remain repeatable.
 Absent hints conservatively mark mutations.
 A new explicit turn resets reservations but preserves tool-specific authorization and unknown-outcome gates.
@@ -525,22 +530,22 @@ Unknown tools and invalid arguments are call errors, not proof of service unavai
 Historical readings do not establish current conditions.
 Raw metrics cannot establish assessments without applicable thresholds or source assessments.
 
-Jev is optional for both profiles in intent routing, proposals, and owner follow-ups.
-Overview generation uses the configured generation model and makes no Jev request.
-`ODK_JEV_PROVIDER=disabled` prevents Jev client construction and network requests.
-It does not remove the default Watch. Proposals do not use a Jev classifier.
-When Jev is unavailable or not configured, the configured ordinary model supplies typed judgments in a separate zero-tool session.
-The host validates answer types, intent identifiers, probabilities, and thresholds before it activates capabilities.
-Ordinary model confidence is an estimate; it is not calibrated Jev confidence.
-Ordinary choice output contains only the selected option and confidence.
-The host derives a compatibility distribution; it is not a model-generated or calibrated probability distribution.
-A failed optional Jev transport is not retried during the same runtime.
+### Saved Intent judgments
+
+The [Intent judge](../src/intent-judgment.mjs) checks a saved condition against permitted evidence after the host checks its schedule.
+Its choices are `satisfied`, `unsatisfied`, and `unknown`.
+A change requires `approve`. The other choices are `reject` and `unclear`.
+The host validates the selected value without a probability cutoff.
+The [judgment client](../src/judgment-client.mjs) preserves the provider's reported values.
+It never derives a probability distribution from confidence.
+
+Jev is optional. Set `ODK_JEV_PROVIDER=disabled` to use the configured generation model for judgments.
+An unavailable classifier leaves ordinary generation available.
+A failed Jev client waits for an authentication refresh before another attempt.
+Tool selection, suggestions, and Overview use the configured generation model directly.
 Jev credentials use the native Pi authentication chain for the selected classifier provider.
 `ODK_JEV_MODEL` defaults to the selected provider's Jev model and accepts only Jev models.
-`ODK_JEV_TIMEOUT_MS` defaults to 10000; allowed range is 1000–30000.
-`ODK_JEV_INTENT_THRESHOLD` defaults to 0.8; it must exceed 0.5 and not exceed 1.
-Coordinator probability and confidence must both meet the threshold.
-Thresholds are operating policy, not calibrated accuracy guarantees.
+Set `ODK_JEV_TIMEOUT_MS` to 1000 through 30000 milliseconds. The default is 10000.
 The resident service checks optional Jev once at startup with one fixed public Noul request.
 Successful owner login refreshes native authentication and requests one new public check.
 A verified check restores Jev judgments without restarting the service.
@@ -553,26 +558,18 @@ Unavailable reasons distinguish timeout, network, rate limiting, upstream failur
 Frames contain no credential, key path, or upstream body.
 Client reconnects retain the result without another request; service shutdown aborts the check and rejects late results.
 Missing Jev credentials do not stop initialization.
-Failed ordinary model judgments never fall back to regexes or capability execution.
-Ambiguity asks for clarification.
-Cancel/close aborts inference and suppresses late results.
-Intent selection never replaces confirmation, identity, installation, or unknown-outcome checks.
+A failed judgment cannot change a saved Intent or grant permission.
+The host discards late results after cancellation.
 
 ## Generated plugin creation target
 
 [ADR-0041](../../../runtime/shell/docs/ARCHITECTURE.md#adr-0041) owns composition, private authority, and staged acceptance.
-Voice and text use the existing `widget_create` and `app_create` workflow direction.
-Both workflows can use read-only `odk_data` discovery to reuse existing sources.
-Hosted Pi instructions require exact candidate reports and retain `needs-operator-trust` for missing private authority.
-The Service runtime provides separate operator composition commands; resident creation has no Service mutation tool or provider-specific intent.
-
-The creation workflow resolves an existing plugin and its configured target before Hosted Pi drafts a candidate.
-It reuses reviewed Service templates and reports missing capabilities without inventing endpoints or credentials.
-Candidate identity includes exact UI, Service, and data contract revisions.
-Owner-facing status distinguishes drafted, verified, awaiting operator trust, installed, active, unavailable, and unknown outcomes.
-These are workflow distinctions, not new wire values added to current status frames.
-
-The coordinator returns the admitted work receipt and follows the existing later-turn status workflow.
+The model can select `odk_data` for source discovery and Hosted Pi tools for an authorized draft.
+The host passes the model's validated arguments without adding a creation brief.
+A configured target and project identify the destination.
+A separate operator command controls Service composition.
+Candidate identity includes the exact UI, Service, and data contract revisions.
+An admission receipt identifies the work. Inspect its later status and evidence separately.
 A finished Hosted Pi answer does not establish independent verification or activation.
 `needs-operator-trust` identifies missing exact execution or private grants; it cannot create them.
 Credential collection uses a system-owned path, never a spoken reply or generated form.
@@ -580,13 +577,100 @@ Direct CLI calls and Hosted Pi retain the same runtime enforcement and operation
 Uncertain mutations require reconciliation, never automatic replay.
 
 The [acceptance scenarios](../../service-runtime/features/generated-plugins.feature) precede new lifecycle tools or wider intent authority.
-Intent and Home tests use controlled sources and routing; they do not establish real model drafting or physical voice input.
+The tests use controlled sources. They cannot establish live model drafting or device behavior.
 Local Docker checks establish the restricted producer path with synthetic data.
 Complete creation still requires separately authorized provider and device acceptance.
 
 ## Durable runtime
 
-[durable-agent-session.mjs](../src/durable-agent-session.mjs) implements the resident session port through the Pi Durable Harness.
+The [manifest](../package.json) pins the Pi packages to the same release.
+[durable-runtime.mjs](../src/durable-runtime.mjs) opens the Pi Durable Harness for the resident and Hosted Pi.
+The host registers reviewed tools before it opens the conversation.
+It checks the conversation identity before it updates the model, instructions, and active tools.
+The resident adds the local date, weekday, time and UTC offset to the current request.
+The journal retains the original request without the clock reminder.
+
+The implementation follows [Alma 0.4.3136](https://github.com/yetone/alma/tree/3bf6b2f674418c2fb5240bb81598e7f439d32ed7) under the [MIT license](../src/agent-tasks/ALMA-LICENSE).
+Each port identifies the files and revision that supplied its code.
+Pi Durable owns submissions, generation, tool execution, and storage.
+The host controls access to data, tools, devices, and credentials.
+
+| Operation | Source in Alma | Host implementation |
+| --- | --- | --- |
+| Claim and release a generation | `server-go/internal/genreg`, `electron/server.ts` | [Registry](../src/alma/generation-registry.mjs) and [turn runner](../src/alma/turn-runner.mjs) |
+| Stop an owner turn | `server-go/internal/threads/genctl.go`, `threads/localstop.go`, `turns/finwindow.go` | [Owner stop](../src/alma/turn-runner.mjs) and [resident status](../src/service.mjs) |
+| Limit a temporary model request | `electron/network.ts`, `electron/pre-turn-analysis.ts` | [Deadline](../src/alma/isolated-generation.mjs) and [Durable session](../src/durable-generation.mjs) |
+| Accept speech and text | `electron/speech`, `electron/send-dedupe.ts`, `server-go/internal/threads/idleturn.go` | [Speech](../src/alma/speech.mjs), [request IDs](../src/alma/send-dedupe.mjs), and [resident input](../src/service.mjs) |
+| Analyze a request and restrict tools | `electron/tool-analysis.ts`, `pre-turn-analysis.ts`, `analysis-input.ts`, `turn-tool-gate.ts`, `server-go/internal/toolanalysis` | [Analysis](../src/alma/tool-analysis.mjs), [deadline](../src/alma/pre-turn.mjs), and [admission](../src/turn-tools.mjs) |
+| Retrieve private memory | `electron/pre-turn-analysis.ts` and `server-go/internal/memories/retrieve.go` | [Deadline](../src/alma/pre-turn.mjs) and [Mem0 worker](../mem0/worker.py) |
+| Place context and filter output | `electron/turnContext.ts`, `turn-prompt.ts`, `server.ts`, `assistantOutput.ts` | [Turn context](../src/alma/turn-context.mjs) and [assistant output](../src/alma/assistant-output.mjs) |
+| Set direct and script access | `electron/tools/activeToolSet.ts`, `ptcExecutorTool.ts` | [Active tools](../src/alma/active-tools.mjs) |
+| Wait for a child | `electron/tools/task.ts`, `taskOutput.ts`, `foregroundTaskPromotion.ts`, `agentExecutor.ts` | [Task output](../src/alma/task-output.mjs) |
+| Reserve the last child step for a report | `electron/tools/managedAgents.ts`, `emptySubagentResult.ts`, `agentExecutor.ts` | [Step budget](../src/alma/subagent-budget.mjs) and [provider requests](../src/durable-agent-session.mjs) |
+| Keep original MCP text for verification | `electron/tools/toolResultCleaner.ts` | [Receipt capture](../src/agent-plugins/runtime.mjs) |
+| Read a browser page | `electron/tools/browser.ts` | [Browser](../src/browser/index.mjs) |
+| Display a completed widget | `electron/tools/generativeUI.ts`, `assistantOutput.ts` | [Read-only renderer](../src/alma/widget-renderer.mjs) |
+| Stop repeated reasoning, arguments, and calls | `electron/reasoningLoop.ts`, `runaway-tool-input.ts`, `repeatedToolCall.ts` | [Checks](../src/alma/turn-guards.mjs) and [Durable hooks](../src/alma/durable-turn.mjs) |
+| Schedule suggestions and Home updates | `server-go/internal/heartbeat`, `threadbriefs/pipeline.go`, `afterturn/suggestions.go` | [Heartbeat](../src/recommendations/alma-heartbeat.mjs), [alternatives](../src/recommendations/alma-suggestions.mjs), and [Home updates](../src/home-briefing.mjs) |
+| Select public room history | `server-go/internal/bots/room_lanes.go`, `room_quotes.go` | [Discussion rooms](../src/agent-tasks/rooms.mjs) |
+| Send a message to a running child | `electron/tools/subagentControl.ts`, `server-go/internal/turns/subagent_control.go`, `electron/steerFold.ts`, `electron/liveTurnTail.ts` | [Child controls](../src/alma/subagent-control.mjs) and [continuation](../src/alma/steer-fold.mjs) |
+| Ask the owner to select an option | `electron/tools/askUserQuestion.ts`, `electron/acp-ask-user-question.ts` | [Shell questions](../../../runtime/shell/src/personal-agent-frame.js) |
+| Control Hosted Pi sessions | `server-go/internal/acpsession`, `threads/localsteer.go`, `turns/settle.go` | [Session lifetime](../src/alma/hosted-sessions.mjs) and [input delivery](../src/alma/hosted-steering.mjs) |
+| Read native transcripts and ACP events | `electron/herdr/transcript.ts`, `server-go/ai/acp/stream.go` | [Transcript reader](../../agent-gateway/src/alma-transcript.cjs) and [ACP session](../../agent-gateway/src/acp-session.cjs) |
+| Read a public frame and send input | `electron/mcp-servers/computer-use.ts`, `server-go/internal/computeruse`, `screenlive` | [XFCE worker](../../xfce-agent/README.md#component-boundary) |
+
+The [model adapter](../src/durable-model.mjs) uses Pi to resolve the enabled scope and initial model from the authenticated catalog.
+It does not refresh the catalog during selection.
+An unavailable configured provider cannot redirect a request to another provider.
+
+The resident retrieves ordinary memory context once per turn with a 30-second deadline.
+An empty collection needs no embedding request.
+Explicit note operations read current data after changes.
+
+The [turn runner](../src/alma/turn-runner.mjs) reserves the thread before tool selection.
+The host submits each owner request once.
+An older completion cannot clear a newer generation.
+The host releases the thread after cleanup.
+An explicit owner stop also cancels active delegations on that thread.
+It leaves direct messages, room discussions, and completed results intact.
+The stop control expires before the host releases a completed turn.
+
+Each [temporary generation](../src/durable-generation.mjs) uses the selected model and only the tools for that operation.
+One deadline covers startup, generation, an optional format correction, and cleanup.
+A session that opens after cancellation closes without a prompt.
+[Remote updates](../src/remote-generation.mjs) use separate conversations for generation and review.
+The host checks source citations and preserves the text of a retained update when the caller requests an exact copy.
+
+Private selection JSON cannot enter a public reply or tool continuation.
+A tool call can proceed without its private selection text.
+Twenty consecutive calls with the same tool, arguments, and result stop the generation.
+The host excludes the Pi timing header from this comparison and keeps the script output unchanged.
+Cancellation ends the wait for the next provider event and the terminal response.
+
+For a requested visualization, the model reads `widgetReadme` and calls `widgetRenderer`.
+The Shell accepts a read-only OpenUI tree from the completed call.
+The supplied reply must match the final answer.
+A changed answer or a later turn cannot display the previous card.
+A card grants no permission and provides no evidence of task completion.
+The host displays ordinary replies without a separate layout request.
+
+The resident reads permitted notes and experience in parallel.
+Pi retains the owner request and public package block.
+The model sees a package list once until it changes or leaves the retained history.
+Live tool grants, work references, and private notes stay outside the stored input.
+The host removes previous workflow instructions from the model view without rewriting earlier journals.
+A script that receives a private tool result keeps that result in the current turn.
+Later model requests retain the visible answer and omit the entire private tool exchange.
+The host also excludes older connector scripts without a recorded privacy decision.
+Pi uses the same filtered conversation for new summaries.
+A failed summary cannot trigger a second request with the original private exchange.
+
+[durable-agent-session.mjs](../src/durable-agent-session.mjs) runs the resident, child agents, and isolated generation.
+[Bot conversations](AGENT_TASKS.md#bot-conversations) use separate threads for direct messages, assignments, and room members.
+[Transcription](../src/transcribe.mjs) and [typed Jev requests](../src/jev-client.mjs) each use one [private Durable task](../src/durable-private-task.mjs) per request.
+Each task closes its own memory store after the request.
+The task records no inputs, answers, or authentication data.
+The resident sends the recognized text to the same turn runner as typed input.
 Each profile owns private JSONL state in `<stateDir>/durable/<profile>`.
 [durable-storage.mjs](../src/durable-storage.mjs) rejects linked files and holds one writer lease until Harness shutdown.
 A stopped process's lease expires after 120 seconds.
@@ -600,12 +684,11 @@ Existing Durable history takes precedence. Later starts do not repeat the import
 Legacy session files remain unchanged.
 Imported messages create no submissions, tasks, tools, or authorization.
 
-The coordinator routes each owner request before it resumes pending Durable work.
-Answers for clarification, suggestions, or unavailable routing do not resume pending work or prompt the reasoning model.
-For requests that need the reasoning model, recovery completes before the new owner turn begins.
-Tool admission matches the persisted submission identity against a new host-only request nonce.
-The selected intent does not authorize a recovered submission.
-Recovered work cannot use a later request's intent, confirmation, or mutation reservations.
+On startup, the resident withdraws unfinished work before it accepts another request.
+The resident selects tools before it submits an ordinary owner request.
+Model and tool admission require the current submission and an active owner request.
+The provider adapter checks approval for the exact projected request before it sends any data.
+Recovered work cannot use a later request's tools, confirmation, or mutation reservations.
 Reviewed capabilities retain their argument validation and exact-turn guards.
 They use sequential execution and unsafe replay declarations, including capabilities with read-only catalog hints.
 An uncertain mutation result does not authorize automatic repetition.
@@ -626,7 +709,11 @@ Read the [SSH acceptance procedure](PERSONAL_AGENT_RESEARCH.md#ssh-acceptance) t
 Direct SSH task-control targets use the same environment allowlist.
 Local control helpers retain their application environment for existing endpoint configuration.
 
-The public session port emits assistant text from committed entries and partial generation views.
+The resident sends drafts only for the active submission.
+The host uses the [text after the last tool call](../src/alma/assistant-output.mjs) for display, speech, and completion checks.
+If no text follows that call, the host uses the committed assistant text for this submission.
+Earlier progress cannot duplicate a final answer.
+It uses the current system sections when the owner changes a bot profile.
 Tool results and thinking do not become spoken replies.
 Closing a session releases its views, Harness, storage lease, sandbox, and owned environment connection.
 Normal isolated generation awaits Harness disposal.
@@ -640,6 +727,13 @@ Read [ADR-0013](../../../runtime/shell/docs/ARCHITECTURE.md#adr-0013) for Contro
 Read [ADR-0014](../../../runtime/shell/docs/ARCHITECTURE.md#adr-0014) for the coordinator/worker capability decision.
 
 A host daemon owns persistent sessions independently of SSH helpers and voice feedback.
+[Hosted Pi](../src/task-agent.mjs) uses a private `<session-id>.durable` directory for each worker.
+[Console history](../src/hosted-history.mjs) is an append-only view of committed entries.
+It retains the original session file, ID, and positions.
+The host checks the project, path, and session identity before it resumes a worker.
+A legacy session contributes its active context once.
+A missing or mismatched journal stops a migrated session.
+Reopening a worker does not authorize a model call or replay a tool.
 Each host needs Node 22.19+, installed integration dependencies, Pi user authentication, and a trusted writable development directory.
 Its file and bash tools have the service account's permissions.
 Configured roots govern admission, not every model command.
@@ -737,7 +831,7 @@ Never create a replacement for an existing session merely to continue it.
 | Live activity | `working`, `idle`; v1 wire values `running`, `settled` |
 | Last turn outcome | `finished`, `failed`, `cancelled`, `interrupted`; independent of lifecycle |
 | Prompt | Starts an idle turn; working sessions require `streamingBehavior: steer` or `followUp` |
-| Cancel | Aborts the turn; retains the live identity and attachable SDK session |
+| Cancel | Aborts the turn and retains the live identity and Durable session |
 | End | Disposes the session and releases its host slot; receipt/history remain readable |
 
 An unfinished launch reports starting; an ended identity reports ended.
@@ -748,6 +842,9 @@ End during launch claims the receipt and disposes any session created later.
 Idle unattached sessions release project overlap locks but still count against the host cap.
 Resume reacquires the project lock.
 Bounded idle expiry ends the session without prompt replay.
+A late input can start a new generation only when Pi reports `ConversationIdle` and the sender still owns the turn.
+The host never resends an input after an uncertain result.
+Cancellation applies only to the active generation.
 A daemon restart marks launching/working sessions interrupted and keeps their logs readable.
 No restart or expiry replays a prompt.
 A new owner prompt can restore an expired, evicted, or host-interrupted identity.
@@ -786,14 +883,15 @@ The declared helper resolves projects when several sessions exist.
 
 Only operator agent-directory settings are trusted.
 `noExtensions` alone does not prevent package-resolution installation.
-Hosted Pi loads only SDK Code Mode and host check-history factories, without discovered extensions, skills, or templates.
+Hosted Pi registers Durable Coding Tools, Code Mode, and the reviewed host tools.
+It disables automatic discovery of extensions, Skills, and templates.
 Use `coding_skill_read` to read a Skill by name on demand.
 It searches operator skill paths, the Pi agent skill directory, and the host account's shared skill directory in that order.
 Relative operator paths start in the agent directory.
 It reads the current entry and gives its location for relative resources.
 It returns unavailable for missing or disabled entries.
-Loader and session settings are separate; reload discards runtime overrides.
-Global `cacheWarming: off` disables refresh; the service never rewrites operator policy.
+The host reads the operator settings without changing the global cache policy.
+Closing the worker releases its Console observer, Harness, execution environment, and model runtime.
 Code Mode scripts have no independent Node, filesystem, network, timer, or auxiliary-model access.
 Batch reads; keep mutations sequential under their existing confirmation gates.
 
@@ -856,57 +954,64 @@ Owners select goals, bounded observation fields, and approved action catalogs.
 Each ordinary topic can define 1–8 `actions`, each with `id`, `label`, `tool`, and exact `params`.
 The existing reviewed tool allowlist applies. The selected Agent must also support the action and its exact parameters.
 The optional runtime method `canExecuteProposal(action)` reports current capability. A missing method grants no execution capability.
-A topic without a currently supported approved action does not generate a new executable recommendation.
-An isolated in-memory Durable conversation generates zero or more candidates with the configured model.
-It carries one scoped investigation tool: a read-only reread of a reading this round already cites.
-The ephemeral Durable session exposes that tool to the generation model. A previous host configuration cleared model-facing tools before each prompt; the session now preserves capabilities whose callers include the model.
+A topic with no action list permits only a read-only step.
+The Watch skips a configured catalog when none of its actions are available.
+An isolated Durable conversation generates zero or more candidates with the selected model.
+It can read a permitted source again through a scoped investigation tool.
 Reads are bounded per round and never add citable evidence. No draft self-check or score can change which suggestions the model returns.
 It has no Skills, project context, owner memory, execution environment, or persisted transcript.
 It loads no operator or project extensions.
 `ODK_PROACTIVE_GENERATION_TIMEOUT_MS` defaults to 90000; allowed range is 1000–180000.
 The deadline covers the entire generation lifecycle, including at most one format correction.
-The `magpie/hunyuan-eval/hy4-dev` transport requests direct answers for typed judgments and source-bound read-only Intent generation.
-Magpie routing groups request JSON with low reasoning effort and at most 4096 output tokens for read-only generation.
-Ordinary group turns retain their requested reasoning options.
-Response budgets grow with the number of questions or possible Intent results.
-Provider errors are not retried.
+Pi resolves the configured model, provider settings, and thinking level for each session.
+The host uses no provider-specific prompt or token limit for this task.
 Timeout/cancellation ends waiting even if the provider ignores abort; late-created sessions are disposed.
 Agent and watch validate topic IDs, stable semantic keys, bounded text, and host-issued citation IDs.
 Invalid or invented evidence leaves generation unavailable.
-Each ordinary generated candidate contains `advice`, a selected `actionId`, and cited evidence IDs.
+An executable candidate contains `advice`, a selected `actionId`, and cited evidence IDs.
 Generation receives only each action's ID and label. It cannot supply tool parameters, execution authority, or confirmation text.
 The host binds `nextStep` to the approved action label and retains its exact tool and parameters.
 Each recommendation proposes one next step through one `ApprovedAction` or one read-only `OwnerStep`.
 The host rejects conflicting actions or different UI and candidate bindings.
-The More control contains suggestion feedback. It adds no action permission.
+Inline feedback controls grant no action permission.
 Advice has at most 400 UTF-16 code units. Action labels have at most 240 UTF-16 code units.
 Trusted Intent preview topics retain their separate read-only `nextStep` format and existing endpoint selection flow.
 Next-step validation rejects control characters, including line breaks, tabs, and DEL, across generation, storage, and display hosts.
-The output contract is declared once in the generation system prompt. A format correction reports only the failure and the two examples; it does not repeat the contract.
-The model-visible input is a projection: host bookkeeping fields stay with the host, and a topic's shared observation state and measurement time appear once on the topic instead of on every row. Validation and investigation tools keep the full input.
-A generic preview has at most three item pairs, showing only readings behind the advice. Unrelated observations, technical identifiers, and diagnostics stay in evidence.
+The generation system prompt defines the output contract.
+The initial request and its correction identify the permitted controls for the batch.
+A correction cannot copy model output or private conditions.
+The model receives the common observation state and time once per topic.
+The host binds the complete observation set to the proposal through its observation key.
+The model chooses the layout and wording. Punctuation and repeated labels do not control admission.
 Generation does not request or accept a `reason` field.
 Keep hashes, technical identifiers, tool parameters, and diagnostic values in evidence, outside advice and the next step.
 Advice and next-step validation reject SHA256 labels and hexadecimal values with 32 or more characters.
 The generation format version invalidates old generation caches without changing occurrence identity or handled receipts.
 
-The host validates every returned candidate before publication. It binds the approved action, the full observation set, freshness, and visible measured values.
-It binds every visible number and ISO timestamp to a value in the approved observation set.
-The host checks and stores the full approved set for an ordinary candidate.
-The host checks and stores only the cited observations for a generic Intent.
-For a numeric `Reading` or `Metric`, the host adds a missing unit when all matching cited values share a known unit.
+The host validates each candidate before publication.
+An ordinary candidate can retain up to eight observations.
+For larger sets and generic Intents, the host retains only the cited observations.
+Every visible number and ISO timestamp must match a retained value.
+Before execution, the host reads all observations again and checks the complete set against the original key.
+The host preserves the supplied text and units in each `Reading` and `Metric`.
+Numeric comparison recognizes the minus sign, the ASCII hyphen and the fullwidth minus sign.
+The fields `lowC`, `highC` and `temperatureC` supply temperatures in degrees Celsius.
 If all matching cited values have known units, the host rejects an explicit unit that none of those values has.
 A derived number that no approved observation supplies is refused. Examples do not derive a difference from two measured values.
-The host cannot bind causal, permission, completion, comparison, paraphrase, proper-name, guarantee, Chinese-numeral or relative-time claims in free prose. The generation instructions forbid those unsupported claims. They are a mitigation, not a fail-closed guarantee.
+The host checks numeric tokens and timestamps. These checks cannot verify causal claims or the meaning of free text.
 Owner preferences do not add facts.
 The host publishes every structurally valid candidate. It does not resample a near miss or return a draft for repair.
 Retain published candidates independently of the presentation limit.
-Prioritize owner urgency and scheduled delivery, then deadlines, creation time, and stable identity.
+Preserve the model's order. Apply the owner's delivery settings when a presentation becomes eligible.
 Offer at most `maxPush` candidates during one presentation round.
-Selecting none is valid.
+An empty selection or `HEARTBEAT_OK` leaves the current round silent.
+It retires earlier pending suggestions for the evaluated topics.
+The model receives previous suggestions only for the current rule version.
+The host discards a late answer if its rule or source changed during generation.
 Ordinary generated proposals retain the host-bound action, action ID, next step, and exact confirmation phrase.
 The host checks current capability before generation, publication, and confirmed execution.
 An action change, capability withdrawal, or changed observation prevents execution of the earlier binding.
+A replacement action receives a new proposal ID and requires a new presentation before confirmation.
 Historical read-only records never acquire an action from new generated text.
 Intent previews retain `action: null`; preview and quote selection do not authorize an order.
 No inference failure substitutes fixed advice or automatic action.
@@ -939,7 +1044,7 @@ An unchanged episode stays handled after restart; a cleared need can recur with 
 Unavailable reads and refreshed measurement timestamps do not create episodes.
 Only owner-selected observation fields can supply event identity.
 Unchanged values reuse generation despite refreshed measurement timestamps.
-Rule changes, observation changes, local scheduling boundaries, and approaching deadlines invalidate the generation checkpoint.
+Changes to rule or observation identity invalidate the corresponding generation cache.
 Host freshness and delivery checks still run during cached rounds.
 Ending ordinary conversation retains automatic quiet-hours and attention limits; explicit suggestions queries use the separate interaction path.
 Bounded batches cover eligible sources without a fixed first-source cutoff.
@@ -947,25 +1052,27 @@ Failed batches isolate their topics across rounds; healthy topics retain their t
 Each private message has its own model request and proposal context.
 The Watch removes private cards from status and suggestion queries when their source binding becomes invalid.
 For generated topics, an unrelated model failure does not prevent acknowledgement or confirmation of a healthy card.
-The judgment service considers overlapping and recent advice; perfect semantic deduplication is not guaranteed.
+The generation request can include recent advice. Exact identity checks do not guarantee semantic deduplication.
 New source revisions invalidate earlier inference results.
-Receipts expose model, trigger, counts, topic/candidate labels, and probabilities, without raw values, generated text, semantic keys, or secrets.
+Generation receipts identify the trigger, model, counts, and outcome without source values or credentials.
 Run `pnpm test:proactive:evaluate` for deterministic offline lifecycle replay.
 The report covers silence, generation reuse, checkpoint restart, changed facts, snooze, quiet hours, busy state, and stale sources.
-It uses synthetic generation and judgment responses without provider requests or actions.
+The replay uses synthetic responses without provider requests or actions.
 It does not measure model quality, probability calibration, user benefit, devices, or disk durability.
 Failure diagnostics expose fixed codes and scalar assertion differences without source contents or provider errors.
 
 ## Gmail reply preparation
 
 An owner-selected Gmail recommendation source can offer `review` and `prepare_reply` to the model.
-OpenUI selects one action when the source shows a current need, such as an unanswered interview invitation.
+The model can choose an approved action or omit the suggestion.
 The optional `replyLabel` sets the preparation label. Its default is `准备回复`.
 The host binds that action to the observed account and message. The model cannot select another message or tool.
 The owner confirms the displayed action before preparation starts.
 The host reads the message again before and after draft generation.
 A changed source or failed read prevents publication.
 The selected model uses shared OpenUI text components in a temporary session without tools or saved context.
+The model supplies `Advice("unsent")` and the draft paragraphs.
+The host displays the delivery state in the local interface language.
 The local Personal Agent conversation shows the unsent draft. Public conversation history and remote projections omit it.
 The private proposal checkpoint retains the result. A repeated confirmation does not run preparation again.
 Preparation does not send a message, create a Gmail draft, accept an invitation, or change a calendar.
@@ -1020,14 +1127,18 @@ The first check and expired cursor recovery search for calendar attachments from
 Subsequent checks use Gmail history and resume incomplete pages.
 The Watch waits for a complete pass before it displays a recommendation.
 The private proposal checkpoint keeps the Gmail cursor. It retains recent scheduling fields for up to fourteen days.
-Email content does not enter a model or the recommendation learning path for this check.
+Only anonymous topic IDs and the Boolean `movedIntoBusySlot` describe conflicts in the generation request.
+The request shares the Watch generation limit. The model can select no conflicts.
+The host retains the original email, account, event, and time bindings.
+The learning path receives no email content from this check.
 
 A newer request must change the time of a matching meeting.
 The calendar must cover both the previous and proposed times.
 If the calendar already has the new time, an earlier matching Gmail request can establish the previous time.
 A different busy calendar event must overlap the proposed time.
-The card shows both time intervals. It identifies the calendar source and opens the exact source email in Gmail.
-The source email is a claim about the meeting. The card gives no execution permission.
+For a selected conflict, the host displays both intervals and the calendar source.
+The owner can open the exact source email in Gmail.
+The email cannot grant execution permission.
 The card appears in the local Personal Agent conversation. Remote projections omit it.
 
 Repeating the same meeting and time keeps the existing card and its owner decision.
@@ -1062,28 +1173,33 @@ The test uses synthetic provider data and runs the actual Gmail parser, Watch, c
 A fixture run on CM5 verifies the device runtime with synthetic inputs.
 Record live provider and physical suspend results separately.
 
-## Legacy proposals and triggers
+## Owner rules and triggers
 
-[proactive-owner.example.json](proactive-owner.example.json) preserves version 1 owner rules.
-Its example is a draft, never installed by tests.
-Migration expires incompatible pending proposals while retaining processed history and owner suppression.
-Conditions select at most eight fields with `lt`, `lte`, `gt`, `gte`, or `eq` and typed values.
-Missing fields fail closed; plugin strings/code are never evaluated.
-Owner comparisons alone decide whether a legacy condition matches; the model alone decides whether a generated candidate exists.
-Owner-approved advice may only be reordered through an exact sentence-index permutation.
-That isolated phrasing session receives no plugin readings and has no tools or durable history.
-Invalid phrasing uses approved owner text.
-Measurement text comes directly from evidence.
+The Watch reads [version 1 owner files](proactive-owner.example.json) as input to the same recommendation queue.
+It preserves owner conditions, suppression, quiet hours, and explicit permissions.
+The Watch uses `advice` as the model goal. It uses the standard generation and display budgets.
+The model can select a suggestion or return an empty list.
+A failed request cannot publish preset text.
 
-Legacy actions are static reviewed `memory_update`, `user_app_install`, `coding_task_start`, or `coding_task_history` parameters.
-Profile availability still applies; plugin fields cannot become parameters.
-A proposal never confirms a DiDi order.
-Coding rules require an explicit target/project and optional task ID.
-An observed working turn or a changed terminal `lastTurnId` establishes completion after a prior session observation.
-Startup history, failed/cancelled turns, absent targets, and unreachable services cannot establish completion.
-Real launch/prompt receipts track work that finishes between polls.
+The host checks up to eight local conditions with `lt`, `lte`, `gt`, `gte`, or `eq` and typed values.
+Missing fields prevent the request.
+Pi receives the goal and a positive condition result without the readings, condition values, or action parameters.
+The request has no tools or previous proposals.
+The host binds accepted suggestions to the original evidence.
+The Watch expires incompatible pending proposals and retains execution receipts.
+
+Each configured action needs current profile permission and exact owner confirmation.
+Without a configured action, only a read-only suggestion can appear.
+A coding subscription requires a target and project.
+It can identify one task.
+A working turn or a change of `lastTurnId` must precede a completed turn.
+The resident checks up to 16 tasks in a project inventory.
+Each batch carries up to four completions with their verification states.
+The next poll checks remaining completions before previous offers.
+A receipt applies only to the observed turn and timestamp.
+An existing terminal record cannot establish new work at startup.
+A task report grants no permission to read task history.
 `verification: not_run` remains unverified.
-The suggested history read retains the original target/project/task ID.
 
 The Watch uses a heartbeat, source changes, and timed Intent deadlines.
 A timed Intent deadline evaluates only timed Intent rules.
@@ -1111,12 +1227,14 @@ New executable proposals retain `actionId` and their host-bound `nextStep`. Hist
 Execution reserves durable state before the tool runs. A restarted reservation becomes `unknown` and cannot replay.
 Structured execution receipts use `completed`, `accepted`, `unknown`, or `failed` outcomes.
 Only `completed` proves completion. Other outcomes retain `unknown` proposal state and their bounded execution receipt.
-The default Agent preserves text results for three-argument `executeProposal` calls. Tool failures still reject these calls.
+All `executeProposal` calls use the same proposal catalog and parameter checks.
+Three arguments select a text result. A tool failure rejects the call.
 A fourth execution context selects structured receipts and current-action guards. New Watch implementations supply this context.
 Legacy string execution results remain compatible with existing providers.
 Existing reasons remain compatible with private storage, but current answers and cards do not show them.
 Evidence contains `{readingId, field, value, state, measuredAt, ruleId}`.
-`pi-tasks:<target>:<taskId>` marks Hosted Pi evidence.
+`pi-tasks:<target>:<taskId>:<turn>` identifies the current Hosted Pi result.
+The host uses the update time when the report has no turn ID.
 Heartbeat/push rechecks freshness and relevance; action predicates are rechecked before execution.
 Invalid evidence expires the proposal. The private checkpoint keeps its original measurement times.
 Expired proposals cannot execute.
@@ -1182,7 +1300,7 @@ Feedback cannot complete or execute an executable suggestion.
 Done records owner feedback without tool execution or a provider-success claim.
 Later postpones that candidate; its due reminder retains quiet-hours and category suppression checks.
 Generated Ignore, Not relevant, and Incorrect handle one occurrence without muting its topic.
-Legacy Ignore writes cooldown; Never suggest this category writes owner suppression.
+Never suggest this category saves the owner suppression setting.
 Neither invokes action tools.
 Accept reveals the action and phrase; a separate confirmation sends the exact phrase.
 The Shell acknowledges suggestions only after their advice enters the visible scroll viewport.
@@ -1190,6 +1308,9 @@ Disconnected, hidden, and read-only surfaces cannot acknowledge presentation.
 Unpresented proposals cannot execute.
 `personal_agent_proposal_respond` validates the actual current transcript, never model-supplied authorization.
 Feedback requires an explicit current owner response and an unambiguous displayed candidate.
+Proposal tools show requested readings, approved tool names, and outcomes.
+The host keeps the owner file, action parameters, source bindings, and execution receipts out of tool results.
+A list request during a busy turn waits for release and bypasses the automatic notification cooldown once.
 An owner-specified ID must match the tool target.
 Memory uses `记住 名称：内容` and its single-use current-turn gate.
 Other actions require `确认执行 <proposal-id>`.
@@ -1247,10 +1368,12 @@ Preserve credentials, owner configuration, session logs, and transaction state.
 Never roll state back past a possibly accepted order.
 The separate `personal-20260917` bundle/service override was superseded; do not recreate it.
 
-Default `pnpm test` is offline; `pnpm typecheck` checks types.
-`pnpm test:intents:live` needs explicit provider authorization and private credentials.
-It uses synthetic cases and starts no Agent, task, app, order, or service.
-Unknown IDs and wrong routes fail.
+Run `pnpm test` for offline checks. Run `pnpm typecheck` to check types.
+Run `pnpm test:tools:live --plan` to list synthetic cases without provider access.
+Use `--live` only with authorization and a private Pi profile.
+The check validates selected names against the installed catalog. It never executes a tool.
+The check does not measure selection quality.
+Use the [live acceptance guide](AGENT_LIVE_ACCEPTANCE.md#resident-and-delegation-checks) for provider-backed execution and receipt checks.
 The proposal harness requires `--runtime-root --personal-agent-root --receipt`.
 Generated mode adds `--generated-e2e` and repeated `--env-file` options.
 Windows uses `.ps1` with `-RuntimeRoot -PersonalAgentRoot -Receipt` and optional `-GeneratedE2E -EnvFile`.
@@ -1328,17 +1451,16 @@ Later pushes share that check without moving its deadline.
 Agent task and Remote Pi updates also schedule a check.
 Measurement timestamps alone do not require another model request.
 Ordinary numeric changes bind into the retained template.
-Changes to goals, activity, lifecycle states, waiting counts, and attention thresholds queue another selection.
-Time-sensitive fields also participate in attention checks.
+Changes to the available facts or their structure can require another selection.
 Templates expire after 15 minutes.
 Model generation has a minimum interval of fifteen minutes after the preceding attempt finishes.
 Source pushes and periodic checks cannot bypass this interval.
 Consecutive failures delay retries by fifteen minutes, then thirty minutes for each later failure.
 Successful generation resets this retry delay.
 During a cooldown, compatible selected facts bind to current source identities and values.
-Removed or incompatible facts use current bounded source facts instead.
+Removed or incompatible facts leave the displayed selection.
 Compatible retained selections stay live within the template lifetime without restarting the generation indicator.
-Fallback facts and expired selections carry a stale state.
+The timestamp records the last valid selection. A failed or lost selection has no success timestamp.
 Failed generation retains its error state and zero success timestamp during retry cooldowns.
 Ordinary numeric updates still use the retained template without another model request.
 The host confirms source identity before publishing pending output.
@@ -1349,10 +1471,10 @@ Removed or hidden sources cannot supply displayed facts.
 
 Each semantic fact retains its source identity, field references, context, units, and measurement state.
 Nested measurements retain their units and enclosing object names.
-The selector considers urgency, current work, changes, freshness, repetition, and useful background.
-It covers every current service whose complete fact fits the 240-character display budget.
-A routine reading still participates; importance changes the order, not participation.
-The host completes a partial model selection with the highest ordered facts that still fit.
+The model selects facts, groups them, and chooses their order.
+An empty or partial selection is valid.
+Only explicit owner pins can add eligible facts within the display limit.
+The host never fills space from a priority list.
 Entity references identify shared tasks across sources without becoming displayed text or control grants.
 No source category has a fixed preference.
 Previous output supplies presentation history, never instructions.
@@ -1363,22 +1485,17 @@ Every fact reaches its batch before that reduction.
 Up to four independent batches run concurrently within one generation deadline.
 Each candidate includes its display cost, with separator allowance.
 Format corrections identify oversized selections and request fewer facts.
-Overview limits each response to 2,048 tokens.
-Selection sessions disable conversation thinking without changing the resident Agent settings.
-Magpie routing groups use the shared JSON transport adapter and its supported reasoning setting.
-[Model Studio](https://help.aliyun.com/en/model-studio/deep-thinking) requests explicitly disable thinking.
-This policy applies only to Overview sessions.
+The temporary session uses the current model and its Pi settings.
 Long facts can supply analysis context without being selectable for display.
 Context text above 8,192 characters carries an explicit incomplete flag.
 Each request uses a temporary Pi session without tools, extensions, Skills, or memory.
 All source content remains untrusted data.
 
 The model returns `{items:[{sources:[0,1]}]}` with integer fact selectors from the captured batch.
-The legacy `sources` key now selects facts, not reserved sources.
-Each service can supply only one displayed fact across all items.
-All of its facts still participate in analysis.
-The host keeps the first selected fact for each service identity.
-Discarded duplicates cannot enter later selection rounds or invalidate displayed facts.
+The `sources` array identifies facts in this batch.
+The model can select several distinct facts from one service.
+Each selector can occur only once.
+An empty `items` array records a successful decision to show no facts.
 Selected analysis-only facts receive the same bounded correction as other invalid output.
 Correction requests list only displayable choices and retain their original selectors.
 The same temporary conversation retains the complete initial analysis context.
@@ -1411,7 +1528,7 @@ The authenticated status channel carries a separate `briefing` JSONL frame.
 The frame contains `v: 1`, `type: "briefing"`, and `briefing`.
 A briefing contains `state`, `items`, `generatedAt`, and `omittedSources`.
 States are `loading`, `live`, `empty`, `unavailable`, `error`, and `stale`.
-`live` identifies successful generation; each source retains its own measurement state.
+The `live` state describes current displayed content. Each source has its own measurement state.
 Older frames remain valid.
 
 The optional `coverage` object contains `totalSources`, `readSources`, `failedSources`, `incompleteSources`, and `selectedSources`.
@@ -1423,11 +1540,10 @@ It does not count facts excluded from the short summary.
 The paragraph exposes coverage through an accessible description and a pointer tooltip.
 It has no attribution footer, measurement timestamp, or source controls.
 
-Generation failure rereads sources and selects complete current facts within the same display budget.
-Batch failures cancel sibling requests and reach this recovery boundary.
-This fallback has an `error` state and a zero success timestamp.
-It does not restore a fixed portfolio, weather, and Pi combination.
-If current facts cannot be read, retained content remains explicitly stale.
+A failed batch cancels its siblings.
+After a failure the host checks current readings again and keeps only compatible selected facts and eligible owner pins.
+The `error` state has a zero success timestamp.
+If the host cannot verify the inventory, it clears the facts.
 A disconnected Agent also marks retained content stale.
 Overview grants no action authority and cannot execute owner proposals.
 Touch and keyboard navigation remain independent of generation.
@@ -1456,7 +1572,7 @@ It resolves the session and project from its own process inventory.
 Reporting text cannot select an SSH host, file, or command.
 
 Each synthesis uses an ephemeral provider session without tools, Skills, extensions, or memory.
-A separate zero-tool reviewer checks report faithfulness, source ownership, and readable assistant updates.
+A separate reviewer has no tools. It checks source attribution, factual claims, and evidence limits.
 The synthesis returns `updates: [{text, taskName, sourceKeys}]` and the existing `citations` array.
 Each batch has one to seven updates, with no more updates than source records.
 Each update has at most 600 UTF-16 code units; the batch text limit is 2,000 units.
@@ -1466,12 +1582,10 @@ Each message retains only the exact references in its `sourceKeys` list.
 The reviewer checks each message against those sources, not only the complete citation list.
 Swapped task attribution remains held even when all citations are valid.
 
-The host default is short, natural Simplified Chinese.
-Remote source language cannot override that default.
-Updates lead with a concrete result, final failure, or evidenced blocker.
-They use one or two short paragraphs, with a list only for parallel actionable items.
-They omit unsolicited handoff scripts, review inventories, and permission boilerplate.
-Material deliverables and evidence boundaries take precedence over brevity.
+The model follows the language of the owner message or the source reply when the message has no words.
+Each update preserves material deliverables, explanations, and limits on the available evidence.
+The reviewer checks the submitted wording against the assigned sources.
+A source cannot authorize work.
 
 Each update supplies a nonblank, single-line `taskName` with at most 40 UTF-16 code units.
 The name describes work from the assigned sources; it grants no authority.
@@ -1494,12 +1608,13 @@ Upward scrolling loads retained history and preserves the reading position.
 The header hides its status caption when ready and shows Thinking while processing a request.
 Delivery uncertainty, stale task updates, and connection failure remain visible.
 Technical provenance stays in `remote_pi_updates`, outside the conversation text.
-The reviewer rejects even one blanket verification closing sentence.
-Updates still explain material task-specific gaps in ordinary language.
+Updates retain material gaps in the available evidence.
 They retain useful metrics and file names, but exclude audit identifiers and raw backend details.
 They include next steps only when the evidence supports them.
 They cannot claim independent verification or promise an action that was not arranged.
 
+The model submits the complete text and source references before any optional layout generation.
+The reviewer compares each message with its own sources.
 Both phases require exactly one citation for each supplied source key.
 Their sole format correction states the current source count and keeps the original evidence limits.
 A faithful summary can repeat a reported number without a computation receipt.
@@ -1513,8 +1628,12 @@ New messages have `presentation: "assistant_update"` and stable IDs derived from
 One final checkpoint transaction appends all messages in model order, with their source watermarks and cursor.
 The existing snapshot returns newest messages first; clients restore chronological conversation order.
 Legacy version 1 messages retain their text, references, and presentation behavior.
+Native results that fit in the message field retain their source text without a layout request.
+A longer result keeps the complete text in the source field and a read-only card.
 Startup can generate OpenUI for the newest eight retained assistant updates with missing or uncomposed layouts.
 This tool-free pass organizes facts through shared components.
+The host rejects incomplete JSON and permits one format correction.
+It cannot supply missing delimiters or replace the reviewed text.
 A separate reviewer checks displayed content against the original message before publication.
 This review uses a bounded instruction set for the retained reply and its proposed presentation.
 A rejected presentation gets one regeneration with review feedback, followed by another independent review.
@@ -1586,16 +1705,14 @@ A changed batch contains at most seven sources and 128 KiB of input.
 Each source read has a 30-second deadline.
 Partial inventory and unavailable sources remain visible; they do not prove that no task exists.
 
-An owner follow-up still receives a typed intent judgment before capability execution.
+An unbound follow-up uses the same tool selection as any other owner request.
 `remote_pi_followup` resolves its source key and revision through the retained host-owned reference.
 It carries the configured target, exact project, and task ID without accepting replacement endpoint fields.
 An owner can name a displayed task without a reply reference.
-Initial classification receives at most 8,192 characters of untrusted displayed task context.
+Analysis receives an excerpt of up to 8192 characters from displayed task context.
 A bounded, distinct session-name index precedes the recent summaries.
-The router retains up to six unresolved owner requests, within 8,192 bytes, during this runtime.
-A typed choice can join one unexecuted request with its current clarification, preserving both texts.
-The host consumes unresolved requests before handler execution, including failed or cancelled attempts.
-This context supplies no control authority.
+The [tool selector](#tool-selection) excludes private history and note requests.
+The assistant receives each new request separately. Prior text grants no permission.
 The model selects a retained source key and revision.
 The host binds that source to the original owner text.
 One owner turn can create only one such reply operation.
@@ -1638,10 +1755,9 @@ The resident matches the complete tuple against one retained message source.
 A historical message remains usable after a later completion in that session.
 An invented revision, missing source, or ambiguous duplicate tuple is refused.
 
-The intent classifier routes the actual owner text with the bound session reference.
-The reference supplies context, never action authorization.
-During that turn, mutation tools cannot escape to another session or start a replacement task.
-Only the bound `remote_pi_followup` can send an admitted continuation.
+The host sends the exact current owner text to the verified source.
+A bound reply cannot start a new task or change the destination.
+The host reports an unconfirmed delivery separately from an accepted continuation.
 
 A configured control target can declare `reportMachines: ["verified-reporting-machine"]`.
 The operator verifies that host identity before configuring this binding.
@@ -1708,7 +1824,7 @@ Jev selects a native Pi classifier with `ODK_JEV_PROVIDER` and `ODK_JEV_MODEL`.
 It uses Pi `getAuth` for stored credentials, environment values, credential commands, refreshed tokens, and request headers.
 The selected classifier or resolved authentication supplies its base URL.
 Pi `ModelRuntime.classify()` owns request serialization and response parsing.
-The host accepts only successful stop reasons and retains response limits, deadlines, thresholds, and authorization boundaries.
+The host validates stop reasons, response limits, deadlines, and authorization.
 The chat model selector excludes classifiers.
 Disabled Jev sends no startup check. Unavailable Jev falls back to ordinary model judgment.
 

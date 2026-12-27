@@ -7,14 +7,16 @@ import { createHistoryEvidence } from '../src/history-evidence.mjs'
 import { createMem0Backend } from '../src/mem0.mjs'
 import { createMemoryStore } from '../src/memory.mjs'
 import { readProactiveFile } from '../src/proactive-private.mjs'
-import { createCurlCompletion } from './history-eval-curl.mjs'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { withOpenDeskOSClient } from '../src/model-client-identity.mjs'
+import { answerHistoryQuestion } from './history-eval-durable.mjs'
 
 const { values } = parseArgs({ options: {
   dataset: { type: 'string' }, question: { type: 'string' }, 'bm25-cache': { type: 'string' },
-  'answer-url': { type: 'string' }, 'answer-model': { type: 'string' },
+  'answer-model': { type: 'string' },
 } })
-if (!values.dataset || !values.question || Boolean(values['answer-url']) !== Boolean(values['answer-model'])) {
-  throw Error('Select a public LongMemEval dataset and question ID. Select both answer parameters to test generation.')
+if (!values.dataset || !values.question || values['answer-model'] !== undefined && !/^[^/\s]+\/\S+$/.test(values['answer-model'])) {
+  throw Error('Select a public LongMemEval dataset and question ID. For generation, select --answer-model=provider/id.')
 }
 const input = JSON.parse(await readFile(values.dataset, 'utf8'))
 const row = input.find(row => row.question_id === values.question)
@@ -67,7 +69,8 @@ try {
     if ((ordinal + 1) % 10 === 0 || ordinal + 1 === order.length) console.log(JSON.stringify({ indexed: ordinal + 1, total: order.length, facts }))
   }
   const started = performance.now()
-  const { preview } = await createHistoryEvidence(history, row.question)
+  const evidence = await createHistoryEvidence(history, row.question)
+  const { preview } = evidence
   const retrievalMs = performance.now() - started
   const selected = new Set(preview.map(hit => row.haystack_session_ids[Number(hit.source) - 1]))
   const goldSources = new Set(row.answer_session_ids)
@@ -76,16 +79,16 @@ try {
     questionId: row.question_id, sessions: order.length, facts, recalled: preview.length, retrievalMs,
     referenceSources: goldSources.size, recalledReferenceSources: [...goldSources].filter(id => selected.has(id)).length,
   }
-  if (values['answer-url']) {
-    const complete = createCurlCompletion(values['answer-url'], 45000)
-    const result = await complete({ id: values['answer-model'] }, {
-      systemPrompt: 'Use the dated memories as evidence. Verify that each value belongs to the requested event. Keep completed trips separate from estimates and plans. If evidence is insufficient, say you do not know. Answer concisely.',
-      messages: [{ role: 'user', content: JSON.stringify({ question: row.question, questionDate: row.question_date, evidence: preview }) }],
-    }, { maxTokens: 1536, signal: AbortSignal.timeout(45000) })
-    output.answer = result.content.filter(part => part.type === 'text').map(part => part.text).join('')
-    output.model = result.model
-    output.reference = row.answer
-    output.answerMs = performance.now() - started
+  if (values['answer-model']) {
+    const answerStarted = performance.now()
+    const modelRuntime = withOpenDeskOSClient(await ModelRuntime.create({ signal: AbortSignal.timeout(45000) }))
+    try {
+      output.answer = await answerHistoryQuestion({ cwd: stateDir, modelRuntime, selected: values['answer-model'],
+        evidence, question: row.question, questionDate: row.question_date })
+      output.model = values['answer-model']
+      output.reference = row.answer
+      output.answerMs = performance.now() - answerStarted
+    } finally { await modelRuntime.dispose() }
   }
   console.log(JSON.stringify(output))
 } finally {

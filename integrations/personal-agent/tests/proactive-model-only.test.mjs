@@ -19,7 +19,7 @@ function fixture(overrides = {}) {
     read: async id => ({ id, state: 'live', value: { ready: true, count: 2, measured_at: stamp } }),
     generate: async input => { generated.push(input); return raw },
     publish: f => frames.push(f), save: async () => {}, saveState: () => {},
-    phrase: async ({ advice }) => advice, execute: async () => assert.fail('generation cannot execute'),
+    execute: async () => assert.fail('generation cannot execute'),
     ...overrides,
   })
   return { watch, generated, frames, raw: value => { raw = value } }
@@ -87,4 +87,52 @@ test('the generation session exposes only the scoped read tool', () => {
   const tools = createProactiveInvestigationTools({ input: { topics: [topic], trigger: { kind: 'heartbeat' }, context: {}, recent: [] },
     read: async () => ({ reading: null }) })
   assert.deepEqual(tools.tools.map(t => t.name), ['proactive_read'])
+})
+
+test('a version 1 owner file exposes only a condition receipt before binding a generated action', async t => {
+  const source = 'secret_source'
+  const readings = []
+  const action = { tool: 'memory_update', params: { category: 'note', value: 'secret_parameter' } }
+  const watch = new ProactiveWatch({
+    config: { version: 1, pollMs: 60000, maxAgeMs: 60000, cooldownMs: 60000, suppressed: [], snoozed: {},
+      rules: [{ id: 'owner', delivery: 'immediate', urgent: false, advice: 'Check my request.',
+        conditions: [{ readingId: source, field: 'secret_field', op: 'eq', value: 'secret_value' }], action }] },
+    now: () => Date.parse(stamp), read: async id => ({ id, state: 'live', value: { secret_field: 'secret_value', measured_at: stamp } }),
+    publish() {}, save: async () => {}, canExecute: () => true, execute: () => assert.fail(),
+    generate: async input => {
+      readings.push(input)
+      const [topic] = input.topics
+      return { suggestions: [{ topicId: topic.id, key: 'review', advice: 'Review the current result.',
+        actionId: topic.actions[0].id, evidenceIds: [topic.evidence[0].id] }] }
+    },
+  })
+  t.after(() => watch.close())
+  await watch.tick({ kind: 'service_push', readingIds: [source] })
+  assert.equal(readings.length, 1)
+  assert.doesNotMatch(JSON.stringify(readings), /secret_/)
+  assert.deepEqual(readings[0].topics[0].evidence, [{ id: 'e0', field: 'ownerConditionMet', value: true }])
+  const [proposal] = watch.list()
+  assert.equal(proposal.advice, 'Review the current result.')
+  assert.deepEqual(proposal.action, action)
+  assert.equal(proposal.evidence[0].value, 'secret_value')
+})
+
+test('an explicit list request bypasses automatic cooldown only for the deferred display', async t => {
+  const c = config()
+  c.attentionCooldownMs = 60000
+  c.rules[0].delivery = 'silent'
+  const { watch, frames } = fixture({ config: c })
+  t.after(() => watch.close())
+  watch.interact(true)
+  await watch.tick()
+  assert.equal(frames.at(-1).popup, false, 'an empty request cannot reveal a later silent proposal')
+  watch.lastAttentionAt = watch.now()
+  watch.setBusy(true)
+  watch.interact(true)
+  assert.equal(frames.at(-1).popup, false)
+  watch.setBusy(false)
+  assert.equal(frames.at(-1).popup, true)
+  assert.equal(frames.at(-1).interaction, true)
+  watch.setBusy(false)
+  assert.equal(frames.at(-1).popup, false)
 })

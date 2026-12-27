@@ -62,7 +62,7 @@ Feature: Continue the original native Pi session
     And the current resident deployment is verified before fixture imports
     When authenticated toggle commands use the actual Personal Agent service
     And the recorder and transcription dependencies supply one synthetic transcript
-    Then the actual model and Jev route the natural continuation request
+    Then the configured model selects a continuation tool for the natural request
     And actual configured coding tools reach only the named original native session
     And the fixture preserves selected execution evidence before its own cleanup
     And it does not claim physical microphone or device UI acceptance

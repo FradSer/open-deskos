@@ -8,8 +8,8 @@ No arbitrary Pi plugin or executable Intent package is loaded.
 The owner creates and edits wishes through normal conversation.
 For example: “Every day around 11:30, suggest a ride from my selected office to my selected gym.”
 The owner does not write JSON, code, or a rule language.
-The actual owner input first enters Jev routing.
-The fixed editing tools then check the requested change against that current turn.
+[Tool selection](CONTRACT.md#tool-selection) uses the installed catalog and current owner text.
+An editing tool checks the proposed change against this turn. Only an explicit `approve` permits the change.
 An edit requires the current Intent revision.
 The YAML file uses schema version 2 and contains an `entries` sequence.
 Each entry has an ID, a revision, an enabled state, and the original request in `ownerText`.
@@ -42,8 +42,11 @@ The existing ProactiveWatch owns heartbeats, service pushes, and scheduled check
 
 ### Daily and context conditions
 
+Use `at` for one daily time. Use `schedule` for repeated checks in an explicit interval.
 A daily time window is optional.
-A specified time uses Asia/Shanghai and ten minutes unless the owner selects another supported zone or window.
+A new schedule uses the local time zone unless the owner selects another supported zone.
+An edit keeps the saved zone unless the owner changes it.
+The default daily window is ten minutes.
 Daily includes weekends.
 Windows can cross midnight and retain their starting local date.
 The Watch can wake before its next heartbeat for a timed wish.
@@ -55,7 +58,7 @@ Without a time, current context can create a candidate throughout the local day.
 Each Intent revision permits at most one discovery occurrence per local day.
 
 Code first checks the window.
-The configured judgment model checks evidence sufficiency and condition satisfaction separately.
+The [condition judgment](CONTRACT.md#saved-intent-judgments) returns one of `satisfied`, `unsatisfied`, or `unknown`.
 The host reads only the named Mem0 notes that the rule selects.
 The host also limits current observations to the selected Open DeskOS Data fields.
 Owner `MEMORY.md` and conversation recall belong to the resident conversation.
@@ -97,6 +100,9 @@ Use an interval window to check repeatedly during a time range.
 The schedule specifies the local time zone, days, start, end, and interval in minutes.
 Days can be every day or Monday through Friday.
 The schedule includes its start and excludes its end.
+Use `everyMinutes` for this interval.
+Omit `at` and `windowMinutes`.
+The interval has no daily reminder window.
 Use the same schedule for an Open DeskOS Data condition or a Gmail label.
 The Watch checks a Widget condition once per slot until it finds a match.
 A source update can revalidate an existing suggestion.
@@ -111,7 +117,7 @@ For example, ask to check Work from 09:00 to 18:00 every 15 minutes.
 Ask for one next step when a new message needs action.
 The host binds the exact label name to its Gmail ID and connected account.
 The routine stores the Gmail selection in a `service` input and the interval in `when`.
-The Gmail routine uses Asia/Shanghai unless the owner specifies another time zone.
+Gmail uses the same time zone rules as other schedules.
 Weekdays are Monday through Friday.
 A 09:00 to 18:00 window includes the 09:00 check and ends before 18:00.
 After a missed check, the next in-window check reads new mail from the saved checkpoint.
@@ -159,16 +165,17 @@ No city, coordinates, or current pickup position is inferred from a habit.
 Unique city-verified candidates can receive a real read-only estimate.
 Multiple candidates remain visible without an automatic selection or estimate.
 
-The suggestion opens route details without issuing a conversation turn or order.
-Details contain actual candidates, bounded product prices, observation time, expiry, and the environment label.
-Account fields, provider trace identifiers, and external links are omitted.
-The owner selects actual place handles and requests a current quote through the existing owner text channel.
+The Shell displays route details without starting a conversation turn or an order.
+A fresh estimate keeps all validated products and prices in provider order.
+The Shell removes expired readings and the quote control even if the resident sends no update.
+The host excludes account fields, provider trace identifiers, and external links.
+The owner selects displayed endpoints and requests a current quote through the owner text channel.
 After restart or expiry, the owner can explicitly open saved suggestions and select Refresh preview.
 This read obtains current search results with new handles.
 The owner selects the endpoints again; old handles cannot select new results.
 Manual preview reads can occur outside the daily offer window without adding a scheduled occurrence.
 A changed or muted Intent cannot refresh its old preview.
-Jev routes that request to the fixed ride workflow.
+The assistant can select the reviewed preview tool for this request.
 The host validates the exact issued handles and obtains a new interactive estimate.
 An old preview cannot restore transaction authority.
 Product selection and the later exact confirmation phrase remain required by the [ride contract](CONTRACT.md#ride-authorization).
@@ -176,11 +183,11 @@ An unknown order or cancellation outcome is never replayed.
 
 ## Verification
 
-Run the affected checks from `integrations/personal-agent`:
+Run these checks from `integrations/personal-agent`.
 
 ```sh
 node --test tests/intents.test.mjs tests/intent-tools.test.mjs tests/didi-preview.test.mjs
-node --test tests/proactive*.test.mjs tests/didi*.test.mjs tests/intent-routing.test.mjs tests/agent-plugin-integration.test.mjs
+node --test tests/proactive*.test.mjs tests/didi*.test.mjs tests/alma-tool-selection.test.mjs tests/agent-plugin-integration.test.mjs
 pnpm typecheck
 ```
 

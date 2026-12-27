@@ -25,28 +25,25 @@ It replaces free text with a fixed marker and groups numeric values into ranges.
 The model still receives categories, state words, length ranges, and request timing.
 These signals can disclose information and do not make a request anonymous.
 Overview makes no Jev classification request.
-Jev remains available to intent routing, proposals, and other typed judgment consumers.
+Jev can evaluate saved Intent conditions and requested changes.
 Those consumers keep their own data and failure contracts.
 
 The generation model returns finite selectors and cannot insert display text.
-The host completes a partial selection in importance order.
-It admits one complete fact per service within the 240-character display budget.
-A fact too long for the remaining budget does not hide a later complete fact.
-Plant, weather, holding, and quota text states the fact without repeating source labels or measurement words.
-The leading icon identifies the service.
-When the selection model returns no items, the host keeps the most important current facts.
+The model selects which facts to group and display within 240 characters.
+An empty or partial selection is valid.
+The host can add only eligible facts that the owner explicitly pinned.
 The host binds the selected facts to current local source templates.
 The source remains responsible for the accuracy of each fact.
 
-A generation failure selects local source facts and reports an error state.
-Local fallback admits current facts up to the same display budget.
-Local fallback uses existing attention rules and does not call the generation model.
-A cancellation stops selection and does not publish a fallback.
-The production Home reports an error state and does not record a successful generation time.
+After a generation failure, Home checks current readings again.
+Only compatible earlier selections and permitted owner pins can supply facts.
+A failed inventory check clears unverifiable facts.
+Home reports an error with a zero success timestamp.
+Cancellation prevents late publication.
 
 ## Evidence and limits
 
-The synthetic regression tests cover source binding, data minimization, batching, cancellation, and local fallback.
+Synthetic tests cover source binding, data minimization, batching, cancellation, and recovery.
 Provider tests use isolated credentials and a stub transport.
 The Shell rendering test uses synthetic data in four themes and three viewport sizes.
 A prior synthetic request received an OpenCode Zen `jev-1.13-free` response.

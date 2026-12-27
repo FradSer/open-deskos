@@ -1,5 +1,5 @@
 const net = require('node:net')
-const { parseReplyPresentation, parseVoiceFailure } = require('./personal-agent-frame')
+const { canStopTurn, parseReplyPresentation, parseVoiceFailure } = require('./personal-agent-frame')
 const { parseReplyActions } = require('./openui-frame')
 const { parseConversation } = require('./conversation-frame')
 const { parseReplyTo } = require('./personal-agent-reply-reference')
@@ -9,7 +9,7 @@ const { parseHomeBriefing } = require('./home-briefing-frame')
 const { parseRemoteConversation } = require('./remote-conversation-frame')
 const { parseJevStatus } = require('./jev-status-frame')
 const { parseJudgmentStatus } = require('./judgment-status-frame')
-const { parseAgentTasks } = require('./agent-task-frame')
+const { parseAgentTasks, parseBotResult } = require('./agent-task-frame')
 const { normalizeHydraSnapshot } = require('./hydra-projection')
 const { readOrCreateToken, requiresToken, writeHandshake } = require('./local-channel')
 const { resolveShellHost } = require('./platform')
@@ -50,6 +50,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
   let tokenPromise = null
   let socket = null
   let connected = false
+  let stoppedTurn
   let proposalConsumerReady
   let completionPending = false
   let completionEnabled = false
@@ -64,6 +65,17 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
   const diagnoses = new Map()
   const textRequests = new Map()
   const configRequests = new Map()
+  const botRequests = new Map()
+  function finishBot(id, result) {
+    const pending = botRequests.get(id)
+    if (!pending) return
+    botRequests.delete(id)
+    clearTimeout(pending.timer)
+    pending.resolve(parseBotResult(pending.command, result))
+  }
+  function disconnectBots() {
+    for (const id of botRequests.keys()) finishBot(id)
+  }
   function finishConfig(id, value, error) {
     const pending=configRequests.get(id)
     if(!pending)return
@@ -183,6 +195,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
         if (Buffer.byteLength(line) > MAX_STATUS_BYTES) return active.destroy()
         let record
         try { record = JSON.parse(line) } catch { continue }
+        if (record?.v === 1 && record.type === 'bot_result') { finishBot(record.requestId, record.result); continue }
         receiveHydra(record)
         if(record?.v===1 && record.type==='pi_config_result'){finishConfig(record.requestId,record.result,record.error);continue}
         if (record?.v === 1 && record.type === 'text_receipt') { finishText(record.requestId, record.accepted === true, record.accepted === true ? 'accepted' : record.accepted === false ? 'refused' : 'unknown'); continue }
@@ -211,6 +224,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
           continue
         }
         if (record?.v !== 1 || record.type !== 'status' || !STATES.has(record.state)) continue
+        if (record.state === 'unavailable' || !record.agents?.botRevision) disconnectBots()
         if (record.state === 'unavailable' && status.state !== 'unavailable') historyRevision = -1
         const conversation = record.state === 'unavailable' ? null : receiveHistory(record.conversation)
         diagnosisSupported = record.runtimeDiagnosis === 1
@@ -228,11 +242,12 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
           ...(parseVoiceFailure(record) ? {voiceFailure:parseVoiceFailure(record)} : {}),
           textInput: record.textInput === true,
           cancelInput: record.cancelInput === true,
+          ...(canStopTurn(record) && record.ownerTurnId !== stoppedTurn ? { stopInput: true } : {}),
           replyInput: record.replyInput === true,
           message: typeof record.message === 'string' ? record.message.slice(0, MAX_MESSAGE_CHARACTERS) : '',
           ...(record.ownerOnly === true ? { ownerOnly: true } : {}),
           transcript,
-          ...(typeof record.ownerTurnId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(record.ownerTurnId) ? { ownerTurnId: record.ownerTurnId } : {}),
+          ...(typeof record.ownerTurnId === 'string' && UUID.test(record.ownerTurnId) ? { ownerTurnId: record.ownerTurnId } : {}),
           ...(parseReplyTo(record.replyTo) && typeof record.threadId==='string' && /^[a-f0-9]{64}$/.test(record.threadId) ? {replyTo:parseReplyTo(record.replyTo),threadId:record.threadId} : {}),
           level,
           agents: parseAgentTasks(record.agents),
@@ -256,6 +271,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
       diagnosisReady = false
       diagnosisSupported = false
       socket = null
+      disconnectBots()
       for(const id of configRequests.keys())finishConfig(id,null,'Pi disconnected')
       cancelDiagnoses('disconnected')
       for (const id of textRequests.keys()) finishText(id, false)
@@ -275,12 +291,14 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     },
     stop() {
       running = false
+      if (status.stopInput) status = { ...status, stopInput: false }
       clearTimeout(timer)
       connected = false
       diagnosisReady = false
       diagnosisSupported = false
       const active = socket
       socket = null
+      disconnectBots()
       for(const id of configRequests.keys())finishConfig(id,null,'Pi disconnected')
       cancelDiagnoses('stopped')
       for (const id of textRequests.keys()) finishText(id, false)
@@ -302,6 +320,21 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
         } catch { finishDiagnosis(requestId, unavailable('send-failed')) }
       })
     },
+    async botCommand(command) {
+      if (!connected || !diagnosisReady || status.state === 'unavailable' || !status.agents?.botRevision) return { ok: false, reason: 'unavailable' }
+      if (botRequests.size >= 8) return { ok: false, reason: 'busy' }
+      if (!['list', 'read', 'save', 'send', 'cancel', 'room_create', 'room_read', 'room_send', 'room_cancel'].includes(command?.action)) return { ok: false, reason: 'invalid' }
+      const requestId = randomUUID()
+      let frame
+      try { frame = JSON.stringify({ v: 1, type: 'bot_command', requestId, command }) + '\n' }
+      catch { return { ok: false, reason: 'invalid' } }
+      if (Buffer.byteLength(frame) > 4096) return { ok: false, reason: 'invalid' }
+      return new Promise(resolve => {
+        const timer = setTimeout(() => finishBot(requestId), 5000)
+        botRequests.set(requestId, { command, timer, resolve })
+        try { socket.write(frame) } catch { finishBot(requestId) }
+      })
+    },
     configure(command) {
       if (!command || typeof command!=='object' || JSON.stringify(command).length>3500 || configRequests.size>=4) return Promise.reject(Error('Invalid Pi command'))
       const requestId=randomUUID()
@@ -320,6 +353,13 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     },
     toggle: () => write('toggle'),
     cancelRecording: () => status.state === 'recording' && status.cancelInput === true && write('cancel_recording'),
+    stopTurn(ownerTurnId) {
+      if (!diagnosisReady || !canStopTurn(status) || ownerTurnId !== status.ownerTurnId || ownerTurnId === stoppedTurn) return false
+      if (!write('stop_turn', { ownerTurnId })) return false
+      // The service owns the next status. Never queue or replay a Stop.
+      stoppedTurn = ownerTurnId
+      return true
+    },
     sendText: async (text, replyTo) => (await requestText(text, replyTo)).accepted,
     sendTextReceipt: requestText,
     replyActionReceipt: id => requestText('',undefined,id),

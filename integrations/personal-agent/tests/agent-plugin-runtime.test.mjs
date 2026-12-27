@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createAgentPluginRuntime, validateAgentPlugins } from '../src/agent-plugins/runtime.mjs'
 import { experienceDigest, experienceRevision } from '../src/agent-plugins/experience.mjs'
-import { validateCompletion, completionInstructions, completionNotice, AgentValidationError, pluginFormatCorrection } from '../src/agent-plugins/completion.mjs'
+import { validateCompletion, completionInstructions, completionNotice, completionPrompt, AgentValidationError, pluginFormatCorrection } from '../src/agent-plugins/completion.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 
 // Given a Windows Limited user, when a fixture creates private state, then apply the actual host ACL policy.
@@ -24,13 +24,13 @@ test('conversation skips execution verification and learning without claiming su
   let calls = 0
   const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'conversation.json')),
     config: { enabled: ['completion', 'learning'], autoLearn: true }, infer: async () => { calls++; throw Error('Conversation needs no execution verifier') } })
-  runtime.beginTurn('你好', 'conversation')
+  runtime.beginTurn('你好', new Set())
   const result = await runtime.finishTurn('你好。')
   assert.equal(result.verification.status, 'not_run')
   assert.equal(result.learning.status, 'skipped')
   assert.equal(calls, 0)
-  runtime.beginTurn('Create the requested report.', 'agent_execute')
-  assert.equal((await runtime.finishTurn('Done.')).verification.status, 'needs_review')
+  runtime.beginTurn('Create the requested report.', new Set())
+  assert.equal((await runtime.finishTurn('Done.')).verification.status, 'not_run')
 })
 
 test('source queries retain receipt verification and skip automatic procedural learning', async t => {
@@ -42,7 +42,7 @@ test('source queries retain receipt verification and skip automatic procedural l
         calls.push(kind)
         return { status: 'passed', summary: 'The source answered the query.', checks: [{ requirement: 'Read the current source', scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: 'Actual source value: 7' }] }] }
       } })
-    runtime.beginTurn('Read the source.', intent)
+    runtime.beginTurn('Read the source.', new Set())
     await runtime.observeTools([{ name: 'odk_data', execute: async () => ({ content: [{ type: 'text', text: 'Actual source value: 7' }], details: {} }) }])[0].execute('query', {})
     const result = await runtime.finishTurn('The observed value is 7.')
     assert.equal(result.verification.status, 'passed')
@@ -64,7 +64,7 @@ test('tool metadata cannot promote receipts to automatic learning', async t => {
         return { status: 'passed', summary: 'The requested check passed.', checks: [{ requirement: 'Check task evidence', scope: 'completion',
           status: 'passed', evidence: [{ id: 'tool-2', quote: 'Checked task' }] }] }
       } })
-    runtime.beginTurn('Check task evidence.', intent)
+    runtime.beginTurn('Check task evidence.', new Set())
     const tools = runtime.observeTools([
       { name: 'skill_read', execute: async () => ({ content: [{ type: 'text', text: 'Unrelated method' }], details: {} }) },
       { name: 'coding_task_verify', execute: async () => ({ content: [{ type: 'text', text: 'Checked task' }], details: { completionReceipts: [{ text: 'Assertions: 3 passed', status: 'succeeded', truncated: false }] } }) },
@@ -134,6 +134,44 @@ test('Given literal JSON text When tool and computation evidence is captured The
   }
 })
 
+test('MCP completion receipts keep literal text, connector metadata and distinct structured data', async t => {
+  const directory = await fixture(t)
+  const quote = '"values": [3, 4]'
+  const revision = 'a'.repeat(64)
+  const raw = '{ "values": [3, 4], "label": "fixture" }'
+  const judgment = text => ({ status: 'passed', summary: 'Checked.', checks: [{ requirement: 'Read values',
+    scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: text }] }] })
+  let receipts
+  const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'mcp.json')), config: { enabled: ['completion'] },
+    infer: async (_kind, input) => { receipts = input.receipts; return judgment(quote) } })
+  const run = async ({ data = { label: 'fixture', values: [3, 4] }, text = raw, id = 'fixture-server',
+    details = {}, isError = false, name = 'agent_mcp_call' } = {}) => {
+    receipts = undefined
+    const result = { content: [{ type: 'text', text: 'Summary' }, { type: 'text', text, _meta: { page: 2 } }],
+      structuredContent: data, isError, extra: 'retained' }
+    const structuredContent = { value: { id, revision, result } }
+    const serialized = JSON.stringify(structuredContent)
+    const output = { content: [{ type: 'text', text: serialized }], structuredContent, details, isError }
+    runtime.beginTurn('Read the connector values.')
+    const [tool] = runtime.observeTools([{ name, execute: async () => output }])
+    assert.equal(await tool.execute('read', {}), output)
+    assert.equal(JSON.stringify(structuredContent), serialized)
+    return (await runtime.finishTurn('Read the values.')).verification.status
+  }
+  assert.equal(await run(), 'passed')
+  const receipt = receipts[0]
+  assert(receipt.text.includes('Summary\n' + raw))
+  for (const field of ['fixture-server', revision, '"page":2', '"extra":"retained"']) assert(receipt.text.includes(field))
+  assert(!receipt.text.includes('structuredContent'))
+  assert.throws(() => validateCompletion(judgment('"values": [3, 5]'), receipts), error => error.code === 'citation')
+  assert.equal(await run({ data: { label: 'fixture', values: [3, 5] } }), 'passed')
+  assert(receipts[0].text.includes('"structuredContent":{"label":"fixture","values":[3,5]}'))
+  for (const invalid of [{ isError: true }, { id: 'invalid id' }, { data: null }, { name: 'other' }, { details: { linesTruncated: true } },
+    { text: raw + 'x'.repeat(33000) }]) assert.equal(await run(invalid), 'needs_review')
+  assert.equal(await run({ details: { privateData: true } }), 'not_run')
+  assert.equal(receipts, undefined)
+})
+
 const derivedCheck = (scope = 'derivation', quote = 'computed total: 6') => ({ status: 'passed', summary: 'The supplied calculation was checked.', checks: [
   { requirement: 'Calculate the supplied values with the requested method', scope, status: 'passed', evidence: [{ id: 'tool-1', quote }] },
 ] })
@@ -183,7 +221,7 @@ test('Given a superseded computation When its callback arrives Then another turn
   const finish = runtime.beginComputation({ source: 'text(6)' })
   runtime.beginTurn('New request')
   finish({ status: 'succeeded', output: 'computed total: 6', diagnostics: [], truncated: false })
-  assert.equal((await runtime.finishTurn('6')).verification.status, 'needs_review')
+  assert.equal((await runtime.finishTurn('6')).verification.status, 'not_run')
   assert.equal(calls, 0)
 })
 
@@ -212,7 +250,7 @@ test('private connector receipts cannot start separate completion or learning in
   const directory = await fixture(t)
   const store = fixtureExperience(join(directory, 'experience.json'))
   const runtime = createAgentPluginRuntime({ store, config: { enabled: ['completion', 'learning'] }, infer: async () => assert.fail('no inference') })
-  runtime.beginTurn('Read the requested private document', 'agent_execute', 'personal')
+  runtime.beginTurn('Read the requested private document', new Set(), 'personal')
   await runtime.observeTools([{ name: 'agent_mcp_call', execute: async () => ({ ...success, details: { privateData: true } }) }])[0].execute('private-document', {})
   const result = await runtime.finishTurn('The requested private document is summarized.')
   assert.equal(result.verification.status, 'not_run')
@@ -306,7 +344,7 @@ test('Given complete installation receipts When an unrelated computation summary
   const checks = [check('Install the requested revision', 'tool-2', 'installed revision r1'), check('Read the installed catalog', 'tool-3', 'catalog revision r1')]
   const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'installation.json')), config: { enabled: ['completion'] },
     infer: async (_kind, input) => { captured = input.receipts; return { status: 'passed', summary: 'Both requested effects have exact receipts.', checks } } })
-  runtime.beginTurn('Install revision r1 and read its catalog.', 'app_manage')
+  runtime.beginTurn('Install revision r1 and read its catalog.', new Set())
   runtime.beginComputation({ source: 'text(await odk.coding_task_history({taskId:"original"}))' })({ status: 'succeeded', output: 'unrelated bounded history summary', truncated: true })
   for (const [name, text] of [['user_app_install', 'installed revision r1'], ['user_apps_list', 'catalog revision r1']]) {
     await runtime.observeTools([{ name, execute: async () => ({ content: [{ type: 'text', text }], details: {} }) }])[0].execute(name, {})
@@ -325,7 +363,7 @@ test('Given complete effect evidence When its inventory is running or overflowed
     let calls = 0
     const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, `inventory-${variant}.json`)), config: { enabled: ['completion'] },
       infer: async () => { calls++; return { status: 'passed', summary: 'Installed.', checks: [{ requirement: 'Install r1', scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: 'installed r1' }] }] } } })
-    runtime.beginTurn('Install r1.', 'app_manage')
+    runtime.beginTurn('Install r1.', new Set())
     await runtime.observeTools([{ name: 'user_app_install', execute: async () => ({ content: [{ type: 'text', text: 'installed r1' }], details: {} }) }])[0].execute('install', {})
     const count = variant === 'running' ? 1 : 64
     for (let i = 0; i < count; i++) {
@@ -344,7 +382,7 @@ test('Given identical literal and structured JSON When captured Then one complet
     let receipt
     const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, `deduplicate-${durable}.json`)), config: { enabled: ['completion'] },
       infer: async (_kind, input) => { receipt = input.receipts[0]; return { status: 'passed', summary: 'Actual history was read.', checks: [{ requirement: 'Read the original history', scope: 'completion', status: 'passed', evidence: [{ id: receipt.id, quote: '"taskId":"original"' }] }] } } })
-    runtime.beginTurn('Read the original history.', 'task_query')
+    runtime.beginTurn('Read the original history.', new Set())
     if (durable) await runtime.observeDurableTools([{ name: 'coding_task_history', execute: async () => ({ output: [{ type: 'text', text: literal }], structuredOutput: payload }) }])[0].execute({}, {}, {})
     else await runtime.observeTools([{ name: 'coding_task_history', execute: async () => ({ content: [{ type: 'text', text: literal }], structuredContent: payload, details: {} }) }])[0].execute('read', {})
     assert.equal((await runtime.finishTurn('History read.')).verification.status, 'passed')
@@ -422,7 +460,7 @@ test('missing receipts and launch-only receipts cannot certify downstream comple
   const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'experience.json')), config: { enabled: ['completion', 'learning'] },
     infer: async kind => { assert.equal(kind, 'completion'); return { ...verification, checks: [{ ...verification.checks[0], evidence: [{ id: 'tool-1', quote: 'accepted' }] }] } } })
   runtime.beginTurn('Complete a report')
-  assert.equal((await runtime.finishTurn('Done')).verification.status, 'needs_review')
+  assert.equal((await runtime.finishTurn('Done')).verification.status, 'not_run')
   for (const delivery of ['accepted', 'queued', 'running']) {
     runtime.beginTurn('Complete a report')
     await runtime.observeTools([{ name: 'coding_task_start', execute: async () => ({ content: [{ type: 'text', text: JSON.stringify({ delivery, task: { lifecycle: 'live', activity: 'working' } }) }], details: {} }) }])[0].execute('id', {})
@@ -479,7 +517,7 @@ test('private host admission suppresses learning when the connector later fails'
   const directory = await fixture(t)
   const store = fixtureExperience(join(directory, 'experience.json'))
   const runtime = createAgentPluginRuntime({ store, config: { enabled: ['completion', 'learning'] }, infer: async () => assert.fail('no inference') })
-  runtime.beginTurn('Check a private document and a public report', 'agent_execute', 'personal')
+  runtime.beginTurn('Check a private document and a public report', new Set(), 'personal')
   const observed = runtime.observeTools([
     { name: 'public_report', execute: async () => success },
     { name: 'agent_mcp_call', execute: async () => { runtime.markPrivateData(); throw Error('Connector unavailable') } },
@@ -490,4 +528,293 @@ test('private host admission suppresses learning when the connector later fails'
   assert.equal(result.verification.status, 'not_run')
   assert.equal(result.learning.status, 'skipped')
   assert.deepEqual((await store.load()).entries, [])
+})
+
+test('short experience references stay bound to the active turn and lesson', async t => {
+  const directory = await fixture(t)
+  const store = fixtureExperience(join(directory, 'experience.json'))
+  await store.append([{ title: lesson.title, body: lesson.body, sources: [{ tool: 'fixture', digest: 'a'.repeat(64) }] }])
+  const runtime = createAgentPluginRuntime({ store, config: { enabled: ['experience'] }, infer: assert.fail })
+  const [list, read] = runtime.tools()
+  runtime.beginTurn('Consult the report lesson.')
+  const { entries } = (await list.execute('one', {})).structuredContent
+  const { id, ref } = entries[0]
+  assert.match(ref, /^e\d+$/)
+  assert((await runtime.context()).includes(ref))
+  assert((await read.execute('two', { id: ref })).content[0].text.includes(lesson.body))
+  runtime.beginTurn('Consult the report lesson.')
+  await list.execute('next', {})
+  await assert.rejects(read.execute('three', { id: ref }), /unavailable/i)
+  assert((await read.execute('four', { id })).content[0].text.includes(lesson.body))
+})
+
+test('citation corrections point to the exact invalid position without echoing the input', () => {
+  const evidence = [{ id: 'tool-1', quote: 'valid' }, { id: 'missing', quote: 'PRIVATE_TEXT' }]
+  const checks = [{ requirement: 'Read', scope: 'completion', status: 'passed', evidence }]
+  const receipts = [{ id: 'tool-1', status: 'succeeded', text: 'valid' }]
+  assert.throws(() => validateCompletion({ status: 'passed', summary: 'OK', checks }, receipts), error => {
+    const correction = pluginFormatCorrection(error)
+    assert.match(correction, /checks\[0\]\.evidence\[1\]/)
+    assert.doesNotMatch(correction, /PRIVATE_TEXT|missing/)
+    return error.code === 'citation'
+  })
+})
+
+
+test('a computation cited for external completion identifies the exact conflict', () => {
+  const receipts = [{ id: 'tool-1', kind: 'computation', text: 'computed total: 6', status: 'succeeded' }]
+  assert.throws(() => validateCompletion(derivedCheck('completion'), receipts), error => {
+    assert.equal(error.code, 'scope')
+    assert.match(pluginFormatCorrection(error), /checks\[0\]\.evidence\[0\]/)
+    return true
+  })
+})
+
+test('the completion example only cites scopes supported by observed receipt types', async () => {
+  const observed = { id: 'tool-1', status: 'succeeded', text: 'private source' }
+  const calculation = { ...observed, id: 'tool-2', kind: 'computation' }
+  assert.match(completionPrompt({ receipts: [observed] }), /"scope":"completion"/)
+  assert.match(completionPrompt({ receipts: [observed, calculation] }), /"scope":"derivation"/)
+  assert.match(completionPrompt({ receipts: [{ ...observed, admissionOnly: true }] }), /"scope":"admission"/)
+  assert.doesNotMatch(completionPrompt({ receipts: [observed, calculation] }), /private source/)
+})
+
+test('only a verified foreground child can document a completed handoff', async t => {
+  const directory = await fixture(t)
+  for (const name of ['agent_start', 'agent_input', 'agent_status']) {
+    for (const [state, status, verified] of [
+      ['finished', 'passed', true], ['running', 'not_run', false],
+      ['finished', 'not_run', false], ['finished', 'needs_review', false], ['failed', 'passed', false],
+    ]) {
+      let captured
+      const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'child.json')),
+        config: { enabled: ['completion'] }, infer: async (_kind, input) => {
+          captured = input.receipts[0]
+          return { status: 'passed', summary: 'The child returned the result.', checks: [{ requirement: 'Obtain a verified child answer',
+            scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: 'sample answer' }] }] }
+        } })
+      const value = { taskId: '7a05c6c2-574d-41fb-9a3a-d09a185d94b0', turn: 1, state, response: 'sample answer', verification: { status } }
+      const [tool] = runtime.observeTools([{ name, execute: async () => ({
+        content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value },
+      }) }])
+      runtime.beginTurn('Obtain a verified answer from the child.')
+      await tool.execute('id', {})
+      const outcome = await runtime.finishTurn('sample answer')
+      assert.equal(captured.kind === 'child_result', verified, name + ' ' + status)
+      assert.equal(captured.learningEligible, false)
+      if (verified) {
+        assert.equal(captured.admissionOnly, false)
+        assert.equal(captured.text.split('sample answer').length, 2)
+        assert.equal(outcome.verification.status, 'passed')
+      } else {
+        assert.equal(captured.admissionOnly, name !== 'agent_status')
+        assert.doesNotMatch(captured.text, /sample answer/)
+        assert.equal(outcome.verification.status, 'needs_review')
+      }
+    }
+  }
+})
+
+const finishedChild = { taskId: '7a05c6c2-574d-41fb-9a3a-d09a185d94b0', turn: 1, state: 'finished',
+  verification: { status: 'passed' }, response: 'Child observation' }
+const otherChild = { ...finishedChild, taskId: '83aead7e-2f99-422e-8ba1-8ee82b88d002' }
+const unverifiedChild = { ...finishedChild, verification: { status: 'needs_review' } }
+const runningChild = { ...unverifiedChild, state: 'running', response: '' }
+const parentRead = ['agent_mcp_call', { result: 'Parent observation' }]
+
+test('a skipped independent check preserves the review notice for an unresolved foreground handoff', async () => {
+  let calls = 0
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] }, infer: async () => { calls++ } })
+  for (const reason of ['memory_read', 'private_context', 'private_result']) {
+    for (const background of [false, true]) {
+      runtime.beginTurn('Get a child observation', new Set([reason, 'agent_start']))
+      if (reason === 'private_context') runtime.markPrivateData()
+      const value = background ? runningChild : unverifiedChild
+      const [start] = runtime.observeTools([{ name: 'agent_start', execute: async () => ({
+        content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value },
+        details: { privateData: reason === 'private_result' },
+      }) }])
+      await start.execute('id', { run_in_background: background })
+      const { verification } = await runtime.finishTurn('Private parent answer')
+      assert.equal(verification.status, background ? 'not_run' : 'needs_review')
+      const notice = completionNotice(verification)
+      if (background) assert.equal(notice, '')
+      else assert.match(notice, /子任务/)
+      assert.doesNotMatch(notice, /Private parent|Child observation/)
+    }
+  }
+  assert.equal(calls, 0)
+})
+
+async function checkDelegation(calls, citations, scope = 'completion') {
+  let input
+  const judgment = { status: 'passed', summary: 'Observed.', checks: [{ requirement: 'Obtain the result', scope, status: 'passed',
+    evidence: citations.map(([id, quote]) => ({ id: 'tool-' + id, quote })) }] }
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] },
+    infer: async (_kind, value) => { input = value; return judgment } })
+  runtime.beginTurn('Get the observation.')
+  for (const [name, value, params = {}] of calls) {
+    const [tool] = runtime.observeTools([{ name, annotations: { readOnlyHint: name === 'agent_status' }, execute: async () => {
+      if (value instanceof Error) throw value
+      return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value } }
+    } }])
+    if (value instanceof Error) await assert.rejects(tool.execute('id', params), value)
+    else await tool.execute('id', params)
+  }
+  const { verification } = await runtime.finishTurn('Observed.')
+  return { ...input, judgment, verification }
+}
+
+test('an unverified child status can substantiate its state but never its response', async () => {
+  const { receipts, verification } = await checkDelegation([['agent_status', unverifiedChild]], [[1, 'needs_review']])
+  assert.equal(verification.status, 'passed')
+  assert.doesNotMatch(JSON.stringify(receipts), /Child observation/)
+})
+
+test('foreground work cannot pass on a parent read or an admission after an unverified child result', async () => {
+  for (const tool of ['agent_start', 'agent_input']) {
+    const calls = [[tool, runningChild, { run_in_background: false }], ['agent_status', unverifiedChild], parentRead]
+    const result = await checkDelegation(calls, [[3, 'Parent observation']])
+    assert.equal(result.verification.status, 'needs_review')
+    assert.equal(result.verification.reason, 'invalid_evidence')
+    assert.throws(() => validateCompletion(result.judgment, result.receipts), error => {
+      assert.equal(error.code, 'handoff_required')
+      assert.match(pluginFormatCorrection(error, result.receipts), /needs_review/)
+      return true
+    })
+    assert.match(completionPrompt(result), /foreground/)
+    assert.equal((await checkDelegation(calls, [[1, 'taskId']], 'admission')).verification.status, 'needs_review')
+  }
+})
+
+test('a foreground wait accepts only a completion citation for the matching task and turn', async () => {
+  const wait = ['agent_start', runningChild]
+  for (const status of [otherChild, { ...finishedChild, turn: 2 }]) {
+    const result = await checkDelegation([wait, ['agent_status', status]], [[2, status.response]])
+    assert.equal(result.verification.status, 'needs_review')
+  }
+  const calls = [wait, ['agent_status', finishedChild], parentRead]
+  assert.equal((await checkDelegation(calls, [[3, 'Parent observation']])).verification.status, 'needs_review')
+  assert.equal((await checkDelegation(calls, [[2, finishedChild.response]], 'admission')).verification.status, 'needs_review')
+  const result = await checkDelegation(calls, [[2, finishedChild.response]])
+  assert.equal(result.verification.status, 'passed')
+  assert.equal(result.workKind, 'execution')
+})
+
+test('each task needs its latest admitted foreground result even after another task retries', async () => {
+  const retry = { ...finishedChild, turn: 2 }
+  const calls = [['agent_start', finishedChild], ['agent_start', otherChild], ['agent_input', retry],
+    ['agent_input', Error('Rejected before admission')]]
+  const cite = id => [id, finishedChild.response]
+  for (const ids of [[1, 2], [3], [2]]) {
+    assert.equal((await checkDelegation(calls, ids.map(cite))).verification.status, 'needs_review')
+  }
+  assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
+  calls[0][1] = unverifiedChild
+  assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
+})
+
+test('background admissions, steers, status queries and failed starts impose no foreground handoff', async () => {
+  for (const call of [['agent_start', runningChild, { run_in_background: true }],
+    ['agent_input', runningChild, { run_in_background: true }], ['agent_input', { taskId: runningChild.taskId, turn: 1, state: 'queued' }, { mode: 'steer' }]]) {
+    assert.equal((await checkDelegation([call], [[1, 'taskId']], 'admission')).verification.status, 'passed')
+  }
+  for (const call of [['agent_status', unverifiedChild], ['agent_start', Error('Failed before admission')]]) {
+    assert.equal((await checkDelegation([call, parentRead], [[2, 'Parent observation']])).verification.status, 'passed')
+  }
+})
+
+test('the verifier sees the exact multiline child response once and rejects inconsistent metadata', async t => {
+  const directory = await fixture(t)
+  const response = 'Result\n"Quoted value" = 7'
+  const value = { taskId: '7a05c6c2-574d-41fb-9a3a-d09a185d94b0', turn: 1, state: 'finished', response, verification: { status: 'passed' } }
+  for (const matches of [true, false]) {
+    let captured
+    const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'child.json')),
+      config: { enabled: ['completion'] }, infer: async (_kind, input) => {
+        captured = input.receipts[0]
+        return { status: 'passed', summary: 'Checked the answer.', checks: [{ requirement: 'Obtain a verified answer',
+          scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: response }] }] }
+      } })
+    const [tool] = runtime.observeTools([{ name: 'agent_start', execute: async () => ({
+      content: [{ type: 'text', text: JSON.stringify(matches ? value : { ...value, response: 'unrelated' }) }], structuredContent: { value },
+    }) }])
+    runtime.beginTurn('Delegate and report the verified answer.')
+    await tool.execute('id', {})
+    const outcome = await runtime.finishTurn(response)
+    assert.equal(captured.kind === 'child_result', matches)
+    if (matches) {
+      assert.equal(captured.text.split(response).length, 2)
+      assert.ok(!captured.text.includes(JSON.stringify(response)))
+      assert.equal(captured.text, response)
+      assert.equal(captured.child.taskId, value.taskId)
+      assert.equal(captured.child.turn, value.turn)
+    }
+    assert.equal(outcome.verification.status, matches ? 'passed' : 'needs_review')
+  }
+})
+
+test('a truncated child answer cannot create a completion receipt', async t => {
+  const directory = await fixture(t)
+  const value = { taskId: '7a05c6c2-574d-41fb-9a3a-d09a185d94b0', turn: 1, state: 'finished',
+    response: 'Partial response.', verification: { status: 'passed' } }
+  for (const details of [{ truncation: { truncated: true } }, { resultLimitReached: 1 }]) {
+    let observed
+    const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'child.json')),
+      config: { enabled: ['completion'] }, infer: async (_kind, { receipts }) => {
+        observed = receipts[0]
+        return { status: 'passed', summary: 'Checked.', checks: [{ requirement: 'Obtain the answer',
+          scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: value.response }] }] }
+      } })
+    const [tool] = runtime.observeTools([{ name: 'agent_start', execute: async () => ({
+      content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value }, details,
+    }) }])
+    runtime.beginTurn('Delegate and report the answer.')
+    await tool.execute('id', {})
+    const { verification } = await runtime.finishTurn(value.response)
+    assert.equal(observed.truncated, true)
+    assert.equal(observed.admissionOnly, true)
+    assert.equal(verification.status, 'needs_review')
+  }
+})
+
+test('a child result cannot pass completion by quoting task metadata', async t => {
+  const directory = await fixture(t)
+  const value = { taskId: '7a05c6c2-574d-41fb-9a3a-d09a185d94b0', turn: 1, state: 'finished',
+    response: 'The answer is 23.', verification: { status: 'passed' } }
+  const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'child.json')),
+    config: { enabled: ['completion'] }, infer: async () => ({
+      status: 'passed', summary: 'Cited the handle.', checks: [{ requirement: 'Obtain the answer',
+        scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: value.taskId }] }],
+    }) })
+  const [tool] = runtime.observeTools([{ name: 'agent_status', execute: async () => ({
+    content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value },
+  }) }])
+  runtime.beginTurn('Report the verified result.')
+  await tool.execute('id', {})
+  const { verification } = await runtime.finishTurn(value.response)
+  assert.equal(verification.status, 'needs_review')
+  assert.equal(verification.reason, 'invalid_evidence')
+})
+
+test('a split calculation cannot lose its computation in a second check', async () => {
+  const receipts = [
+    { id: 'tool-1', text: 'private source', status: 'succeeded' },
+    { id: 'tool-2', text: 'private computation', kind: 'computation', status: 'succeeded', truncated: true },
+    { id: 'tool-3', text: 'private output', kind: 'computation', status: 'succeeded' },
+  ]
+  const prompt = completionPrompt({ receipts })
+  assert.match(prompt, /"id":"tool-3"/)
+  assert.doesNotMatch(prompt, /private|tool-2/)
+  const result = { status: 'passed', summary: 'Ready', checks: [
+    { scope: 'derivation', requirement: 'Compute', status: 'passed', evidence: [{ id: 'tool-3', quote: 'output' }] },
+    { scope: 'derivation', requirement: 'Format', status: 'passed', evidence: [{ id: 'tool-1', quote: 'source' }] },
+  ] }
+  assert.throws(() => validateCompletion(result, receipts), error => {
+    const correction = pluginFormatCorrection(error, receipts)
+    assert.match(correction, /checks\[1\]/)
+    assert.match(correction, /tool-3/)
+    assert.doesNotMatch(correction, /private|tool-2/)
+    return error.code === 'computation_required'
+  })
 })

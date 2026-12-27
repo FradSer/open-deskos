@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createExperienceStore, experienceRevision } from '../src/agent-plugins/experience.mjs'
 import { createMem0Backend } from '../src/mem0.mjs'
-import { isLocalAbsolutePath } from '../src/personal-config.mjs'
+import { isLocalAbsolutePath } from '../src/local-file.mjs'
 
 const usage = 'Usage: pnpm agent:experience --state-dir=ABSOLUTE_PATH list | show ID | withdraw ID REVISION | replace ID REVISION REPLACEMENT_ID | restore ID REVISION'
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {

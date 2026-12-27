@@ -1,5 +1,11 @@
 Feature: Legible Widget and App interiors
 
+  Scenario: The Agent Sessions entry names the shared App
+    Given the sessions Widget has no heading
+    When the Shell displays the current session count and summary
+    Then the launch button has the accessible name "Open Agent Sessions"
+    And the count, live indicator, and summary fit inside the Widget
+
   Scenario: Linux offscreen acceptance uses software rendering
     Given the Linux acceptance window has no physical display surface
     When the Widget and App interior checks start

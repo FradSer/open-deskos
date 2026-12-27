@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { normalizeAdvice } from './alma-suggestions.mjs'
 import {privateRule,privateEventReceiptKey} from './private-proposal-sources.mjs'
 
 export const PROPOSAL_DECISIONS = /** @type {const} */ (['accept', 'ignore', 'mute', 'done', 'snooze', 'useful', 'irrelevant', 'incorrect'])
@@ -6,6 +7,10 @@ export const PROPOSAL_DECISIONS = /** @type {const} */ (['accept', 'ignore', 'mu
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const generationKey = value => digest(value)
 export const observationKey = evidence => digest(evidence.map(e => [e.readingId, e.field, e.value]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))))
+
+// An omitted action catalog is read-only. A configured but unavailable
+// capability must never become a different offer.
+export const readOnlyTopic = rule => Boolean(rule.intentRevision || (!privateRule(rule) && !rule.actions?.length))
 
 export function observationField(value, path) {
   for (const part of path.split('.')) {
@@ -31,15 +36,9 @@ export function observationMeasuredAt(reading, path, timestampPath = undefined) 
   return reading?.value?.measured_at ?? reading?.value?.asOf ?? reading?.measured_at ?? reading?.asOf
 }
 
-const deadlines = evidence => evidence.filter(e => /(?:^|\.)(?:deadline|dueAt|expiresAt|startsAt|startAt)$/i.test(e.field) && typeof e.value === 'string')
-  .map(e => Date.parse(e.value)).filter(Number.isFinite)
-export const timeWindow = (evidence, now) => deadlines(evidence).map(deadline => {
-  const remaining = deadline - now
-  return remaining <= 0 ? 'due' : remaining <= 300000 ? Math.ceil(remaining / 60000) : 'later'
-})
-const fingerprint = candidate => JSON.stringify([candidate.ruleId ?? candidate.topicId,
-  candidate.advice.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase(),
-  candidate.evidence.map(e => `${e.readingId}:${e.field}`).sort()])
+const fingerprint = (candidate, advice = normalizeAdvice(candidate.advice)) => JSON.stringify([
+  candidate.ruleId ?? candidate.topicId, advice, candidate.evidence.map(e => `${e.readingId}:${e.field}`).sort()
+])
 
 /** Retain handled identity without carrying old evidence or recommendation text. */
 export function handledReceipt(proposal) {
@@ -55,19 +54,20 @@ export function identifyCandidate(watch, candidate, topic) {
   if (privateRule(rule)) {
     const receipt = privateEventReceiptKey(rule.privateSourceId,rule.privateEventKey)
     return {...candidate,key:rule.privateEventKey,ruleId:rule.id,ruleVersion,needKey:receipt,observationKey:topic.observationKey,occurrenceKey:receipt,
-      privateData:true,privateSourceId:rule.privateSourceId,privateEventKey:rule.privateEventKey,sourceSnapshot:structuredClone(topic.sourceSnapshot),
-      goal:rule.goal,urgent:rule.urgent,delivery:rule.delivery,generated:true,criteria:[]}
+      privateData:true,privateSourceId:rule.privateSourceId,privateEventKey:rule.privateEventKey,sourceSnapshot:structuredClone(topic.sourceSnapshot)}
   }
   const ruleVersionKey = digest(ruleVersion), candidateFingerprint = fingerprint(candidate)
-  const candidateFingerprintKey = digest(candidateFingerprint)
+  const receiptKeys = new Set([digest(candidateFingerprint)])
+  // Old compact receipts kept symbols in the digest and contain no source text.
+  const text = candidate.advice.normalize('NFKC')
+  if (/\p{S}/u.test(text)) receiptKeys.add(digest(fingerprint(candidate, text.replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase())))
   const prior = [...Object.values(watch.handledOccurrences), ...watch.proposals].findLast(p => (p.ruleVersion === ruleVersion || p.ruleVersionKey === ruleVersionKey)
-    && (p.subject === `${rule.id}:${candidate.key}` || (p.advice ? fingerprint(p) === candidateFingerprint : p.fingerprint === candidateFingerprintKey)))
+    && (p.subject === `${rule.id}:${candidate.key}` || (p.advice ? fingerprint(p) === candidateFingerprint : receiptKeys.has(p.fingerprint))))
   const key = prior ? prior.subject.slice(rule.id.length + 1) : candidate.key
   const needKey = prior?.needKey ?? digest([ruleVersion, key])
   const observed = topic.observationKey
   return { ...candidate, key, ruleId: rule.id, ruleVersion, needKey, observationKey: observed,
-    occurrenceKey: digest(topic.episodeSequence ? [needKey, observed, topic.episodeSequence] : [needKey, observed]), episodeSequence: topic.episodeSequence,
-    goal: rule.goal, urgent: rule.urgent, delivery: rule.delivery, ...(rule.at ? { at: rule.at } : {}), generated: true, criteria: [] }
+    occurrenceKey: digest(topic.episodeSequence ? [needKey, observed, topic.episodeSequence] : [needKey, observed]), episodeSequence: topic.episodeSequence }
 }
 
 /** Old checkpoints have only cited evidence. Preserve those receipts on their first upgrade. */
@@ -81,12 +81,4 @@ export function sameOccurrence(proposal, candidate) {
   }
   return proposal.ruleVersion === candidate.ruleVersion && proposal.subject === `${candidate.ruleId}:${candidate.key}`
     && (proposal.occurrenceKey ? proposal.occurrenceKey === candidate.occurrenceKey : !candidate.episodeSequence && observationKey(proposal.evidence) === observationKey(candidate.evidence))
-}
-
-export function proposalPriority(watch, a, b) {
-  const rule = p => watch.rules().find(rule => rule.id === p.ruleId)
-  const urgency = p => rule(p)?.urgent ? 2 : rule(p)?.delivery === 'routine' ? 1 : 0
-  const deadline = p => Math.min(...deadlines(p.evidence))
-  return urgency(b) - urgency(a) || deadline(a) - deadline(b)
-    || Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id)
 }

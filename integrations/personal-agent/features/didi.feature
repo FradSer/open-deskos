@@ -2,7 +2,7 @@ Feature: Confirmed personal DiDi rides
   Scenario: Buttons complete the owner-confirmed ride workflow
     Given a current quote and the resident host's available reply actions
     When the owner selects a product and presses its later confirmation button
-    Then each button starts a separate owner turn through the existing intent router
+    Then each button starts a separate owner turn with a fresh tool selection
     And exactly one order is created
     When the owner requests cancellation and presses its separate confirmation button
     Then cancellation is attempted once
@@ -18,6 +18,14 @@ Feature: Confirmed personal DiDi rides
     Given a fresh quote and selected product
     When the model submits without a subsequent exact host user confirmation
     Then no order is created
+
+  Scenario: A product label contains punctuation
+    Given the selected product includes a decimal point in its name
+    When the owner replies with a different label that omits the decimal point
+    Then the engine rejects the changed label
+    When the owner presses the exact confirmation button
+    Then the provider receives one request for the originally selected product
+    And a second press cannot submit another order
   Scenario: One confirmation purchases once
     Given a proposal containing route, price, product and unique confirmation phrase
     When the next host turn exactly matches that phrase
@@ -111,62 +119,23 @@ Feature: Confirmed personal DiDi rides
     And automatic order polling waits for that delay
     And the estimate control explains the cooldown without asking for an order query
     And no mutation is retried
-  Scenario: Historical prices cannot become a current quote
-    Given a ride turn has historical prices but no new DiDi tool call
-    When the model claims to have checked the current price
-    Then the host withholds that text and requests one tool-based correction
-    And a second answer without a current call reports unavailable results
-    And no attempted ride operation is replayed
-  Scenario: Current quote presentation uses the current tool receipt
-    Given this owner turn receives a fresh read-only quote
-    When the reply is published
-    Then it shows three returned products, the planned route, and quote expiry
-    And OpenUI uses aligned readings rather than a repeated prose list
-    And projection failure retains those structured readings
-    And an expired result cannot display prices
-    And quote presentation stops before the current quote expires
-  Scenario: Ride replies use generated OpenUI throughout the conversation
-    Given a quote, confirmation, submission, status, cancellation, or unavailable-result reply
-    When Personal Agent publishes it
-    Then the model generates a concise read-only OpenUI presentation
-    And a valid OpenUI answer from the original ride turn is reused without a second model call
-    And a mistyped closing delimiter at the JSON tail can recover without changing any generated value
-    And quote tools supply the same reply source that the display validates
+  Scenario: Opening a ride discussion cannot trigger automatic dispatch
+    Given the current turn has no DiDi call
+    When the assistant asks for information
+    Then the host does not manufacture a quote or request another model turn
+  Scenario: The capability owns its current receipt
+    Given the assistant calls a reviewed tool
+    When it receives a current quote, proposal or order result
+    Then the owner can see the exact prices or confirmation phrase and current state
+    And no language heuristic can change the returned values or replay an operation
+    And the display uses shared read-only primitives
 
-    And short replies do not bypass generation
-    And exact confirmation phrases, route facts, prices, expiry, and fee uncertainty remain visible
-    And displayed facts come from exact source spans without invented next steps
-    And non-quote replies wait at most fifteen seconds
-    And a create confirmation retains at least forty-five seconds of quote validity
-    And a confirmation that expires during generation is replaced by an expiry message
-    And generation failure retains the source in shared OpenUI components
-    And presentation cannot authorize, submit, or cancel an order
-
-  Scenario: Current route comparisons retain their complete quote evidence
-    Given one owner turn completed estimates for two distinct routes
-    When the reply contains both exact quote sources and their qualifications
-    Then the display keeps both routes, prices, expiry times, and useful reply context
-    And each route stays associated with its own prices
-    And a split-route limitation remains visible
-    And repeating an estimate for the same route replaces only that route's old evidence
-    And unsupported prices or unconfirmed order claims cannot enter the reply
-
-  Scenario: Current quote facts bind a generated OpenUI comparison
-    Given the current owner turn returned two independently valid route quotes
-    When the model arranges shared primitives using immutable source component references
-    Then both routes keep their own exact product prices and expiry times
-    And common qualifications and the split-fare limitation appear once
-    And native OpenUI aliases retain the original source binding
-    And one transport wrapper cannot duplicate the generated message
-    And an array of assignment lines compiles as one OpenUI document
-    And model output cannot redefine a source field or introduce an unknown source
-    And equal prices or expiry times do not merge independent routes
-    And invalid roots and child lists receive specific format correction
-    And missing or mixed route groups fail validation
-    And configured generation time is bounded by the earliest quote validity
-    And publication retains at least fifteen seconds of quote validity
-    And generation failure still displays both quotes with shared readings
-    And no presentation can create or cancel an order
+  Scenario: Separate fresh quotes keep their identities
+    Given one turn has independent quotes for two routes
+    When the assistant publishes the results
+    Then each price stays with the correct route and expiry
+    And no result combines independent routes into one order
+    And the host discards late responses from earlier turns
 
   Scenario: Place clarification keeps its original generated presentation
     Given a current owner turn searched places without requesting an estimate
@@ -227,3 +196,36 @@ Feature: Confirmed personal DiDi rides
     And each later confirmation is a separate owner turn
     And model latency cannot delay submission or cancellation
     And expired or consumed actions cannot execute
+
+  Scenario: An empty account result keeps the current environment
+    Given the provider reports no active order in a sandbox
+    When the owner checks the current account
+    Then the receipt identifies the sandbox
+    And the model receives no private provider explanation
+
+  Scenario: A fresh estimate retains all validated offers
+    Given an owner asks for a new estimate from a saved reminder
+    When the provider returns more than three valid prices
+    Then the response preserves every label and price in provider order
+    And the response excludes private handles and the provider trace
+
+  Scenario: A model checks a synthetic ride without authority to order
+    Given the resident has an isolated ride engine with synthetic places, quotes, and account observations
+    When the owner requests a quote, selects a product, and checks the order without confirming
+    Then Pi Durable uses the current place results and shows the quoted prices
+    And the confirmation belongs to a later owner turn
+    And the status shows there is no active order in the sandbox
+    And no order, cancellation, real credential, or external ride service is used
+
+  Scenario: A quote stays private when the model checks an empty account
+    Given the engine holds a quote or a pending confirmation
+    When the ride service reports no active order
+    Then the model sees the correct local phase and the current account result
+    And the provider trace and private status explanation stay with the engine
+    And the status receipt remains bound to the current sandbox
+
+  Scenario: An uncertain submission cannot reuse an earlier account result
+    Given an empty account observation predates the current submission
+    When the provider cannot verify the order
+    Then the model receives the unknown phase without the earlier observation
+    And only a new status query can report the current account

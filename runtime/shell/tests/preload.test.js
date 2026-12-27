@@ -42,7 +42,7 @@ function loadPreload(invoke) {
 test('exposes platform actions and only narrow remote state APIs to the sandboxed renderer', async () => {
   const { exposed, listeners, invokes } = loadPreload()
 
-  assert.deepEqual(Object.keys(exposed.odkPlatform).sort(), ['deviceGatewayAction', 'dispatchIntent', 'getAppState', 'getCameraFrame', 'getDeviceGateway', 'getFutuHoldings', 'getHydraDevice', 'getHydraStatus', 'getOpenCodeGoStatus', 'getPiSessionEvents', 'getPiSessions', 'getWeReadHighlight', 'getWeatherStatus', 'hydraDeviceAction', 'listApps', 'onDataChanged'])
+  assert.deepEqual(Object.keys(exposed.odkPlatform).sort(), ['deviceGatewayAction', 'dispatchIntent', 'getAppState', 'getCameraFrame', 'getDeviceGateway', 'getFutuHoldings', 'getHydraDevice', 'getHydraStatus', 'getOpenCodeGoStatus', 'getPiSessionEvents', 'getPiSessions', 'getWeReadHighlight', 'getWeatherStatus', 'hydraDeviceAction', 'listApps', 'onDataChanged', 'onSubscriptionChanged'])
   await exposed.odkPlatform.getOpenCodeGoStatus()
   assert.deepEqual(invokes[0], ['odk-opencode-go-status', undefined])
   await exposed.odkPlatform.getCameraFrame()
@@ -94,6 +94,21 @@ test('source notifications use one read-only channel and retain independent subs
 })
 
 
+test('subscription notifications select quota changes without changing source data', () => {
+  const { exposed, listeners } = loadPreload()
+  let updates = 0
+  const release = exposed.odkPlatform.onSubscriptionChanged(() => updates++)
+  const changed = listeners.get('odk-data-changed')
+  changed(null, ['futu-poller'])
+  changed(null, 'odk.page.quota')
+  assert.equal(updates, 0)
+  const ids = Object.freeze(['futu-poller', 'odk.page.quota'])
+  changed(null, ids)
+  assert.equal(updates, 1)
+  release()
+  assert.equal(listeners.has('odk-data-changed'), false)
+})
+
 test('Remote Link subscriptions read current state and fence initial replies after release', async () => {
   const { exposed, invokes } = loadPreload()
   const states = []
@@ -118,6 +133,13 @@ test('session reply references cross the narrow preload bridge without adding ta
  assert.deepEqual(invokes.at(-1),['odk-personal-agent-text','继续',replyTo])
  await exposed.odkPersonalAgent.sendText('Ordinary')
  assert.deepEqual(invokes.at(-1),['odk-personal-agent-text','Ordinary'])
+})
+
+test('the Stop bridge forwards only the displayed owner turn ID', async () => {
+  const { exposed, invokes } = loadPreload()
+  const id = '473ff80b-3f0a-44f7-a474-fe7526bb4f98'
+  await exposed.odkPersonalAgent.stopTurn(id, { other: 'ignored' })
+  assert.deepEqual(invokes, [['odk-personal-agent-stop-turn', id]])
 })
 
 test('consumer readiness has a dedicated narrow bridge', async () => {

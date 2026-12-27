@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BrowserError, boundedContent, checkedTarget, createBrowserSession, isPrivateHost } from '../src/browser/session.mjs'
 import { createBrowserTools } from '../src/browser/index.mjs'
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai'
+import { durableCapability, openDurableRuntime } from '../src/durable-runtime.mjs'
 
 const EXECUTABLE = '/opt/agent-browser/bin/agent-browser'
 
@@ -98,6 +100,8 @@ test('Given a public target When its result reaches a private address Then no pa
         const tool = createBrowserTools(browser).find(tool => tool.name === name)
         const result = await tool.execute('id', name === 'browser_open' ? { url: 'https://example.com/' } : {})
         assert.equal(result.isError, true, `${name}: ${field}: ${location}`)
+        assert.equal(result.structuredContent.markdown, undefined)
+        assert.equal(result.structuredContent.elements, undefined)
         assert(!JSON.stringify(result).includes('PRIVATE_PAGE_TEXT'))
         assert(!JSON.stringify(result).includes('user:private'))
       }
@@ -148,6 +152,41 @@ test('Given absent or hostile CLI boundaries When a page is read Then its delimi
   assert(first.endsWith(`--- END_AGENT_BROWSER_PAGE_CONTENT nonce=${nonce(first)} ---`))
 })
 
+test('Code Mode sees the same marked text and untrusted status as a direct page read or snapshot', async t => {
+  const fixture = fauxProvider()
+  const models = createModels()
+  models.setProvider(fixture.provider)
+  const model = fixture.getModel()
+  const url = 'https://fixture.invalid/panel'
+  const page = 'Dispatch code 7F892'
+  const snapshot = '- button "Schedule B921F" [ref=e2]'
+  const { session: browser } = session({ ...okEnvelope({ content: page, snapshot, url, finalUrl: url, origin: url }),
+    _boundary: { origin: url } })
+  const tools = createBrowserTools(browser).filter(tool => ['browser_read', 'browser_snapshot'].includes(tool.name))
+  const runtime = await openDurableRuntime({ ephemeral: true, models, model: { provider: model.provider, modelId: model.id },
+    tools: tools.map(tool => durableCapability(tool)) })
+  t.after(async () => { try { await runtime.close() } finally { await browser.close() } })
+  for (const [name, field, expected] of [['browser_read', 'markdown', page], ['browser_snapshot', 'elements', snapshot]]) {
+    const tool = tools.find(tool => tool.name === name)
+    const direct = await tool.execute('direct', {})
+    assert.equal(direct.structuredContent[field], direct.content[0].text)
+    assert.equal(direct.structuredContent.untrusted, true)
+    let observed
+    fixture.setResponses([
+      fauxAssistantMessage(fauxToolCall('codemode', { code:
+        `const result = await tools.${name}({}); text(result.${field}); text(result.untrusted); text(result.truncated)` }), { stopReason: 'toolUse' }),
+      context => {
+        observed = context.messages.at(-1).content.map(item => item.text).join('\n')
+        return fauxAssistantMessage('Page received.')
+      },
+    ])
+    await runtime.prompt('Inspect the fixture.')
+    assert.ok(observed.includes(expected), name)
+    assert.match(observed, /AGENT_BROWSER_PAGE_CONTENT nonce=([a-f0-9]{32})[\s\S]*END_AGENT_BROWSER_PAGE_CONTENT nonce=\1/)
+    assert.match(observed, /true[\s\S]*false/)
+  }
+})
+
 test('Given a page reading When bounded Then provenance markers and the limit hold', async () => {
   const long = 'x'.repeat(40_000)
   const { session: browser } = session(okEnvelope({
@@ -161,6 +200,7 @@ test('Given a page reading When bounded Then provenance markers and the limit ho
   assert.match(text, /\[truncated: showing 1000 of more characters/)
   assert.equal(result.structuredContent.truncated, true)
   assert.equal(result.structuredContent.untrusted, true)
+  assert.equal(result.structuredContent.markdown, text)
   // The bound is the configured limit plus the fixed marker overhead only.
   assert.ok(text.length <= 1000 + 500, `bounded text was ${text.length} characters`)
 })
@@ -264,7 +304,7 @@ test('Given the tool surface When inspected Then every tool is codemode, sequent
     'browser_open', 'browser_read', 'browser_snapshot', 'browser_click', 'browser_fill', 'browser_press', 'browser_close',
   ])
   for (const tool of tools) {
-    assert.equal(tool.exposure, 'codemode', tool.name)
+    assert.equal(tool.exposure, undefined, tool.name)
     assert.equal(tool.executionMode, 'sequential', tool.name)
     assert.equal(tool.namespace.name, 'browser', tool.name)
     assert.ok(tool.description.length <= 2048, tool.name)
@@ -487,4 +527,19 @@ test('Given all owned epochs refuse cleanup When concurrent disposal finishes Th
     assert.ok(commands.some(call => call.kind === 'close' && call.session === session))
   }
   await assert.rejects(browser.command(['read']), /关闭/)
+})
+
+test('browser analysis offers a direct read without requiring a separate open or input mode', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const url = 'https://example.org/page'
+  const { cli, session: browser } = session(okEnvelope({ content: 'Fixture content.', url }))
+  const tools = createBrowserTools(browser)
+  const read = tools.find(tool => tool.name === 'browser_read')
+  const result = await read.execute('direct-read', { url })
+  assert.match(result.content[0].text, /Fixture content/)
+  assert.equal(cli.calls.length, 1)
+  assert.ok(cli.calls[0].args.includes('read') && cli.calls[0].args.includes(url))
+  const skill = await readFile(new URL('../src/skills/browser/SKILL.md', import.meta.url), 'utf8')
+  const instructions = [skill, ...tools.map(tool => tool.description)].join('\n')
+  assert.doesNotMatch(instructions, /Use this before reading|Prefer browser_read|spoken questions|rather than `browser_snapshot`/i)
 })

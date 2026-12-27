@@ -1,0 +1,27 @@
+{
+  "doc-2.jsonl": [
+    {"format":1,"type":"record","seq":7,"ordinal":0,"payload":{"type":"document","id":2,"content":{"version":1,"kind":"base","value":{}}}}
+  ],
+  "doc-3.jsonl": [
+    {"format":1,"type":"record","seq":1,"ordinal":1,"payload":{"type":"document","id":3,"content":{"version":1,"kind":"base","value":{"items":[]}}}}
+  ],
+  "doc-4.jsonl": [
+    {"format":1,"type":"record","seq":7,"ordinal":1,"payload":{"type":"document","id":4,"content":{"version":1,"kind":"base","value":{"models":{"offline-fixture/fixture":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}},"tools":{}}}}}
+  ],
+  "doc-5.jsonl": [
+    {"format":1,"type":"record","seq":1,"ordinal":3,"payload":{"type":"document","id":5,"content":{"version":1,"kind":"base","value":{"sessionId":"01a2b20c-cb7c-7472-a7bd-3868a3518977"}}}}
+  ],
+  "doc-6.jsonl": [
+    {"format":1,"type":"record","seq":1,"ordinal":4,"payload":{"type":"document","id":6,"content":{"version":1,"kind":"base","value":{"model":{"provider":"offline-fixture","modelId":"fixture"},"instructions":""}}}},
+    {"format":1,"type":"record","seq":2,"ordinal":0,"payload":{"type":"document","id":6,"content":{"version":1,"kind":"base","value":{"model":{"provider":"offline-fixture","modelId":"fixture"},"instructions":"","tools":[],"modelTools":[]}}}}
+  ],
+  "main.jsonl": [
+    {"format":1,"type":"commit","seq":1,"writes":[{"type":"conversation","value":{"id":1}},{"type":"document.create","record":{"id":2,"kind":"pi.live","scope":{"kind":"conversation","conversationId":1},"history":"latest","fork":"initial"},"ordinal":0},{"type":"document.create","record":{"id":3,"kind":"pi.inbox","scope":{"kind":"conversation","conversationId":1},"history":"latest","fork":"initial"},"ordinal":1},{"type":"document.create","record":{"id":4,"kind":"pi.usage","scope":{"kind":"conversation","conversationId":1},"history":"latest","fork":"initial"},"ordinal":2},{"type":"document.create","record":{"id":5,"kind":"pi.provider","scope":{"kind":"conversation","conversationId":1},"history":"latest","fork":"initial"},"ordinal":3},{"type":"document.create","record":{"id":6,"kind":"pi.agent","scope":{"kind":"conversation","conversationId":1},"history":"rewindable","fork":"asOf"},"ordinal":4}]},
+    {"format":1,"type":"commit","seq":2,"writes":[{"type":"document.change","id":6,"ordinal":0}]},
+    {"format":1,"type":"commit","seq":3,"writes":[{"type":"entry","value":{"model":[{"role":"user","content":"Past request","timestamp":1798283512752}],"kind":"pi.user","id":7,"conversationId":1}},{"type":"submission","value":{"conversationId":1,"requestId":"odk-old-request","type":"input","status":"placed","entry":7,"id":8}},{"type":"task.sidecar","id":9,"ordinal":0},{"type":"document.change","id":2,"ordinal":1}]},
+    {"format":1,"type":"commit","seq":4,"writes":[{"type":"task.sidecar","id":9,"ordinal":0}]},
+    {"format":1,"type":"commit","seq":5,"writes":[{"type":"entry","value":{"model":[{"role":"system","content":"","sections":{"instructions":"<instructions>\n\n</instructions>"},"timestamp":1798283512776}],"kind":"pi.system","id":10,"conversationId":1,"byTaskId":9}},{"type":"task.sidecar","id":9,"ordinal":0}]},
+    {"format":1,"type":"commit","seq":6,"writes":[{"type":"document.change","id":2,"ordinal":0}]},
+    {"format":1,"type":"commit","seq":7,"writes":[{"type":"entry","value":{"model":[{"role":"assistant","api":"openai-responses","provider":"offline-fixture","model":"fixture","content":[{"type":"text","text":"Past committed answer"}],"stopReason":"stop","timestamp":1798283512792,"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}],"kind":"pi.assistant","id":11,"conversationId":1,"byTaskId":9}},{"type":"submission","value":{"conversationId":1,"requestId":"odk-old-request","type":"input","status":"done","entry":7,"id":8,"answer":11}},{"type":"task","value":{"id":9,"conversationId":1,"kind":"pi.generation","version":1,"input":{},"background":false,"abortRequested":false,"state":{"status":"terminal","outcome":{"status":"completed","result":{"entryId":11}}},"startedAt":1798283512768,"endedAt":1798283512793}},{"type":"document.change","id":2,"ordinal":0},{"type":"document.change","id":4,"ordinal":1}]}
+  ]
+}

@@ -15,6 +15,140 @@ function fixture(overrides = {}) {
   return { service, calls }
 }
 
+for (const source of ['text', 'voice']) test('stop only the active ' + source + ' generation and drain it before another turn', async () => {
+  const pending = Promise.withResolvers(), started = Promise.withResolvers()
+  let stops = 0, drafts, projections = 0, turns = 0
+  const { service } = fixture({
+    prompt: async (_text, emit, _reply, owner) => {
+      if (++turns > 1) return 'current'
+      drafts = emit
+      emit('partial reply')
+      started.resolve(owner.id)
+      return pending.promise
+    },
+    stopTurn: () => { stops++; return true },
+    projectReply: async () => { projections++ },
+  })
+  if (source === 'text') service.sendText('first')
+  else {
+    await service.toggle()
+    assert.equal(service.status.stopInput, undefined)
+    void service.toggle()
+  }
+  const id = await started.promise
+  assert.equal(service.status.stopInput, true)
+  assert.equal(service.stopTurn('previous'), false)
+  assert.equal(service.stopTurn(id), true)
+  assert.equal(service.stopTurn(id), false)
+  assert.equal(service.status.stopInput, undefined)
+  assert.equal(service.sendText('too early'), false)
+  assert.equal(stops, 1)
+  drafts('late draft')
+  pending.resolve('late answer')
+  await service.pending
+  assert.equal(service.status.state, 'idle')
+  assert.match(service.status.message, /已停止生成/)
+  assert.equal(service.status.ownerTurnId, id)
+  assert.equal(projections, 0)
+  assert.equal(service.sendText('second'), true)
+  assert.equal(service.stopTurn(id), false)
+  await service.pending
+  assert.equal(service.status.message, 'current')
+  assert.equal(projections, 1)
+  await service.close()
+})
+
+test('a failed delegation stop cannot reverse the owner stop or republish its control', async t => {
+  const log = t.mock.method(console, 'warn', () => {})
+  const ready = Promise.withResolvers(), release = Promise.withResolvers()
+  let advertised
+  const adapter = sessionAdapter({ abort() {} }, {
+    beginTurn() {},
+    async prepareTurn() { ready.resolve(); await release.promise },
+    stopThreadSubagents() {
+      advertised = service.status.stopInput
+      throw Error('private-task')
+    },
+  })
+  const { service } = fixture(adapter)
+  t.after(() => service.close())
+  service.sendText('hello')
+  await ready.promise
+  try {
+    assert.equal(service.stopTurn(service.status.ownerTurnId), true)
+    assert.equal(advertised, undefined)
+    assert.equal(service.status.stopInput, undefined)
+    assert.equal(log.mock.callCount(), 1)
+    assert.doesNotMatch(JSON.stringify(log.mock.calls[0].arguments), /private-task/)
+  } finally {
+    release.resolve()
+    await service.pending
+  }
+  assert.match(service.status.message, /已停止生成/)
+})
+
+test('a delivery acknowledgment revokes the ordinary stop control', async () => {
+  let owner, complete
+  const { service } = fixture({
+    prompt: (_text, _emit, _reply, current) => { owner = current; return new Promise(resolve => { complete = resolve }) },
+    stopTurn: () => assert.fail('delivery cannot be undone by a generation stop'),
+  })
+  service.sendText('follow up')
+  assert.equal(service.status.stopInput, true)
+  owner.requireDeliveryAcknowledgement()
+  assert.equal(service.status.stopInput, undefined)
+  assert.equal(service.stopTurn(owner.id), false)
+  complete('delivery tracked')
+  await service.pending
+  await service.close()
+})
+
+test('capture completion releases the same foreground watch as typed input', async () => {
+  for (const failure of ['none', 'microphone', 'transcribe', 'prompt']) {
+    let busy, fail
+    const { service } = fixture({
+      record: async () => ({
+        done: new Promise((_resolve, reject) => { fail = reject }), stop: async () => 'audio.wav',
+        async cleanup() { assert.equal(busy, true) },
+      }),
+      transcribe: async () => { if (failure === 'transcribe') throw Error('unavailable'); return 'speech' },
+      prompt: async () => { if (failure === 'prompt') throw Error('failed'); return 'answer' },
+    })
+    service.attachWatch({ setBusy(value) { busy = value }, interact() {} })
+    await service.toggle()
+    if (failure === 'microphone') {
+      fail(Error('unavailable'))
+      await new Promise(resolve => setImmediate(resolve))
+    } else await service.toggle()
+    await service.pending
+    assert.equal(service.status.state, failure === 'none' ? 'idle' : 'error')
+    assert.equal(busy, false, failure)
+    assert.equal(service.sendText('next'), true)
+    await service.pending
+    assert.equal(busy, false)
+    await service.close()
+  }
+})
+
+test('a synchronous follow-up at completion keeps the new turn busy', async () => {
+  let busy, release, next
+  const { service } = fixture({
+    prompt: async text => text === 'hello' ? 'first' : new Promise(resolve => { release = resolve }),
+  })
+  service.attachWatch({ setBusy(value) { busy = value }, interact() {} })
+  service.subscribe(status => {
+    if (status.state === 'idle' && status.message === 'first') next = service.sendText('second')
+  })
+  service.sendText('hello')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(next, true)
+  assert.equal(busy, true)
+  release('done')
+  await service.pending
+  assert.equal(busy, false)
+  await service.close()
+})
+
 test('reply actions revalidate current host identity and start separate owner turns',async()=>{
  let actions=[{id:'a'.repeat(64),label:'确认叫车',text:'确认叫车 快车 123456',context:'A → B · 快车 · 20元',expiresAt:Date.now()+60000}];
  const requests=[];let finish;
@@ -345,6 +479,8 @@ test('cleanup failure is contained and produces safe error', async () => {
   await service.toggle()
   assert.equal(service.status.state, 'error')
   assert.ok(!service.status.message.includes('private-path'))
+  assert.equal(service.status.voiceFailure, 'cleanup')
+  assert.equal(service.sendText('must wait for cleanup'), false)
 })
 
 test('reply presentation belongs only to its completed turn and preserves failed projections', async () => {
@@ -520,7 +656,7 @@ test('failed prompt retains input, replaces partial reply safely and stops callb
   assert.equal(service.status.state, 'error')
 })
 
-test('terminal SDK overflow recovery replaces streamed text with a safe service error', async t => {
+test('Durable rejects incomplete attempts and shows a safe service error', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   for (const outcome of [
     { aborted: false, errorMessage: 'private provider error' },
@@ -538,12 +674,12 @@ test('terminal SDK overflow recovery replaces streamed text with a safe service 
         assistantEnd('Plan', 'toolUse')
         assistantEnd('truncated', 'length')
         t.mock.timers.tick(100)
-        assert.equal(service.status.message, 'Plan\n\ntruncated')
+        assert.equal(service.status.message, 'Plan')
         if (outcome.retried) {
-          emit({ type: 'compaction_end', reason: 'overflow', result: {}, aborted: false, willRetry: true })
           assistantEnd('still truncated', 'length')
         }
-        emit({ type: 'compaction_end', reason: 'overflow', result: undefined, willRetry: false, ...outcome })
+        if (outcome.aborted) assistantEnd('', 'aborted')
+        else if (outcome.errorMessage) assistantEnd(outcome.errorMessage, 'error')
       },
     })
     const { service, calls } = fixture({ prompt: adapter.prompt })

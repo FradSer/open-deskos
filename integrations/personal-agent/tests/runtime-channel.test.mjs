@@ -2,6 +2,24 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { channelRequiresToken, channelRequest } from '../src/runtime-channel.mjs'
+import { SendDedupe } from '../src/alma/send-dedupe.mjs'
+
+test('Alma send deduplication expires old receipts and evicts only the oldest at capacity', () => {
+  let now = 0, writes = 0
+  const cache = new SendDedupe(() => now)
+  const admit = id => cache.admit({ requestId: String(id), text: 'one' }, undefined, () => Boolean(++writes))
+  for (let id = 0; id <= 5000; id++) admit(id)
+  admit(1)
+  assert.equal(writes, 5001)
+  admit(0)
+  assert.equal(writes, 5002)
+  now = 30 * 60 * 1000
+  admit(5000)
+  assert.equal(writes, 5002)
+  now++
+  admit(5000)
+  assert.equal(writes, 5003)
+})
 
 test('named pipe overrides require a token even when resolved on a Unix host', () => {
   assert.equal(channelRequiresToken('\\\\.\\pipe\\odk-data', 'linux'), true)

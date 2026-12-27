@@ -5,7 +5,7 @@ It supports one anonymous shopping fixture task.
 It does not support real accounts, payments, production activation, or general desktop automation.
 
 The task finds one 1 metre USB-C cable within the price limit and adds one item to the simulated cart.
-The exact goal is `FIXTURE_GOAL` in [the driver](src/driver.mjs).
+The [fixture service](src/fixture.mjs) defines `FIXTURE_GOAL` and checks the result.
 The request must include `desktopId: "anonymous-chrome"` and one constraint: `fixtureRunId=<current fixture run UUID>`.
 A new task requires a fresh fixture with an empty cart and event log.
 The same request ID returns its existing task without another admission check.
@@ -15,9 +15,30 @@ The same request ID returns its existing task without another admission check.
 The independent worker owns its model calls, screenshots, input loop, and task journal.
 QMP supplies the VM framebuffer and sends keyboard and mouse events.
 The operator uses an authenticated VNC view during private intervention.
-The fixture monitor supplies verification evidence; its DOM state never enters model input.
+The fixture monitor supplies verification evidence.
+The worker excludes the fixture run ID and monitor data from model requests.
 
-Pi Durable exposes only these coordinator tools:
+For each public screenshot, [the worker](src/model.mjs) starts a new Pi Durable conversation in memory.
+The request contains the goal, one screenshot and input summaries from the current execution epoch.
+For text input, each summary gives only the number of characters.
+The model can use only `computer_action` to propose one action.
+The worker stops the conversation before [the runtime](src/runtime.mjs) checks the proposal.
+The runtime checks the execution epoch, privacy status, and action limits before it sends input to QMP.
+
+The worker uses code from [Alma](https://github.com/yetone/alma/tree/3bf6b2f674418c2fb5240bb81598e7f439d32ed7) under the [MIT license](src/ALMA-LICENSE).
+The worker reserves one frame per task until Durable closes the conversation.
+It rejects a second submission of the same frame in that execution epoch.
+Only the current execution can publish a request for private intervention after it releases input.
+The [visual adapter](src/alma-computer-use.mjs) uses the action parameters and input summaries from `electron/mcp-servers/computer-use.ts`.
+The model selects each action from the screenshot and the goal.
+
+The worker also uses two components from `server-go/internal`.
+The [QMP connection](src/alma-qmp.mjs) adapts the request queue in `computeruse/conn.go` to one VM socket.
+The [screen loop](src/alma-screen.mjs) adapts `screenlive/input.go` and `screenlive/pump.go`.
+The loop checks public access again after capture, before inference, and before input.
+The driver releases held keys on cancellation and never repeats input after a lost connection.
+
+The coordinator has a separate Pi Durable conversation with these desktop tools.
 
 - `desktop_task_start`
 - `desktop_task_status`
@@ -47,7 +68,9 @@ The configuration fields are:
 | `qmpSocket` | Operator-configured QEMU monitor socket |
 | `vncSocket` | Operator-configured QEMU VNC socket |
 | `fixtureEndpoint` | Loopback HTTP endpoint for the anonymous fixture monitor |
-| `modelsFile` | Existing operator-owned provider configuration |
+| `modelsFile` | Private Pi model file that lists the permitted visual models |
+| `providerId`, `modelId` | Optional pair that selects the visual model for this worker |
+| `thinkingLevel` | Optional Pi thinking level for this worker |
 | `operatorPort` | Loopback operator port; `0` selects an available port |
 | `assetsDirectory` | Local noVNC assets directory |
 
@@ -59,9 +82,25 @@ node src/main.mjs --config /absolute/private/worker.json
 
 The worker reports its operator port and the operator key file path.
 Keep the key outside coordinator requests and logs.
-The worker selects the configured `gpt-6-luna` model for its visual decisions.
-It does not change the online Personal Agent model declaration.
 [The entry point](src/main.mjs) owns configuration validation and startup behavior.
+
+### Visual model selection
+
+The worker uses only chat models in `modelsFile` that explicitly list `image` in `input`.
+The provider or model must specify the `openai-completions` API and a base URL.
+The provider must supply a literal API key in the private model file.
+The worker does not run credential commands or follow redirects.
+
+The worker first checks `providerId` and `modelId` in the worker configuration.
+If both are absent, it reads `defaultProvider` and `defaultModel` from `settings.json` beside `modelsFile`.
+Without either selection, the file must contain exactly one compatible model.
+An incomplete or incompatible selection stops the worker before it sends a screenshot.
+
+The worker uses `thinkingLevel`, then Pi's `modelThinkingLevels["provider/model"]`, then `defaultThinkingLevel`, in that order.
+Pi limits the selected level to the model's capabilities.
+The worker keeps both files unchanged.
+
+### Guest installation
 
 Guest provisioning belongs to `scripts/provision-cm5.sh` and `guest/`.
 Those components have separate host acceptance requirements.
@@ -94,19 +133,42 @@ Run local automated checks with:
 pnpm test
 ```
 
-The [delegation harness](../personal-agent/scripts/test-desktop-delegation-live.mjs) runs the actual Pi Durable harness and Code Mode sandbox.
-Its coordinator model is deterministic and synthetic; it makes no paid coordinator model calls.
-The independent socket service owns worker inference.
-A real worker run needs its own provider, screenshot, action, and fixture verification evidence.
-A synthetic coordinator test does not establish worker model capability or production readiness.
+The [worker tests](tests/model.test.mjs) use Pi Durable and a local model simulator.
+The [delegation harness](../personal-agent/scripts/test-desktop-delegation-live.mjs) runs the Pi Durable harness and Code Mode sandbox.
+It uses the resident port of Alma tool analysis and the tool filter for each turn.
+The coordinator can send one authorized operation with the exact arguments to the socket.
+Each phase uses a new conversation in memory.
 
-The harness accepts `--socket`, `--directory`, `--request`, and `--phase`.
+### Live model check with simulated input
+
+The [live check](scripts/test-delegated-vision-live.mjs) uses the selected visual provider for both the coordinator and a separate worker process.
+The worker generates two colored controls and sends only the generated frames to its model.
+The input controller sends events to the simulated display.
+The check does not access the operator desktop, a VM, a camera or a microphone.
+
+Use a private directory and a [visual model file](#visual-model-selection).
+The following command makes live model requests that can incur charges.
+
+```sh
+node scripts/test-delegated-vision-live.mjs --live --directory "$PRIVATE_DIR" --models-file "$MODELS_FILE" --lifecycle
+```
+
+The default check tests task admission, visual input and the verified result.
+The `--lifecycle` option also tests interruption, status, recovery and cancellation during a private wait.
+The report contains model usage, action types and tool names.
+The check removes the temporary state and images after the run.
+This check does not establish device acceptance.
+
+### Device checks
+
+The standalone delegation fixture accepts `--synthetic`, `--socket`, `--directory`, `--request`, and `--phase`.
+The `--synthetic` option selects Pi's test provider for the coordinator.
+The independent socket service owns worker inference.
 The request argument names a JSON file.
 Phases are `start`, `status`, `result`, `cancel`, and `resume`.
-Each phase creates a separate private coordinator conversation directory.
-Keep actual acceptance reports separate from these operating instructions.
 
 The [device harness](scripts/test-anonymous-loop-live.mjs) tests the fixture, private takeover, cancellation, and pending-decision recovery.
+It uses the synthetic coordinator.
 Its default worker uses the configured visual provider.
 The explicit `--synthetic-worker` option uses a fixed fixture plan instead.
 That option makes no model calls and cannot establish visual model capability.

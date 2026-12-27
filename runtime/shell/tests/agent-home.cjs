@@ -7,6 +7,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
+const { randomUUID } = require('node:crypto')
 const { capturePaintedPage } = require('./helpers/native-page-capture')
 const { installGeometryFixtures, personalAgentIdentityScript } = require('./helpers/live-fixtures')
 
@@ -40,6 +41,8 @@ let micToggles = 0
 let micAccepted = true
 let micCancels = 0
 let cancelAccepted = true
+const stopRequests = []
+ipcMain.handle('odk-personal-agent-stop-turn', (_event, id) => { stopRequests.push(id); return { sent: true } })
 ipcMain.handle('odk-personal-agent-cancel', () => { micCancels++;if(cancelAccepted)publishStatus({state:'idle',cancelInput:true});return {accepted:cancelAccepted} })
 let sentText = []
 let sentReplyTo = []
@@ -103,7 +106,7 @@ async function resize(width, height) {
   }
   assert.fail(`Agent viewport did not settle at ${width}x${height}`)
 }
-function publishStatus(frame) { win.webContents.send('odk-personal-agent-status', {jev:{status:'verified'},...frame}) }
+function publishStatus(frame) { win.webContents.send('odk-personal-agent-status', require('../src/personal-agent-frame').projectConversationFrame({jev:{status:'verified'},...frame})) }
 async function send(briefing) {
   publishStatus({ state: 'idle', message: '', briefing })
   await evaluate(`new Promise(resolve => setTimeout(resolve, 30))`)
@@ -129,20 +132,33 @@ async function assertAllSourceOverview() {
     createTaskReadings({ list: () => ({ tasks: [task], total: 1 }), status: () => task }),
   ] })
   const seen = new Set()
-  const home = new HomeBriefing({ requireBindings: true, list: access.list, read: access.read, publish() {},
+  const makeBriefing = includeAll => new HomeBriefing({ list: access.list, read: access.read, publish() {},
     generate: input => generateHomeSelection(input.readings, { choose: async request => {
-      for (const variable of request.variables) seen.add(variable.factId)
+      for (const variable of request.variables) seen.add(variable.serviceId)
       const failed = request.variables.find(variable => variable.icon === 'tasks' && variable.text.includes('state: failed'))
       const quota = request.variables.find(variable => variable.icon === 'quota' && variable.text.includes('remaining percentage:'))
-      return { items: [{ sources: [failed.selector, quota.selector] }] }
+      const chosen = [failed, quota]
+      if (includeAll) for (const candidate of request.variables) {
+        if (candidate.displayable && !chosen.some(item => item.serviceId === candidate.serviceId)) chosen.push(candidate)
+      }
+      return { items: [{ sources: chosen.map(item => item.selector) }] }
     } }) })
+  const partial = makeBriefing(false)
+  const home = makeBriefing(true)
   try {
+    await partial.refresh()
+    const subset = parseHomeBriefing(partial.frame)
+    assert.equal(subset.coverage.readSources, 7)
+    assert.equal(subset.coverage.selectedSources, 2)
+    assert.deepEqual(subset.items.flatMap(item => item.segments.map(segment => segment.icon)), ['tasks', 'quota'])
+    assert.equal(seen.size, 7, 'Each service reaches the model under an anonymous identity')
+    await send(subset)
+    assert.equal(await evaluate("document.querySelector('#dash-narrative').textContent"), subset.items[0].text)
     await home.refresh()
     const frame = parseHomeBriefing(home.frame)
     assert.equal(frame.state, 'live')
     assert.equal(frame.coverage.readSources, 7)
-    assert.equal(frame.coverage.selectedSources, 7, 'every current service contributes one bound fact')
-    assert.ok(seen.size >= 7, 'All source facts reach analysis under anonymous identities')
+    assert.equal(frame.coverage.selectedSources, 7, 'the model explicitly selected a fact from each service')
     assert.match(frame.items[0].text, /failed.*\b2\.00%/)
     assert.match(frame.items.map(item => item.text).join(' '), /Today change is \+0\.02%/)
     assert.match(frame.items.map(item => item.text).join(' '), /25\.00°C/)
@@ -283,6 +299,7 @@ async function assertAllSourceOverview() {
       }
     }
   } finally {
+    partial.close()
     home.close()
     access.close()
     await resize(previousView.width, previousView.height)
@@ -1067,6 +1084,13 @@ async function assertSessionReplies({ geometry = true } = {}) {
 
 async function assertComposerInputs() {
   const settle = () => evaluate('new Promise(r=>setTimeout(r,30))')
+  // A frame can take longer than a timer tick. Wait for the ResizeObserver
+  // to publish the new input height before checking message clearance.
+  const settleOverlay = () => until(`(() => {
+    const history = document.querySelector('.agent-conversation').parentElement
+    const height = document.querySelector('.agent-input-overlay').getBoundingClientRect().height
+    return Math.abs(parseFloat(history.style.getPropertyValue('--agent-input-height')) - height) < 1
+  })()`, 'The conversation did not receive the new composer height')
   for (const theme of ['instrument','pixel','border-beam','liquid-glass']) {
     await evaluate(`odkTheme.set('${theme}');document.fonts.ready`)
     for (const [width,height] of [[1920,1280],[960,640],[480,854],[320,480]]) {
@@ -1113,26 +1137,51 @@ async function assertComposerInputs() {
       await evaluate(`document.querySelector('textarea').focus()`)
       win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'});await settle()
       assert.equal(sentText.length,sent+1)
-      publishStatus({state:'thinking',transcript:'Draft 中文\nSecond line'});await settle()
+      const ownerTurnId = randomUUID()
+      publishStatus({state:'thinking',transcript:'Draft 中文\nSecond line',ownerTurnId,stopInput:true});await settle()
       await evaluate(`document.querySelector('textarea').value='Next draft';document.querySelector('textarea').dispatchEvent(new Event('input'))`)
       assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...')
       assert.equal(await evaluate(`document.querySelector('.agent-state').children.length`),0)
       assert.equal(await evaluate(`Array.from(document.querySelectorAll('.agent-message-assistant')).filter(n=>!n.querySelector('.agent-message-body').textContent&&n.getBoundingClientRect().height>0).length`),0,'Thinking has no empty reply bubble')
       assert.equal(await evaluate(`document.querySelector('.agent-composer').textContent.includes('Thinking')`),false)
       assert.equal(await evaluate(`document.querySelector('.agent-send').disabled`),true)
-      publishStatus({state:'idle',transcript:'Draft 中文\nSecond line',message:'Actual fixture answer'});await settle()
+      const stop = await evaluate(`(() => {
+        const button = document.querySelector('.agent-stop'), icon = button.querySelector('svg')
+        const { x, y, width, height } = button.getBoundingClientRect()
+        return { x, y, width, height, label: button.getAttribute('aria-label'), pixel: !icon.hasAttribute('stroke'),
+          visible: [...button.parentElement.querySelectorAll('.agent-send')].filter(node => node.getClientRects().length).length }
+      })()`)
+      assert.equal(stop.label, 'Stop response')
+      assert.equal(stop.pixel, theme === 'pixel')
+      assert.equal(stop.visible, 1)
+      for (const key of ['x', 'y', 'width', 'height']) assert.equal(stop[key], recording[key], JSON.stringify({ theme, width, key, stop, recording }))
+      const count = stopRequests.length
+      if (width === 320) {
+        await evaluate(`document.querySelector('.agent-stop').focus()`)
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+        // Chromium activates a native button on the Enter character event.
+        win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' })
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+      } else await evaluate(`document.querySelector('.agent-stop').click()`)
+      await settle()
+      assert.deepEqual(stopRequests.slice(count), [ownerTurnId], JSON.stringify({ theme, width, height }))
+      assert.equal(await evaluate(`document.querySelector('.agent-stop').disabled`), true)
+      assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`), 'Thinking...')
+      publishStatus({state:'idle',ownerTurnId,transcript:'Draft 中文\nSecond line',message:'Stopped'});await settle()
+      assert.equal(await evaluate(`document.querySelector('.agent-stop')`), null)
       assert.equal(await evaluate(`document.querySelector('textarea').value`),'Next draft')
       assert.equal(await evaluate(`document.querySelector('.agent-send').disabled`),false)
       const final=await evaluate(`(()=>{const q=s=>document.querySelector(s),s=q('.agent-send').getBoundingClientRect(),c=q('.agent-composer').getBoundingClientRect(),p=q('.agent-panel').getBoundingClientRect();return{x:s.x,y:s.y,width:s.width,height:s.height,overflow:q('.agent-conversation').scrollWidth-q('.agent-conversation').clientWidth,fits:c.right<=p.right&&c.bottom<=p.bottom}})()`)
       assert.equal(final.x,recording.x);assert.equal(final.y,recording.y);assert.equal(final.width,recording.width);assert.ok(final.fits&&final.overflow<=1)
       await evaluate(`document.querySelector('.agent-conversation').scrollTop=document.querySelector('.agent-conversation').scrollHeight`)
       await evaluate(`document.querySelector('textarea').value='Long line 中文\\n'.repeat(12);document.querySelector('textarea').dispatchEvent(new Event('input'))`)
-      await settle()
+      await settleOverlay()
       const long=await evaluate(`(()=>{const n=document.querySelector('textarea'),s=getComputedStyle(n);return{height:n.clientHeight,max:parseFloat(s.lineHeight)*4+parseFloat(s.paddingTop)+parseFloat(s.paddingBottom),scroll:n.scrollHeight>n.clientHeight,overflow:s.overflowY}})()`)
       assert.ok(long.height<=long.max+1&&long.scroll,JSON.stringify({theme,width,...long}));assert.equal(long.overflow,'auto')
       const overlay=await evaluate(`(()=>{const c=document.querySelector('.agent-conversation'),r=c.getBoundingClientRect(),f=document.querySelector('.agent-input-overlay').getBoundingClientRect(),last=c.lastElementChild.getBoundingClientRect();c.scrollTop=Math.max(0,c.scrollTop-160);window.overlayReadingAnchor=[...c.querySelectorAll('.agent-message')].find(n=>n.getBoundingClientRect().bottom>r.top);window.overlayReadingTop=overlayReadingAnchor.getBoundingClientRect().top;return{clearance:f.top-last.bottom,bottom:r.bottom,input:f.bottom}})()`)
       assert.ok(overlay.clearance>=11&&overlay.bottom>=overlay.input,'a taller input keeps the final message above its overlay: '+JSON.stringify({theme,width,...overlay}))
-      await evaluate(`document.querySelector('textarea').value='Short draft';document.querySelector('textarea').dispatchEvent(new Event('input'))`);await settle()
+      await evaluate(`document.querySelector('textarea').value='Short draft';document.querySelector('textarea').dispatchEvent(new Event('input'))`)
+      await settleOverlay()
       assert.ok(await evaluate(`Math.abs(overlayReadingAnchor.getBoundingClientRect().top-overlayReadingTop)<1`),'resizing the floating input preserves the visible message')
     }
   }
@@ -1846,6 +1895,15 @@ app.whenReady().then(async () => {
   }
   if (process.argv.includes('--onee-flow-only')) {
     await until(`typeof odkOneeSdk?.create==='function'&&!!document.querySelector('.agent-avatar .bs-avatar svg')`, 'local Onee engine loads under CSP')
+    const fallback = fs.readFileSync(path.join(__dirname, '../src/renderer/avatars/onee.svg'), 'utf8')
+    const neutral = await evaluate(`(()=>{
+      const host = document.createElement('span')
+      const avatar = odkOneeSdk.create(host, { defaultExpression: 'neutral' })
+      const paths = [...host.querySelectorAll('path[fill]')].map(path => [path.getAttribute('d'), path.getAttribute('fill')])
+      avatar.destroy()
+      return paths
+    })()`)
+    assert.deepEqual(neutral, [...fallback.matchAll(/<path d="([^"]+)" fill="([^"]+)"/g)].map(([,d,fill])=>[d,fill]), 'Onee keeps the saved neutral outline, asymmetric eyes and colors')
     await evaluate(`window.oneeSvg=document.querySelector('.agent-avatar svg');window.oneePolicyErrors=[];document.addEventListener('securitypolicyviolation',event=>oneePolicyErrors.push(event.violatedDirective));window.oneePaths=()=>[...document.querySelectorAll('.agent-avatar svg path')].map(n=>n.getAttribute('d')).join('|');void 0`)
     for(const [state,phase]of [['starting','preparing'],['recording','listening'],['transcribing','transcribing'],['thinking','thinking']]) {
       const before=await evaluate('oneePaths()')
@@ -1860,9 +1918,12 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('.agent-avatar').dataset.phase==='replying'`, 'Onee follows streamed output')
     assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...','streaming caption and avatar follow the same phase')
     assert.equal(await evaluate(`document.querySelector('.agent-mic-label').textContent`),'Tap to talk','voice field does not repeat reply progress')
+    const reactionStart = Date.now()
     publishStatus({state:'idle',message:'Synthetic completed reply'})
     await until(`document.querySelector('.agent-avatar').dataset.phase==='complete'`, 'completion reaction starts')
     await until(`document.querySelector('.agent-avatar').dataset.phase==='idle'`, 'completion reaction returns to idle')
+    const reaction = require('../src/renderer/avatars/onee.avatar.json').animations['response-complete']
+    assert.ok(Date.now() - reactionStart >= reaction.steps.reduce((ms, step) => ms + step.transitionMs + step.holdMs, 0), 'completion plays every step')
     publishStatus({state:'idle',agents:{state:'live',tasks:[{taskId:'synthetic',identity:{name:'Synthetic checker',avatar:'code'},state:'running'}]}})
     await until(`document.querySelector('.agent-avatar').dataset.phase==='working'`, 'running child keeps the working pose')
     assert.equal(await evaluate(`document.querySelector('.agent-state').textContent`),'Thinking...','running child caption matches the working avatar')

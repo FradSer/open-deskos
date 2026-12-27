@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm, readFile, writeFile, symlink, link } from 'node:fs/promises'
@@ -6,6 +7,16 @@ import { join } from 'node:path'
 import { openAgentTasks } from '../src/agent-tasks/runtime.mjs'
 import { createAgentTaskTools } from '../src/agent-tasks/tools.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
+
+function editTask(directory, update) {
+  const db = new DatabaseSync(join(directory, 'bots.sqlite'))
+  try {
+    const row = db.prepare('SELECT id,record FROM tasks').get()
+    const task = JSON.parse(row.record)
+    update(task)
+    db.prepare('UPDATE tasks SET record=? WHERE id=?').run(JSON.stringify(task), row.id)
+  } finally { db.close() }
+}
 
 async function fixture(t, createWorker) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-agent-tasks-')))
@@ -153,10 +164,7 @@ test('a restarted task registry marks inflight records interrupted without dispa
   const task = runtime.start({ request: 'Read report.' })
   await runtime.wait(task.taskId)
   await runtime.close()
-  const file = join(directory, 'state.json')
-  const state = JSON.parse(await readFile(file, 'utf8'))
-  state.tasks[0].state = 'running'
-  await writeFile(file, JSON.stringify(state), { mode: 0o600 })
+  editTask(directory, item => { item.state = 'running' })
   let dispatches = 0
   const next = await openAgentTasks({ directory, createWorker: async () => { dispatches++; return worker('Should not run.') } })
   t.after(() => next.close())
@@ -170,7 +178,7 @@ test('another runtime cannot own the same registry and linked private state is r
   const { runtime, directory, root } = await fixture(t, async () => worker('Done.'))
   await assert.rejects(openAgentTasks({ directory, createWorker: async () => worker('Duplicate.') }), /owned|unavailable/i)
   await runtime.close()
-  const outside = join(root, 'outside.json'), state = join(directory, 'state.json')
+  const outside = join(root, 'outside.json'), state = join(directory, 'bots.sqlite')
   const original = JSON.stringify({ version: 1, identities: [], tasks: [] })
   await writeFile(outside, original, { mode: 0o600 })
   if (process.platform === 'win32') protectProactivePath(outside)
@@ -240,9 +248,6 @@ test('a persisted task cannot use a saved identity snapshot with a missing id', 
   const task = runtime.start({ identityId: identity.id, request: 'Read report.' })
   await runtime.wait(task.taskId)
   await runtime.close()
-  const file = join(directory, 'state.json')
-  const state = JSON.parse(await readFile(file, 'utf8'))
-  delete state.tasks[0].identity.id
-  await writeFile(file, JSON.stringify(state))
+  editTask(directory, item => { delete item.identity.id })
   await assert.rejects(openAgentTasks({ directory, createWorker: async () => worker('Not admitted.') }), /unsafe|unavailable/)
 })

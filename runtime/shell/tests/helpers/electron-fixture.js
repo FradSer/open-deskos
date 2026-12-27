@@ -21,4 +21,16 @@ function runFixture(file, args = [], { timeout = 120000, spawn = spawnSync, plat
   }
 }
 
-module.exports = { runFixture, isolatedElectronArgs }
+// Chromium can recreate files after Electron's exit handlers. Use the same
+// parent-owned profile as the E2E suite when an operator runs a fixture directly.
+function launchStandalone(entry, options) {
+  if (entry.parent?.filename === require.resolve('./electron-fixture-runner.cjs')) return false
+  const { app } = require('electron')
+  if (process.platform === 'darwin') app.dock.hide()
+  const result = runFixture(entry.filename, process.argv.slice(2), options)
+  if (result.error) console.error(result.error)
+  app.exit(result.status ?? 1)
+  return true
+}
+
+module.exports = { runFixture, isolatedElectronArgs, launchStandalone }

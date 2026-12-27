@@ -1,8 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DEFAULT_OVERVIEW_PREFERENCES, normalizeOverviewPreferences, loadOwnerMarkdownPreferences, ownerMarkdownPath, isPrivateOverviewSource } from '../src/overview-preferences.mjs'
-import { homeFactVariables, fallbackHomeSelection, generateHomeSelection } from '../src/home-template.mjs'
+import { homeFactVariables, withOwnerFacts, generateHomeSelection, compileHomeSelection } from '../src/home-template.mjs'
 import { resolveHomeTemplate } from '../src/home-template.mjs'
+import { HomeBriefing } from '../src/home-briefing.mjs'
+
+const ownerSelection = (readings, preferences, selection = { items: [] }) =>
+  withOwnerFacts(selection, readings, Date.now(), preferences)
 
 const source = (id, icon, value) => ({ id, label: id, state: 'live', value, home: { mode: 'optional', priority: 0, icon, fields: Object.keys(value) } })
 const futu = () => source('odk.service.futu-main', 'portfolio', { todayChangePercent: 6.4 })
@@ -26,41 +30,91 @@ test('an invalid preference file keeps the privacy-safe default policy', async (
   assert.match(ownerMarkdownPath({ ODK_OVERVIEW_PREFERENCES_MD: '/owner/file.md' }), /owner/)
 })
 
-test('Pi sessions never disclose their goals, projects or activity', () => {
+test('Pi sessions never disclose their goals, projects or activity', async () => {
   const readings = [pi()]
   const facts = homeFactVariables(readings, Date.now(), DEFAULT_OVERVIEW_PREFERENCES)
   const summary = facts.find(fact => fact.factId.endsWith(':@summary'))
   assert.ok(summary)
   assert.notEqual(summary.displayable, false)
-  assert.ok(facts.filter(fact => fact !== summary).every(fact => fact.displayable === false))
-  const text = resolveHomeTemplate(fallbackHomeSelection(readings, Date.now(), DEFAULT_OVERVIEW_PREFERENCES), readings)
+  assert.equal(facts.length, 1)
+  const text = resolveHomeTemplate(compileHomeSelection({ items: [{ sources: [facts.indexOf(summary)] }] }, facts), readings)
     .items.map(item => item.text).join(' ')
   assert.doesNotMatch(text, /Private goal|Project 1|Private goal 3/)
   assert.match(text, /Sessions is 5/)
+  await generateHomeSelection(readings, { choose: async request => {
+    assert.equal(request.variables.length, 1)
+    assert.doesNotMatch(JSON.stringify(request.variables), /running|goal|activity|project/i)
+    return { items: [] }
+  } })
 })
 
-test('a required Futu holding stays visible through the local fallback', () => {
+test('privacy and exclusion cover both Futu identities before owner display', async () => {
+  const privatePrefs = await loadOwnerMarkdownPreferences({ read: async () => 'Always show: holdings\nNever disclose: Futu' })
+  const excludedPrefs = await loadOwnerMarkdownPreferences({ read: async () => 'Always show: holdings\nExclude: Futu' })
+  for (const id of ['odk.service.futu-main', 'futu-poller']) for (const preferences of [privatePrefs, excludedPrefs]) {
+    const readings = [{ ...futu(), id }, quota()]
+    const result = await generateHomeSelection(readings, { preferences, choose: async request => {
+      assert.ok(request.variables.every(fact => fact.icon === 'quota'))
+      return { items: [] }
+    } })
+    assert.deepEqual(ownerSelection(readings, preferences, result), { items: [] })
+  }
+})
+
+test('an explicit Futu preference stays visible without optional facts', () => {
   const readings = [quota(), futu()]
   const preferences = prefs(['odk.service.futu-main'], ['odk.app.pi-sessions'])
-  const text = resolveHomeTemplate(fallbackHomeSelection(readings, Date.now(), preferences), readings)
+  const text = resolveHomeTemplate(ownerSelection(readings, preferences), readings)
     .items.map(item => item.text).join(' ')
   assert.match(text, /Today change is \+6\.40%/)
 })
 
-test('a selector cannot drop a required Futu holding', async () => {
-  const readings = [quota(), futu()]
-  const preferences = prefs(['odk.service.futu-main'], ['odk.app.pi-sessions'])
-  const raw = await generateHomeSelection(readings, { preferences, choose: async () => ({ items: [] }) })
-  const text = resolveHomeTemplate(raw, readings).items.map(item => item.text).join(' ')
-  assert.match(text, /Today change is \+6\.40%/)
+test('an owner directive uses a fitting fact without displacing a current selection', async () => {
+  const preferences = await loadOwnerMarkdownPreferences({ read: async () => 'Always show: WeRead' })
+  for (const size of [258, 218]) {
+    const book = source('odk.tile.weread', 'reading', { title: 'A'.repeat(size), progressPercent: 35 })
+    const readings = [futu(), book]
+    const facts = homeFactVariables(readings, Date.now(), preferences)
+    const selected = compileHomeSelection({ items: [{ sources: [facts.findIndex(fact => fact.id === futu().id)] }] }, facts)
+    const resolved = resolveHomeTemplate(ownerSelection(readings, preferences, selected), readings)
+    assert.deepEqual(resolved.items.flatMap(item => item.readingIds), [futu().id, book.id])
+    assert.match(resolved.items.at(-1).text, /Progress is 35\.00%/)
+    if (size > 240) {
+      const alone = resolveHomeTemplate(ownerSelection(readings, preferences), readings)
+      assert.match(alone.items[0].text, /Progress is 35\.00%/)
+    }
+  }
 })
 
-test('natural wording keeps owner preferences while covering every visible service', () => {
+test('an explicit owner preference applies independently of model silence or an outage', async t => {
+  const readings = [quota(), futu()]
+  const preferences = prefs(['odk.service.futu-main'], ['odk.app.pi-sessions'])
+  for (const failure of [false, true]) {
+    const home = new HomeBriefing({ now: () => 1234, preferences,
+      list: async () => readings, read: async id => readings.find(source => source.id === id),
+      generate: async () => {
+        if (failure) throw Error('offline')
+        const selection = await generateHomeSelection(readings, { preferences, choose: async () => ({ items: [] }) })
+        assert.deepEqual(selection, { items: [] })
+        return selection
+      }, publish() {} })
+    t.after(() => home.close())
+    await home.refresh()
+    assert.equal(home.frame.state, failure ? 'error' : 'live')
+    assert.equal(home.frame.generatedAt, failure ? 0 : 1234)
+    assert.deepEqual(home.frame.items.flatMap(item => item.sources.map(source => source.id)), [futu().id])
+    assert.match(home.frame.items[0].text, /Today change is \+6\.40%/)
+  }
+})
+
+test('an explicit owner preference adds only the requested source to selected facts', () => {
   const readings = [futu(), quota(), pi(), source('weather', 'weather', { temperatureC: 24 }), source('weread', 'reading', { title: 'Book' })]
   const preferences = prefs(['odk.service.futu-main'], ['odk.app.pi-sessions'])
-  const raw = fallbackHomeSelection(readings, Date.now(), preferences)
+  const facts = homeFactVariables(readings, Date.now(), preferences)
+  const selected = compileHomeSelection({ items: [{ sources: [facts.findIndex(f => f.id === pi().id)] }] }, facts)
+  const raw = ownerSelection(readings, preferences, selected)
   const ids = raw.items.flatMap(item => item.readingIds)
-  assert.deepEqual(new Set(ids), new Set(readings.map(reading => reading.id)))
+  assert.deepEqual(ids, [pi().id, futu().id])
   const text = resolveHomeTemplate(raw, readings).items.map(item => item.text).join(' ')
   assert.match(text, /Today change is \+6\.40%/)
   assert.doesNotMatch(text, /Private goal|Project 1/)
@@ -70,10 +124,10 @@ test('natural wording keeps owner preferences while covering every visible servi
 test('the displayed value stays bound to the current local reading', () => {
   const readings = [futu()]
   const preferences = prefs(['odk.service.futu-main'], ['odk.app.pi-sessions'])
-  const first = resolveHomeTemplate(fallbackHomeSelection(readings, Date.now(), preferences), readings)
+  const first = resolveHomeTemplate(ownerSelection(readings, preferences), readings)
   assert.match(first.items.map(item => item.text).join(' '), /Today change is \+6\.40%/)
   readings[0].value.todayChangePercent = -1.25
-  const second = resolveHomeTemplate(fallbackHomeSelection(readings, Date.now(), preferences), readings)
+  const second = resolveHomeTemplate(ownerSelection(readings, preferences), readings)
   assert.match(second.items.map(item => item.text).join(' '), /-1\.25%/)
 })
 
@@ -94,7 +148,7 @@ test('user-level Markdown directives compile into validated source rules', async
   assert.deepEqual(loaded.mustShow, ['futu-poller'])
   assert.deepEqual(loaded.privateSources, DEFAULT_OVERVIEW_PREFERENCES.privateSources)
   const readings = [quota(), futu()]
-  const text = resolveHomeTemplate(fallbackHomeSelection(readings, Date.now(), loaded), readings)
+  const text = resolveHomeTemplate(ownerSelection(readings, loaded), readings)
     .items.map(item => item.text).join(' ')
   assert.match(text, /Today change is \+6\.40%/)
 })
@@ -170,7 +224,8 @@ test('owner exclusion removes WeRead, its descendants and previous facts from al
       return { items: [] }
     } })
   assert.ok(calls > 0)
-  for (const raw of [generated, fallbackHomeSelection(readings, Date.now(), preferences)]) {
+  assert.deepEqual(generated, { items: [] })
+  for (const raw of [ownerSelection(readings, preferences, generated), ownerSelection(readings, preferences)]) {
     const text = resolveHomeTemplate(raw, readings).items.map(item => item.text).join(' ')
     assert.match(text, /\+0\.37%/)
     assert.doesNotMatch(text, /Excluded|WeRead|weread/)

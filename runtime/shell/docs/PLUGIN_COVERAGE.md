@@ -296,42 +296,28 @@ The external entry owns generation and never constructs the default adapter.
 This check passed locally and on the isolated CM5 candidate; Bot type checking also passed.
 The CM5 test and scenario updates have separate before and after hashes; both files remained unchanged during the command.
 The complete Bot rerun after this extension retained 594 passes and two skips across 322 unchanged captured files.
-These results do not establish proposal generation, phrasing, execution, real provider responses, or physical input.
-The separate [proactive consumer check](../../../integrations/personal-agent/tests/proactive-integration.test.mjs) selects default and external Agents through the resident composition.
-It compares the actual Watch for both owner rule and owner goal contracts with synthetic current evidence and offline judgment.
-Rule advice retains approved sentences; presentation and exact confirmation gate updates to isolated memory, and completed actions cannot replay.
-Generated advice retains evidence and independent judgment; it has no action or confirmation authority.
-The external Agent owns generation, phrasing, and execution; it reuses the memory store without constructing the default Agent.
-The check passed locally and on the isolated CM5 candidate; the complete local Bot suite and type checking also passed.
-Both staged test and scenario files retained their recorded updated hashes during the CM5 command.
-The extended proactive check compares provider failures and recovery for default and selected Agents.
-Failed phrasing retains approved owner advice; failed generation reports unavailable suggestions without publishing private errors, and recovered generation resumes host-validated advice.
-An isolated invalid memory file makes confirmed execution fail after reservation; the Watch retains unknown status after the file recovers.
-Execution call counts confirm that recovery and another confirmation cannot replay that action.
-The extended check passed locally and on CM5; the complete local Bot suite retained 595 passes and two skips with unchanged inputs.
-The selected proactive cancellation check disables the runtime while generation or phrasing waits on controlled providers.
-Both default and external Agents settle Watch work without publishing; the default adapter also releases its auxiliary session.
-Service and channel identities remain stable, a fresh Watch resumes advice, and released callbacks cannot change current content.
-The check passed locally and on the isolated CM5 candidate; staged test and scenario files remained unchanged during execution.
-The complete local Bot rerun retained 596 passes and two skips across 322 unchanged captured files; type checking passed.
+These results exclude suggestion generation, execution, live providers, and physical input.
+The [proactive consumer check](../../../integrations/personal-agent/tests/proactive-integration.test.mjs) compares the default and selected Agents with the same Watch.
+Both owner file versions use the same generation path.
+For version 1, the provider receives the goal and condition result without the readings.
+The Watch binds current evidence and requires presentation and exact confirmation before a memory update.
+An empty selection publishes no suggestion. A failed generation reports unavailability.
+Recovery cannot replay a reserved action with an unknown outcome.
+The cancellation check disables the runtime during generation.
+Late callbacks cannot change a new instance.
+Earlier device runs do not cover this revised generation path.
 These checks do not establish live provider cancellation, Windows, or physical interaction.
 The Main declaration inventory contained 28 plugin identities on 2026-10-10; each identity has an explicit owner entry in the feature matrix.
 Inventory construction did not start factories and does not establish feature behavior or complete product acceptance.
 The independent Home check selects an external Home factory through the resident composition and forbids default Home construction during selected execution.
 The external implementation owns reading acquisition, fact formatting, publication, refresh scheduling, and release for a controlled Pi reading.
-Actual service pushes produce matching facts, source metadata, unavailable disclosure, stale content after read failure, and recovered content.
-Home disable leaves the Agent runtime, service, and channel available; the released Home cannot publish, and a fresh Home resumes current facts.
-The check passed locally and on the isolated CM5 candidate; both staged inputs remained unchanged during the target command.
-The full local Bot suite retained 597 passes and two skips across 322 unchanged captured files; type checking passed.
-The added pending-read assertion first failed for the test alternative, which did not forward cancellation to its reading provider.
-The test alternative now forwards its reading signal and aborts it on release; the default production Home required no repair.
-Both implementations settle pending refresh, and late reading completion cannot change the next Home instance.
-The extended check passed locally and on CM5; the complete local suite retained 597 passes and two skips with unchanged inputs.
-The multi-source comparison excludes hidden sources and undeclared fields.
-It places required sources first, orders optional sources by priority, limits the selected count, and retains the omitted-source count.
-The added assertions first failed for the test alternative; the default production Home required no repair.
-The corrected comparison passed locally and on CM5 with controlled session and weather readings.
-The complete local suite retained 597 passes and two skips across 322 unchanged inputs; type checking passed.
+The independent Home comparison covers service updates, source disclosure, unavailable values, cancellation, and recovery.
+It checks the 65536-byte limit for required and optional readings.
+Hidden sources and undeclared fields cannot enter the published frame.
+The test checks selection order, explicit owner pins, and empty selections.
+A failed catalog read clears unverifiable facts. The next successful read restores current facts.
+A late reading from a released instance cannot change the next Home instance.
+The previous CM5 results apply only to the earlier implementation.
 Complete template-format coverage remains separate; Home checks do not establish independent Watch behavior.
 The independent Watch comparison selects a separate factory without constructing or delegating to the default Watch.
 It owns evaluation, advice publication, presentation, exact confirmation, execution reservation, scheduling, and release for one controlled owner rule.
@@ -352,7 +338,7 @@ The subsequent complete local Bot suite passed 600 tests and skipped three acros
 Complete template-format coverage remains outside this bounded comparison.
 The controlled execution provider does not write memory.
 Separate Windows checks now pass actual confirmed memory execution through the default and selected Agent.
-The extended comparison disables default and selected Watch instances during reading, judgment, and phrasing.
+Earlier comparisons disabled default and selected Watch instances during reading and model requests.
 Each controlled provider receives cancellation; pending polling settles without publication, and fresh instances retain the existing peer resources.
 Late completion cannot change the new suggestion or publish another service frame.
 The judgment assertion first failed because the test alternative omitted its cancellation signal; forwarding that signal resolved the failure.
@@ -429,13 +415,12 @@ A fresh independent review found no actionable issue in the owner-save failure c
 The native Windows command passed all twelve comparison stages in 469 seconds, with zero failures, cancellations, or skips.
 Its staged test and scenario inputs remained unchanged.
 A separate Watch factory now compares generated advice for one owner goal with immediate or silent delivery.
-It owns observation selection, generation requests, judgment selection, proposal storage, presentation, and lifecycle without constructing the default Watch.
+The independent Watch controls observation selection, generation requests, proposal storage, presentation, and release.
 Only the pure generated batch validator is shared.
 Unavailable observations cause no generation request; failed generation and invalid citations or action fields publish no advice.
 A generated candidate publishes only when host structural validation accepts it.
 Accepted advice retains generation order, approved evidence fields, stable proposal identities, and no action authority.
-Judgment requests retain the generated marker, owner goal, rule identity, empty criteria, and resolvable evidence references.
-The added marker assertion first failed the selected fixture; the fixture now supplies the existing judgment contract.
+The host checks the generated evidence and approved action against the current source and owner goal.
 The selected factory reads the actual default private checkpoint and retains identities and acknowledgement before another poll.
 Repeated generation and restart do not repeat the acknowledged automatic popup.
 A fresh independent review confirmed the marker refinement without actionable findings.
@@ -445,7 +430,7 @@ The native Windows command completed in 72 seconds, with zero failures, cancella
 The existing service can retain an earlier proposal error in its status until another state update, despite publishing recovered advice.
 This pre-existing behavior is outside the replacement comparison; the production service remains unchanged.
 Four added generated delivery cases use fresh proposal files and Watch instances for each default and selected comparison.
-The push limit retains only the highest-ranked accepted candidate.
+The push limit restricts presentation. Other accepted candidates remain pending in model order.
 Silent delivery and quiet hours retain advice without an automatic popup; urgent advice retains its quiet-hours exception.
 Actual service listing reveals queued advice, and repeated polling cannot repeat automatic popups before or after acknowledgement.
 The independent fixture first failed silent delivery; its automatic presentation gate now preserves the existing policy.

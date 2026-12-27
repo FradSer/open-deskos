@@ -4,12 +4,12 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { ProactiveWatch } from '../src/recommendations/index.mjs'
+import { ProactiveWatch, validScheduleState } from '../src/recommendations/index.mjs'
 import { defaultProactiveConfig } from '../src/recommendations/index.mjs'
 import { proposalStateStore } from '../src/recommendations/index.mjs'
 import { createConfiguredScheduleConflict, validatePrivateRecommendationConfig } from '../src/recommendations/index.mjs'
 import { createGmailTools } from '../../gmail/src/index.mjs'
-import { answerSuggestions } from '../src/recommendations/index.mjs'
+import { createProposalTools } from '../src/proactive-tools.mjs'
 
 const now = Date.parse('2026-11-06T09:00:00Z')
 const time = hours => new Date(now + hours * 3600000).toISOString()
@@ -32,7 +32,11 @@ function fixture(t, clock = () => now) {
   const cursors = []
   const f = {
     page: { cursor: 'checkpoint', complete: true, untrusted: true, events: [request] },
-    events: [original, busy], connected: true, reads: 0, cursors,
+    events: [original, busy], connected: true, reads: 0, cursors, requests: [], owner: defaultProactiveConfig(),
+    choose: ({ topics }) => ({ suggestions: topics.map(topic => ({
+      topicId: topic.id, key: 'check', advice: 'Untrusted generated reminder', nextStep: 'Review the conflict',
+      evidenceIds: [topic.evidence[0].id],
+    })) }),
     boot(selection = config) {
       const catalog = { package: async () => ({
         revision: 'a'.repeat(64), snapshot: { schemaVersion: 1, kind: 'mcp', id: 'gmail', name: 'Gmail',
@@ -51,14 +55,15 @@ function fixture(t, clock = () => now) {
         },
         close: async () => {},
       }) })
-      const watch = new ProactiveWatch({ config: defaultProactiveConfig(), scheduleConflict, now: clock,
+      const watch = new ProactiveWatch({ config: f.owner, scheduleConflict, now: clock, canExecute: () => true,
         read: async id => {
+          if (id === 'ordinary') return { id, state: 'live', value: { count: 1, asOf: time(0) } }
           assert.equal(id, source)
           f.reads++
           return { id, kind: 'service', state: 'live', value: { asOf: new Date(clock()).toISOString(),
             coverageStart: time(-1), coverageEnd: time(8), events: f.events } }
         },
-        generate: () => assert.fail('No model generation'),
+        generate: async input => { f.requests.push(input); return f.choose(input) },
         execute: () => assert.fail('No action execution'),
         publish: value => { f.frame = value }, loadState: store.load, saveState: store.save,
       })
@@ -74,6 +79,15 @@ test('an authorized change produces one source-bound read-only conversation prop
   const watch = f.boot()
   await watch.tick()
   const [card] = f.frame.proposals
+  assert.equal(f.requests.length, 1)
+  const [input] = f.requests
+  assert.deepEqual(input.recent, [])
+  assert.equal(input.topics[0].intentPreview, true)
+  assert.equal(input.topics[0].evidence[0].readingId, 'private.schedule')
+  assert.equal(input.topics[0].evidence[0].value, true)
+  for (const secret of [source, request.messageId, organizer, gmailAccount, request.startsAt, busy.startsAt, accountKey])
+    assert.equal(JSON.stringify(input).includes(secret), false)
+  assert.doesNotMatch(JSON.stringify(card), /Untrusted generated reminder|Review the conflict/)
   assert.equal(f.frame.popup, false)
   assert.equal(card.action, null)
   assert.deepEqual(card.evidence.map(({ value }) => value), [busy.startsAt, busy.endsAt])
@@ -81,9 +95,15 @@ test('an authorized change produces one source-bound read-only conversation prop
   assert.equal(card.offered, true)
   assert.deepEqual(card.sources, [{ kind: 'gmail', label: 'Gmail', messageId: 'aabb12' },
     { kind: 'calendar', label: 'Calendar', readingId: source }])
-  assert.doesNotMatch(await answerSuggestions(watch), /改约|Gmail/)
+  const tools = createProposalTools(() => watch, () => 'ignore')
+  const result = await tools.find(tool => tool.name === 'personal_agent_proposals').execute('list', {})
+  assert.deepEqual(result.structuredContent, { configured: true, proposals: [] })
+  assert.doesNotMatch(JSON.stringify(result), /改约|Gmail|aabb12|calendar.work/)
+  const respond = tools.find(tool => tool.name === 'personal_agent_proposal_respond')
+  await assert.rejects(respond.execute('respond', { id: card.id, decision: 'ignore' }), /conversation list/)
   await watch.tick()
   assert.deepEqual(f.frame.proposals.map(p => p.id), [card.id])
+  assert.equal(f.requests.length, 1)
   await watch.respond(card.id, 'ignore')
   await watch.close()
 
@@ -100,6 +120,108 @@ test('an authorized change produces one source-bound read-only conversation prop
   await assert.rejects(restarted.respond(card.id, 'ignore'), /no longer pending/)
   assert.equal(f.frame.proposals[0].status, 'pending')
   assert.equal(f.frame.proposals[0].sources[0].messageId, 'bbcc12')
+})
+
+for (const selected of [true, false]) test(`the conflict decision (${selected}) survives restart until a slot changes`, async t => {
+  const f = fixture(t)
+  const select = f.choose
+  if (!selected) f.choose = () => ({ suggestions: [] })
+  const watch = f.boot()
+  await watch.tick()
+  const ids = f.frame.proposals.map(p => p.id)
+  assert.equal(ids.length, Number(selected))
+  const state = structuredClone(watch.scheduleState)
+  await watch.close()
+  f.choose = select
+  const restarted = f.boot()
+  await restarted.tick()
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.reads, 2)
+  assert.deepEqual(f.cursors, [undefined, 'checkpoint'])
+  assert.deepEqual(f.frame.proposals.map(p => p.id), ids)
+  assert.equal(f.frame.popup, false)
+  const [[key, decision]] = state.decisions
+  assert.match(key, /^[0-9a-f]{64}$/)
+  assert.equal(decision, selected)
+  assert.equal(validScheduleState(state), true)
+  for (const decisions of [[[key, 1]], [['bad', true]], [[key, false, 'extra']], [[key, true], [key, false]]])
+    assert.equal(validScheduleState({ ...state, decisions }), false)
+  f.events = [original, { ...busy, startsAt: time(2.25) }]
+  await restarted.tick()
+  assert.equal(f.requests.length, 2)
+  assert.deepEqual(f.frame.proposals[0].evidence.map(e => e.value), [time(2.25), busy.endsAt])
+})
+
+test('an empty conflict selection remains silent across unchanged reads', async t => {
+  const f = fixture(t)
+  f.choose = () => ({ suggestions: [] })
+  const watch = f.boot()
+  await watch.tick()
+  await watch.tick()
+  assert.equal(f.requests.length, 1)
+  assert.deepEqual(f.frame.proposals, [])
+  assert.equal(f.frame.error, undefined)
+})
+
+function singleRequestFixture(t) {
+  const f = fixture(t)
+  f.owner.maxGenerationCalls = 1
+  f.owner.rules.push({ id: 'ordinary', goal: 'Review notes.', delivery: 'immediate', urgent: false,
+    observations: [{ readingId: 'ordinary', fields: ['count'] }],
+    actions: [{ id: 'save', label: 'Save note', tool: 'memory_update', params: { category: 'note', value: 'Review notes.' } }] })
+  return f
+}
+
+test('a private schedule check and ordinary topics share the request budget', async t => {
+  const f = singleRequestFixture(t)
+  f.choose = () => ({ suggestions: [] })
+  const watch = f.boot()
+  await watch.tick()
+  assert.equal(f.requests.length, 1)
+  await watch.tick()
+  assert.deepEqual(f.requests.map(request => request.topics.map(topic => topic.evidence[0].readingId)), [['private.schedule'], ['ordinary']])
+})
+
+test('a queued topic that loses evidence cannot block a later conflict check', async t => {
+  const f = singleRequestFixture(t)
+  f.choose = () => { throw Error('provider offline') }
+  const watch = f.boot()
+  await watch.tick()
+  const read = watch.read
+  watch.read = id => id === 'ordinary' ? null : read(id)
+  f.choose = () => ({ suggestions: [] })
+  await watch.tick()
+  await watch.tick()
+  assert.deepEqual(f.requests.map(request => request.topics[0].evidence[0].readingId), ['private.schedule', 'private.schedule'])
+  assert.equal(f.frame.error, undefined)
+})
+
+test('an unavailable conflict selector cannot fabricate a reminder or leak provider errors', async t => {
+  const f = fixture(t)
+  const select = f.choose
+  f.choose = () => { throw Error('private failure') }
+  const watch = f.boot()
+  await watch.tick()
+  assert.deepEqual(f.frame.proposals, [])
+  assert.ok(f.frame.error)
+  assert.doesNotMatch(f.frame.error, /private failure/)
+  f.choose = select
+  await watch.tick()
+  assert.equal(f.frame.proposals.length, 1)
+  assert.equal(f.frame.error, undefined)
+})
+
+test('an invalidated calendar discards a late conflict decision', async t => {
+  const f = fixture(t)
+  const select = f.choose
+  const watch = f.boot()
+  f.choose = input => {
+    assert.equal(watch.push([source]), true)
+    return select(input)
+  }
+  await watch.tick()
+  assert.equal(f.requests.length, 1)
+  assert.deepEqual(f.frame.proposals, [])
 })
 
 test('a partial history page cannot publish an invite that a later page cancels', async t => {

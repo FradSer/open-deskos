@@ -1,4 +1,12 @@
 Feature: Voice feedback status transport
+  Scenario: Stop requests target one active owner turn
+    Given the resident advertises stopInput for the current thinking turn
+    When a trusted display requests Stop with that ownerTurnId
+    Then the client sends one stop_turn command with only its version and the original turn identifier
+    And the client rejects a previous turn, an invalid identifier, a reply, and a private owner turn
+    And an unavailable or older resident receives no command
+    And transmission does not complete a turn or queue a command for reconnection
+
   Scenario: Read-only OpenUI alternatives survive reply transport
     Given the resident generated a bounded OptionSet with Option children
     When the completed reply crosses the shared frame and conversation history
@@ -107,7 +115,7 @@ Feature: Voice feedback status transport
     Then the trusted Shell opens the bound message in the browser
     And opening the source sends no Agent turn or action command
     And the card shows no source disclosure
-    And the card offers Later and Ignore
+    And the card offers Later and Ignore as visible inline controls
 
   Scenario: A schedule conflict survives the private source and Shell lifecycle
     Given a synthetic Gmail invitation proposes a change that overlaps a busy Calendar event
@@ -132,6 +140,7 @@ Feature: Voice feedback status transport
     And the card omits evidence disclosures and raw source identifiers
     And the card does not offer an execution or navigation action
     And Later defers this occurrence while Ignore dismisses this occurrence
+    And Pause reminder is an inline control
     And Pause reminder disables the exact owner Intent
     And one feedback request prevents duplicate or conflicting feedback until its result
     And a confirmed Later result permits feedback after the reminder returns
@@ -189,3 +198,15 @@ Feature: Voice feedback status transport
     And the response remains owner-only before the source read starts
     And public conversation history and remote projections exclude that response
     And a failed, duplicate, or interrupted preparation cannot publish a late draft
+
+  Scenario: The acceptance preview renders the actual read-only suggestion
+    Given a corpus contains the status frames from the resident check
+    When the preview opens a frame
+    Then the advice must match the proposal before capture
+    And the preview cannot add execution buttons or scores
+
+  Scenario: An expanded suggestion panel shows the newest content
+    Given an earlier suggestion extends below the conversation
+    When the panel grows until the full suggestion fits
+    Then Jump to latest disappears without a click
+    And a shorter replacement suggestion keeps the control hidden

@@ -1,4 +1,11 @@
 Feature: The Personal Agent reads and drives a web page through a bounded capability
+  Scenario: Code Mode receives the bounded page as structured data
+    Given a read-only owner and a page with an unpredictable reference value
+    When Pi calls browser_read or browser_snapshot through Code Mode
+    Then markdown or elements contains the same marked text as the direct tool result
+    And the script can use the reference value with the untrusted flag and the truncation status
+    And a refused page supplies neither field
+
   Scenario: A redirected private page is not returned as public content
     Given a public target redirects to a private or credential-bearing address
     When a browser result identifies that final address or snapshot origin
@@ -58,13 +65,11 @@ Feature: The Personal Agent reads and drives a web page through a bounded capabi
     Then the browser is released
     And an unconfirmed release makes runtime disposal report a cleanup failure
 
-  Scenario: Browsing is its own routed workflow
+  Scenario: Browser tools share the installed catalog
     Given a personal profile with capabilities.browser configured
-    When the owner asks to read a page or look a fact up on a website
-    Then Jev selects the browse workflow
-    And only the browser capabilities are active for that turn
-    And a conversation turn or a desk measurement query cannot invoke them
-    And general knowledge answered without reading a page stays in conversation
+    When the model selects a browser tool and another installed tool
+    Then the assistant can use both in the current turn
+    And it cannot invoke an unselected browser operation
 
   Scenario: The capability is absent until the operator configures it
     Given a personal profile without capabilities.browser
@@ -142,3 +147,16 @@ Feature: The Personal Agent reads and drives a web page through a bounded capabi
     When final disposal finishes all scoped cleanup attempts
     Then it rejects if any epoch lacks a successful cleanup receipt
     And a never-started session needs no cleanup command
+
+  Scenario: The model can select an independent page read
+    Given a public URL in a spoken or typed request
+    When the model selects only browser_read
+    Then the host reads the URL once without a separate navigation
+    And the tool catalog and Skill impose no order or input mode preference
+
+  Scenario: The resident returns only a requested value from an isolated page
+    Given an isolated browser command contains independent random page and button values
+    When a read-only owner requests each value without a label
+    Then the resident uses the page read and the interaction snapshot
+    And each answer matches only the requested value
+    And no browser command changes the page

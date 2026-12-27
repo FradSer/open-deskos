@@ -226,12 +226,13 @@ export function createMemoryStore({ scope, legacyFile = undefined, stateDir }) {
     },
     async forget({ category }, signal = undefined) {
       const { revision } = authorize('forget', category)
-      return mutate(revision, async () => {
+      return mutate(revision, async data => {
         signal?.throwIfAborted()
+        if (!Object.hasOwn(data, category)) return 'The note was already absent. Nothing was deleted.'
         invalidate(category)
         await scope.remove(category, signal)
         if (Object.hasOwn((await load()).data, category)) throw Error('Mem0 could not confirm the deletion.')
-        return 'Memory forgotten.'
+        return 'The note existed and was deleted.'
       })
     },
   }

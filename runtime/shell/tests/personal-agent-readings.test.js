@@ -74,7 +74,7 @@ for (const outage of ['after selection', 'during generation']) test(`Overview re
   await source.refresh()
   const weather = { id: 'weather', label: 'weather', kind: 'service', home: { mode: 'optional', priority: 0, icon: 'weather', fields: ['temperatureC'] }, read: async () => ({ state: 'live', value: { temperatureC: 24 } }) }
   const data = createShellOdkData({ readings: [weather], serviceReadings: source.readings })
-  const home = new HomeBriefing({ requireBindings: true, list: async () => data.registry.list(), read: async id => (await data.registry.read(id)).reading,
+  const home = new HomeBriefing({ list: async () => data.registry.list(), read: async id => (await data.registry.read(id)).reading,
     generate: async ({ readings, now }) => {
       calls++
       const facts = homeFactVariables(readings, now)

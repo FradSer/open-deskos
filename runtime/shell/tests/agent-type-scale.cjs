@@ -16,12 +16,6 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const proposal = {
   id: 'e311a280-c0b9-4411-96cd-4e1e92385349', ruleId: 'commute-anomaly', status: 'pending', offered: true, presented: true,
   advice: '通勤比平时多了28分钟。',
-  preview: { summary: '路上的时间', items: [
-    { label: '今天', value: '52 分钟', tone: 'warn' },
-    { label: '平时', value: '24 分钟' },
-    { label: '多出', value: '28 分钟', tone: 'warn' } ] },
-  // A small composable OpenUI tree. It mirrors the legacy preview so the ui path
-  // renders the same generic card, chips, labels and values as the preview fallback.
   ui: { type: 'Suggestion', props: { children: [
     { type: 'Badge', props: { value: '通勤变化', tone: 'warn' } },
     { type: 'Divider', props: {} },

@@ -51,6 +51,9 @@ test('actual saved-child activity crosses the complete offline pipeline', { time
   assert.equal(report.passed, true)
   assert.equal(report.cleanupPassed, true)
   assert.equal(report.externalModelCalls, 0)
+  assert.equal(report.directTurns, 2)
+  assert.equal(report.roomReplies, 2)
+  assert.equal(report.roomRestart, true)
   assert.notEqual(report.residentPids[0], report.residentPids[1])
 })
 

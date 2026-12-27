@@ -13,12 +13,19 @@ contextBridge.exposeInMainWorld('odkRendererPluginBridge', {
   list: () => ipcRenderer.invoke('odk-renderer-development-plugins'),
 })
 
+function onDataChanged(listener) {
+  const handler = (_event, readingIds) => listener(readingIds)
+  ipcRenderer.on('odk-data-changed', handler)
+  return () => ipcRenderer.removeListener('odk-data-changed', handler)
+}
+
 contextBridge.exposeInMainWorld('odkPlatform', {
   getOpenCodeGoStatus: request => ipcRenderer.invoke('odk-opencode-go-status', request),
-  onDataChanged(listener) {
-    const handler = (_event, readingIds) => listener(readingIds)
-    ipcRenderer.on('odk-data-changed', handler)
-    return () => ipcRenderer.removeListener('odk-data-changed', handler)
+  onDataChanged,
+  onSubscriptionChanged(listener) {
+    return onDataChanged(ids => {
+      if (Array.isArray(ids) && ids.includes('odk.page.quota')) listener()
+    })
   },
   getCameraFrame: () => ipcRenderer.invoke('odk-camera-frame'),
   getDeviceGateway: () => ipcRenderer.invoke('odk-device-gateway', { type: 'status' }),
@@ -56,6 +63,7 @@ contextBridge.exposeInMainWorld('odkUserApps', {
 })
 
 contextBridge.exposeInMainWorld('odkPersonalAgent', {
+  botCommand: command => ipcRenderer.invoke('odk-personal-agent-bot', command),
   openAuthUrl: url => ipcRenderer.invoke('odk-personal-agent-auth-open',url),
   configure: command => ipcRenderer.invoke('odk-personal-agent-config',command),
   onMic(listener) {
@@ -65,6 +73,7 @@ contextBridge.exposeInMainWorld('odkPersonalAgent', {
   },
   toggle: () => ipcRenderer.invoke('odk-personal-agent-toggle'),
   cancelRecording: () => ipcRenderer.invoke('odk-personal-agent-cancel'),
+  stopTurn: ownerTurnId => ipcRenderer.invoke('odk-personal-agent-stop-turn', ownerTurnId),
   supportsReplyTo: true,
   sendText: (text, replyTo) => replyTo === undefined ? ipcRenderer.invoke('odk-personal-agent-text', text) : ipcRenderer.invoke('odk-personal-agent-text', text, replyTo),
   replyAction: id => ipcRenderer.invoke('odk-personal-agent-reply-action', id),

@@ -61,17 +61,26 @@ Feature: Personal Agent installs declarative Skills and MCP packages
     Then it reports unsupported task execution before dispatch
     And no tool side effect occurs
 
-  Scenario: A connector request cannot invent a missing permission
-    Given the owner has a ready extension request and currently admitted MCP capabilities
-    When the model returns an answer without attempting any tool
-    Then the host permits one internal verification continuation under the same owner input
-    And the continuation cannot expand capability admission or supply owner authorization
-    And the unverified draft remains private until the final answer is selected
-    And another answer without tools states that this turn did not read the source
+  Scenario: One connector request stays under one owner turn
+    Given the owner has selected an installed MCP capability
+    When the model answers without attempting a tool or asks a question
+    Then the host preserves that answer without a correction prompt
+    And the host never replays an attempted call
 
-  Scenario: Connector verification does not replay tools or consume a clarification
-    Given a request needs owner input or has an attempted, running, or unknown tool call
-    When the host checks whether internal connector verification can continue
-    Then it preserves a legitimate clarification or the actual tool outcome
-    And it does not start another verification generation
-    And cancellation, an owner change, or changed catalog admission invalidates the check
+  Scenario: Connector admission can expire
+    Given an admitted owner turn with a connector
+    When the owner changes, the catalog changes, or cancellation arrives
+    Then the host rejects stale execution and publication
+
+  Scenario: The host binds inspected package revisions for this turn only
+    Given a selected installer or connector follows a successful inspection
+    When the assistant submits an operation without copying the revision
+    Then the host uses the exact revision from this inspection
+    And a changed version or a later turn cannot inherit that binding
+    And including the revision cannot replay the same operation
+
+  Scenario: A local prerequisite fails before dispatch
+    Given a model requests installation or an MCP call before inspection
+    When the model completes the required inspection in this turn
+    Then it can submit the operation once with the inspected revision
+    And a dispatched operation stays reserved across errors and changes to revision fields

@@ -1,6 +1,7 @@
 Feature: Widget continuations in the desk pane
   Scenario: Paging never paints Widgets behind Personal Agent messages
     Given populated Widget pages and Personal Agent messages in each supported theme
+    And the Shell has applied the new window geometry
     When a mouse or touch drag moves a Widget across the desk boundary
     Then the Widget content and glass material remain inside the paging viewport
     And the Personal Agent message gaps keep their original background
@@ -53,6 +54,7 @@ Feature: Widget continuations in the desk pane
     And return restores the Home Widget focus
     When the user selects the Pi State Bar indicator
     Then Home opens and the Pi Sessions Widget receives focus
+    And the action title is "Show Agent Sessions widget"
     And no App opens until the user activates the Widget
 
   Scenario: Native pointer navigation

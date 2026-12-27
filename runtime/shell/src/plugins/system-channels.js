@@ -1,6 +1,6 @@
 'use strict'
 
-const { parseProposalSources, isGmailMessageId } = require('../personal-agent-frame')
+const { canStopTurn, parseProposalSources, isGmailMessageId, projectConversationFrame } = require('../personal-agent-frame')
 const { parseReplyTo } = require('../personal-agent-reply-reference')
 
 const SYSTEM_PORTS = Object.freeze({
@@ -102,7 +102,7 @@ function createSystemChannelPlugins() {
         const provider = ctx.get(SYSTEM_PORTS.personalAgent)
         if (provider && frameProviders.get(frames) !== provider) broadcast('odk-personal-agent-status', { state: 'unavailable' })
         frameProviders.set(frames, provider)
-        const publishBotStatus = () => broadcast('odk-personal-agent-status', ctx.get(SYSTEM_PORTS.personalAgent)?.snapshot() || { state: 'unavailable' })
+        const publishBotStatus = () => broadcast('odk-personal-agent-status', projectConversationFrame(ctx.get(SYSTEM_PORTS.personalAgent)?.snapshot() || { state: 'unavailable' }))
         publishBotStatus()
         ctx.onCleanup(frames.subscribe(frame => {
           if (ctx.signal.aborted) return
@@ -119,6 +119,7 @@ function createSystemChannelPlugins() {
         const config = ctx.capability('system.personal-agent')
         const broadcast = ctx.capability('broadcast')
         const client = config.create(config.options)
+        const snapshot = () => projectConversationFrame(client.snapshot())
         const lifecycle = ownClient(ctx, client, config.smokeMode)
         let pendingToggle = null
         let lastBriefing = ''
@@ -137,14 +138,14 @@ function createSystemChannelPlugins() {
           if (pendingToggle === 'starting' && status.state === 'idle') return
           if (['sending', 'cancelling'].includes(pendingToggle) && status.state === 'recording') return
           pendingToggle = null
-          broadcast('odk-personal-agent-status', status)
+          broadcast('odk-personal-agent-status', projectConversationFrame(status))
         }))
-        bind(ctx, 'odk-personal-agent-status', () => client.snapshot())
+        bind(ctx, 'odk-personal-agent-status', snapshot)
         bind(ctx, 'odk-personal-agent-consumer-ready', (event, id) => ({
           accepted: config.isConsumerFrame?.(event) === true && client.consumerReady?.(id) === true,
         }))
         bind(ctx, 'odk-personal-agent-toggle', () => {
-          const current = client.snapshot()
+          const current = snapshot()
           if (pendingToggle || ['transcribing', 'thinking'].includes(current.state)) return { accepted: false }
           const sent = client.toggle()
           if (sent) {
@@ -155,7 +156,7 @@ function createSystemChannelPlugins() {
         })
         bind(ctx, 'odk-personal-agent-cancel', event => {
           if (config.isConsumerFrame?.(event) !== true) return { accepted: false }
-          const current = client.snapshot()
+          const current = snapshot()
           if (pendingToggle || current.state !== 'recording' || current.cancelInput !== true) return { accepted: false }
           const sent = client.cancelRecording()
           if (sent) {
@@ -163,6 +164,17 @@ function createSystemChannelPlugins() {
             broadcast('odk-personal-agent-status', { ...current, state: 'sending', message: '' })
           }
           return { accepted: sent }
+        })
+        bind(ctx, 'odk-personal-agent-stop-turn', (event, ownerTurnId) => {
+          if (ctx.signal.aborted || pendingToggle || config.isConsumerFrame?.(event) !== true) return { sent: false }
+          const current = client.snapshot()
+          return { sent: canStopTurn(current) && ownerTurnId === current.ownerTurnId && client.stopTurn?.(ownerTurnId) === true }
+        })
+        bind(ctx, 'odk-personal-agent-bot', async (event, command) => {
+          const current = () => !ctx.signal.aborted && config.isConsumerFrame?.(event) === true
+          if (!current() || !client.botCommand) return { ok: false, reason: 'unavailable' }
+          const result = await client.botCommand(command)
+          return current() ? result : { ok: false, reason: 'unknown' }
         })
         const authLinks = new WeakMap()
         const configEpochs = new WeakMap()

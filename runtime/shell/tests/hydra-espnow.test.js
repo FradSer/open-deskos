@@ -49,7 +49,7 @@ test('a fresh plant remains available to Overview when the greenhouse is stale',
   f.emit(hello()); f.emit(env(2, 300001)); f.emit({ ...node(3), soil: 15 })
   const [entry] = createHydraReadings(f.source)
   const read = async () => ({ ...entry, ...await entry.read() })
-  const home = new HomeBriefing({ now: f.time, requireBindings: true, list: async () => [entry], read,
+  const home = new HomeBriefing({ now: f.time, list: async () => [entry], read,
     generate: async ({ readings, now }) => {
       const facts = homeFactVariables(readings, now)
       return compileHomeSelection({ items: [{ sources: [facts.findIndex(fact => fact.factId.endsWith(':plants.0.soilPercent'))] }] }, facts)

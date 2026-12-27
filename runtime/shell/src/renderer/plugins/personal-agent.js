@@ -102,6 +102,7 @@
       let voiceSubmissionPending = false
       let cancelling = false
       let cancelRequested = false
+      let stopControl, requestedStop
       let activeSubmission = null
       let inputRevision = 0
       function voiceAvailable() { return root.odkPersonalAgent?.supportsVoiceInput !== false }
@@ -142,6 +143,50 @@
           if (!released && revision === checkedRevision) render(status)
         } catch { if (!released) showNotice('Connection unavailable. Your draft is kept.', 'Check status', checkStatus) }
       }
+      function restoreStopFocus() {
+        if (!stopControl || document.activeElement !== stopControl || document.getElementById('app-view')?.hidden === false) return
+        const field = fieldControl()
+        const target = field.disabled || field.hidden ? conversation : field
+        target.focus({ preventScroll: true })
+      }
+      function renderStopControl() {
+        const status = lastSnapshot
+        const id = !selectedThreadId && !selectedReply && status?.state === 'thinking' && status.stopInput === true
+          && status.replyTo === undefined && (status.ownerOnly === undefined || status.ownerOnly === false)
+          && typeof status.ownerTurnId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(status.ownerTurnId)
+          && typeof root.odkPersonalAgent?.stopTurn === 'function' ? status.ownerTurnId : undefined
+        sendControl.hidden = Boolean(id)
+        if (stopControl?.dataset.ownerTurnId === id) return
+        // A pointer or key release for the old button cannot target a new turn.
+        restoreStopFocus()
+        stopControl?.remove()
+        stopControl = undefined
+        if (!id) return
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'agent-send agent-stop'
+        button.dataset.ownerTurnId = id
+        button.setAttribute('aria-label', 'Stop response')
+        button.title = 'Stop response'
+        button.innerHTML = '<svg data-tabler="player-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10" /></svg>'
+        button.disabled = requestedStop === id
+        button.addEventListener('click', async () => {
+          if (released || ctx.signal?.aborted || button !== stopControl || button.disabled) return
+          requestedStop = id
+          restoreStopFocus()
+          button.disabled = true
+          let receipt
+          try { receipt = await root.odkPersonalAgent.stopTurn(id) } catch { /* Delivery is unknown. */ }
+          if (released || ctx.signal?.aborted || button !== stopControl || receipt?.sent === true) return
+          if (receipt?.sent === false) {
+            requestedStop = undefined
+            button.disabled = false
+            showNotice('Stop request was not sent.', 'Check status', checkStatus)
+          } else showNotice('Stop request unconfirmed.', 'Check status', checkStatus)
+        })
+        stopControl = button
+        composer.append(button)
+      }
       function renderVoiceControl() {
         const recording = lastStatus === 'recording' && voiceAvailable(), keyboard = composerMode === 'keyboard'
         const busy = busyStates.includes(lastStatus) || pending || voicePending || voiceSubmissionPending || cancelling || cancelRequested || Boolean(activeSubmission) || lastSnapshot?.voiceFailure === 'cleanup'
@@ -155,7 +200,7 @@
         cancelControl.disabled = !recording || cancelling || cancelRequested || lastSnapshot?.cancelInput !== true || typeof root.odkPersonalAgent?.cancelRecording !== 'function'
         recordingFeedback.hidden = !recording
         input.hidden = recording || !keyboard
-        sendControl.hidden = false
+        renderStopControl()
         sendControl.disabled = recording ? voicePending || voiceSubmissionPending || cancelling || cancelRequested : busy || lastStatus === 'unavailable' || !keyboard || !input.value.trim()
         const label = recording ? 'Send voice request' : 'Send message'
         sendControl.setAttribute('aria-label', label);sendControl.title = label
@@ -220,6 +265,8 @@
         input.placeholder = 'Message…'
         input.setAttribute('aria-label', `Message ${identity.name}`)
       }
+      const bots = root.odkPersonalAgentBots?.mount($('.agent-panel'), CHILD_GLYPHS)
+      ctx.trackCleanup?.(() => bots?.destroy())
       applyIdentity()
       function remoteKey(item) { return JSON.stringify([item.id,item.at??null,item.text,(item.sources || []).map(source => [source.key,source.revision])]) }
       function replyThread(reply) {
@@ -309,6 +356,9 @@
         if (lastSnapshot) render(lastSnapshot, false)
         else showThread()
       }
+      function syncLatest() {
+        $('.agent-latest').hidden = conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop < 40
+      }
       function latest() {
         conversation.scrollTop = conversation.scrollHeight
         lastScrollTop = conversation.scrollTop
@@ -332,7 +382,10 @@
       }
       function renderAgents(frame) {
         if (frame?.state !== 'live' || !Array.isArray(frame.tasks)) {
-          for (const row of children.values()) row.querySelector('.agent-child-state').textContent = 'Status unavailable'
+          for (const row of children.values()) {
+            row.querySelector('.agent-child-state').textContent = 'Status unavailable'
+            bots?.contact(row)
+          }
           return
         }
         const active = new Set()
@@ -351,6 +404,7 @@
           if (row.dataset.avatar !== avatar) { row.dataset.avatar = avatar; row.querySelector('.agent-child-avatar').innerHTML = CHILD_GLYPHS[avatar]; root.odkIcons?.apply?.(row) }
           row.querySelector('.agent-child-name').textContent = task.identity?.name || 'Temporary agent'
           row.querySelector('.agent-child-state').textContent = { starting: 'Starting', running: 'Running', cancelling: 'Cancelling' }[task.state] || 'Status unavailable'
+          bots?.contact(row, task.identity)
         }
         for (const [id, row] of children) if (!active.has(id)) { row.remove(); children.delete(id) }
       }
@@ -825,6 +879,7 @@
         lastSnapshot = status
         prepareHistory(status)
         if (authoritative) revision++
+        bots?.update(status)
         renderAgents(status.agents)
         const busy = ['starting', 'sending', 'recording', 'transcribing', 'thinking'].includes(status.state)
         if (status.state === 'unavailable') for (const owner of ownerTurns.values()) owner.live = false
@@ -888,7 +943,7 @@
         if (shouldFollow) latest()
         else {
           if (anchor?.isConnected && !anchor.hidden) conversation.scrollTop += anchor.getBoundingClientRect().top - anchorTop
-          if (conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop >= 40) $('.agent-latest').hidden = false
+          syncLatest()
         }
         lastScrollTop = conversation.scrollTop
       }
@@ -957,9 +1012,11 @@
             if (atLatest) latest()
             else if (anchor?.isConnected) conversation.scrollTop += anchor.getBoundingClientRect().top - before
             lastScrollTop = conversation.scrollTop
-          } else resizeInput()
+          } else if (entry.target === composer) resizeInput()
         }
+        syncLatest()
       }) : null
+      layoutObserver?.observe(conversation)
       layoutObserver?.observe(headerOverlay)
       layoutObserver?.observe(composer)
       layoutObserver?.observe(inputOverlay)
@@ -1138,7 +1195,7 @@
         const upward = conversation.scrollTop < lastScrollTop
         lastScrollTop = conversation.scrollTop
         if (upward && conversation.scrollTop < 80) loadEarlier()
-        $('.agent-latest').hidden = conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop < 40
+        syncLatest()
         conversation.dataset.scrolling = 'true'
         clearTimeout(scrollIdle)
         scrollIdle = setTimeout(() => { delete conversation.dataset.scrolling }, 700)

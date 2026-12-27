@@ -5,16 +5,17 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
-import { generationDeadlineMs } from '../../src/proactive-generation-session.mjs'
+import { generationDeadlineMs } from '../../src/alma/isolated-generation.mjs'
 import { createPersonalAgent } from '../../src/agent.mjs'
-import { createJevIntentRouter } from '../../src/intent-routing.mjs'
+import { withOpenDeskOSClient } from '../../src/model-client-identity.mjs'
+import { createToolSelector } from '../../src/turn-tools.mjs'
 import { openAgentCatalog } from '../../src/agent-catalog/catalog.mjs'
 import { createExperienceStore } from '../../src/agent-plugins/experience.mjs'
 import { createMem0Backend } from '../../src/mem0.mjs'
 import { liveJevResponse } from '../fixtures/live-jev-response.mjs'
 import { createJevClient } from '../../src/jev-client.mjs'
 import { reportScore, reportSkill, reportProcedure } from '../fixtures/agent-learning-reports.mjs'
-import { capLiveModelOutput, fullExperienceReceipt, createLivePlan, selectLiveEvaluation, classifyLiveFailure, liveStopPolicy, recordLiveGenerationUsage, selectLiveChildAdmission, assertLiveChildTurn, createLiveRequestBudget, createBudgetedFetch } from '../helpers/agent-live-contract.mjs'
+import { capLiveModelOutput, liveSelectionEvidence, fullExperienceReceipt, createLivePlan, selectLiveEvaluation, classifyLiveFailure, liveStopPolicy, recordLiveGenerationUsage, selectLiveChildAdmission, assertLiveChildTurn, createLiveRequestBudget, createBudgetedFetch } from '../helpers/agent-live-contract.mjs'
 import { pluginEvidenceMetadata, toolExecutionMetadata } from '../helpers/agent-live-plugin-evidence.mjs'
 
 let input = ''
@@ -31,7 +32,7 @@ const report = { candidate: credentials.candidate, fingerprints: credentials.fin
   model: { provider: credentials.provider, id: credentials.model.id, api: credentials.model.api, pricingKnown: credentials.pricingKnown === true, actualCharge: 'not_established' },
   limits: { pluginTimeoutMs, maxRequests: plan.maxRequests, maxOutputTokens: plan.maxOutputTokens, deadlineMs: plan.deadlineMs }, transport: credentials.transport ?? 'direct',
   platform: process.platform, arch: process.arch, syntheticData: true, realModel: false, realJev: false, offlineFixture: offline,
-  productionWrites: false, physicalCapture: false, renderedUI: false, calls: budget.calls, scenarios: [], routes: [], taskChecks: [], pluginChecks: [], toolChecks: [],
+  productionWrites: false, physicalCapture: false, renderedUI: false, calls: budget.calls, scenarios: [], toolSelections: [], taskChecks: [], pluginChecks: [], toolChecks: [],
   coverage: evaluation.coverage, evaluation, stopPolicy: liveStopPolicy,
   setup: { method: evaluation.mode === 'core' ? 'natural_language' : evaluation.scenario === 'provider-health' ? 'none' : 'host_fixture', naturalLanguageVerified: false } }
 const controller = new AbortController(), deadline = setTimeout(() => controller.abort(), plan.deadlineMs)
@@ -41,7 +42,8 @@ const retrieved = new Set()
 const base = offline ? credentials.fixtureDirectory : '/tmp/agent-runtime-live', candidates = join(base, 'candidates')
 process.env.PI_CODING_AGENT_DIR = join(base, 'agent-settings')
 const plugins = ['experience', 'completion', 'learning', 'catalog', 'mcp', 'subagents']
-const env = { ODK_AGENT_PLUGIN_TIMEOUT_MS: String(pluginTimeoutMs), ODK_AGENT_PACKAGE_CANDIDATES: candidates, TYPESAFE_API_KEY: credentials.jevKey }
+const env = { ODK_AGENT_PLUGIN_TIMEOUT_MS: String(pluginTimeoutMs), ODK_AGENT_PACKAGE_CANDIDATES: candidates,
+  ...(evaluation.scenario === 'provider-health' ? { TYPESAFE_API_KEY: credentials.jevKey } : { ODK_JEV_PROVIDER: 'disabled' }) }
 const mem0ConfigFile = join(base, 'mem0.json')
 const mem0 = offline ? (await import('../fixtures/mem0.mjs')).fixtureMem0()
   : createMem0Backend({ stateDir: base, env: { ODK_PERSONAL_AGENT_MEM0_CONFIG: credentials.mem0Config ? mem0ConfigFile : undefined, ODK_PERSONAL_AGENT_MEM0_PYTHON: credentials.mem0Python } })
@@ -73,7 +75,7 @@ function recordReceipts(context) {
 async function createRuntime() {
   const runtime = offline ? fixture.createOfflineAcceptanceRuntime(() => phase) : await ModelRuntime.create({ authPath: join(base, 'agent-settings', 'auth.json'), modelsPath: null, refreshOnCreate: false })
   runtime.registerProvider(credentials.provider, { ...credentials.providerConfig, models: [credentials.model] })
-  return new Proxy(runtime, { get(target, key) {
+  return new Proxy(offline ? runtime : withOpenDeskOSClient(runtime), { get(target, key) {
     if (key === 'streamSimple') return (model, context, options) => {
       controller.signal.throwIfAborted()
       const calls = []
@@ -104,23 +106,16 @@ async function newBot(stateDir, extra = {}) {
   const bot = await createPersonalAgent({ stateDir, model: modelName, signal: controller.signal, env, mem0,
     personal: { profile: 'personal', skillPaths: [], memoryFile: join(stateDir, 'notes.json'), agentPlugins: { enabled: plugins } }, ...extra }, {
     createRuntime,
-    createIntentRouter: () => {
-      const route = offline ? async () => { budget.reserve('jev', phase); return { intent: phase.startsWith('install-') ? 'package_manage' : phase === 'save-identity' ? 'agent_identity' : 'agent_work' } } : createJevIntentRouter({ env, fetchImpl: async (url, options) => {
-      controller.signal.throwIfAborted()
-      let call
-      const request = createBudgetedFetch({ budget, kind: 'jev', phase: () => phase, signal: controller.signal, onCall: value => { call = value } })
-      const captured = await liveJevResponse(await request(url, options), Object.keys(JSON.parse(options.body).questions))
-      Object.assign(call, captured.metadata)
-      return captured.response
-      } })
+    createToolSelector: options => {
+      const select = createToolSelector(options)
       return async input => {
-        try {
-          const mcpCapabilities = input.tools.filter(name => name.startsWith('agent_mcp_')).length
-          if (phase.startsWith('holdout-') || credentials.continuation) assert.equal(mcpCapabilities, 0, 'Supplied-data evaluation cannot discover another report')
-          const decision = await route(input)
-          report.routes.push({ phase, intent: decision.intent, choice: decision.choice, confidence: decision.confidence, threshold: decision.threshold, mcpCapabilities })
-          return decision
-        } catch (error) { report.routes.push({ phase, invalid: true }); throw error }
+        // Analyze through the counted Pi runtime. Never retain prompts, provider text or unknown names.
+        const evidence = { phase, catalogSize: input.tools.length, valid: false, tools: [] }
+        report.toolSelections.push(evidence)
+        const decision = await select(input)
+        input.signal.throwIfAborted()
+        Object.assign(evidence, liveSelectionEvidence(input.tools, decision))
+        return decision
       }
     },
   })
@@ -128,14 +123,15 @@ async function newBot(stateDir, extra = {}) {
   return bot
 }
 async function close(bot) { await bot.close(); bots.delete(bot) }
-async function delegated(bot, text, id, saved, fixtureAdmission = false) {
+async function delegated(bot, text, id, saved) {
   const identity = saved ? bot.agentTasks.identities().find(identity => identity.id === 'reporter') : null
   assert(!saved || identity, 'Requested saved identity is unavailable')
   const before = new Map(bot.agentTasks.list().tasks.map(task => [task.taskId, task.turn]))
-  if (fixtureAdmission) bot.agentTasks.start({ request: text, ...(saved ? { identityId: 'reporter' } : { role: 'Analyze the supplied synthetic report through its applicable procedure.' }) })
-  else await bot.prompt(text)
+  const answer = await bot.prompt(text)
+  const parent = bot.lastTaskResult?.verification
   const tasks = bot.agentTasks.list().tasks.filter(task => !before.has(task.taskId) || before.get(task.taskId) !== task.turn)
-  report.taskChecks.push({ phase, admissions: tasks.length, fixtureAdmission, coordinatorInference: !fixtureAdmission })
+  report.taskChecks.push({ phase, admissions: tasks.length, coordinatorInference: !offline,
+    parentVerification: parent?.status, parentScore: reportScore(id, answer) })
   const admission = selectLiveChildAdmission(before, tasks, identity)
   const task = await bot.agentTasks.wait(admission.taskId)
   assertLiveChildTurn(admission, task)
@@ -145,6 +141,12 @@ async function delegated(bot, text, id, saved, fixtureAdmission = false) {
   assert.equal(task.verification.status, 'passed')
   const score = reportScore(id, task.response)
   assert.equal(score.passed, true, 'Host report assertions rejected the child answer')
+  assert.equal(report.taskChecks.at(-1).parentScore.passed, true, 'Host report assertions rejected the parent answer')
+  assert.equal(parent?.status, 'passed', 'The parent must check the returned child result')
+  const review = report.pluginChecks.findLast(item => item.phase === phase)
+  const cited = review?.validation === 'valid' && review.checks.some(check => check.status === 'passed' && check.scope === 'completion'
+    && check.evidence.some(citation => citation.childResult && citation.quoteMatches))
+  assert(cited, 'Admission alone cannot verify a returned result')
   return { task, score }
 }
 async function runProviderHealth() {
@@ -156,7 +158,7 @@ async function runProviderHealth() {
     const runtime = await createRuntime()
     const model = runtime.getModel(credentials.provider, credentials.model.id)
     const stream = runtime.streamSimple(model, { messages: [{ role: 'user', content: 'Reply READY for this isolated synthetic health check.', timestamp: Date.now() }] },
-      { apiKey: credentials.providerConfig.apiKey, maxRetries: 0, signal: controller.signal })
+      { maxRetries: 0, signal: controller.signal })
     const message = await stream.result()
     report.health.generation = { available: message.stopReason === 'stop' && message.content.some(part => part.type === 'text' && part.text.trim()) }
   } catch (error) { report.health.generation = { available: false, failure: classifyLiveFailure(budget.calls.filter(call => call.phase === phase), { exhausted: budget.exhausted, deadline: controller.signal.aborted, errorCode: error?.code }) } }

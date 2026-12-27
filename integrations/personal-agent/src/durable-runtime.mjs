@@ -1,13 +1,16 @@
+import { gateChosenTools } from './alma/pre-turn.mjs'
+import { getAssistantResponseText } from './alma/assistant-output.mjs'
 import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { copyJson } from '@earendil-works/chord'
+import { copyJson } from '@earendil-works/chord/json'
 import { AssistantEntry, Harness, MemoryStorage, createRegistry, defineExtension, defineTool } from '@earendil-works/pi-durable'
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
 import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { Connection, LocalExecutionEnv, RemoteExecutionEnv, localDaemon, sshArguments } from '@earendil-works/pi-env'
 import { checkProactivePath, createProactiveDirectory } from './proactive-private.mjs'
+import { guardDurableTurn } from './alma/durable-turn.mjs'
 import { openPrivateDurableStorage } from './durable-storage.mjs'
 
 /** Convert reviewed Coding Agent capabilities without changing their authorization checks.
@@ -78,43 +81,74 @@ async function privateDirectory(directory) {
   if (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0)) throw Error('Durable state directory must be private')
 }
 
-/** The Pi Durable 1.4 Harness owns all admitted work and persisted conversation state.
- * @param {{directory?: string, ephemeral?: boolean, models: import('@earendil-works/pi-ai').Models,
+/** The Pi Durable Harness owns all admitted work and persisted conversation state.
+ * @param {{directory?: string, ephemeral?: boolean, models: import('@earendil-works/pi-durable').HarnessOptions['models'],
+ * projectModels?: (models: import('@earendil-works/pi-ai').Models) => import('@earendil-works/pi-ai').Models,
  * model: import('@earendil-works/pi-durable').ModelRef, tools?: import('@earendil-works/pi-durable').ToolRegistration[],
- * instructions?: string, cwd?: string, codeMode?: boolean, thinkingLevel?: import('@earendil-works/pi-ai').ModelThinkingLevel,
+ * modelTools?: {name: string}[], extensionTools?: {name: string}[], activeTools?: ReadonlySet<string>,
+ * instructions?: string, cwd?: string, codeMode?: boolean, maxTurns?: number, thinkingLevel?: import('@earendil-works/pi-ai').ModelThinkingLevel,
  * extensions?: import('@earendil-works/pi-durable').Extension[],
+ * validateConversation?: (conversation: import('@earendil-works/pi-durable').Conversation) => Promise<void>,
  * settings?: import('@earendil-works/pi-durable').HarnessSettings,
  * env?: import('@earendil-works/pi-durable').HarnessOptions['env']}} options
  */
-export async function openDurableRuntime({ directory, ephemeral = false, models, model, tools = [], instructions = '', cwd, codeMode = true, thinkingLevel, env, extensions = [], settings = {} }) {
+export async function openDurableRuntime({ directory, ephemeral = false, models, model, tools = [], instructions = '', cwd,
+  projectModels, codeMode = true, maxTurns, thinkingLevel, env, extensions = [], extensionTools = [], modelTools, activeTools, settings = {}, validateConversation }) {
   const context = BACKGROUND_CONTEXT
   if (!ephemeral) await privateDirectory(directory)
   const storage = ephemeral ? new MemoryStorage() : await openPrivateDurableStorage(directory, context)
   const registry = createRegistry()
   let harness, sandbox
   try {
+    const guard = guardDurableTurn(models)
+    registry.install(guard.extension)
     registry.install(defineExtension({ name: 'odk.reviewed-capabilities', tools }))
     sandbox = codeMode ? new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 }) : undefined
-    if (sandbox) registry.install(createCodemodeExtension({ sandbox, models: false }))
+    // Let Pi budget typed declarations for this turn. Larger catalogs retain native api() discovery.
+    if (sandbox) registry.install(createCodemodeExtension({ sandbox, models: false, inlineBudget: 4096 }))
     for (const extension of extensions) registry.install(extension)
-    harness = await Harness.open(storage, { models, registry, env,
+    const guarded = guard.models
+    const provider = projectModels
+      ? (typeof guarded === 'function' ? () => projectModels(guarded()) : projectModels(guarded))
+      : guarded
+    harness = await Harness.open(storage, { models: provider, registry, env, identity: { client: 'odk-personal-agent', attribution: null },
       settings: { retry: { enabled: false }, compaction: { enabled: false }, toolExecution: 'sequential', ...settings } }, context)
-    const conversation = await harness.root(context, { agent: { model, thinkingLevel, instructions, cwd,
-      ...(codeMode ? { modelTools: [{ name: 'codemode' }] } : {}) } })
+    const installed = new Map(registry.snapshot().tools().map(({ tool }) => [tool.name, tool]))
+    function registration({ name }) {
+      const tool = installed.get(name)
+      if (!tool) throw Error('Requested Pi tool is not installed')
+      return tool
+    }
+    const allowed = [...tools, ...extensionTools.map(registration), ...(codeMode ? [registration({ name: 'codemode' })] : [])]
+    const offered = modelTools?.map(registration) ?? (codeMode ? [registration({ name: 'codemode' })] : tools)
+    const catalog = new Map(allowed.map(tool => [tool.name, tool]))
+    const visible = offered.filter(tool => !tool.callers || tool.callers.includes('model')).map(tool => tool.name)
+    function loadout(names) {
+      const chosen = gateChosenTools(catalog, visible, names ?? catalog.keys())
+      return { tools: [...chosen.catalog.values()], modelTools: chosen.activeTools
+        .filter(name => visible.includes(name)).map(name => chosen.catalog.get(name)) }
+    }
+    const agent = { model, thinkingLevel, instructions, cwd, maxTurns, ...loadout(activeTools) }
+    const conversation = await harness.root(context, { agent })
+    await validateConversation?.(conversation)
     // Update host configuration on reopen. Persisted names cannot preserve removed authority.
-    await conversation.configure({ model, thinkingLevel, instructions, cwd, tools: [...tools, ...(codeMode ? [{ name: 'codemode' }] : [])],
-      modelTools: codeMode ? [{ name: 'codemode' }] : tools.filter(tool => !tool.callers || tool.callers.includes('model')) }, context)
+    await conversation.configure({ ...agent, thinkingLevel: thinkingLevel ?? null }, context)
+    const submit = (text, { requestId = undefined, whenBusy = 'reject', entry = undefined } = {}) =>
+      conversation.submit({ type: 'input', content: text, requestId, whenBusy, entry }, context)
+    async function answer(submission, readContext = context) {
+      const outcome = await submission.wait(readContext)
+      if (outcome.status !== 'done' || outcome.type !== 'input') throw Error('Durable agent request failed')
+      const entry = await conversation.commit(tx => tx.entry(AssistantEntry, outcome.answer), readContext)
+      const message = entry?.model?.findLast(item => item.role === 'assistant')
+      if (!message) throw Error('Durable agent request has no committed answer')
+      return { id: entry.id, message, text: getAssistantResponseText(message) }
+    }
     let closing
     return {
-      harness, conversation, registry,
-      submit: (text, { requestId = undefined, whenBusy = 'reject', entry = undefined } = {}) => conversation.submit({ type: 'input', content: text, requestId, whenBusy, entry }, context),
-      async prompt(text, { requestId = undefined, entry: inputEntry = undefined } = {}) {
-        const submission = await conversation.submit({ type: 'input', content: text, requestId, whenBusy: 'reject', entry: inputEntry }, context)
-        const outcome = await submission.wait(context)
-        if (outcome.status !== 'done' || outcome.type !== 'input') throw Error('Durable agent request failed')
-        const entry = await conversation.commit(tx => tx.entry(AssistantEntry, outcome.answer), context)
-        return (entry?.model ?? []).filter(message => message.role === 'assistant')
-          .flatMap(message => message.content.filter(part => part.type === 'text').map(part => part.text)).join('\n')
+      harness, conversation, registry, submit, answer,
+      configureTools: names => conversation.configure(loadout(names), context),
+      async prompt(text, options = {}) {
+        return (await answer(await submit(text, options))).text
       },
       abort: () => conversation.abort(context),
       close() {

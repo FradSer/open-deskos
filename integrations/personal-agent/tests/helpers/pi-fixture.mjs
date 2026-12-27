@@ -1,4 +1,5 @@
-import { createAgentSession, SettingsManager } from '@earendil-works/pi-coding-agent'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { createDurableAgentSession } from '../../src/durable-agent-session.mjs'
 
 export const fixtureModel = { api: 'openai-responses', provider: 'offline-fixture', id: 'fixture', name: 'Offline fixture',
   baseUrl: 'https://example.invalid', reasoning: false, input: ['text'], contextWindow: 1000000, maxTokens: 4096,
@@ -30,27 +31,30 @@ export function visibleTools(context) {
   return [...tools.values()]
 }
 
-// No SDK credentials, catalogs or network are read. The actual SDK agent loop,
-// tool pipeline, QuickJS and session persistence run against these model events.
-export async function offlineSession(options, reply, settings = {}) {
+// Use the production Harness, storage and tool pipeline with a local model.
+export async function offlineSession(options, reply) {
   const requests = []
-  const runtime = {
-    getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel],
-    getModel: () => fixtureModel, getModels: () => [fixtureModel], getError: () => undefined,
-    hasConfiguredAuth: () => true, isUsingOAuth: () => false, checkAuth: async () => ({}),
-    getAuth: async () => ({ auth: { apiKey: 'offline-fixture' }, env: {} }),
-    streamSimple: (_model, context) => {
-      requests.push(context)
-      const result = Promise.resolve(reply(context, requests.length))
-      return { async *[Symbol.asyncIterator]() { const message = await result; yield { type: 'done', reason: message.stopReason, message } }, result: () => result }
-    },
-  }
-  const { session } = await createAgentSession({ ...options, modelRuntime: runtime, model: fixtureModel,
-    settingsManager: options.settingsManager ?? SettingsManager.inMemory({
-      compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off', ...settings,
-    }) })
-  await session.bindExtensions({})
+  const runtime = offlineRuntime(context => {
+    requests.push(context)
+    return reply(context, requests.length)
+  })
+  const { session } = await createDurableAgentSession({ ...options, modelRuntime: runtime, model: fixtureModel })
   return { session, requests, runtime }
+}
+
+export async function transcript(session) {
+  const watch = await session.runtime.conversation.watch(BACKGROUND_CONTEXT)
+  try { return watch.value.entries.flatMap(entry => entry.model ?? []) }
+  finally { await watch.stop() }
+}
+
+export async function callableNames(session) {
+  const agent = await session.runtime.conversation.agent(BACKGROUND_CONTEXT)
+  return agent.callable.map(tool => tool.name)
+}
+
+export function registeredNames(session) {
+  return session.runtime.registry.snapshot().tools().map(({ tool }) => tool.name)
 }
 
 export async function until(predicate, message) {

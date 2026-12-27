@@ -30,7 +30,7 @@ test('transcription sends multipart and rejects unsafe provider results', async 
   const fetcher = async (url, options) => {
     assert.equal(options.headers.Authorization, 'Bearer private-key')
     assert.equal(options.body.get('model'), 'whisper-1')
-    assert.equal(options.body.get('language'), 'zh')
+    assert.equal(options.body.get('language'), null)
     assert.equal(options.body.get('file').name, 'audio.wav')
     return new Response(JSON.stringify({ text: ' hello ' }))
   }
@@ -51,7 +51,7 @@ test('the device-local endpoint transcribes without a credential', async t => {
   const config = { url: 'http://127.0.0.1:17840/inference', model: 'whisper-1' }
   const fetcher = async (_url, options) => {
     assert.equal(options.headers.Authorization, undefined)
-    assert.equal(options.body.get('language'), 'zh')
+    assert.equal(options.body.get('language'), 'auto')
     assert.equal(options.body.get('translate'), 'false')
     assert.equal(options.body.get('file').name, 'audio.wav')
     return new Response(JSON.stringify({ text: ' 打开今日首页 ' }))
@@ -127,7 +127,7 @@ test('Chinese transcription preserves mixed project names and configurable langu
   for (const language of [undefined, 'zh', 'eng', 'en', 'auto']) {
     const config = { url: 'https://example.com/transcribe', model: 'whisper-1', keyFile, language }
     const fetcher = async (_url, options) => {
-      assert.equal(options.body.get('language'), language === 'auto' ? null : language ?? 'zh')
+      assert.equal(options.body.get('language'), language === 'auto' ? null : language ?? null)
       return new Response(JSON.stringify({ text }))
     }
     assert.equal(await transcribe(path, config, undefined, fetcher), text)

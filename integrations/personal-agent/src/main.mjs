@@ -22,6 +22,7 @@ import { ProactiveWatch } from './recommendations/index.mjs'
 import { resolveProactiveConfig } from './recommendations/index.mjs'
 import { odkDataRequest } from './odk-data.mjs'
 import { loadTargets, taskRequest } from './task-client.mjs'
+import { mutationKey } from './turn-tools.mjs'
 import { createRideNotifier } from './ride-notification.mjs'
 import { attachRemoteConversation } from './remote-pi-reader.mjs'
 import { HomeBriefing } from './home-briefing.mjs'
@@ -110,9 +111,7 @@ async function initialize(env, report, onRideUpdate, platform = process.platform
     personal, onRideUpdate, onAgentUpdate, getWatch, env, signal,
     onRideDiagnostic: record => console.info(JSON.stringify({ event: 'didi_request', ...record })),
     onReplyProjectionDiagnostic: record => console.warn(JSON.stringify({ event: 'reply_projection_diagnostic', ...record })),
-  }, { onIntentDiagnostic: record => console.warn(JSON.stringify({ event:'intent_routing_diagnostic',
-    phase:record.phase,errorName:record.errorName,errorCode:record.errorCode,cleanup:record.cleanup,attempt:record.attempt,
-    timedOut:record.timedOut,cancelled:record.cancelled,cleanupErrorName:record.cleanupErrorName,cleanupErrorCode:record.cleanupErrorCode,turn:record.turn })) })
+  })
   const remote = await attachRemoteConversation({agent,env,stateDir:directories.state,publish:onRemoteUpdate})
   return {
     agent, remote,
@@ -162,7 +161,7 @@ async function main() {
   let conversation
   const piConfig=createPiConfig({getSelection:()=>runtime?.agent.selection,
     isBusy:()=>Boolean(service?.starting || service && !['idle','error'].includes(service.status.state) || watch?.busy || watch?.responding || watch?.running || home?.pending || runtime?.agent.configurationBusy),
-    onBusy:busy=>{runtime?.agent.setConfigurationHeld?.(busy);watch?.setBusy(busy || !['idle','error'].includes(service?.status.state))},
+    onBusy:busy=>{runtime?.agent.setConfigurationHeld?.(busy);service?.setConfigurationHeld(busy)},
     async onChange(change) {
       if(change.authentication) {
         if(!runtime) {
@@ -183,12 +182,13 @@ async function main() {
     createService() {
       service = new PersonalAgentService({
         getJudgmentStatus: () => runtime?.agent.judgmentStatus,
+        getAgentTasks: () => runtime?.agent.agentTasks,
         getReplyActions: () => runtime?.agent.replyActions?.() ?? [],
         findReplyId: matches => conversation?.findReplyId(matches),
         checkJev: env.ODK_JEV_PROVIDER === 'disabled' ? signal => checkJevAuthentication({env, signal})
           : createOptionalJevHealthCheck({check: (signal, agent) => typeof agent.checkJevAuthentication === 'function'
             ? agent.checkJevAuthentication(signal) : { status: 'unavailable', reason: 'credential_unavailable' }, getAgent: () => runtime?.agent}),
-        failureMessage: '请求未完成。若涉及打车，请先查询订单状态，不要重复下单。',
+        failureMessage: '请求未完成。若涉及操作，请先核实结果，不要重复执行。',
         record: async onLevel => {
           if (!runtime) throw Error('Configuration incomplete')
           if (runtime.stt.unavailable) throw Error('Voice configuration unavailable')
@@ -196,6 +196,7 @@ async function main() {
         },
         transcribe: (path, signal) => transcribe(path, runtime.stt, signal),
         prompt: (text, onResponseSnapshot, reply, owner) => runtime.agent.prompt(text, onResponseSnapshot, reply, owner),
+        stopTurn: ownerTurnId => runtime?.agent.stopTurn(ownerTurnId) ?? false,
         projectReply: (answer, signal) => runtime.agent.projectReply(answer, signal),
       })
       service.setState('error', 'Configure Open DeskOS workspace, STT credential and Pi authentication; restart service')
@@ -252,7 +253,6 @@ async function main() {
     async createHome(_runtime, _service) {
       const preferences = await loadOwnerMarkdownPreferences({ env, platform })
       home = new HomeBriefing({
-        requireBindings: true,
         preferences,
         list: async signal => (await odkDataRequest('list', { signal, env, platform })).readings,
         read: async (id, signal) => (await odkDataRequest('read', { id, signal, env, platform })).reading,
@@ -280,7 +280,7 @@ async function main() {
         ...{ onFeedback: record => console.info(JSON.stringify({ event: 'proactive_feedback', ...record })) },
         read: async (id, signal) => (await odkDataRequest('read', { id, signal, env, platform })).reading,
         save: saveOwner,
-        phrase: runtime.agent.phraseProposal,
+        mutationKey,
         execute: runtime.agent.executeProposal,
         canExecute: action => runtime?.agent?.canExecuteProposal?.(action) === true,
         codingList: async (scope, signal) => {
@@ -301,10 +301,6 @@ async function main() {
       watch = value
       service.attachWatch(watch)
       context.onCleanup(() => { service.attachWatch(undefined); watch = undefined })
-      context.onCleanup(service.subscribe(status => {
-        const busy = service.starting || !['idle', 'error'].includes(status.state)
-        if (watch.busy !== busy) watch.setBusy(busy)
-      }))
     },
     onError(id) {
       if (id === 'odk.personal-agent.watch') service.notify('主动建议未启用：请检查私有 owner 配置、数据来源和模型连接并重启服务。')

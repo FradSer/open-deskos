@@ -122,13 +122,12 @@ test('a host without a runtime directory refuses to guess an endpoint', async ()
   }
 })
 
-test('the tool and both profiles state that this channel is judged on its own', async () => {
+test('the reading tool describes its own evidence without a global reading policy', async () => {
   const tool = (await loadCapabilities()).find(candidate => candidate.name === 'odk_data')
   assert.match(tool.description, /its own channel/)
-  assert.match(tool.description, /read it again for every question/)
+  assert.match(tool.description, /live, stale, unavailable, unconfigured/)
   const { codingInstructions, personalInstructions } = await import('../src/agent.mjs')
-  assert.match(codingInstructions, /every such question reads the reading again/)
-  assert.match(personalInstructions, /每一轮关于桌面读数的问题都要重新读一次/)
+  assert.doesNotMatch(codingInstructions + personalInstructions + tool.description, /every (such )?question reads|read it again for every question|每一轮关于桌面读数/)
 })
 
 test('a reading whose own fields name a token is still a reading', async t => {

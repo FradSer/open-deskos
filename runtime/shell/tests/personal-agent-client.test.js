@@ -13,6 +13,76 @@ const { integrationURL } = require('./helpers/repo-root')
 const { createPersonalAgentClient, resolvePersonalAgentSocketPath } = require('../src/personal-agent-client')
 const { parseRemoteConversation } = require('../src/remote-conversation-frame')
 
+test('Stop requires an advertised owner turn and never targets a new turn or replays on reconnect', { timeout: 5000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-stop-'))
+  const socketPath = path.join(dir, 'a.sock')
+  const peers = new Set(), commands = []
+  const server = net.createServer(peer => {
+    peers.add(peer)
+    peer.on('error', () => {})
+    let pending = ''
+    peer.on('data', chunk => {
+      const lines = (pending + chunk).split('\n')
+      pending = lines.pop()
+      for (const line of lines) commands.push(JSON.parse(line))
+    })
+  })
+  const client = createPersonalAgentClient({ socketPath, reconnectDelayMs: 5 })
+  t.after(async () => {
+    client.stop()
+    for (const peer of peers) peer.destroy()
+    await new Promise(resolve => server.close(resolve))
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  const first = 'adfc8c09-471c-4801-840d-3542b3d75530'
+  const active = { state: 'thinking', stopInput: true, ownerTurnId: first }
+  server.listen(socketPath)
+  await once(server, 'listening')
+  const connected = once(server, 'connection')
+  client.start()
+  let [peer] = await connected
+  await once(peer, 'data')
+  let step = 0
+  async function frame(change) {
+    const message = String(++step)
+    const next = new Promise(resolve => {
+      const release = client.subscribe(status => { if (status.message === message) { release(); resolve(status) } })
+    })
+    peer.write(JSON.stringify({ v: 1, type: 'status', ...active, ...change, message }) + '\n')
+    return next
+  }
+  for (const invalid of [{ stopInput: undefined }, { stopInput: 1 }, { ownerOnly: true }, { ownerOnly: 'true' },
+    { replyTo: {} }, { state: 'recording' }, { state: 'idle' }, { state: 'unavailable' }, { ownerTurnId: first.toUpperCase() }]) {
+    assert.notEqual((await frame(invalid)).stopInput, true)
+    assert.equal(client.stopTurn(first), false)
+  }
+  const announced = await frame({})
+  assert.equal(announced.stopInput, true)
+  const { projectPersonalAgentFrame } = require('../src/personal-agent-frame')
+  assert.equal(Object.hasOwn(projectPersonalAgentFrame(announced), 'stopInput'), false, 'the Link projection has no Stop command')
+  assert.equal(client.stopTurn([first]), false)
+  const received = once(peer, 'data')
+  assert.equal(client.stopTurn(first), true)
+  assert.equal(client.stopTurn(first), false)
+  assert.equal(client.snapshot().state, 'thinking')
+  await received
+  const reconnected = once(server, 'connection')
+  peer.destroy()
+  ;[peer] = await reconnected
+  await once(peer, 'data')
+  assert.equal(client.stopTurn(first), false)
+  await frame({})
+  assert.equal(client.stopTurn(first), false)
+  const second = 'bf010814-4acb-4e49-921d-db646041523d'
+  await frame({ ownerTurnId: second })
+  assert.equal(client.stopTurn(first), false)
+  const stopped = once(peer, 'data')
+  assert.equal(client.stopTurn(second), true)
+  await stopped
+  assert.deepEqual(commands.filter(command => command.type !== 'status'),
+    [first, second].map(ownerTurnId => ({ v: 1, type: 'stop_turn', ownerTurnId })))
+})
+
 test('Gateway decisions project one read-only reminder without changing ordinary conversation records', () => {
   const decision = { id: 'a'.repeat(64), threadId: 'b'.repeat(64), sessionId: '64a7f377-3169-447c-9b85-547a2454c28f',
     at: 1, kind: 'approval', taskName: 'Agent task', label: 'Review a sample' }

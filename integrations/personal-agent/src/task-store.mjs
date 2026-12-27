@@ -66,8 +66,12 @@ export async function admittedProject(config, project) {
   return path
 }
 export const RECORD_LIMIT = 80 * 1024
+export const HOSTED_VIEW = 'odk.hosted-view'
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+export function validTaskId(value) {
+  return typeof value === 'string' && TASK_ID.test(value)
+}
 export function validText(value, limit) {
   return typeof value === 'string' && Buffer.byteLength(value) <= limit && Buffer.from(value).toString('utf8') === value
 }
@@ -77,20 +81,20 @@ function validProject(value) {
 function validDate(value) {
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 }
-function validControlIdentity(value) {
+export function validControlIdentity(value) {
   return value && typeof value === 'object' && !Array.isArray(value) &&
     validText(value.machineName, 256) && !!value.machineName.trim() &&
     validText(value.sessionId, 256) && !!value.sessionId.trim()
 }
 function validRecord(record, name) {
   return record && typeof record === 'object' && !Array.isArray(record) &&
-    typeof record.taskId === 'string' && TASK_ID.test(record.taskId) && name === `${record.taskId}.json` &&
+    validTaskId(record.taskId) && name === `${record.taskId}.json` &&
     ['pending', 'running', 'settled', 'interrupted', 'finished', 'failed', 'cancelled'].includes(record.state) &&
     (record.lifecycle === undefined || ['launching', 'live', 'ended', 'interrupted'].includes(record.lifecycle)) &&
     (record.activity === undefined || ['working', 'idle'].includes(record.activity)) &&
     (record.turnOutcome === undefined || ['finished', 'failed', 'cancelled', 'interrupted'].includes(record.turnOutcome)) &&
-    (record.currentTurnId === undefined || (typeof record.currentTurnId === 'string' && TASK_ID.test(record.currentTurnId))) &&
-    (record.lastTurnId === undefined || (typeof record.lastTurnId === 'string' && TASK_ID.test(record.lastTurnId))) &&
+    (record.currentTurnId === undefined || validTaskId(record.currentTurnId)) &&
+    (record.lastTurnId === undefined || validTaskId(record.lastTurnId)) &&
     (record.endedReason === undefined || ['explicit', 'idle_expired', 'evicted', 'host_restart'].includes(record.endedReason)) &&
     (record.sessionFile === undefined || (validProject(record.sessionFile) && normalize(record.sessionFile) === record.sessionFile)) &&
     (record.controlledBy === undefined || validControlIdentity(record.controlledBy)) &&
@@ -132,13 +136,13 @@ export async function loadRecords(stateDir) {
     records.set(record.taskId, record)
   }
   for (const record of records.values()) {
-    // SDK sessions are process-owned. Any non-terminal Hosted Pi from the prior
+    // Hosted control leases are process-owned. Any non-terminal Hosted Pi from the prior
     // host lifetime is no longer controllable after restart and must never be
     // presented as live or have its prompt replayed.
     if (!['ended', 'interrupted'].includes(record.lifecycle) && (['running', 'pending', 'settled'].includes(record.state) || ['launching', 'live'].includes(record.lifecycle))) {
       // A session idle at its prompt keeps the outcome of the turn that already finished; only
       // work that was actually in flight becomes an interrupted turn. The lifecycle changes either
-      // way, because the SDK session is process-owned and is no longer controllable.
+      // way, because the control lease is process-owned and is no longer controllable.
       const wasMidTurn = record.state === 'running' || record.activity === 'working'
       record.state = 'interrupted'
       record.lifecycle = 'interrupted'
@@ -155,7 +159,7 @@ export async function loadRecords(stateDir) {
   return records
 }
 
-/** Validate the exact host-recorded Pi 1.2 file before reopening it. Never repair it.
+/** Validate the exact host-recorded Pi history and its Durable journal before reopening it. Never repair it.
  * @param {{sessionFile?:string,project:string}} task @param {string} sessionDir */
 export async function resumeSessionHeader(task, sessionDir) {
   try {
@@ -185,7 +189,30 @@ export async function resumeSessionHeader(task, sessionDir) {
     try { header = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, end))) }
     catch { throw Error('原会话头无效') }
     const after = await handle.stat()
-    if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || !header || typeof header !== 'object' || header.type !== 'session' || header.version !== 3 || typeof header.id !== 'string' || !TASK_ID.test(header.id) || header.cwd !== task.project || !basename(file).endsWith(`_${header.id}.jsonl`)) throw Error('原会话身份不匹配')
-    return { id: header.id, file }
+    if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || !header || typeof header !== 'object' || header.type !== 'session' || header.version !== 3 || !validTaskId(header.id) || header.cwd !== task.project || !basename(file).endsWith(`_${header.id}.jsonl`)) throw Error('原会话身份不匹配')
+    // Never recreate missing Durable state when an existing identity claims it.
+    const directory = join(sessionDir, header.id + '.durable')
+    let durable
+    try {
+      const info = await lstat(directory)
+      if (!info.isDirectory() || info.isSymbolicLink() || await realpath(directory) !== directory) throw Error()
+      checkProactivePath(directory)
+      if (process.platform !== 'win32' && (info.uid !== process.getuid() || info.mode & 0o077)) throw Error()
+      durable = true
+      const main = join(directory, 'main.jsonl')
+      const journal = await lstat(main)
+      if (!journal.isFile() || journal.nlink !== 1 || !journal.size || await realpath(main) !== main) throw Error()
+      checkProactivePath(main)
+      if (process.platform !== 'win32' && (journal.uid !== process.getuid() || journal.mode & 0o077)) throw Error()
+    } catch (error) {
+      if (durable || header.runtime !== undefined || error.code !== 'ENOENT') throw Error('原会话 Durable 记录不可用')
+      // A migrated v3 header stays byte-identical. Its latest complete view
+      // row, even behind a torn write, proves this is no longer a legacy file.
+      const tail = Buffer.alloc(Math.min(before.size, 2 * (RECORD_LIMIT + 1)))
+      await handle.read(tail, 0, tail.length, before.size - tail.length)
+      if (tail.toString().split('\n').some(line => line.startsWith('{"type":"' + HOSTED_VIEW + '",'))) throw Error('原会话缺少 Durable 记录')
+      durable = false
+    }
+    return { id: header.id, file, directory, durable }
   } finally { await handle.close() }
 }

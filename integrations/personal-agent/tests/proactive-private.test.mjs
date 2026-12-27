@@ -100,7 +100,9 @@ test('Mem0 notes preserve exact grants and persist across store instances', asyn
   await memory.update({ category: 'language', value: 'en' })
   assert.equal(await memory.read(), '{"language":"en"}')
   memory.beginTurn('forget language')
-  assert.equal(await memory.forget({ category: 'language' }), 'Memory forgotten.')
+  assert.equal(await memory.forget({ category: 'language' }), 'The note existed and was deleted.')
+  memory.beginTurn('forget language')
+  assert.equal(await memory.forget({ category: 'language' }), 'The note was already absent. Nothing was deleted.')
   assert.equal(await memory.read(), '{}')
 })
 

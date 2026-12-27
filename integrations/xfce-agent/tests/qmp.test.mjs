@@ -1,7 +1,68 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inflateSync } from 'node:zlib';
-import { ppmToPng, createInputController } from '../src/qmp.mjs';
+import { ppmToPng, createInputController, connectQmp } from '../src/qmp.mjs';
+import { qmpPeer } from './qmp-peer.mjs';
+
+test('one cancelled waiter drops its late QMP answer and server events never consume a request', async t => {
+  const peer = await qmpPeer(t);
+  const events = [];
+  const qmp = await connectQmp(peer.socketPath, { onEvent: event => events.push(event) });
+  t.after(() => qmp.close());
+  const abort = new AbortController();
+  const pending = qmp.command('query-status', {}, { signal: abort.signal });
+  const current = qmp.command('query-version');
+  const first = await peer.next(), second = await peer.next();
+  const cancelled = assert.rejects(pending, { code: 'aborted' });
+  abort.abort();
+  peer.send({ event: 'RESUME', id: second.id });
+  peer.reply(first, { stale: true });
+  peer.reply(second, { current: true });
+  await cancelled;
+  assert.deepEqual(await current, { current: true });
+  assert.deepEqual(events, ['RESUME']);
+  await assert.rejects(qmp.command('query-status', {}, { signal: abort.signal }), { code: 'aborted' });
+  const final = qmp.command('query-version');
+  const command = await peer.next();
+  assert.equal(command.execute, 'query-version');
+  peer.reply(command);
+  await final;
+  assert.equal(peer.commands.length, 3);
+});
+
+test('a short caller deadline does not reset an earlier command and its late answer advances the queue', async t => {
+  const peer = await qmpPeer(t);
+  const qmp = await connectQmp(peer.socketPath, { timeoutMs: 500 });
+  t.after(() => qmp.close());
+  const head = qmp.command('query-status');
+  const second = qmp.command('query-version', {}, { timeoutMs: 40 });
+  const replies = Promise.allSettled([head, second]);
+  const a = await peer.next(), b = await peer.next();
+  await new Promise(resolve => setTimeout(resolve, 90));
+  peer.reply(a, { ok: true });
+  peer.reply(b, { late: true });
+  const [first, expired] = await replies;
+  assert.deepEqual(first.value, { ok: true });
+  assert.equal(expired.reason?.code, 'timeout');
+  const next = qmp.command('query-status');
+  peer.reply(await peer.next(), { ready: true });
+  assert.deepEqual(await next, { ready: true });
+});
+
+test('a stalled head resets all waiters and fences QMP input without replay', async t => {
+  const peer = await qmpPeer(t);
+  const events = [];
+  const qmp = await connectQmp(peer.socketPath, { timeoutMs: 250, onEvent: event => events.push(event) });
+  t.after(() => qmp.close());
+  const replies = await Promise.allSettled([
+    qmp.command('input-send-event', { events: [] }, { timeoutMs: 45 }),
+    qmp.command('query-status'),
+  ]);
+  assert.deepEqual(replies.map(r => r.reason?.code), ['timeout', 'connection_reset']);
+  assert.deepEqual(events, ['DISCONNECTED']);
+  await assert.rejects(qmp.command('input-send-event', { events: [] }), { code: 'connection_reset' });
+  assert.equal(peer.commands.length, 2);
+});
 
 test('Given a binary QEMU frame When encoded Then PNG preserves dimensions and pixel bytes', () => {
   const pixels = Buffer.from([32, 10, 255, 0, 120, 1]);

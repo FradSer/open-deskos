@@ -1,4 +1,4 @@
-Feature: Pi v1.2 codemode is the voice orchestration entry point
+Feature: Pi Durable exposes the current Alma tool selection
   Scenario: Proposal execution checks available tools without inference
     Given the resident has a reviewed action tool and configured targets
     When a card checks its action availability
@@ -22,8 +22,8 @@ Feature: Pi v1.2 codemode is the voice orchestration entry point
     And task admission returns its identity without claiming task completion
     And tool errors and uncertain receipts cannot establish completion
 
-  Scenario: A delayed classifier cannot revive an invalid proposal action
-    Given a confirmed action is waiting for its selected intent
+  Scenario: A delayed check cannot revive an invalid proposal action
+    Given a confirmed action is waiting for current evidence
     When its lifetime, source binding, or execution context expires
     Then the resident refuses execution before calling the tool
     And private memory remains unchanged
@@ -35,10 +35,10 @@ Feature: Pi v1.2 codemode is the voice orchestration entry point
     And an error message cannot forge those transport-owned identities
     And the resident does not retry the mutation
 
-  Scenario: One model tool orchestrates a fixed reviewed surface
+  Scenario: Scripts and direct calls share the current permissions
     Given a coding coordinator with readonly inspection and reviewed system capabilities
     When a Spoken Turn invokes codemode
-    Then only codemode is declared to the model
+    Then the model can call the selected tools directly or through codemode
     And scripts can call the reviewed capabilities and readonly inspection tools
     But scripts cannot reach generic write, edit, bash, powershell or classifier credentials
     And extensions and MCP servers are not discovered from user or project configuration
@@ -46,12 +46,12 @@ Feature: Pi v1.2 codemode is the voice orchestration entry point
   Scenario: Loading resources does not discard the coordinator tool selection
     Given either resident profile configured by the operator agent directory
     When the production startup reloads resources and creates its SDK session
-    Then codemode remains the only model-facing tool
+    Then Pi offers codemode and the tools permitted for this turn
     And reviewed capabilities remain callable through it
     And session startup does not persist a cache-warming override to operator settings
 
   Scenario: Unknown tool probes use membership without aborting a useful script
-    Given Pi v1.2 guards unknown tool members with actionable errors
+    Given Pi Code Mode guards unknown tool members with actionable errors
     When the coordinator checks an optional or excluded tool before calling it
     Then it uses membership or tool discovery rather than typeof property access
     And unavailable tools remain absent from the callable registry
@@ -89,3 +89,19 @@ Feature: Pi v1.2 codemode is the voice orchestration entry point
     When the agent publishes a streaming response
     Then only top-level visible assistant text reaches voice feedback
     And tool results, nested replies and internal thinking never become spoken answers
+
+  Scenario: A Code Mode only operator can inspect the current callable tools before a script
+    Given the operator selects Code Mode only and asks for a desk reading
+    When the selector picks only the desk reader
+    Then Pi includes its typed Code Mode declaration in the model request
+    And the next conversational request omits the earlier declaration
+    And the provider offers no direct desk reader
+
+
+  Scenario: Interactive tools use Alma direct calls
+    Given an owner turn selects a task launcher and a desk reading
+    When Pi prepares the provider request
+    Then the provider sees only active schemas and the installed display tools
+    And scripts can read the selected data and task results
+    And scripts cannot render a widget or launch a child
+    And direct tools and scripts share the same authorization and receipt checks

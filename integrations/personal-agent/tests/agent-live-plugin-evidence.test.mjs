@@ -40,18 +40,31 @@ test('live tool diagnostics retain fixed identities and failure categories witho
     { role: 'assistant', content: [{ type: 'toolCall', name: 'codemode', arguments: { code: 'const privateValue="private-marker"; text(await tools.agent_package_install({id:privateValue,revision:"private-revision"}));' } }] },
     { role: 'toolResult', toolName: 'codemode', isError: true, content: [{ type: 'text', text: 'Agent package candidate revision changed; private-marker' }] },
   ] }
-  assert.deepEqual(toolExecutionMetadata(context), { tools: ['agent_package_install'], error: 'revision_changed' })
+  assert.deepEqual(toolExecutionMetadata(context), { tools: ['codemode', 'agent_package_install'], error: 'revision_changed' })
   assert(!JSON.stringify(toolExecutionMetadata(context)).includes('private'))
   for (const [text, category] of [
     ['Cannot read properties of undefined private-marker', 'code_entry'],
     ['Tool arguments do not match its declared schema private-marker', 'arguments'],
     ['Agent package operation is unavailable private-marker', 'unavailable'],
+    ['Capability unavailable for this turn private-marker', 'authority'],
+    ['Synthetic workflow private-marker', 'unknown'],
     ['private-marker', 'unknown'],
   ]) {
     context.messages[1].content[0].text = text
     assert.equal(toolExecutionMetadata(context).error, category)
   }
+  context.messages[0].content[0].arguments.code = 'const list = await tools.agent_list({}); text(await tools.agent_input({request:"private-marker"}))'
   context.messages[1].isError = false
+  assert.deepEqual(toolExecutionMetadata(context), { tools: ['codemode', 'agent_list', 'agent_input'] })
   assert.equal(toolExecutionMetadata(context).error, undefined)
   assert.equal(toolExecutionMetadata({ messages: [] }), undefined)
+})
+
+test('live tool diagnostics distinguish Code Mode from an unknown direct tool', () => {
+  const evidence = name => toolExecutionMetadata({ messages: [
+    { role: 'assistant', content: [{ type: 'toolCall', name, arguments: { code: 'text("private-marker")' } }] },
+    { role: 'toolResult', toolName: name, content: [{ type: 'text', text: 'private-marker' }] },
+  ] })
+  assert.deepEqual(evidence('codemode'), { tools: ['codemode'] })
+  assert.deepEqual(evidence('private_tool'), { tools: [] })
 })

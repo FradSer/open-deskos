@@ -190,7 +190,6 @@ function fixture({ restored, generateHook, ownerConfig = config(), injectedSourc
     },
     save: saveOwnerConfig,
     publish: () => {},
-    phrase: async ({ advice }) => advice,
     execute: async () => {
       throw Error('Private review must not use an interactive runtime')
     },
@@ -212,15 +211,6 @@ function fixture({ restored, generateHook, ownerConfig = config(), injectedSourc
       }
     },
     ...dependencies,
-    judge: async ({ candidates }) => ({
-      model: 'jev-fixture',
-      answers: Object.fromEntries(
-        candidates.map((c) => [
-          c.id,
-          { probability: 0.99, groundingProbability: 0.99, threshold: 0.8 },
-        ]),
-      ),
-    }),
   })
   return {
     watch,

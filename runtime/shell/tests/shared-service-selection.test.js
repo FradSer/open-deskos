@@ -19,7 +19,7 @@ function fixture({ subscribe = true, homeStatus = async () => ({ state: 'availab
     odkPlatform: {
       async getCameraFrame() { reads.camera++; return { status: 'unavailable' } },
       async getOpenCodeGoStatus(request) { reads.subscription++; quotaRequests.push(request); return { state: 'unconfigured' } },
-      onDataChanged(callback) { events.set('dataChanged', callback); return () => { beforeRelease('dataChanged'); if (events.get('dataChanged') === callback) events.delete('dataChanged') } },
+      onSubscriptionChanged(callback) { events.set('dataChanged', callback); return () => { beforeRelease('dataChanged'); if (events.get('dataChanged') === callback) events.delete('dataChanged') } },
     },
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/core/services.js'), 'utf8'), {
@@ -38,20 +38,19 @@ test('Quota source updates refresh its selected service and release retained inp
   const f = fixture({ subscribe: false })
   const original = f.services.subscription
   const old = f.events.get('dataChanged')
-  old(['futu-poller'])
   assert.equal(f.reads.subscription, 0)
-  old(['odk.page.quota'])
+  old()
   await new Promise(setImmediate)
   assert.equal(f.reads.subscription, 1)
   f.services.registerService('subscription', { refresh() { assert.fail('a retained callback selected another service') } })
   assert.equal(f.events.has('dataChanged'), false)
-  old(['odk.page.quota'])
+  old()
   await new Promise(setImmediate)
   assert.equal(f.reads.subscription, 1)
   f.services.registerService('subscription', original)
   await original.refresh({ force: true })
   assert.equal(f.quotaRequests.at(-1).force, true)
-  f.events.get('dataChanged')(['odk.page.quota'])
+  f.events.get('dataChanged')()
   await new Promise(setImmediate)
   assert.equal(f.reads.subscription, 3)
 })

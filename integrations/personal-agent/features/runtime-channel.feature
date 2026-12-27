@@ -1,4 +1,11 @@
 Feature: Bounded requests over runtime channels
+  Scenario: A display resends an accepted message after a lost receipt
+    Given the resident has accepted text or a reply action from a display
+    When the display reconnects and resends the same request within 30 minutes
+    Then the resident returns the original admission without repeating the task
+    And it refuses different content or a different display for the same request
+    And the display can retry a request that the resident could not admit
+
   Scenario: Candidate feedback uses the authenticated proposal channel
     Given the owner selects done, later, useful, irrelevant, or incorrect for a displayed suggestion
     When the display sends its bounded feedback command
@@ -34,8 +41,7 @@ Feature: Bounded requests over runtime channels
     Given the resident Personal Agent has completed a reply
     When OpenUI generation fails or returns invalid output
     Then the service publishes the original reply exactly
-    And the service can display the original in a read-only OpenUI Text component
-    And the resident records the failure phase without reply content
+    And a failed widgetRenderer call cannot replace the answer
 
   Scenario: A completed reply keeps its original text beside its OpenUI presentation
     Given the resident Personal Agent completes an unbound reply
@@ -44,21 +50,35 @@ Feature: Bounded requests over runtime channels
     And the transport omits the card if it exceeds the status frame limit
     And replies bound to a task use their original acknowledgement without projection
 
-  Scenario: Short replies and code replies generate OpenUI
-    Given the resident Personal Agent completes a short reply or a reply with Markdown code
-    When the resident requests a read-only OpenUI projection
-    Then the model returns a component tree even for a single sentence
-    And a code reply keeps its exact Markdown in one Text component
-    And the projected text appears once in the message
+  Scenario: Only a completed widgetRenderer call supplies a conversation card
+    Given the model selects widgetRenderer from the installed catalog
+    When the model submits a read-only card and the exact final answer
+    Then the resident validates the card against that answer
+    And the service displays the answer once without a separate layout request
+    And the card cannot replace a revised answer or carry over to another turn
 
-  Scenario: Hy4 projects a table into a read-only card
-    Given the resident uses Magpie Hy4 and an unbound reply contains a table
-    When the resident requests a projection
-    Then the projection explicitly disables provider reasoning
-    And the projection requests a JSON object from the provider
-    And the owner conversation retains its model settings
-    And the projection instructions specify the accepted properties for each node
-    And the card preserves exact labels and values from the reply
+  Scenario: A display tool cannot displace a reviewed capability receipt
+    Given one reviewed capability returns its current receipt and confirmation
+    When the model also requests a valid or invalid widget in this turn
+    Then the owner receives the original receipt, including its confirmation and expiration
+    And a second business capability still prevents a single receipt from replacing the whole answer
+
+  Scenario: A widget preserves the association between a label and its value
+    Given the final reply includes several labeled values
+    When widgetRenderer copies a Reading or Metric from that reply
+    Then each label and its value must come from the same source pair
+    And an invented label or a value from a different pair leaves the original reply intact
+
+  Scenario: Text alone makes no request for a card
+    Given the model returns Markdown with a table, code, headings, or lists
+    When no widgetRenderer call completes
+    Then the resident publishes the original text without a layout request
+
+  Scenario: Retained updates use the selected provider settings
+    Given the owner selected a model and a thinking level
+    When a retained update requires a projection
+    Then the worker uses the same provider settings
+    And the projection preserves the source values
 
   Scenario: A model can omit an empty leaf array
     Given the resident model returns a known read-only leaf without children
@@ -73,7 +93,7 @@ Feature: Bounded requests over runtime channels
     And the format correction remains separate from the reply
 
   Scenario: A new OpenUI reply shows the result and exact readings with brief copy
-    Given a completed reply contains readings and explanatory paragraphs
+    Given a retained update contains readings and explanatory paragraphs
     When the first projected card exceeds the copy limits
     Then the resident asks for a shorter card with the same source reply
     And the new card keeps exact labels and values and any material qualification
@@ -105,3 +125,9 @@ Feature: Bounded requests over runtime channels
     Given a peer that sends no complete response line
     When the peer closes its connection
     Then the request fails immediately with a closed-channel reason
+
+  Scenario: Only the model can correct invalid layout JSON
+    Given the model omits a closing delimiter or supplies a different one
+    When the resident reads the proposed layout
+    Then the host rejects the incomplete document without adding or changing syntax
+    And an invalid correction preserves the original reply

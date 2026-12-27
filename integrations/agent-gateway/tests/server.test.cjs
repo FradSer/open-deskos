@@ -88,21 +88,58 @@ test('one gateway publishes authoritative provider histories only after the desk
   let publish, text = 'first'
   const id = randomUUID()
   const gateway = { subscribe(listener) { publish = listener; return () => {} }, async handle(request) {
-    return request.command === 'list' ? { ok: true, sessions: [{ sessionId: id, agent: 'codex', nativeSessionId: 'native', status: 'unknown', revision: text, cwd: '/workspace' }] }
-      : { ok: true, events: [{ kind: 'assistant', text, eventId: 'message', stopReason: 'stop' }] }
+    return request.command === 'list' ? { ok: true, sessions: [{ sessionId: id, agent: 'codex', nativeSessionId: 'native', status: 'unknown', revision: text, cwd: '/workspace' },
+        { sessionId: 'pi-native', agent: 'pi', nativeSessionId: 'pi-native', status: 'running', revision: text, cwd: '/workspace' }] }
+      : request.sessionId === 'pi-native' ? { ok: true, events: [
+          { kind: 'assistant', text: 'Limited', eventId: 'one', stopReason: 'length' },
+          { kind: 'assistant', text: 'Draft', eventId: 'two', partial: true, stopReason: 'stop' },
+        ] }
+        : { ok: true, events: [{ kind: 'assistant', text, eventId: 'message', stopReason: 'stop' }] }
   } }
   const reporter = createDeskReporter({ gateway, desks: [{ address: '127.0.0.1:' + receiver.address().port, machine: 'Mac', token: 'test-token' }], intervalMs: 100000 })
   t.after(async () => { await reporter.close(); for (const socket of sockets) socket.destroy(); await new Promise(resolve => receiver.close(resolve)) })
   reporter.start()
   const until = async check => { const deadline = Date.now() + 2000; while (!check()) { assert.ok(Date.now() < deadline); await new Promise(resolve => setTimeout(resolve, 10)) } }
-  await until(() => frames.some(frame => frame.type === 'events'))
+  await until(() => frames.some(frame => frame.type === 'events' && frame.sessionId === 'pi-native'))
   text = 'second'; publish()
-  await until(() => frames.filter(frame => frame.type === 'events').length === 2)
-  const histories = frames.filter(frame => frame.type === 'events')
+  await until(() => frames.filter(frame => frame.type === 'events').length === 4)
+  const histories = frames.filter(frame => frame.type === 'events' && frame.sessionId === id)
+  const pi = frames.filter(frame => frame.type === 'events' && frame.sessionId === 'pi-native')
+  assert.equal(pi.length, 2)
+  for (const frame of pi) {
+    assert.deepEqual(frame.events.map(event => event.stopReason), ['length', undefined])
+    assert.equal(frame.events.at(-1).partial, true)
+  }
   assert.deepEqual(histories.map(frame => frame.events[0].text), ['first', 'second'])
   assert.ok(histories.every(frame => frame.replace === true))
   assert.ok(frames.filter(frame => frame.type === 'sessions').every(frame => frame.sessions[0].gateway === true))
   assert.equal(frames.some(frame => ['prompt', 'cancel', 'end'].includes(frame.type)), false)
+})
+
+test('the gateway helper reads a file on standard input and returns one correlated frame', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-file-'))
+  const request = { version: 1, requestId: randomUUID(), command: 'list', project: root }
+  const calls = []
+  const server = await startGatewayServer({ stateDirectory: root, gateway: {
+    async close() {},
+    async handle(frame) {
+      calls.push(frame)
+      return { version: 1, requestId: frame.requestId, ok: true, sessions: [] }
+    },
+  } })
+  t.after(async () => { await server.close(); fs.rmSync(root, { recursive: true, force: true }) })
+  const file = path.join(root, 'request.json')
+  fs.writeFileSync(file, JSON.stringify(request) + '\n', { mode: 0o600 })
+  const fd = fs.openSync(file, 'r')
+  const child = spawn(process.execPath, [path.join(__dirname, '../src/cli.cjs'), '--allow-root', root],
+    { env: { ...process.env, ODK_AGENT_GATEWAY_STATE: root }, stdio: [fd, 'pipe', 'pipe'], timeout: 5000 })
+  fs.closeSync(fd)
+  let output = '', stderr = ''
+  child.stdout.on('data', bytes => { output += bytes })
+  child.stderr.on('data', bytes => { stderr += bytes })
+  assert.equal(await new Promise(resolve => child.once('close', resolve)), 0, stderr)
+  assert.deepEqual(calls, [request])
+  assert.deepEqual(JSON.parse(output), { version: 1, requestId: request.requestId, ok: true, sessions: [] })
 })
 
 test('the SSH helper preserves a split Chinese message and enforces its fixed project boundary', async t => {

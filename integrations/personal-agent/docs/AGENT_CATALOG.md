@@ -27,14 +27,14 @@ A Skill candidate contains `SKILL.md`.
 An MCP candidate contains `manifest.json`.
 The resident rejects candidates that contain both entry files.
 
-The `package_query` workflow reads installed packages and candidate metadata.
-The `package_manage` workflow applies explicitly requested lifecycle changes.
-The `extension` workflow can use an installed MCP connector for the current task.
-Conversation and inventory-only workflows cannot invoke MCP tools.
+The [tool selector](CONTRACT.md#tool-selection) uses the installed catalog for each turn.
+Package inspection does not authorize an installation or an MCP call.
+The owner must request the change.
 
-The resident inspects a candidate before installation.
-Installation requires the inspected candidate revision.
-A changed candidate requires another inspection.
+The resident binds the candidate and installed revisions during `agent_package_candidate`.
+Call `agent_package_install` with the inspected ID in the same turn.
+The host rejects a changed candidate or installed revision.
+An explicit revision must match the inspected version.
 Installed Skill reads use fixed tools and retained snapshots.
 They do not grant filesystem access, shell commands, or native extension loading.
 
@@ -103,7 +103,8 @@ Installation does not start a process or contact a server.
 ## MCP execution
 
 The `agent_mcp_tools` tool discovers schemas from an installed server.
-The `agent_mcp_call` tool requires that discovery's installed revision and schema-valid arguments.
+The host binds the discovery revision to that server for the current turn.
+The `agent_mcp_call` tool checks the bound or supplied revision and validates the arguments.
 A replacement revision requires new discovery before invocation.
 The connector validates successful structured results against each tool's output schema.
 It retains output validation across discovery pages.
@@ -179,9 +180,9 @@ Configuration cannot load arbitrary source code or install a connector.
 
 Each background source owns an independent, cancellable MCP session.
 It cannot cancel an interactive connector request or change another turn's privacy state.
-Private observations use the existing recommendation generation, judgment, presentation, action, and feedback pipeline.
+Private observations use the recommendation generator and its presentation, confirmation, and feedback checks.
 They never register public Desk Data readings or Home content.
-The host removes execution bindings from generation and judgment inputs.
+The host removes execution bindings from generation inputs.
 
 Stable account and message identities control handled-event deduplication.
 Connector revisions, account changes, semantic content, and lifecycle epochs control action freshness.

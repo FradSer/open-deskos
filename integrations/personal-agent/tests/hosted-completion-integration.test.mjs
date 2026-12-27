@@ -13,11 +13,11 @@ import { createExperienceStore } from '../src/agent-plugins/experience.mjs'
 import { createTaskService } from '../src/task-service.mjs'
 import { createHostedSession, readHostedHistory } from '../src/task-agent.mjs'
 import { serveTasks } from '../src/task-protocol.mjs'
-import { assistant, fixtureModel, offlineSession, visibleTools } from './helpers/pi-fixture.mjs'
+import { assistant, fixtureModel, offlineRuntime, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { nodeExecutable } from './helpers/node-executable.mjs'
 
-test('actual Hosted SDK checks cross the control transport into Durable completion and grounded learning', async t => {
+test('actual Hosted Durable checks cross the control transport into Durable completion and grounded learning', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-hosted-check-')))
   const previous = { ...process.env }
   let bot, service, listener
@@ -45,7 +45,7 @@ test('actual Hosted SDK checks cross the control transport into Durable completi
   const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\odk-check-${randomUUID()}` : join(root, 'run', 'task.sock')
   let workerCalls = 0
   service = await createTaskService({ roots: [project], stateDir: join(root, 'tasks'), socketPath }, {
-    createSession: input => createHostedSession(input, { createRuntime: async () => ({}), createSession: options => offlineSession(options, context => {
+    createSession: input => createHostedSession(input, { createRuntime: async () => offlineRuntime(context => {
       workerCalls++
       if (context.messages.at(-1).role !== 'toolResult') return assistant([{ type: 'toolCall', id: 'host-check', name: 'codemode', arguments: {
         code: `text(await tools.coding_check({command:${JSON.stringify('"' + process.execPath + '" check.cjs')}}));`,
@@ -125,7 +125,7 @@ test('actual Hosted SDK checks cross the control transport into Durable completi
   const store = createExperienceStore({ scope: mem0.scope(stateDir, 'experience'), stateDir, legacyFile: experienceFile })
   bot = await createPersonalAgent({ stateDir, mem0, env: {}, personal: { profile: 'personal', skillPaths: [],
     memoryFile, pinnedMemoryCategories: ['fixture'], agentPlugins: { enabled: ['completion', 'learning', 'experience'] } } }, {
-    createRuntime: async () => runtime, createIntentRouter: () => async () => ({ intent: 'task_query' }),
+    createRuntime: async () => runtime, createToolSelector: () => async () => ({ tools: ['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'coding_task_verify'] }),
   })
   const pending = bot.prompt('检查指定后台任务的最终结果')
   const rejected = assert.rejects(pending, /abort|cancel/i)

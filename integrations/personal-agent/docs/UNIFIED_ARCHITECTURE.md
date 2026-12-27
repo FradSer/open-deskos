@@ -10,7 +10,7 @@ The [implementation ledger](PERSONAL_AGENT_IMPLEMENTATION.md) owns verification 
 | --- | --- | --- |
 | 1. Host tools and state | Host-installed executables, credentials, writable state, and service identity | Host tools stay separate from immutable releases |
 | 2. Shared Shell | One Electron Shell for CM5/Linux, Windows x64, and macOS | Platform adapters own host differences; renderer code does not acquire host authority |
-| 3. Personal Agent | CM5 resident service with configured intent routing and Pi Durable Code Mode | Code owns workflow selection, tool admission, receipts, and recovery |
+| 3. Personal Agent | CM5 resident service with Alma tool selection and Pi Durable Code Mode | The model selects tools. The host checks access, receipts, and recovery. |
 | 4. Reviewed runtime capabilities | Host-owned descriptors and fixed DeskOS plugin implementations | Configuration selects reviewed identities; it cannot select arbitrary executable factories |
 | 5. Skills | Separate runtime guidance and repository coding guidance | Guidance grants no tools, credentials, lifecycle authority, or installation permission |
 
@@ -65,12 +65,12 @@ The [repository guide](../../../docs/MONOREPO.md) defines independent checks and
 ## Reviewed capabilities
 
 [reviewed-capabilities.mjs](../src/reviewed-capabilities.mjs) owns the fixed capability registry.
-Each descriptor owns validation, runtime creation, its Skill, intent criteria, workflow guidance, tool prefixes, lifecycle hooks, and `childAllowed`.
+Each descriptor defines validation, runtime creation, its Skill, lifecycle hooks, and `childAllowed`.
 `profile.capabilities` means the `capabilities` map in a personal profile configuration.
-Its current reviewed identities are `didi` and `browser`.
+The host accepts `didi`, `browser`, and `desktop`.
 
 [CONTRACT](CONTRACT.md#profiles-and-memory) owns the canonical configuration example and file rules.
-Legacy top-level `didi` and `browser` declarations normalize into the canonical map.
+The host also reads earlier top-level declarations.
 Duplicate declarations fail, including a duplicate across legacy and canonical locations.
 The `coding` profile rejects capability declarations.
 Unknown identities, arbitrary module paths, and model-selected factories are unavailable through this map.
@@ -83,10 +83,11 @@ Shutdown closes each active runtime.
 
 ## Resident execution and fixed plugins
 
-The configured judgment provider classifies each owner request before downstream resident execution.
-Jev is optional; the configured ordinary model supplies routing when Jev is disabled.
-Failure stops dispatch; ambiguity requests clarification.
-The selected workflow activates a bounded tool set through `codemode`.
+[Tool selection](CONTRACT.md#tool-selection) runs in a private Pi Durable task.
+The configured model selects names from the installed catalog.
+An empty selection is valid. A failed analysis permits only installed read-only defaults.
+A tool name cannot grant authorization.
+Ordinary owner turns use `codemode` with the current selection.
 Generic shell and source mutation tools remain outside the resident coordinator.
 Hosted Pi handles authorized source work on an explicit target and project.
 
@@ -111,22 +112,25 @@ Learned procedures remain reference data and require later retrieval and indepen
 
 ## General tasks and child execution
 
-General tasks enter through resident `agent_work`, then explicit task admission.
+The Personal Agent uses `agent_work` to assign general tasks.
+The owner can also select a saved bot for a direct message or invite bots to a discussion room.
+The resident submits one Durable task per selected bot.
+Each room member answers without tools or access to private conversations.
 The resident returns the exact task handle without waiting for completion.
 A later status request reads execution state and separate verification state.
 Tasks are limited by available capabilities; “general” does not grant arbitrary host execution.
 
-After admission, the host selects the fixed internal `agent_execute` workflow.
-The child creates no second Jev client and performs no second intent classification.
+The host gives a child its own restricted catalog for assignments and direct messages.
+The child uses this catalog without another selection request.
 Role text and task text cannot select child mode or expand its tool set.
 Children cannot delegate recursively, change identities, alter packages, or invoke core lifecycle mutations.
 DiDi is never inherited.
 Browser inheritance requires `childAllowed` and a separate browser session under the child's private `stateDir`.
 
 Temporary tasks have separate homes.
-Saved identities retain their own conversation, notes, and experience across tasks and restarts.
+Each saved identity has separate conversations for direct messages, assignments, and each room.
 Only one active task can use a saved identity.
-The [child task contract](AGENT_TASKS.md) owns task states, revisions, storage bounds, and cancellation behavior.
+The [child task contract](AGENT_TASKS.md) specifies bot controls, task states, revisions, storage limits, and cancellation.
 
 The conversation avatar pipeline carries bounded activity through the resident service, Shell client, Main channel plugin, and preload.
 The renderer displays saved name, packaged avatar, and actual active state.
@@ -143,7 +147,7 @@ The current OpenD stays in its NAS Docker deployment.
 
 The [resident contract](CONTRACT.md#generated-plugin-creation-target) defines workflow integration and evidence requirements.
 The runtime implements a restricted Docker profile and fixed Python standard-library template with separate operator approval.
-Creation intents provide candidate instructions and read-only discovery; they provide no resident Service mutation tool.
+Tool arguments determine the draft request. Only the operator can authorize a Service change.
 Complete model, provider, and physical-device acceptance remains pending.
 
 ## Two Skill audiences
@@ -156,7 +160,7 @@ Complete model, provider, and physical-device acceptance remains pending.
 Repository coding Skills never grant resident authority.
 A runtime Skill cannot install tools, load scripts, select native Pi extensions, or expand filesystem access.
 The catalog installs declarative Skill and MCP revisions only after an explicit request and validated candidate selection.
-MCP execution requires current discovery, the installed revision, schema-valid arguments, and the selected workflow.
+MCP execution requires current admission, the installed revision, and valid arguments for a discovered tool.
 Connector output remains untrusted data.
 [AGENT_CATALOG](AGENT_CATALOG.md) owns package and connector contracts.
 

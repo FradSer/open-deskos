@@ -28,6 +28,14 @@ function parseVoiceFailure(status) {
   return status.state === 'error' && VOICE_FAILURES.has(status.voiceFailure) ? status.voiceFailure : undefined
 }
 
+// Only a direct owner conversation can offer Stop. Test the original frame
+// before removing malformed reply references or private fields.
+function canStopTurn(status) {
+  return status?.state === 'thinking' && status.stopInput === true && status.replyTo === undefined
+    && (status.ownerOnly === undefined || status.ownerOnly === false)
+    && typeof status.ownerTurnId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(status.ownerTurnId)
+}
+
 function personalAgentUnavailable(message) {
   return { state: 'unavailable', message }
 }
@@ -167,7 +175,73 @@ function projectPersonalAgentFrame(status) {
   return personalAgentUnavailable('Personal Agent state exceeded its bound')
 }
 
+// Adapted from yetone/alma electron/tools/askUserQuestion.ts and
+// electron/acp-ask-user-question.ts at 45ee5e9600dd29d1c85a0ca3a645c7e33705a02b.
+// See ../../../integrations/personal-agent/src/agent-tasks/ALMA-LICENSE.
+// The label is for display. Only a listed handle can answer a question.
+const optionHandle = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(value)
+function placeQuestion(header, places) {
+  if (!Array.isArray(places) || places.length > 8 || !places.every(p => optionHandle(p?.handle) && typeof p.name === 'string')
+    || new Set(places.map(p => p.handle)).size !== places.length) return null
+  return {
+    header, question: `Choose ${header.toLowerCase()}`,
+    options: places.map(p => ({
+      value: p.handle, label: p.name.slice(0, 256),
+      description: [p.city, p.address].filter(s => typeof s === 'string').join(' ').slice(0, 336),
+    })),
+  }
+}
+
+function projectOwnerProposal(raw) {
+  if (!raw || typeof raw !== 'object') return raw
+  // Discard untrusted controls, including any embedded in a stored record.
+  const { questionForm, continuation, preview, ridePreview, rideStartAvailable, rideEstimateAvailable,
+    rideContinued, rideStartLabel, rideEstimateLabel, ...proposal } = raw
+  if (proposal.action !== null || !['pending', 'expired'].includes(proposal.status)) return proposal
+  let scheduled = false
+  if (/^intent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposal.ruleId)) {
+    try { scheduled = JSON.parse(proposal.ruleVersion)?.scheduledRide === true } catch { /* No host binding. */ }
+  }
+  if (scheduled) {
+    if (rideContinued === true) proposal.continuation = { completed: true }
+    else if (rideStartAvailable === true) proposal.continuation = { id: 'ride-start', decision: 'ride_start', label: rideStartLabel || 'Ride' }
+    else if (rideEstimateAvailable === true) proposal.continuation = { id: 'ride-estimate', decision: 'ride_estimate', label: rideEstimateLabel || 'Check current estimate' }
+    return proposal
+  }
+
+  if (!ridePreview || !optionHandle(ridePreview.handle) || !Number.isFinite(ridePreview.expiresAt)) return proposal
+  const { handle, expiresAt, from, to, sandbox, items } = ridePreview
+  const questions = [placeQuestion('Pickup', from), placeQuestion('Destination', to)]
+  if (questions.some(q => !q)) return proposal
+  const actions = []
+  if (proposal.status === 'pending' && questions.every(q => q.options.length)) {
+    actions.push({ id: 'ride-quote', label: 'Get current quote', command: '查看报价', needsAnswers: true, sent: 'Quote requested.' })
+  }
+  actions.push({ id: 'ride-refresh', label: 'Refresh preview', command: '刷新行程', sent: 'Refresh requested.' })
+  proposal.questionForm = { handle, expiresAt, questions, actions,
+    ...(sandbox === true ? { notice: { caption: 'Sandbox preview', detail: 'Sandbox preview, so no real trip.' } } : {}) }
+  if (!proposal.ui) {
+    const route = questions.map(q => q.options.length === 1 ? q.options[0].label : 'Choose a place').join(' → ')
+    const readings = (Array.isArray(items) ? items : []).slice(0, 16)
+      .filter(item => typeof item?.productName === 'string' && typeof item.priceText === 'string')
+      .map(item => ({ type: 'Reading', props: { label: item.productName.slice(0, 256), value: item.priceText.slice(0, 256) } }))
+    proposal.ui = { type: 'Suggestion', props: {}, children: [
+      { type: 'Heading', props: { value: route } },
+      ...(readings.length ? [{ type: 'Readings', props: {}, children: readings }] : []),
+    ] }
+  }
+  return proposal
+}
+
+/** Only the trusted local Shell receives interactive questions. Link uses its own read-only projection. */
+function projectConversationFrame(status) {
+  if (!Array.isArray(status?.proposals)) return status
+  return { ...status, proposals: status.proposals.map(projectOwnerProposal) }
+}
+
 module.exports = {
+  canStopTurn,
+  projectConversationFrame,
   projectPersonalAgentFrame,
   parseProposalSources,
   isGmailMessageId,

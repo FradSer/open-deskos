@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import { taskCommand, taskTransportExchange, carriedProject, taskMutationFailure, taskNotSentError } from './task-client.mjs'
 import { validSessionName } from './session-replies.mjs'
+import { isProjectDescendant } from './task-project.mjs'
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const DIGEST = /^[a-f0-9]{64}$/
 const MUTATIONS = new Set(['start', 'resume', 'prompt', 'cancel', 'respond', 'end'])
+export const DEFAULT_SESSION_AGENT = 'pi'
 
 function task(session) {
+  // The gateway's activity field contains assistant text. Only native state
+  // describes work, and idle cannot settle an outstanding admission.
+  const activity = session.isAlive === true && (session.state === 'running' || session.state === 'waiting') ? 'working'
+    : session.isAlive === true && session.state === 'idle' && !session.nativeTurnId && !session.currentTurnId ? 'idle' : undefined
   return { taskId: session.sessionId, project: session.cwd, agent: session.agent, nativeSessionId: session.nativeSessionId,
+    ...(activity ? { activity } : {}),
     ...(validSessionName(session.name) ? { sessionName: session.name } : {}),
     state: session.state === 'idle' ? 'settled' : session.state === 'error' ? 'failed' : session.state === 'starting' ? 'pending' : session.state || session.status,
     lifecycle: session.state === 'starting' ? 'launching' : session.isAlive ? 'live' : session.lifecycle || 'unknown',
@@ -33,7 +40,7 @@ export async function agentSessionTaskRequest(target, request, signal, timeout =
   const payload = { version: 1, requestId: randomUUID(), command, project: request.project,
     ...(command === 'list' && request.refresh === false ? { refresh: false } : {}),
     ...(sessionId ? { sessionId } : {}), ...(mutationId ? { mutationId } : {}),
-    ...(command === 'start' ? { agent: request.agent || 'pi', text: request.prompt } : {}),
+    ...(command === 'start' ? { agent: request.agent ?? DEFAULT_SESSION_AGENT, text: request.prompt } : {}),
     ...(command === 'resume' && request.prompt !== undefined ? { text: request.prompt } : {}),
     ...(command === 'prompt' ? { text: request.prompt, ...(request.streamingBehavior ? { streamingBehavior: request.streamingBehavior } : {}) } : {}),
     ...(request.expectedRevision ? { expectedRevision: request.expectedRevision } : {}),
@@ -50,10 +57,33 @@ export async function agentSessionTaskRequest(target, request, signal, timeout =
   }
   const base = { version: 1, requestId: response.requestId, ok: true, endpointKind: 'agent_gateway',
     ...(response.accepted !== undefined ? { accepted: response.accepted, delivery: response.delivery === 'accepted' ? 'ran' : response.delivery === 'starting' ? 'queued' : response.delivery, mutationId } : {}) }
-  if (command === 'list') return { ...base, tasks: response.sessions.map(task), incomplete: Boolean(response.omittedSessions), truncated: false, omittedSessions: response.omittedSessions || 0 }
-  if (command === 'history') {
-    const position = response.position || 0, after = request.position || 0
-    return { ...base, history: { events: position > after ? [{ position, events: response.events }] : [], entries: [], boundary: position, continuation: null, truncated: response.truncated === true } }
+  // Only the gateway can resolve a configured alias on its own filesystem.
+  // Keep canonical task identities for history, subscriptions and later control.
+  const project = response.resolvedProject ?? request.project
+  if (!carriedProject(project, Boolean(target.host))) throw failure('Invalid agent project receipt')
+  const alias = project === request.project ? {} : { requestedProject: request.project }
+  if (command === 'list') {
+    if (!Array.isArray(response.sessions)) throw failure('Invalid agent session list')
+    const tasks = []
+    for (const session of response.sessions) {
+      if (!UUID.test(session?.sessionId ?? '') || !carriedProject(session.cwd, Boolean(target.host))) continue
+      if (session.cwd === project) tasks.push({ ...task(session), ...alias })
+      else if (isProjectDescendant(session.cwd, project)) {
+        tasks.push({ ...task(session), ...(project === request.project ? {} : { requestedRoot: request.project }) })
+      }
+    }
+    const omittedSessions = (response.omittedSessions || 0) + (response.sessions.length - tasks.length)
+    return { ...base, tasks, incomplete: omittedSessions > 0, truncated: false, omittedSessions }
   }
-  return { ...base, ...(response.session ? { task: task(response.session) } : {}), ...(response.delivery === 'starting' ? { pending: true } : {}) }
+  if (command === 'history') {
+    const position = response.position, after = request.position ?? 0
+    if (response.sessionId !== sessionId || !Array.isArray(response.events)
+      || !Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(after) || after < 0) throw failure('Invalid agent history receipt')
+    return { ...base, task: { taskId: sessionId, project, ...alias },
+      history: { events: position > after ? [{ position, events: response.events }] : [], entries: [], boundary: position, continuation: null, truncated: response.truncated === true } }
+  }
+  const session = response.session
+  if (session?.sessionId !== sessionId || session.cwd !== project || (command === 'start' && session.agent !== payload.agent)
+    || (mutationId && response.accepted !== true)) throw failure('Invalid agent session receipt')
+  return { ...base, task: { ...task(session), ...alias }, ...(response.delivery === 'starting' ? { pending: true } : {}) }
 }

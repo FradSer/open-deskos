@@ -1,35 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
-import { ODK_CLIENT_NAME, clientName, openDeskOSClientHeaders, withOpenDeskOSClient, hy4OptionsWithoutReasoning } from '../src/model-client-identity.mjs'
-
-const ESCAPED = 'Open\u00c2\u00a0deskOS'
-
-test('JSON generation through a Magpie group bounds reasoning without changing ordinary turns', async () => {
-  const model={provider:'magpie',id:'group/lite',api:'openai-completions'}
-  const ordinary={reasoning:'high',maxTokens:8000,onPayload:async payload=>({...payload,temperature:0})}
-  assert.equal(hy4OptionsWithoutReasoning(model,ordinary),ordinary)
-  const bounded=hy4OptionsWithoutReasoning(model,ordinary,{jsonObject:true,maxTokens:2048})
-  assert.equal(bounded.reasoning,undefined)
-  assert.equal(bounded.maxTokens,2048)
-  assert.equal(bounded.maxRetries,0)
-  assert.deepEqual(await bounded.onPayload({model:'group/lite'}),{model:'group/lite',temperature:0,reasoning_effort:'low',response_format:{type:'json_object'}})
-  assert.equal(hy4OptionsWithoutReasoning(model,ordinary,{jsonObject:true}).maxTokens,2048)
-  assert.equal(ordinary.reasoning,'high')
-})
+import { ODK_CLIENT_NAME, clientName, openDeskOSClientHeaders, withOpenDeskOSClient } from '../src/model-client-identity.mjs'
 
 test('every installation names the client without a configured models.json', () => {
   assert.equal(ODK_CLIENT_NAME, 'Open deskOS')
-  assert.deepEqual(openDeskOSClientHeaders(), { 'User-Agent': ESCAPED, 'X-Client-Name': ESCAPED })
-  assert.equal(openDeskOSClientHeaders()['User-Agent'].includes(' '), false)
+  assert.deepEqual(openDeskOSClientHeaders(), { 'User-Agent': ODK_CLIENT_NAME, 'X-Client-Name': ODK_CLIENT_NAME })
 })
 
 test('the owner may override the client name from the environment', () => {
   assert.equal(clientName({ ODK_MODEL_CLIENT_NAME: 'Fixture Desk' }), 'Fixture Desk')
-  assert.equal(openDeskOSClientHeaders('Fixture Desk')['User-Agent'], 'Fixture\u00c2\u00a0Desk')
+  assert.equal(openDeskOSClientHeaders('Fixture Desk')['User-Agent'], 'Fixture Desk')
   assert.equal(clientName({ ODK_MODEL_CLIENT_NAME: '   ' }), ODK_CLIENT_NAME)
 })
 
+test('client defaults do not override model or caller headers regardless of capitalization', () => {
+  const model = { id: 'custom', headers: { 'user-agent': 'Native Pi' } }
+  const options = { headers: { 'x-client-NAME': 'Owner Desk', 'X-Other': 'keep' } }
+  const runtime = withOpenDeskOSClient({ streamSimple: (_, __, input) => input.headers })
+  assert.deepEqual(runtime.streamSimple(model, {}, options), options.headers)
+  assert.deepEqual(runtime.streamSimple(model, {}), { 'X-Client-Name': ODK_CLIENT_NAME })
+  assert.deepEqual(model.headers, { 'user-agent': 'Native Pi' })
+})
 test('chat, completion and judgment requests carry the name and keep caller headers', async () => {
   const calls = []
   const runtime = {
@@ -48,8 +40,8 @@ test('chat, completion and judgment requests carry the name and keep caller head
   assert.equal(calls.length, 4)
   for (const [method, args] of calls) {
     const options = args[2]
-    assert.equal(options.headers['User-Agent'], ESCAPED, method)
-    assert.equal(options.headers['X-Client-Name'], ESCAPED, method)
+    assert.equal(options.headers['User-Agent'], ODK_CLIENT_NAME, method)
+    assert.equal(options.headers['X-Client-Name'], ODK_CLIENT_NAME, method)
   }
   assert.equal(calls[1][1][2].headers['X-Owner'], 'keep')
 })

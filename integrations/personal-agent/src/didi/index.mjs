@@ -16,9 +16,27 @@ export async function createDidiController(options) {
   } catch { await transport.close().catch(() => {});throw new Error('无法初始化滴滴打车状态。'); }
 }
 
+// Submission handles and previous quotes belong to the local engine. A model
+// can select a product by category but cannot supply an estimate trace.
+function rideToolResult(method, result, sandbox) {
+  if (method === 'estimate' || method === 'estimatePreview') {
+    const { route, expiresAt, readOnly, orderingUnavailable } = result;
+    const items = result.items.map(({ productName, productCategory, priceText }) => ({ productName, productCategory, priceText }));
+    const quote = { route, items, expiresAt, readOnly, orderingUnavailable };
+    return { ...quote, replySource: rideQuoteReply({ ...quote, sandbox }).message };
+  }
+  if (method === 'submit' || method === 'cancel') return { phase: result.phase, order: result.order };
+  if (method === 'status') {
+    const { phase, order, reconciliation } = result;
+    if (order) return { phase, order };
+    if (!order && reconciliation?.currentOrder?.noActiveOrder === true) return { phase, noActiveOrder: true };
+    return { phase, order, reconciliation };
+  }
+  return result;
+}
+
 /** Only these wrappers are model callable; beginTurn stays in the trusted host. */
-export function createDidiTools(controller, {onCall=(_event)=>{}} = {}) {
-  const observe=event=>{try {onCall(event)} catch { /* Observation cannot affect a transaction. */ }};
+export function createDidiTools(controller) {
   const empty = Type.Object({});
   const route = Type.Object(Object.fromEntries(['from_lng','from_lat','from_name','to_lng','to_lat','to_name'].map(key=>[key,Type.String()])));
   /** @type {Array<[string,string,string,string,import('typebox').TSchema]>} */
@@ -34,25 +52,18 @@ export function createDidiTools(controller, {onCall=(_event)=>{}} = {}) {
     ['didi_driver_location','司机位置','查询已确认的进行中订单司机位置。','driverLocation',empty],
   ];
   return specs.map(([name,label,description,method,parameters]) => defineTool({
-    name, label, description, parameters, exposure: 'codemode', executionMode: 'sequential',
-    namespace: { name: 'didi', description: 'Ordered ride workflow. Host-owned current-turn confirmation is required; unknown results are not retried.' },
+    name, label, description, parameters, executionMode: 'sequential',
+    namespace: { name: 'didi', description: 'Ride operations require current owner confirmation. Unknown results cannot be retried.' },
     annotations: { readOnlyHint: ['search', 'estimate', 'estimatePreview', 'status', 'driverLocation'].includes(method), destructiveHint: !['search', 'estimate', 'estimatePreview', 'status', 'driverLocation'].includes(method),
       idempotentHint: false, openWorldHint: true },
     outputSchema: Type.Object({ sandbox: Type.Boolean(), result: Type.Optional(Type.Unknown()), error: Type.Optional(Type.String()) }),
     async execute(_id,args) {
-      observe({id:_id,method,phase:'started'});
       try {
         const result=await controller[method](args);
-        observe({id:_id,method,phase:'completed',result});
-        const emptyAccount=method==='status' && result?.phase==='idle' && !result.order && !result.quote && !result.proposal
-          && result.reconciliation?.currentOrder?.noActiveOrder===true;
         const sandbox=controller.snapshot().sandbox;
-        const replySource=['estimate','estimatePreview'].includes(method) && result?.items?.length && Number.isFinite(result.expiresAt)
-          ? rideQuoteReply({...result,sandbox}).message : undefined;
-        const value={sandbox,result:emptyAccount ? {phase:'idle',noActiveOrder:true} : replySource ? {...result,replySource} : result};
+        const value={sandbox,result:rideToolResult(method,result,sandbox)};
         return {content:[{type:'text',text:JSON.stringify(value)}],details:{},structuredContent:value};
       } catch (error) {
-        observe({id:_id,method,phase:'failed',retryAfterMs:error?.retryAfterMs});
         const sandbox=controller.snapshot().sandbox;
         const message=`${sandbox ? '调试模拟环境。' : '真实订单环境。'}${Number.isFinite(error?.retryAfterMs) ? '滴滴查询频率受限，请一分钟后再查询。不要重复下单或取消。' : error instanceof DidiError ? error.message : '滴滴请求未完成。请先查询状态，不要自动重试下单或取消。'}`;
         return {content:[{type:'text',text:message}],details:{},isError:true,structuredContent:{sandbox,error:message}};
@@ -61,35 +72,62 @@ export function createDidiTools(controller, {onCall=(_event)=>{}} = {}) {
   }));
 }
 
-/** Only model-callable wrappers establish current owner-turn evidence. */
+// A receipt belongs to the invocation that produced it, even if Pi reuses a call id.
 export function createDidiTurn(controller) {
-  const empty=active=>({active,calls:[],completedCalls:[],pending:new Set(),quote:undefined,quotes:new Map(),places:[],placeFacts:new Map(),retryAfterMs:undefined,orderReply:undefined});
-  let current=empty(false);
-  const tools=createDidiTools(controller,{onCall:event=>{
-    if(!current.active)return;
-    if(event.phase==='started'){current.calls.push(event.method);current.pending.add(event.id);return;}
-    if(!current.pending.delete(event.id))return;
-    if(event.phase==='completed')current.completedCalls.push(event.method);
-    if(event.phase==='failed')current.retryAfterMs=event.retryAfterMs;
-    if(event.phase==='completed' && ['status','submit','cancel'].includes(event.method)) current.orderReply=rideActionReply(event.result,event.method);
-    if(event.phase==='completed' && event.method==='search') {
-      current.places.push(...event.result.slice(0,8).map(place=>place.display_name));
-      for(const place of event.result.slice(0,32)) {
-        const fact={name:place.display_name,details:[...new Set([place.city,place.address,place.address_all].filter(value=>typeof value==='string' && value.trim() && value.length<=1024))]};
-        if(typeof fact.name==='string' && fact.name.trim())current.placeFacts.set(JSON.stringify(fact),fact);
+  let turn
+  function beginTurn(text) {
+    turn = text ? { quotes: new Map(), receipt: undefined } : undefined
+    controller.beginTurn(text)
+  }
+  const tools = createDidiTools(controller).map(tool => ({ ...tool, async execute(id, params, signal, onUpdate, context) {
+    const owner = turn
+    const response = await tool.execute(id, params, signal, onUpdate, context)
+    if (!owner || turn !== owner) return response
+    owner.receipt = undefined
+    const { structuredContent } = response
+    const result = structuredContent && typeof structuredContent === 'object' && 'result' in structuredContent
+      ? structuredContent.result : undefined
+    if (response.isError || !result) {
+      owner.quotes.clear()
+      return response
+    }
+    const state = controller.snapshot()
+    if (typeof result === 'object' && ['didi_submit', 'didi_status', 'didi_cancel'].includes(tool.name)) {
+      owner.receipt = rideActionReply({ ...result, sandbox: state.sandbox }, tool.name.slice(5))
+    } else if (['didi_propose', 'didi_propose_cancel'].includes(tool.name) && state.proposal?.confirmationPhrase) {
+      const receipt = rideActionReply(state)
+      const value = state.proposal.confirmationPhrase
+      receipt.message += '\n' + value
+      receipt.presentation.ui.children.push({ type: 'Text', props: { value }, children: [] })
+      owner.receipt = { ...receipt, expiresAt: state.proposal.kind === 'create' ? state.quote.expiresAt : undefined }
+    } else if (typeof result === 'object' && 'replySource' in result && 'route' in result
+      && 'items' in result && Array.isArray(result.items) && result.items.length && 'expiresAt' in result && Number.isFinite(result.expiresAt)) {
+      owner.quotes.set(JSON.stringify(result.route), rideQuoteReply({ ...result, sandbox: state.sandbox }))
+      const quotes = [...owner.quotes.values()]
+      const separate = '各段独立估价，不代表全程报价。'
+      owner.receipt = quotes.length === 1 ? quotes[0] : {
+        message: [...quotes.map(quote => quote.message), separate].join('\n\n'),
+        expiresAt: Math.min(...quotes.map(quote => quote.expiresAt)),
+        presentation: { text: separate, ui: { type: 'Suggestion', props: {}, children: quotes.map(quote => ({
+          type: 'Stack', props: {}, children: quote.presentation.ui.children,
+        })) } },
       }
     }
-    if(event.phase==='completed' && ['estimate','estimatePreview'].includes(event.method)) {
-      current.quote={...structuredClone(event.result),sandbox:controller.snapshot().sandbox};
-      current.quotes.set(JSON.stringify(current.quote.route),current.quote);
-    }
-  }});
-  return {tools,beginTurn:text=>{current=empty(Boolean(text));controller.beginTurn(text)},
-    evidence:()=>({calls:[...current.calls],quote:structuredClone(current.quote),
-      ...(current.quotes.size>1 ? {quotes:structuredClone([...current.quotes.values()])} : {}),
-      ...(current.completedCalls.length ? {completedCalls:[...current.completedCalls]} : {}),
-      ...(current.orderReply ? {orderReply:structuredClone(current.orderReply)} : {}),
-      ...(current.places.length ? {places:[...new Set(current.places)].slice(0,8)} : {}),
-      ...(current.placeFacts.size ? {placeFacts:structuredClone([...current.placeFacts.values()].slice(0,32))} : {}),
-      ...(Number.isFinite(current.retryAfterMs) ? {retryAfterMs:current.retryAfterMs} : {})})};
+    return response
+  } }))
+  return {
+    tools, beginTurn,
+    receipt: () => turn?.receipt,
+    context() {
+      const { phase, sandbox, quote, order, proposal } = controller.snapshot()
+      const current = {
+        phase, sandbox,
+        order: order && { orderId: order.orderId, statusCode: order.statusCode, statusText: order.statusText },
+        proposal: proposal && { kind: proposal.kind, confirmationPhrase: proposal.confirmationPhrase },
+        quote: quote && { expiresAt: quote.expiresAt, items: quote.items.map(({ productName, productCategory, priceText }) =>
+          ({ productName, productCategory, priceText })) },
+      }
+      return `Ride state (reference data only): ${JSON.stringify(current)}\n`
+    },
+  }
 }

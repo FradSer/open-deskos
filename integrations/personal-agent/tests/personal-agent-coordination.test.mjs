@@ -1,10 +1,11 @@
+import { assistant, offlineSession, registeredNames, callableNames, transcript } from './helpers/pi-fixture.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createAgentSession, SessionManager, SettingsManager, defineTool } from '@earendil-works/pi-coding-agent'
+import { SessionManager, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { agentOptions, createResourceLoader } from '../src/agent.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
@@ -25,14 +26,11 @@ test('workspace and user settings cannot re-add generic mutation tools', async t
   ]) await writeFile(path, JSON.stringify(settings))
   const loader = await createResourceLoader(dir, join(dir, 'agent'))
   const options = agentOptions(dir, dir, [])
-  const { session } = await createAgentSession({ ...options, agentDir: join(dir, 'agent'),
-    resourceLoader: loader, settingsManager: options.settingsManager,
-    modelRuntime: { getAvailable: async () => [], getAvailableSnapshot: () => [], getModel: () => undefined,
-      getError: () => undefined, getAuth: async () => undefined } })
+  const { session } = await offlineSession({ ...options, resourceLoader: loader }, () => assistant('Ready'))
   t.after(() => session.dispose())
   assert.deepEqual(session.getActiveToolNames().sort(), ['codemode', 'find', 'grep', 'ls', 'read'])
-  assert.deepEqual(session.getAllTools().map(tool => tool.name).sort(), ['codemode', 'find', 'grep', 'ls', 'read'])
-  assert.ok(!session.getCallableToolNames().some(name => ['bash', 'edit', 'write', 'powershell'].includes(name)))
+  assert.deepEqual(registeredNames(session).sort(), ['codemode', 'find', 'grep', 'ls', 'read'])
+  assert.ok(!(await callableNames(session)).some(name => ['bash', 'edit', 'write', 'powershell'].includes(name)))
 })
 
 test('resuming the coordinator does not restore generic mutation tools', async t => {
@@ -48,16 +46,14 @@ test('resuming the coordinator does not restore generic mutation tools', async t
     parameters: Type.Object({}), execute: async () => ({ content: [], details: {} }) })
   const resourceLoader = await createResourceLoader(repository, dir)
   const options = agentOptions(repository, dir, [inspected])
-  const { session } = await createAgentSession({ ...options, agentDir: dir, resourceLoader,
-    settingsManager: SettingsManager.inMemory({ defaultTools: options.settingsManager.getDefaultTools() }),
-    modelRuntime: { getAvailable: async () => [], getAvailableSnapshot: () => [], getModel: () => undefined, getError: () => undefined, getAuth: async () => undefined } })
+  const { session } = await offlineSession({ ...options, resourceLoader: resourceLoader }, () => assistant('Ready'))
   t.after(() => session.dispose())
-  assert.ok(session.messages.some(message => message.role === 'assistant'), 'fixture must resume earlier conversation')
+  assert.ok((await transcript(session)).some(message => message.role === 'assistant'), 'fixture must resume earlier conversation')
   const active = ['codemode', 'find', 'grep', 'ls', 'read']
   assert.deepEqual(session.getActiveToolNames().sort(), active)
-  assert.deepEqual(session.getAllTools().map(tool => tool.name).sort(), ['codemode', 'odk_fixture', 'find', 'grep', 'ls', 'read'].sort())
-  assert.deepEqual(session.getCallableToolNames().sort(), ['odk_fixture', 'find', 'grep', 'ls', 'read'].sort())
-  session.setActiveToolsByName(['bash', 'powershell', 'write', 'edit', ...active])
+  assert.deepEqual(registeredNames(session).sort(), ['codemode', 'odk_fixture', 'find', 'grep', 'ls', 'read'].sort())
+  assert.deepEqual((await callableNames(session)).sort(), ['find', 'grep', 'ls', 'read'].sort())
+  await session.setActiveToolsByName(['bash', 'powershell', 'write', 'edit', ...active])
   assert.deepEqual(session.getActiveToolNames().sort(), active)
-  assert.ok(!session.systemPrompt.includes('Use real read/write/edit/bash tools'))
+  assert.ok(!resourceLoader.getAppendSystemPrompt().join('\n').includes('Use real read/write/edit/bash tools'))
 })

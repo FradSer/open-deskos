@@ -59,3 +59,11 @@ Feature: Optional authenticated Mac Pi monitoring
     Given a remote scan is in progress
     When multiple Pi surfaces request sessions
     Then only one bounded SSH process is launched
+
+  Scenario: An earlier Pi answer remains historical after new work begins
+    Given a reported Pi session has an earlier completed answer
+    When a new prompt, draft, tool call, failure, or cancellation follows it
+    Then the earlier answer cannot certify completion of the current turn
+    And a running session cannot report a finished turn
+    And only a final assistant stop after all tool results can report completion
+    And the report remains unverified

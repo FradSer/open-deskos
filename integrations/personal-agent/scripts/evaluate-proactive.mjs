@@ -24,7 +24,7 @@ export async function evaluateProactiveReplay({ createWatch = options => new Pro
           return { suggestions: topics.filter(topic => topic.evidence[0].value > 0).map(topic => ({ topicId: topic.id, key: 'collect',
             advice: 'Check pending parcels.', actionId: 'inspect', evidenceIds: [topic.evidence[0].id] })) }
         },
-        publish: frame => frames.push(structuredClone(frame)), save: async () => {}, phrase: async ({ advice }) => advice,
+        publish: frame => frames.push(structuredClone(frame)), save: async () => {},
         execute: async () => { calls.actions++; throw Error('Offline replay must not execute actions') },
         loadState: () => structuredClone(checkpoint), saveState: state => { checkpoint = structuredClone(state) },
       })

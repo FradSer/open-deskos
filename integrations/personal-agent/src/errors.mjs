@@ -1,3 +1,6 @@
+// Only a host check before dispatch can release a mutation reservation.
+export class ToolPreconditionError extends Error {}
+
 export class AudioLimitError extends Error {
   constructor(limit) {
     super('Audio too large')
@@ -5,7 +8,7 @@ export class AudioLimitError extends Error {
   }
 }
 
-const JUDGMENT_PHASES = new Set(['unknown', 'route', 'judgment_input', 'model_selection', 'model_request', 'ordinary_validate', 'normalize', 'configuration', 'create', 'prompt', 'parse', 'validate', 'correction', 'dispose'])
+const JUDGMENT_PHASES = new Set(['unknown', 'judgment_input', 'model_selection', 'model_request', 'ordinary_validate', 'configuration', 'create', 'prompt', 'parse', 'validate', 'correction', 'dispose'])
 const ERROR_NAMES = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'AbortError', 'TimeoutError', 'AggregateError', 'other', 'none'])
 const ERROR_CODES = new Set(['ABORT_ERR', 'ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE', 'other', 'none'])
 const CLEANUP_STATES = new Set(['not_recorded', 'not_started', 'completed', 'failed', 'pending'])
@@ -14,7 +17,7 @@ const property = (value, key) => { try { return value?.[key] } catch { return 'o
 /** Only closed enums and bounded counters can cross the diagnostic boundary. */
 export function projectJudgmentDiagnostic(value) {
   const phase=property(value,'phase'), name=property(value,'errorName'), code=property(value,'errorCode')
-  const cleanup=property(value,'cleanup'), attempt=property(value,'attempt'), turn=property(value,'turn')
+  const cleanup=property(value,'cleanup'), attempt=property(value,'attempt')
   const cleanupName=property(value,'cleanupErrorName'), cleanupCode=property(value,'cleanupErrorCode')
   return Object.freeze({
     phase:JUDGMENT_PHASES.has(phase)?phase:'unknown',
@@ -24,15 +27,14 @@ export function projectJudgmentDiagnostic(value) {
     timedOut:property(value,'timedOut')===true, cancelled:property(value,'cancelled')===true,
     cleanupErrorName:cleanupName===undefined?'none':ERROR_NAMES.has(cleanupName)?cleanupName:'other',
     cleanupErrorCode:cleanupCode===undefined?'none':ERROR_CODES.has(cleanupCode)?cleanupCode:'other',
-    turn:Number.isSafeInteger(turn)&&turn>0?turn:null,
   })
 }
 
 /** Never read error text, stacks, causes, model settings, or supplied content. */
-export function judgmentFailureRecord(phase, error, {cleanup='not_recorded',attempt=null,timedOut=false,cancelled=false,cleanupError=undefined,turn=null}={}) {
+export function judgmentFailureRecord(phase, error, {cleanup='not_recorded',attempt=null,timedOut=false,cancelled=false,cleanupError=undefined}={}) {
   const code=property(error,'code'), cleanupCode=property(cleanupError,'code')
   return projectJudgmentDiagnostic({phase,errorName:property(error,'name'),errorCode:code===undefined?'none':code,
-    cleanup,attempt,timedOut,cancelled,turn,cleanupErrorName:cleanupError===undefined?'none':property(cleanupError,'name'),
+    cleanup,attempt,timedOut,cancelled,cleanupErrorName:cleanupError===undefined?'none':property(cleanupError,'name'),
     cleanupErrorCode:cleanupError===undefined||cleanupCode===undefined?'none':cleanupCode})
 }
 

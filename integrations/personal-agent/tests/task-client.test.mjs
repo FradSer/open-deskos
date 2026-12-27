@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { carriedProject, loadTargets, taskCommand, taskCompletionCommand, taskRequest, taskWasNotSent } from '../src/task-client.mjs'
+import { carriedProject, loadTargets, taskCommand, taskCompletionCommand, taskFailureReceipt, taskRequest, taskWasNotSent } from '../src/task-client.mjs'
 import { sshEnvironment } from '../src/ssh-environment.mjs'
 
 const local = value => process.platform === 'win32' ? value.replaceAll('/', '\\') : value
@@ -110,6 +110,68 @@ test('all native providers share a gateway envelope and current revision before 
   })
   assert.equal(taskWasNotSent(Object.assign(Error('Read the current agent session revision before control'), { delivery: 'not_sent' })), false)
   assert.equal((await taskRequest(configured, { command: 'prompt', project: local('/work'), taskId: TASK_ID, prompt: 'continue', expectedRevision: 'a'.repeat(64) })).task.taskId, TASK_ID)
+})
+
+test('a matching gateway request ID cannot confirm a different session or launch', async t => {
+  const mutationId = '77777777-7777-4777-8777-777777777777'
+  const project = local('/work/alias'), resolvedProject = local('/work/canonical')
+  const session = { sessionId: TASK_ID, cwd: resolvedProject, agent: 'pi' }
+  const identity = { target: target.id, project, taskId: TASK_ID }
+  const send = async (command, patch) => {
+    const reply = { version: 1, ok: true, resolvedProject, session, accepted: true, delivery: 'starting', ...patch }
+    const helper = await fixture(t, `const r = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+      console.log(JSON.stringify({requestId:r.requestId, ...${JSON.stringify(reply)}}))`)
+    const request = command === 'start' ? { ...identity, command, mutationId, prompt: 'Review the source.' } : { ...identity, command }
+    return taskRequest({ ...helper, endpointKind: 'agent_gateway' }, request)
+  }
+  const mismatched = [{ session: null }, { session: { ...session, sessionId: mutationId } },
+    { session: { ...session, cwd: resolvedProject + '-sibling' } }]
+  for (const patch of mismatched) await assert.rejects(send('status', patch), /session/i)
+  for (const patch of [...mismatched, { session: { ...session, agent: 'codex' } }, { accepted: undefined }]) {
+    await assert.rejects(send('start', patch), error => {
+      assert.deepEqual(taskFailureReceipt(error), { ...identity, command: 'start', mutationId })
+      assert.equal(taskWasNotSent(error), false)
+      return true
+    })
+  }
+  const accepted = await send('start', {})
+  assert.equal(accepted.task.project, resolvedProject)
+  assert.equal(accepted.task.requestedProject, project)
+  assert.equal(accepted.delivery, 'queued')
+})
+
+test('a gateway history receipt preserves task identity and only completes the read', async t => {
+  const { proposalExecutionResult } = await import('../src/agent.mjs')
+  const alias = local('/work/alias'), canonical = local('/work/actual')
+  const params = { target: 'mac', project: alias, taskId: TASK_ID }
+  const read = async page => {
+    const helper = await fixture(t, `const r = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+      console.log(JSON.stringify({version:1, requestId:r.requestId, ok:true, sessionId:r.sessionId,
+        resolvedProject:${JSON.stringify(canonical)}, events:[], position:0, ...${JSON.stringify(page)} }))`)
+    return taskRequest({ ...helper, endpointKind: 'agent_gateway' }, { ...params, command: 'history' })
+  }
+  const reply = await read({})
+  assert.deepEqual(reply.task, { taskId: TASK_ID, project: canonical, requestedProject: alias })
+  const result = proposalExecutionResult('coding_task_history', params, { structuredContent: reply })
+  assert.equal(result.outcome, 'completed')
+  assert.deepEqual(result.receipt, { ...params, tool: 'coding_task_history' })
+  for (const page of [{ sessionId: '00000000-0000-4000-8000-0123456789ab' }, { events: null }, { position: -1 }]) {
+    await assert.rejects(read(page), /history/i)
+  }
+})
+
+test('a host-confirmed project alias acknowledges only its own admission', async () => {
+  const { proposalExecutionResult } = await import('../src/agent.mjs')
+  const { hostedPromptAcknowledgement } = await import('../src/session-replies.mjs')
+  const params = { target: 'mac', project: local('/work/alias'), taskId: TASK_ID }
+  const task = { taskId: TASK_ID, project: local('/work/actual'), requestedProject: params.project }
+  const payload = { ok: true, endpointKind: 'agent_gateway', accepted: true, delivery: 'ran', task }
+  assert.ok(hostedPromptAcknowledgement(payload, params))
+  assert.equal(proposalExecutionResult('coding_task_start', params, { structuredContent: payload }).outcome, 'accepted')
+  for (const wrong of [{ ...payload, endpointKind: 'hosted' }, { ...payload, task: { ...task, requestedProject: undefined, requestedRoot: params.project } }]) {
+    assert.equal(hostedPromptAcknowledgement(wrong, params), undefined)
+    assert.equal(proposalExecutionResult('coding_task_start', params, { structuredContent: wrong }).outcome, 'unknown')
+  }
 })
 
 test('local control helpers retain their application environment', async t => {

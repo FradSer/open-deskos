@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createServer } from 'node:net'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadCapabilities } from '../src/capabilities.mjs'
-import { createIntentTurn, guardIntentTools } from '../src/intent-routing.mjs'
+import { createToolTurn, guardTurnTools } from '../src/turn-tools.mjs'
 
 const IDS = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003']
 const REFUSALS = ['此端点是当前 Pi 会话，不是 Hosted Pi 任务服务', '指令未送达：该会话正在运行，且这条消息没有被排队']
@@ -34,11 +34,11 @@ test('native endpoint fixed refusals retain meaning while arbitrary errors remai
   for (const error of REFUSALS) await assert.rejects(call('coding_task_prompt', { target: 'mac', project: root, taskId: IDS[0], prompt: error }), { message: error })
   await assert.rejects(call('coding_task_prompt', { target: 'mac', project: root, taskId: IDS[0], prompt: 'private server traceback' }), { message: 'Managed task request rejected' })
 })
-test('continuation workflow preserves native delivery defaults and actual receipt meaning', async () => {
-  const turn = createIntentTurn({ route: async () => ({ intent: 'session_continue' }), profile: 'personal', tools: ['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_prompt', 'coding_task_start'] })
-  const prepared = await turn.prepare('继续 Mac 上刚才的任务', new AbortController().signal)
-  for (const expression of [/native.*normal Pi Enter behavior/i, /queued/, /ran/, /unknown/]) assert.match(prepared.context, expression)
-  const tools = guardIntentTools([{ name: 'coding_task_start', execute: async () => assert.fail('replacement launch') }], turn.getIntent)
+test('native continuation grants the selected prompt without replacement authority', async () => {
+  const turn = createToolTurn({ select: async () => ({ tools: ['coding_task_prompt'] }), catalog: () => [{name:'coding_task_prompt'}, {name:'coding_task_start'}] })
+  await turn.prepare('继续 Mac 上刚才的任务', new AbortController().signal)
+  assert.deepEqual([...turn.getSelected()], ['coding_task_prompt'])
+  const tools = guardTurnTools([{ name: 'coding_task_start', execute: async () => assert.fail('replacement launch') }], turn.getSelected)
   await assert.rejects(tools[0].execute('fixture', {}), /unavailable/)
 })
 test('a lost prompt response retains the exact generated mutation identity without leaking its text', async t => {
@@ -65,11 +65,7 @@ test('an incomplete native inventory retains unavailable endpoints and cannot pr
   assert.equal(response.incomplete, true)
   assert.equal(response.unavailable, 1)
   assert.match(tools.find(tool => tool.name === 'coding_tasks_list').description, /incomplete.*missing session/i)
-  for (const intent of ['session_continue', 'task_query']) {
-    const turn = createIntentTurn({ route: async () => ({ intent }), profile: 'personal', tools: tools.map(tool => tool.name) })
-    const prepared = await turn.prepare('Mac 上刚才的会话', new AbortController().signal)
-    assert.match(prepared.context, /incomplete.*missing session/i)
-  }
+
 })
 // Real published helper and SessionHost sockets; only the Pi message receiver is mocked.
 test('coordinator discovers native sessions by root and continues the exact Chinese task identity', { skip: process.platform === 'win32' ? 'Unix external Pi SessionHost fixture; Windows native client contracts run separately' : false }, async t => {
@@ -106,9 +102,9 @@ test('coordinator discovers native sessions by root and continues the exact Chin
   const sessionDirectory = join(runtime, 'odk', 'sessions')
   await writeFile(executable, `#!/bin/sh\nexport XDG_RUNTIME_DIR=${quote(runtime)}\nexport ODK_SESSION_HOST_SOCKET=${quote(sessionDirectory)}\nexec ${quote(process.execPath)} ${quote(helper)} --find\n`, { mode: 0o700 })
   const { tools: available } = await configuredTools(t, root, executable)
-  const turn = createIntentTurn({ route: async () => ({ intent: 'session_continue' }), profile: 'personal', tools: available.map(tool => tool.name) })
+  const turn = createToolTurn({ select: async () => ({ tools: ['coding_tasks_list', 'coding_task_status','coding_task_prompt','coding_task_history'] }), catalog: () => available })
   await turn.prepare('继续 Mac 上刚才的任务', new AbortController().signal)
-  const tools = guardIntentTools(available, turn.getIntent, turn.getTurn)
+  const tools = guardTurnTools(available, turn.getSelected, turn.getTurn)
   const call = async (name, params) => (await tools.find(tool => tool.name === name).execute('fixture', params)).structuredContent
   await assert.rejects(call('coding_task_start', { target: 'mac', project: root, prompt: '替代任务' }), /unavailable/)
   const listed = await call('coding_tasks_list', { target: 'mac', project: root })

@@ -184,9 +184,10 @@ test('invalid envelope plugin timeouts stop before child initialization or dispa
   }
 })
 
-async function offlineReport(t, plan = agentLivePlan, extra = {}) {
+async function offlineReport(t, plan = agentLivePlan, extra = {}, preload = undefined) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-agent-live-contract-')))
-  const child = spawn(process.execPath, ['tests/acceptance/agent-runtime-live.mjs'], { cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'],
+  const args = preload ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : []
+  const child = spawn(process.execPath, [...args, 'tests/acceptance/agent-runtime-live.mjs'], { cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, TMPDIR: root, TEMP: root, TMP: root,
       ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR } : {}) } })
   const exited = once(child, 'exit')
@@ -194,11 +195,45 @@ async function offlineReport(t, plan = agentLivePlan, extra = {}) {
   let diagnostics = ''
   child.stdout.on('data', chunk => { diagnostics += chunk })
   child.stderr.on('data', chunk => { diagnostics += chunk })
-  child.stdin.end(JSON.stringify({ offlineFixture: true, fixtureDirectory: root, hostValidationRequired: true, plan, provider: 'offline-fixture', model: { id: 'fixture' }, providerConfig: {}, jevKey: 'offline-only', candidate: 'fixture', fingerprints: {}, ...extra }))
+  child.stdin.end(JSON.stringify({ offlineFixture: true, fixtureDirectory: root, hostValidationRequired: true, plan, provider: 'offline-fixture', model: { id: 'fixture' }, providerConfig: {}, candidate: 'fixture', fingerprints: {}, ...extra }))
   const [code] = await exited
   const report = JSON.parse(await readFile(join(root, 'report.json'), 'utf8'))
   return { report, code, diagnostics }
 }
+
+test('the counted live client masks synthetic input and sets the resident identity', { timeout: 15000 }, async t => {
+  // Keep the SDK and its request budget. Replace only container paths, input and transport.
+  const preload = `
+    import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context)
+      if (!url.endsWith('/tests/acceptance/agent-runtime-live.mjs')) return result
+      const source = String(result.source).replace("'/tmp/agent-runtime-live'", "process.env.HOME")
+        .replace("'/evidence/report.json'", "join(base, 'report.json')")
+        .replace('Reply READY', 'fixture@example.invalid Reply READY')
+      return { ...result, source }
+    } })
+    globalThis.fetch = async (url, options) => {
+      if (JSON.parse(options.body).questions?.health) return Response.json({ model: 'jev-latest', answers: {
+        health: { type: 'choice', choice: 'ready', confidence: 1, probabilities: { ready: 1, waiting: 0 } } } })
+      const headers = new Headers(options.headers)
+      const identified = headers.get('x-client-name') === 'Open deskOS' && headers.get('user-agent') === 'Open deskOS'
+      const masked = options.body.includes('_EMAIL_') && !options.body.includes('fixture@example.invalid')
+      if (!masked || !identified) return new Response(null, { status: 403 })
+      const chunk = { choices: [{ index: 0, delta: { content: 'READY' }, finish_reason: 'stop' }] }
+      return new Response('data: ' + JSON.stringify(chunk) + '\\n\\ndata: [DONE]\\n\\n', { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+  `
+  const plan = createLivePlan({ mode: 'targeted', scenario: 'provider-health', maxRequests: 2 })
+  const { report, code } = await offlineReport(t, plan, {
+    offlineFixture: false, jevKey: 'offline-only', model: { id: 'fixture', name: 'Fixture', reasoning: false,
+      input: ['text'], contextWindow: 32768, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+    providerConfig: { api: 'openai-completions', apiKey: 'offline-only', baseUrl: 'https://example.invalid/v1' },
+  }, preload)
+  assert.deepEqual(report.calls.map(call => [call.kind, call.httpStatus]), [['generation', 200], ['jev', 200]])
+  assert.equal(code, 0)
+  assert.doesNotMatch(JSON.stringify(report), /fixture@example|_EMAIL_|offline-only/)
+})
 
 for (const resources of ['default', 'explicit']) test(`the delivery core runner proves its own contract with zero external calls (${resources})`, { timeout: 60000 }, async t => {
   const plan = resources === 'explicit' ? createLivePlan({ maxOutputTokens: 16384, deadlineMs: 1800000 }) : agentLivePlan
@@ -211,6 +246,11 @@ for (const resources of ['default', 'explicit']) test(`the delivery core runner 
   assert.equal(report.passed, false, 'a container cannot approve its own source validation')
   assert.equal(report.functionalPassed, true)
   const restart = report.taskChecks.find(check => check.phase === 'saved-restart')
+  for (const task of report.taskChecks) {
+    assert.equal(task.parentVerification, 'passed')
+    assert.equal(task.parentScore?.passed, true)
+    assert.equal(task.parentScore.actual, task.score.actual)
+  }
   assert.equal(restart.turn, 2); assert.equal(restart.continued, true)
   assert.equal(report.status, 'pending_host_validation')
   const final = finalizeAgentAcceptance(report, { exitCode: code, sourceUnchanged: true })
@@ -224,6 +264,11 @@ for (const resources of ['default', 'explicit']) test(`the delivery core runner 
   assert.equal(report.realJev, false)
   assert.equal(report.externalRequests, 0)
   assert.equal(report.coverage, 'delivery_core')
+  assert.deepEqual(report.toolSelections.map(entry => entry.phase), report.scenarios.map(entry => entry.name))
+  assert(report.calls.every(call => call.kind === 'generation'))
+  assert(report.toolSelections.every(entry => entry.valid && entry.catalogSize > entry.tools.length))
+  assert.deepEqual(report.toolSelections.find(entry => entry.phase === 'saved-restart').tools, ['agent_list', 'agent_input'])
+  assert.doesNotMatch(JSON.stringify(report), /private-selection|unknown_fixture|task_query|Host-admitted workflow/)
   assert(restart.experienceReads > 0)
   assert.equal(report.taskChecks.find(check => check.phase === 'saved-training').learning, 'skipped')
   assert.deepEqual(report.restartExperience, { source: 'host_fixture', entries: 1 })
@@ -235,7 +280,8 @@ test('budget exhaustion stops the real runner before dependent stages without re
   assert.equal(report.passed, false)
   assert.equal(report.failure.reason, 'request_limit')
   assert.equal(report.calls.length, 2)
-  assert(report.calls.every(call => call.phase === 'install-skill'))
+  assert(report.calls.every(call => call.phase === 'install-skill' && call.kind === 'generation'))
+  assert.deepEqual(report.toolSelections.map(entry => entry.tools), [['agent_package_candidate', 'agent_package_install']])
   assert.equal(report.scenarios.length, 0)
   assert.equal(report.cleanupPassed, true)
   assert.equal(report.externalRequests, 0)
@@ -247,10 +293,14 @@ test('targeted saved-report labels seeded setup and checks one actual child only
   assert.deepEqual(report.setup, { method: 'host_fixture', naturalLanguageVerified: false })
   assert.equal(report.scenarios.some(scenario => ['install-skill', 'install-mcp', 'save-identity'].includes(scenario.name)), false)
   assert.equal(report.coverage, 'targeted_saved_report')
+  assert.deepEqual(report.toolSelections.map(entry => entry.tools), [['agent_start']])
+  assert(report.calls.every(call => call.kind === 'generation'))
   const final = finalizeAgentAcceptance(report, { exitCode: code, sourceUnchanged: true })
   assert.equal(final.targetedPassed, true); assert.equal(final.deliveryCorePassed, false)
   assert.deepEqual(report.scenarios.map(scenario => scenario.name), ['saved-training'])
   assert.equal(report.taskChecks.length, 1)
+  assert.equal(Object.hasOwn(report.taskChecks[0], 'fixtureAdmission'), false)
+  assert.equal(report.taskChecks[0].coordinatorInference, false)
   assert(report.calls.every(call => !['install-skill', 'install-mcp', 'save-identity'].includes(call.phase)))
 })
 
@@ -261,6 +311,7 @@ test('provider-health is a fixed two-request targeted diagnostic without agent a
   assert.equal(report.calls.length, 2)
   assert.deepEqual(report.calls.map(call => call.kind), ['generation', 'jev'])
   assert.deepEqual(report.taskChecks, [])
+  assert.deepEqual(report.toolSelections, [])
   assert.deepEqual(report.toolChecks, [])
   assert.equal(report.setup.method, 'none')
   assert.equal(report.health.generation.available, true)

@@ -1,4 +1,5 @@
-import { readFrames, writeFrame } from './channel-frames.mjs'
+import { readFrames, validStopTurn, writeFrame } from './channel-frames.mjs'
+import { SendDedupe } from './alma/send-dedupe.mjs'
 import { APPS_FRAME_BYTES, createDisplayAppsBroker } from './display-apps.mjs'
 import { validReplyTo } from './session-replies.mjs'
 import { PROPOSAL_DECISIONS } from './recommendations/index.mjs'
@@ -139,6 +140,7 @@ export async function listen(path, service, options = {}) {
     await removeStale(path, fsModule, netModule)
   }
   const clients = new Set()
+  const sends = new SendDedupe()
   const connections = new Set()
   const diagnosisClients = new WeakSet()
   const sendStatus = (client, status) => send(client, { ...status,
@@ -156,6 +158,15 @@ export async function listen(path, service, options = {}) {
       if (client.destroyed) return
       if (await applications.handle(command)) return
       if (Buffer.byteLength(JSON.stringify(command)) > MAX_INPUT_BYTES) return client.destroy()
+      if (command.type === 'bot_command') {
+        if (typeof command.requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(command.requestId)
+          || Object.keys(command).some(key => !['v', 'type', 'requestId', 'command'].includes(key))) return client.destroy()
+        const blocked = options.piConfig?.busy && ['save', 'send', 'room_create', 'room_send'].includes(command.command?.action)
+        const result = blocked ? { ok: false, reason: 'busy' }
+          : service.botCommand?.(command.command) ?? { ok: false, reason: 'unavailable' }
+        await writeFrame(client, { v: 1, type: 'bot_result', requestId: command.requestId, result })
+        return
+      }
       if (command.type === 'pi_config') {
         if (typeof command.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(command.requestId)
           || Object.keys(command).some(k=>!['v','type','requestId','command'].includes(k))) return client.destroy()
@@ -175,6 +186,13 @@ export async function listen(path, service, options = {}) {
         if(command.type==='voice_start')await writeFrame(client,{v:1,type:'voice_started',requestId:command.requestId,accepted:false})
         if(command.type==='proposal_respond')sendStatus(client,{...service.status,proposalError:'Pi configuration is active. Retry when it closes.'})
         if(command.type==='text') await writeFrame(client,{v:1,type:'text_receipt',requestId:command.requestId,accepted:false})
+        return
+      }
+      if (command.type === 'stop_turn') {
+        if (!validStopTurn(command)) return client.destroy()
+        const { state, stopInput, ownerTurnId } = service.status
+        if (state === 'thinking' && stopInput === true && command.ownerTurnId === ownerTurnId) service.stopTurn?.(ownerTurnId)
+        sendStatus(client, service.status)
         return
       }
       if (command.type.startsWith('voice_')) {
@@ -220,8 +238,9 @@ export async function listen(path, service, options = {}) {
             || (command.actionId === undefined
               ? typeof command.text !== 'string' || !command.text.trim() || Buffer.byteLength(command.text, 'utf8') > 3000
               : typeof command.actionId !== 'string' || !/^[a-f0-9]{64}$/.test(command.actionId) || command.text !== '' || command.replyTo !== undefined)) return client.destroy()
-          const accepted = command.actionId === undefined ? service.sendText(command.text,command.replyTo,applications.binding)
-            : service.sendReplyAction?.(command.actionId,applications.binding) === true
+          const accepted = sends.admit(command, applications.binding?.host, () => command.actionId === undefined
+            ? service.sendText(command.text, command.replyTo, applications.binding)
+            : service.sendReplyAction?.(command.actionId, applications.binding) === true)
           client.write(`${JSON.stringify({ v: 1, type: 'text_receipt', requestId: command.requestId, accepted })}\n`)
           return
         }

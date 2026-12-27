@@ -16,8 +16,12 @@ It reports the source count, extracted facts, recall time, and reference source 
 The test selects all original sessions for that question.
 It uses the labels only after retrieval.
 
-To test answer generation, set `ODK_HISTORY_CURL_KEY` for the approved model endpoint.
-Pass `--answer-url` and `--answer-model`.
+Pass `--answer-model=provider/id` to select an authenticated Pi model.
+The [reader](../scripts/history-eval-durable.mjs) opens an isolated Durable session.
+It uses the resident history instructions, evidence projection, and bounded `history_search` tool.
+Only the scorer can read the reference answer.
+For a short test, use `longmemeval_oracle.json` from the same release.
+This subset excludes unrelated sessions and cannot measure full-bank retrieval.
 The output includes the answer, reference answer, and measured reply time.
 
 ## Benchmark basis

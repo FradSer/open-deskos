@@ -26,7 +26,7 @@ async function fixture(t, selection, answer, config = {}) {
     } }
   const stateDir = join(directory, 'state'), mem0 = fixtureMem0()
   const bot = await createPersonalAgent({ stateDir, mem0, env: {}, ...config, personal: { profile: 'personal', skillPaths: [], memoryFile, agentPlugins: selection } }, {
-    createRuntime: async () => runtime, createIntentRouter: () => async () => ({ intent: 'conversation' }),
+    createRuntime: async () => runtime, createToolSelector: () => async () => ({ tools: [] }),
   })
   t.after(() => bot.close())
   return { bot, requests, mem0, stateDir, original, memory: () => readFile(memoryFile, 'utf8') }

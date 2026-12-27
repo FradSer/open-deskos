@@ -25,7 +25,7 @@ function boundedText(text, limit, label) {
 /** @typedef {{text: string, ui?: object}} ReplyPresentation */
 /** @typedef {(reply: {transcript: string, message: string}) => boolean} ReplyMatcher */
 /** @typedef {{id: string, label: string, text: string, context?: string, rideRoute?: string, expiresAt?: number, matchesReply?: ReplyMatcher, perform?: () => Promise<{message: string, presentation: ReplyPresentation}>}} ReplyAction */
-/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getReplyActions?: () => ReplyAction[], findReplyId?: (matches: ReplyMatcher) => string | undefined, failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
+/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, stopTurn?: (ownerTurnId: string) => boolean, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getAgentTasks?: () => { botCommand: (command: object) => object } | undefined, getReplyActions?: () => ReplyAction[], findReplyId?: (matches: ReplyMatcher) => string | undefined, failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
 
 export class PersonalAgentService {
   /** @param {Dependencies} dependencies */
@@ -44,12 +44,16 @@ export class PersonalAgentService {
     this.closing = undefined
     this.pending = Promise.resolve()
     this.cancelStreaming = () => {}
+    /** @type {{id: string, stopped: boolean} | undefined} */
+    this.generation = undefined
     /** @type {{ proposals: any[], proposalPopup: boolean, proposalHiddenCount?: number, proposalError?: string, proposalPartialFailure?: true }} */
     this.proposalFrame = { proposals: [], proposalPopup: false }
     this.replyRideRoutes = new Set()
     /** @type {{ownerTurnId?: string, ownerOnly?: boolean, proposalReply?: {id: string, expiresAt?: number, validUntil?: string}, replyTo?: import('./session-replies.mjs').ReplyTo, threadId?: string}} */
     this.replyFrame = {}
     this.watch = undefined
+    this.configurationHeld = false
+    this.watchBusy = false
     this.home = undefined
     this.briefing = { state: 'unavailable', items: [], generatedAt: 0, omittedSources: 0 }
     this.pendingNotifications = []
@@ -94,8 +98,24 @@ export class PersonalAgentService {
     return () => this.listeners.delete(listener)
   }
 
+  setConfigurationHeld(held) {
+    this.configurationHeld = held
+    this.syncWatch()
+  }
+
+  // One writer computes ownership after listeners run. A listener can accept
+  // the next turn while the previous turn publishes its final status.
+  syncWatch() {
+    const busy = this.configurationHeld || this.starting || !['idle', 'error'].includes(this.status.state)
+    if (!this.watch || this.watchBusy === busy) return
+    this.watchBusy = busy
+    this.watch.setBusy?.(busy)
+  }
+
   attachWatch(watch) {
     this.watch = watch
+    this.watchBusy = watch?.busy === true
+    this.syncWatch()
     this.status = { ...this.status, proposalCapabilities: { read: Boolean(watch), respond: Boolean(watch), acknowledge: Boolean(watch) } }
     for (const listener of this.listeners) listener(this.status)
   }
@@ -143,10 +163,18 @@ export class PersonalAgentService {
     for (const listener of this.listeners) listener(this.status)
   }
 
+  botCommand(command) {
+    if (this.closed || this.agentFrame.state !== 'live') return { ok: false, reason: 'unavailable' }
+    return this.dependencies.getAgentTasks?.()?.botCommand?.(command) ?? { ok: false, reason: 'unavailable' }
+  }
+
   publishAgents(tasks) {
     if (this.closed) return
-    this.agentFrame = Array.isArray(tasks) ? { state: 'live', tasks: structuredClone(tasks) } : { state: 'unavailable', tasks: [] }
-    this.home?.invalidate()
+    // Only invalidate the display. Private conversations never travel in status frames.
+    const bots = this.dependencies.getAgentTasks?.()?.botCommand ? { botRevision: randomUUID() } : {}
+    const activityChanged = this.agentFrame.state !== 'live' || JSON.stringify(tasks) !== JSON.stringify(this.agentFrame.tasks)
+    this.agentFrame = Array.isArray(tasks) ? { state: 'live', tasks: structuredClone(tasks), ...bots } : { state: 'unavailable', tasks: [] }
+    if (activityChanged) this.home?.invalidate()
     this.status = { ...this.status, agents: this.agentFrame }
     for (const listener of this.listeners) listener(this.status)
   }
@@ -204,7 +232,6 @@ export class PersonalAgentService {
       const ownerTurnId = randomUUID()
       const watch = this.watch
       this.replyFrame = { ownerTurnId, ownerOnly: true, proposalReply: { id: command.id } }
-      watch.setBusy?.(true)
       this.setState('thinking', '', '打车')
       this.pending = (async () => {
         try {
@@ -214,7 +241,7 @@ export class PersonalAgentService {
           if (this.watch === watch) await this.publishReply(response, undefined)
         } catch {
           if (!this.closed) this.setState('error', '暂时无法开始叫车，请检查当前行程后重试。')
-        } finally { watch.setBusy?.(false) }
+        }
       })()
       await this.pending
       return
@@ -285,7 +312,6 @@ export class PersonalAgentService {
     if (typeof action.perform === 'function') {
       if (this.watch?.responding) return false
       this.replyFrame = {ownerTurnId:randomUUID()}
-      this.watch?.setBusy(true)
       this.setState('thinking','',action.label)
       this.pending = (async () => {
         try {
@@ -297,7 +323,7 @@ export class PersonalAgentService {
         } catch {
           console.warn(JSON.stringify({event:'reply_action_failed'}))
           if (!this.closed) this.setState('error','操作结果未确认，请先查看最新状态。')
-        } finally {this.watch?.setBusy(false)}
+        }
       })()
       return true
     }
@@ -312,6 +338,7 @@ export class PersonalAgentService {
     const judgment = this.dependencies.getJudgmentStatus?.()
     this.status = {
       ...(judgment ? {judgment} : {}), proposalCapabilities: { read: Boolean(this.watch), respond: Boolean(this.watch), acknowledge: Boolean(this.watch) }, ...this.proposalFrame, ...this.replyFrame, ...(this.jev ? { jev: this.jev } : {}), agents: this.agentFrame, ...(this.remoteFrame ? { remote: this.remoteFrame } : {}), ...(this.home || this.status.briefing ? { briefing: this.briefing } : {}), replyInput: true, textInput: true, v: 1, type: 'status', state, level: 0, ...(state === 'recording' ? {cancelInput:true} : {}),
+      ...(state === 'thinking' && this.generation && this.generation.id === this.replyFrame.ownerTurnId ? { stopInput: true } : {}),
       message: reply, ...(state === 'error' && ['microphone','timeout','unavailable','protocol','invalid_audio','cleanup'].includes(voiceFailure) ? {voiceFailure} : {}), ...(notifications.length ? { notifications } : {}),
       ...(state === 'idle' && replyPresentation ? { replyPresentation } : {}),
       transcript: boundedText(transcript, 4096, 'Transcript'),
@@ -338,6 +365,7 @@ export class PersonalAgentService {
       }
     }
     for (const listener of this.listeners) listener(this.status)
+    this.syncWatch()
     this.drainRemote()
   }
 
@@ -347,7 +375,7 @@ export class PersonalAgentService {
     if (!['idle', 'error'].includes(this.status.state)) return
     this.starting = true
     this.drainRemote()
-    this.watch?.setBusy(true)
+    this.syncWatch()
     this.pending = this.start()
     await this.pending
   }
@@ -372,7 +400,7 @@ export class PersonalAgentService {
       this.starting = false
       this.drainRemote()
       if (['idle', 'error'].includes(this.status.state) && this.pendingNotifications.length) this.setState(this.status.state, this.status.message, this.status.transcript, this.status.voiceFailure)
-      this.watch?.setBusy(!['idle', 'error'].includes(this.status.state))
+      this.syncWatch()
     }
   }
 
@@ -393,7 +421,6 @@ export class PersonalAgentService {
     this.replyFrame={}
     this.recording=recording
     this.remoteRecording={recording,requestStop,applications,requestCancel}
-    this.watch?.setBusy(true)
     this.setState('recording','','')
     this.observeRecording(recording,++this.captureId)
     return true
@@ -421,7 +448,6 @@ export class PersonalAgentService {
       if(!cleaned)this.recording=recording
       this.starting=!cleaned
       if(!this.closed)this.setState(cleaned && reason==='cancelled'?'idle':'error',cleaned?message:'Recording cleanup failed',reason==='cancelled'?'':this.status.transcript,cleaned?reason:'cleanup')
-      this.watch?.setBusy(!cleaned)
       return cleaned
     })()
     this.pending=cancellation.then(()=>{})
@@ -431,8 +457,18 @@ export class PersonalAgentService {
   async failCapture() {
     if (this.status.state !== 'recording' || this.closed) return
     this.setState('transcribing')
-    await this.discard()
-    if (!this.closed) this.setState('error', 'Microphone unavailable', this.status.transcript, 'microphone')
+    if (await this.releaseCapture() && !this.closed) this.setState('error', 'Microphone unavailable', this.status.transcript, 'microphone')
+  }
+
+  async releaseCapture() {
+    const recording = this.recording
+    if (await this.discard()) return true
+    this.recording = recording
+    if (!this.closed) {
+      this.starting = true
+      this.setState('error', 'Recording cleanup failed', this.status.transcript, 'cleanup')
+    }
+    return false
   }
 
   finish(applications = undefined) {
@@ -442,38 +478,8 @@ export class PersonalAgentService {
       return this.pending
     }
     this.setState('transcribing')
-    this.pending = this.submit(applications)
+    this.pending = this.submitTurn({ recording: this.recording, applications })
     return this.pending
-  }
-
-  async submit(applications = undefined) {
-    let failure = ''
-    let response = ''
-    let reply
-    const recording = this.recording
-    try {
-      if (!recording) return
-      const path = await recording.stop()
-      if (this.closed) return
-      const text = await this.dependencies.transcribe(path, this.controller.signal)
-      if (!this.closed) {
-        const ownerTurnId=randomUUID();this.replyFrame={ownerTurnId}
-        this.setState('thinking', '', text)
-        response = await this.promptResponse(text,undefined,this.ownerContext(ownerTurnId,bound=>{reply=bound},applications))
-        if(reply)this.remote?.completeReply(reply.id,{status:'answered',answer:boundedText(response,4000,'Response')})
-      }
-    } catch (error) {
-      failure = error instanceof AudioLimitError
-        ? `Recording exceeds the ${error.limit.toLocaleString('en-US')}-byte upload limit; record a shorter request`
-        : this.dependencies.failureMessage || 'Personal Agent request failed; try again'
-      if(reply)try{this.remote?.completeReply(reply.id,{status:'failed'})}catch{failure=replyPersistenceFailure}
-    } finally {
-      if (!await this.discard()) failure = this.dependencies.failureMessage || 'Personal Agent request failed; try again'
-      if (!this.closed) {
-        if (failure) this.setState('error', failure)
-        else await this.publishReply(response, reply)
-      }
-    }
   }
 
   /** Submit a typed turn through the same resident session as voice. */
@@ -482,11 +488,20 @@ export class PersonalAgentService {
       || this.closed || this.starting || this.watch?.responding || !['idle', 'error'].includes(this.status.state)) return false
     let reply
     try { if(replyTo!==undefined) { if(!this.remote) return false;reply=this.remote.beginReply(replyTo,text.trim()) } }catch{return false}
-    const ownerTurnId=reply?.id??randomUUID()
-    this.replyFrame={ownerTurnId,...(reply?{replyTo:reply.replyTo,threadId:reply.threadId}:{})}
-    this.watch?.setBusy(true)
-    this.setState('thinking', '', text.trim())
-    this.pending = this.submitText(text.trim(),reply,ownerTurnId,applications)
+    this.pending = this.submitTurn({ text: text.trim(), reply, applications })
+    return true
+  }
+
+  stopTurn(ownerTurnId) {
+    const current = this.generation
+    if (this.closed || !current || current.id !== ownerTurnId || !this.status.stopInput) return false
+    this.generation = undefined
+    // A child cancellation can publish its own status synchronously.
+    this.setState('thinking', this.status.message)
+    if (!this.dependencies.stopTurn(ownerTurnId)) return false
+    current.stopped = true
+    this.cancelStreaming()
+    this.setState('thinking', '')
     return true
   }
 
@@ -499,23 +514,48 @@ export class PersonalAgentService {
     }})
   }
 
-  async submitText(text, reply = undefined, ownerTurnId = randomUUID(), applications = undefined) {
+  // One admission, owner identity and terminal receipt for all input sources.
+  async submitTurn({ text = undefined, recording = undefined, reply = undefined, applications = undefined }) {
     const selectedReply = Boolean(reply)
+    const ownerTurnId = reply?.id ?? randomUUID()
+    const generation = { id: ownerTurnId, stopped: false }
+    let response = ''
+    let failure = ''
     try {
-      const response = await this.promptResponse(text,reply,this.ownerContext(ownerTurnId,bound=>{reply=bound},applications))
-      if(reply) {
+      if (recording) {
+        const path = await recording.stop()
+        if (this.closed) return
+        text = await this.dependencies.transcribe(path, this.controller.signal)
+        if (this.closed) return
+      }
+      this.replyFrame = { ownerTurnId, ...(reply ? { replyTo: reply.replyTo, threadId: reply.threadId } : {}) }
+      if (!reply && this.dependencies.stopTurn) this.generation = generation
+      this.setState('thinking', '', text)
+      const owner = this.ownerContext(ownerTurnId, bound => { reply = bound }, applications)
+      response = await this.promptResponse(text, reply, owner)
+      if (reply) {
         const outcome = selectedReply ? this.remote?.replyOutcome?.(reply.id) : undefined
         const status = outcome?.status === 'queued' && outcome.receipt === undefined ? 'failed' : 'answered'
-        this.remote?.completeReply(reply.id,{status,answer:boundedText(response,4000,'Response')})
+        this.remote?.completeReply(reply.id, { status, answer: boundedText(response, 4000, 'Response') })
       }
-      await this.publishReply(response, reply)
-    } catch {
-      let failure=reply?'Reply did not complete. Check its delivery receipt before sending again.':this.dependencies.failureMessage || 'Personal Agent request failed; try again'
-      if(reply)try{this.remote?.completeReply(reply.id,{status:'failed'})}catch{failure=replyPersistenceFailure}
-      if (!this.closed) this.setState('error', failure)
+    } catch (error) {
+      if (error instanceof AudioLimitError) failure = `Recording exceeds the ${error.limit.toLocaleString('en-US')}-byte upload limit; record a shorter request`
+      else if (reply) failure = 'Reply did not complete. Check its delivery receipt before sending again.'
+      else failure = this.dependencies.failureMessage || 'Personal Agent request failed; try again'
+      if (reply) {
+        try { this.remote?.completeReply(reply.id, { status: 'failed' }) }
+        catch { failure = replyPersistenceFailure }
+      }
     } finally {
-      this.watch?.setBusy(false)
+      this.generation = undefined
+      if (recording) await this.releaseCapture()
     }
+    if (this.closed || this.starting) return
+    if (generation.stopped) {
+      this.setState('idle', '已停止生成。已发出的操作可能仍会生效。')
+      this.watch?.interact()
+    } else if (failure) this.setState('error', failure)
+    else await this.publishReply(response, reply)
   }
 
   async publishReply(response, boundReply) {
@@ -540,15 +580,18 @@ export class PersonalAgentService {
     let acknowledge=Boolean(reply)
     const clearDraft=()=>{
       clearTimeout(timer);timer=undefined;latest=''
-      if(this.status.message)this.setState('thinking','')
+      this.generation = undefined
+      if(this.status.message || this.status.stopInput)this.setState('thinking','')
     }
     const currentOwner=owner?Object.freeze({...owner,requireDeliveryAcknowledgement:()=>{
       if(!active || this.closed || this.status.state!=='thinking' || this.replyFrame.ownerTurnId!==owner.id)throw Error('Owner reply binding is no longer active')
       acknowledge=true;clearDraft()
     },bind:value=>{
+      if (owner.readOnly) throw Error('Private owner turns cannot bind to remote sessions')
+      if (!active) throw Error('Owner reply binding is no longer active')
       owner.bind(value)
       bound=value
-      if(acknowledge)clearDraft()
+      if(acknowledge || this.generation)clearDraft()
     }}):undefined
     try {
       const response=await this.dependencies.prompt(text, snapshot => {
@@ -566,6 +609,10 @@ export class PersonalAgentService {
     } finally {
       stop()
       this.cancelStreaming = () => {}
+      if (this.generation) {
+        this.generation = undefined
+        if (!this.closed && this.status.stopInput) this.setState('thinking', this.status.message)
+      }
     }
   }
 
@@ -629,5 +676,7 @@ export class PersonalAgentService {
     if (!await this.discard()) throw Error('Recording cleanup failed')
     await this.pending
     if (this.recording) throw Error('Recording cleanup failed')
+    this.starting = false
+    this.syncWatch()
   }
 }

@@ -1,9 +1,10 @@
 import { feedbackFor, feedbackPending } from './proactive-feedback-memory.mjs'
-import { visibleUiText, visibleUiPairs, validateSuggestionUI, walkUi } from './openui-contract.mjs'
-import { estimateStepLabel, scheduledRideDetails } from './intents.mjs'
+import { checkAlternatives, normalizeAdvice } from './alma-suggestions.mjs'
+import { visibleUiText, validateSuggestionUI, walkUi } from './openui-contract.mjs'
+import { scheduledRideDetails } from './intents.mjs'
 import { randomUUID } from 'node:crypto'
 import {privateRule,privateEventReceiptKey} from './private-proposal-sources.mjs'
-import { generationKey, identifyCandidate, observationKey, sameOccurrence, timeWindow } from './proactive-lifecycle.mjs'
+import { generationKey, identifyCandidate, observationKey, readOnlyTopic, sameOccurrence } from './proactive-lifecycle.mjs'
 import { judgmentFailureRecord, projectJudgmentDiagnostic } from '../errors.mjs'
 
 const KEY = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/
@@ -21,10 +22,10 @@ class MissingAdviceError extends Error {
  * The model sees only what it needs to write a candidate. Host bookkeeping and
  * per-observation metadata repeated on every row stay with the host; a reading's
  * shared state and time are declared once on its topic. The host keeps the full
- * input for validation, investigation tools and Jev, so this is a view, not a copy.
+ * input for validation and the scoped investigation tool.
  */
 export function modelInput(input) {
-  const { topics, ...rest } = input ?? {}
+  const { topics, formatCorrection, ...rest } = input ?? {}
   if (!Array.isArray(topics)) return input
   const projected = topics.map(topic => {
     const { cacheKey, observationKey, episodeSequence, urgent, delivery, at, intentCondition, scheduledRide, evidence, ...keep } = topic
@@ -34,7 +35,6 @@ export function modelInput(input) {
     const uniform = rows.length > 0 && rows.every(row => row.state === state && row.measuredAt === measuredAt)
     return { ...keep,
       ...(keep.intentPreview === true && intentCondition ? { intentConditionMet: true } : {}),
-      ...(scheduledRide ? { compactDetails: scheduledRideDetails(rows).map(row => row.id) } : {}),
       ...(uniform && state !== undefined ? { state } : {}),
       ...(uniform && measuredAt !== undefined ? { measuredAt } : {}),
       evidence: rows.map(row => {
@@ -42,14 +42,14 @@ export function modelInput(input) {
         return uniform ? (({ state: _s, measuredAt: _m, ...bare }) => bare)(rowKeep) : rowKeep
       }) }
   })
-  return { ...rest, topics: projected }
+  return { ...rest, topics: projected, ...(formatCorrection ? { formatCorrection } : {}) }
 }
 
-// Prose repeats advice only when it contains the complete normalized sentence.
-// Short headings, badges and reading labels can share words with the advice.
-// The host binds facts mechanically without a model judgment.
-const PROSE_TYPES = new Set(['Heading', 'Text', 'Badge'])
 const normalize = value => value.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase()
+
+// Compare signed measurements in the evidence and the UI without changing
+// the model's displayed text. Number() recognizes only the ASCII signs.
+const numericSigns = value => value.replace(/[−－]/g, '-').replace(/＋/g, '+')
 
 // Canonical numeric value from one token. Times (14:00) stay whole; thousands
 // separators and decimal points are normalized; sign and exponent are kept.
@@ -70,7 +70,7 @@ function evidenceGrounds(entry) {
     if (typeof value === 'number' && Number.isFinite(value)) { out.add(String(value)); return }
     if (typeof value === 'boolean') { return }
     if (typeof value === 'string') {
-      for (const token of value.match(/[+-]?\d[\d,.:]*/g) ?? []) {
+      for (const token of numericSigns(value).match(/[+-]?\d[\d,.:]*/g) ?? []) {
         const n = canonicalNumber(token)
         if (n) out.add(n)
       }
@@ -84,45 +84,34 @@ function evidenceGrounds(entry) {
   return out
 }
 
-function formatReadingUnits(ui, cited) {
+function validateReadingUnits(ui, cited) {
   const sources = cited.map(entry => {
     let unit = ''
     if (typeof entry.value === 'number') {
       const field = String(entry.field ?? '').split('.').at(-1)
-      if (field === 'temperatureC') unit = '°C'
+      if (['temperatureC', 'lowC', 'highC'].includes(field)) unit = '°C'
       else if (field?.endsWith('Percent')) unit = '%'
     }
     return { unit, values: evidenceGrounds(entry) }
   })
-  if (!sources.some(source => source.unit)) return ui
-  const copy = structuredClone(ui)
-  let changed = false
-  walkUi(copy, node => {
+  if (!sources.some(source => source.unit)) return
+  walkUi(ui, node => {
     if (node.type !== 'Reading' && node.type !== 'Metric') return
-    const measurement = /^([+-]?\d+(?:[.,]\d+)?)\s*(°\s*C|℃|摄氏度|[%％])?$/i.exec(node.props.value.trim())
+    const measurement = /^([+-]?\d+(?:[.,]\d+)?)\s*(°\s*C|℃|摄氏度|[%％])$/i.exec(numericSigns(node.props.value.trim()))
     if (!measurement) return
     const [, value, explicitUnit] = measurement
     const number = canonicalNumber(value)
     const units = new Set(sources.filter(source => source.values.has(number)).map(source => source.unit))
-    if (explicitUnit) {
-      const displayed = /[%％]/.test(explicitUnit) ? '%' : '°C'
-      if (units.size && !units.has('') && !units.has(displayed)) throw Error('Card states a unit no cited observation supplies')
-      return
-    }
-    const [unit] = units
-    if (units.size === 1 && unit && !node.props.label.includes(unit)) {
-      node.props.value = `${value}${unit}`
-      changed = true
-    }
+    const displayed = /[%％]/.test(explicitUnit) ? '%' : '°C'
+    if (units.size && !units.has('') && !units.has(displayed)) throw Error('Card states a unit no cited observation supplies')
   })
-  return changed ? copy : ui
 }
 
 // Canonical numeric or timestamp tokens that the owner can read as measurements.
 function visibleClaims(strings) {
   const numbers = new Set(), times = new Set()
   for (const text of strings) {
-    for (const token of String(text).match(/[+-]?\d[\d,.:]*/g) ?? []) {
+    for (const token of numericSigns(String(text)).match(/[+-]?\d[\d,.:]*/g) ?? []) {
       const n = canonicalNumber(token)
       if (n) numbers.add(n)
     }
@@ -132,65 +121,34 @@ function visibleClaims(strings) {
   return { numbers, times }
 }
 
-function proseUiText(ui) {
-  const out = []
-  const step = (node, active) => {
-    if (!node || typeof node !== 'object' || active.has(node)) return
-    active.add(node)
-    if (PROSE_TYPES.has(node.type)) {
-      const value = node.props?.value ?? node.props?.text
-      if (typeof value === 'string' && value.trim()) out.push(value.trim())
-    }
-    for (const child of (Array.isArray(node.children) ? node.children : Array.isArray(node.props?.children) ? node.props.children : [])) step(child, active)
-    active.delete(node)
-  }
-  step(ui, new Set())
-  return out
-}
-
 function validateCardText(s, evidence) {
-  const advice = normalize(s.advice)
-  const text = visibleUiText(s.ui)
-  if (advice.length >= 4 && proseUiText(s.ui).some(value => {
-    const n = normalize(value)
-    return n.includes(advice)
-  })) throw Error('Card text restates advice')
-  const pairs = visibleUiPairs(s.ui).map(([label, value]) => `${normalize(label)}:${normalize(value)}`)
-  if (new Set(pairs).size !== pairs.length) throw Error('Card repeats a reading')
+  const text = s.ui ? visibleUiText(s.ui) : []
   const grounds = new Set(evidence.flatMap(entry => [...evidenceGrounds(entry)]))
   // OwnerStep is model-authored but excluded from visibleUiText. Bind it too.
   const shown = visibleClaims([s.advice, s.nextStep ?? '', ...text])
-  for (const n of shown.numbers) if (!grounds.has(n)) throw Error('Card states a number no cited observation supplies')
+  for (const n of shown.numbers) if (!grounds.has(n)) {
+    throw Object.assign(Error('Card states a number no cited observation supplies'), { code: 'unsupported_number' })
+  }
   for (const t of shown.times) if (!grounds.has(t)) throw Error('Card states a time no cited observation supplies')
   return text
 }
 
-function validateCompactRide(s, facts, cited) {
-  if (!estimateStepLabel(s.nextStep))
-    throw Object.assign(Error('Use a short read-only estimate label'), { code: 'compact_estimate_step' })
-  const values = []
-  let valid = true
-  let count = 0
-  walkUi(s.ui, node => {
-    count++
-    if (['Suggestion', 'Suggestions', 'Advice', 'OwnerStep', 'Stack', 'Row', 'Readings'].includes(node.type)) return
-    if (!['Heading', 'Text', 'Badge', 'Reading'].includes(node.type) || (node.props.tone && node.props.tone !== 'neutral')) valid = false
-    const fact = facts.find(item => item.value === node.props.value)
-    if (fact?.field === 'route' && node.type === 'Badge') valid = false
-    if (fact?.field === 'routeNote' && !(['Text', 'Badge'].includes(node.type) && node.props.tone === 'neutral')) valid = false
-    if (node.type === 'Reading' && !/^(?:计划路线|路线|行程|planned route|route|trip)$/i.test(node.props.label)) valid = false
-    values.push(node.props.value)
-  })
-  if (!valid || count > 10 || s.advice.length > 88 || values.length !== facts.length
-      || !facts.every(fact => cited.includes(fact) && values.filter(value => value === fact.value).length === 1))
-    throw Object.assign(Error('Compact suggestion must show each cited display fact exactly once'), { code: 'compact_display_facts' })
+// Required disclosures belong to the source. The model owns the wording
+// and layout of the remaining content, including its read-only next step.
+function validateDisclosures(ids, cited, values) {
+  for (const id of ids ?? []) {
+    const fact = cited.find(row => row.id === id)
+    if (!fact || values.filter(value => value === fact.value).length !== 1) {
+      throw Error('Required display fact must be cited and shown exactly once')
+    }
+  }
 }
 
 /** OpenUI owns the tree; the host validates only its visible claims before publication. */
 export function validateGeneratedBatch(raw, topics, maxCandidates) {
   if (!exact(raw, ['suggestions']) || !Array.isArray(raw.suggestions) || raw.suggestions.length > maxCandidates || Buffer.byteLength(JSON.stringify(raw)) > 16384) throw Error('Invalid generated suggestions')
-  if (topics.some(topic => topic.scheduledRide && raw.suggestions.filter(suggestion => suggestion?.topicId === topic.id).length !== 1)) {
-    throw Error('A due ride reminder requires one suggestion')
+  if (topics.some(topic => topic.scheduledRide && raw.suggestions.filter(suggestion => suggestion?.topicId === topic.id).length > 1)) {
+    throw Error('Duplicate ride reminder')
   }
   const seen = new Set()
   return raw.suggestions.map(s => {
@@ -199,53 +157,37 @@ export function validateGeneratedBatch(raw, topics, maxCandidates) {
     const key = `${s.topicId}:${s.key}`
     const intent = topic?.intentPreview === true
     const action = !intent && topic?.actions?.find(action => action.id === s.actionId)
-    if (typeof s.advice === 'string') {
-      const label = normalize(action?.label ?? '')
-      // An observation can contain the same words. A separate instruction duplicates the button.
-      if (label && s.advice.split(/[.!?。！？,，;；\n]+/).some(clause => {
-        const words = normalize(clause)
-        return words === label || words === `请${label}` || words === `please${label}`
-      })) throw Error('Advice repeats the action label')
-    }
     if (!exact(s, ['topicId', 'key', 'advice', intent ? 'nextStep' : 'actionId', 'evidenceIds', 'ui']) || !topic || typeof s.key !== 'string' || TEMPLATE_MARKER.test(s.key) || !KEY.test(s.key) || seen.has(key) || !text(s.advice, 400) || TECHNICAL_DETAIL.test(s.advice)
       || (intent ? !text(s.nextStep, 240) || /[\x00-\x1f\x7f]/.test(s.nextStep) || TECHNICAL_DETAIL.test(s.nextStep) : typeof s.actionId !== 'string' || !action)
       || !Array.isArray(s.evidenceIds) || !s.evidenceIds.length || s.evidenceIds.length > 8 || new Set(s.evidenceIds).size !== s.evidenceIds.length || !s.evidenceIds.every(id => topic.evidence.some(e => e.id === id))) throw Error('Invalid generated suggestion')
-    // A scoped Intent may use more observations than a card can carry. Bind
-    // each displayed claim to its selected citations. Other topics retain
-    // their existing whole-topic evidence contract.
+    // A frame carries at most eight facts. The observation key still binds
+    // confirmation to the complete set, including fields omitted here.
     const cited = topic.evidence.filter(entry => s.evidenceIds.includes(entry.id))
-    const evidence = topic.intentCondition ? cited : topic.evidence
-    if (!s.ui) {
-      const grounds = new Set(evidence.flatMap(entry => [...evidenceGrounds(entry)]))
-      const shown = visibleClaims([s.advice, s.nextStep ?? ''])
-      for (const n of shown.numbers) if (!grounds.has(n)) throw Error('Candidate states a number no cited observation supplies')
-      for (const t of shown.times) if (!grounds.has(t)) throw Error('Candidate states a time no cited observation supplies')
-    }
-    let candidate = s
-    let uiText = s.ui ? validateCardText(s, evidence) : []
+    const evidence = topic.intentCondition || topic.evidence.length > 8 ? cited : topic.evidence
     if (s.ui) {
       validateSuggestionUI(s)
-      if (topic.scheduledRide) validateCompactRide(s, scheduledRideDetails(topic.evidence), cited)
-      const ui = formatReadingUnits(s.ui, cited)
-      if (ui !== s.ui) {
-        candidate = { ...s, ui }
-        uiText = validateCardText(candidate, evidence)
-      }
+      walkUi(s.ui, node => {
+        if (node.type === 'OptionSet') checkAlternatives(node.children ?? node.props.children)
+      })
+      validateReadingUnits(s.ui, cited)
     }
+    const uiText = validateCardText(s, evidence)
+    if (s.ui) validateDisclosures(topic.requiredEvidenceIds, cited, uiText)
     seen.add(key)
-    return { ...candidate, nextStep: intent ? s.nextStep : action.label,
+    return { ...s, nextStep: intent ? s.nextStep : action.label,
       evidence: evidence.map(entry => ({ ...entry })), uiText }
   })
 }
 
 /** Generation proposes; host validation binds facts; the watch separately schedules attention. */
-export async function pollGenerated(watch, trigger, context, rules = watch.rules()) {
+export async function pollGenerated(watch, trigger, context, rules = watch.rules(), budget = watch.config.maxGenerationCalls ?? 4) {
   const interactionRevision = watch.interactionRevision
   const current = () => !watch.closed && !watch.responding && interactionRevision === watch.interactionRevision
   const revisions = new Map()
-  const topicCurrent = id => watch.rules().some(rule => rule.id === id)
+  const versions = new Map(rules.map(rule => [rule.id, JSON.stringify(rule)]))
+  const topicCurrent = id => watch.rules().some(rule => rule.id === id && versions.get(id) === JSON.stringify(rule))
     && revisions.get(id)?.every(([source, revision]) => (watch.sourceRevisions.get(source) ?? 0) === revision)
-  const topics = [], codingReceipts = []
+  const topics = [], codingReceipts = [], localEvidence = new Map()
   let evidenceIndex = 0, cachedTopics = 0, generationCalls = 0
   const auditGeneration = record => {
     try { watch.onGeneration({ trigger: trigger.kind, at: new Date(watch.now()).toISOString(), ...record, generationCalls }) } catch { /* Diagnostics cannot change generation state. */ }
@@ -253,7 +195,7 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
   for (const rule of rules) {
     if (rule.intentRevision && watch.intents?.awaitingEvidence?.(rule.id)) continue
     if (rule.scheduledRide && !watch.intents?.canGenerate(watch, rule)) continue
-    const dependencies = rule.coding ? [`pi-tasks.${rule.coding.target}`] : rule.observations.map(o => o.readingId)
+    const dependencies = rule.coding ? [`pi-tasks.${rule.coding.target}`] : (rule.observations ?? rule.conditions).map(o => o.readingId)
     if (trigger.kind === 'service_push' && !dependencies.some(id => trigger.readingIds.includes(id))) continue
     revisions.set(rule.id, dependencies.map(source => [source, watch.sourceRevisions.get(source) ?? 0]))
     if (watch.config.suppressed.includes(rule.id) || (watch.config.snoozed[rule.id] ?? 0) > watch.now()) {
@@ -261,22 +203,34 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
     }
     if (privateRule(rule) && (watch.privateSources?.shouldGenerate?.(rule) === false
       || watch.privateHandledEvents.has(privateEventReceiptKey(rule.privateSourceId,rule.privateEventKey)))) continue
-    const actions = rule.intentRevision ? [] : watch.availableActions(rule)
-    if (!rule.intentRevision && !actions.length) {
+    const readOnly = readOnlyTopic(rule)
+    const actions = readOnly ? [] : watch.availableActions(rule)
+    if (!readOnly && !actions.length) {
+      delete watch.generationCache[rule.id]
       watch.clearGenerationFailure(rule.id)
       for (const p of watch.proposals) if (p.ruleId === rule.id && p.status === 'pending' && p.action !== null) p.status = 'expired'
       continue
     }
-    let evidence
+    let evidence, retainedEvidence
     if (rule.coding) {
       try {
-        const identities = rule.coding.taskId ? [rule.coding] : (await watch.codingList?.(rule.coding, watch.controller.signal) ?? [])
-          .filter(t => typeof t.project === 'string' && (t.project === rule.coding.project || t.project.startsWith(rule.coding.project.replace(/\/$/, '') + '/')) && /^([0-9a-f]{8}-)([0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(t.taskId))
-          .slice(0, 16).map(t => ({ target: rule.coding.target, project: t.project, taskId: t.taskId }))
-        evidence = []
+        const identities = await watch.codingIdentities(rule)
+        // Keep the source order. Previously offered turns refresh their
+        // existing message only when no new completion is waiting.
+        const waiting = [], retained = []
         for (const identity of identities) {
           const facts = await watch.codingEvidence(rule, identity)
-          if (facts) { evidence.push(...facts); codingReceipts.push({ rule, identity, evidence: facts }) }
+          if (!current()) return
+          if (!facts || !watch.fresh({ evidence: facts })) continue
+          const batch = watch.pendingCoding(rule, identity) ? waiting : retained
+          batch.push({ rule, identity, evidence: facts })
+        }
+        if (waiting.length && retained.length) retainedEvidence = retained.flatMap(r => r.evidence)
+        evidence = []
+        for (const receipt of waiting.length ? waiting : retained) {
+          if (evidence.length + receipt.evidence.length > 8) break
+          evidence.push(...receipt.evidence)
+          codingReceipts.push(receipt)
         }
         if (!evidence.length) evidence = null
       } catch { evidence = null }
@@ -299,54 +253,85 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
     }
     watch.observationEpisodes[rule.id] = { key: observed, sequence: episodeSequence }
     for (const p of watch.proposals) if (p.ruleId === rule.id && p.status === 'pending') {
-      const freshEvidence = p.evidence.map(old => evidence.find(e => e.readingId === old.readingId && e.field === old.field))
+      // A different batch can replace a fresh offer only after successful generation.
+      const source = retainedEvidence && p.evidence.every(old => retainedEvidence.some(e => e.readingId === old.readingId))
+        ? retainedEvidence : evidence
+      const freshEvidence = p.evidence.map(old => source.find(e => e.readingId === old.readingId && e.field === old.field))
       const sameValues = freshEvidence.every(Boolean) && observationKey(p.evidence) === observationKey(freshEvidence)
-      if (!sameValues || (p.observationKey && p.observationKey !== observed)) p.status = 'expired'
+      if (!sameValues || (source === evidence && p.observationKey && p.observationKey !== observed)) p.status = 'expired'
       else p.evidence = freshEvidence.map((fresh, i) => ({ ...fresh, ...(p.evidence[i].id ? { id: p.evidence[i].id } : {}) }))
     }
-    const feedbackMemory = await feedbackFor(watch, rule)
+    const feedbackMemory = rule.localCondition ? undefined : await feedbackFor(watch, rule)
     if (!current()) return
     if (!topicCurrent(rule.id)) continue
-    const cacheVersion = rule.intentCondition ? 'qualified-intent-v1' : 'executable-card-v3'
+    const cacheVersion = 'model-selection-v6'
     const cacheKey = generationKey([cacheVersion, feedbackMemory, actions.map(({ id, label }) => ({ id, label })), JSON.stringify(rule), observed, episodeSequence, context.local.date,
-      rule.delivery === 'routine' ? context.local.time >= rule.at : null, context.quiet, timeWindow(evidence, watch.now())])
+      rule.delivery === 'routine' ? context.local.time >= rule.at : null, context.quiet])
     const cached = watch.generationCache[rule.id]
     const interval = watch.config.generationIntervalMs ?? 300000
     if (cached?.key === cacheKey && watch.now() >= cached.at && watch.now() - cached.at < interval) {
       cachedTopics++
       continue
     }
-    topics.push({ ...(rule.intentRevision ? { intentPreview: true, ...(rule.intentCondition ? { intentCondition: rule.intentCondition } : {}) } : { actions: actions.map(({ id, label }) => ({ id, label })) }), id: rule.id, ...(privateRule(rule) ? { sourceSnapshot: watch.privateSources.snapshot(rule) } : {}), goal: rule.goal, ...(feedbackMemory ? { feedbackMemory } : {}), urgent: rule.urgent, delivery: rule.delivery, ...(rule.at ? { at: rule.at } : {}),
-      ...(rule.scheduledRide ? { scheduledRide: true } : {}),
-      observationKey: observed, episodeSequence, cacheKey, evidence: evidence.map(e => ({ id: `e${evidenceIndex++}`, ...e })) })
+    // Older files grant permission to test the owner's conditions locally.
+    // The provider may use the goal and outcome, never the readings or parameters.
+    if (rule.localCondition) localEvidence.set(rule.id, evidence)
+    const observations = rule.localCondition ? [{ field: 'ownerConditionMet', value: true }] : evidence
+    const rows = observations.map(e => ({ id: `e${evidenceIndex++}`, ...e }))
+    topics.push({ id: rule.id, goal: rule.goal,
+      ...(readOnly ? { intentPreview: true } : { actions: actions.map(({ id, label }) => ({ id, label })) }),
+      ...(rule.intentCondition ? { intentCondition: rule.intentCondition } : {}),
+      ...(rule.localCondition ? { ownerConditionMet: true } : {}),
+      ...(privateRule(rule) ? { sourceSnapshot: watch.privateSources.snapshot(rule) } : {}),
+      ...(feedbackMemory ? { feedbackMemory } : {}), urgent: rule.urgent, delivery: rule.delivery, ...(rule.at ? { at: rule.at } : {}),
+      ...(rule.scheduledRide ? { scheduledRide: true, requiredEvidenceIds: scheduledRideDetails(rows).map(row => row.id) } : {}),
+      observationKey: observed, episodeSequence, cacheKey, evidence: rows })
   }
   if (!current()) return
+  // Adapted from yetone/alma 3bf6b2f674418c2fb5240bb81598e7f439d32ed7,
+  // server-go/internal/threadbriefs/pipeline.go enqueue/drain. See ../agent-tasks/ALMA-LICENSE.
+  // Queue identities only. A heartbeat revisits every topic with current evidence.
+  const ready = new Map(topics.map(topic => [topic.id, topic]))
+  if (trigger.kind === 'heartbeat') {
+    for (const id of watch.queuedTopics) if (!ready.has(id)) watch.queuedTopics.delete(id)
+  }
   if (!topics.length) {
-    if (cachedTopics) auditGeneration({ phase: 'cached', candidates: 0, topics: [], cachedTopics, budget: watch.config.maxGenerationCalls ?? 4 })
+    if (cachedTopics) auditGeneration({ phase: 'cached', candidates: 0, topics: [], cachedTopics, budget })
     watch.emit(); return
   }
-  // Fairly rotate deferred topics. A large catalog never disappears behind an input slice.
-  topics.sort((a, b) => (watch.generationAttempts.get(a.id) ?? 0) - (watch.generationAttempts.get(b.id) ?? 0))
-  const recentFor = selected => watch.proposals.filter(p => selected.some(t => t.id === p.ruleId && !t.scheduledRide)).slice(-16)
-    .map(({ ruleId, subject, advice, status, presented, evidence, feedback }) => ({ ruleId, key: subject.split(':').slice(1).join(':'), advice, status, presented, evidence, ...(feedback ? { feedback } : {}) }))
-  const inputFor = selected => ({ trigger, context, topics: selected.map(({ sourceSnapshot, ...topic }) => topic), recent: recentFor(selected), maxCandidates: watch.config.maxCandidates ?? 8, signal: watch.controller.signal })
+  for (const id of ready.keys()) watch.queuedTopics.add(id)
+  const recentFor = selected => watch.proposals.filter(p => !p.privateData && p.ruleVersion === versions.get(p.ruleId)
+    && selected.some(t => t.id === p.ruleId && !t.scheduledRide && !t.sourceSnapshot)).slice(-16)
+    .map(({ ruleId, subject, advice, status, presented, feedback }) => ({ ruleId, key: subject.split(':').slice(1).join(':'), advice, status, presented, ...(feedback ? { feedback } : {}) }))
+  const inputFor = selected => {
+    const local = selected.some(t => t.ownerConditionMet)
+    return { trigger: local ? { kind: trigger.kind, readingIds: [] } : trigger,
+      context, topics: selected.map(({ sourceSnapshot, ...topic }) => topic),
+      recent: local ? [] : recentFor(selected), maxCandidates: watch.config.maxCandidates ?? 8, signal: watch.controller.signal }
+  }
   const fits = selected => Buffer.byteLength(JSON.stringify({ ...inputFor(selected), signal: undefined })) <= 32768
   const batches = []
   let batch = []
-  for (const topic of topics) {
-    if (topic.scheduledRide || Object.hasOwn(topic, 'sourceSnapshot') || watch.isolatedTopics.has(topic.id)) {
-      if (batch.length) { batches.push(batch); batch = [] }
-      if (fits([topic])) batches.push([topic])
-      else { watch.failedGeneration.add(topic.id); watch.generationError = '部分建议生成暂不可用。' }
+  for (const id of watch.queuedTopics) {
+    const topic = ready.get(id)
+    if (!topic) continue
+    if (!fits([topic])) {
+      watch.queuedTopics.delete(id)
+      watch.failedGeneration.add(id)
+      watch.generationError = '部分建议生成暂不可用。'
       continue
     }
-    if (batch.length && (Boolean(batch[0].intentCondition) !== Boolean(topic.intentCondition) || !fits([...batch, topic]))) { batches.push(batch); batch = [] }
-    if (!fits([topic])) { watch.failedGeneration.add(topic.id); watch.generationError = '部分建议生成暂不可用。'; continue }
+    if (topic.scheduledRide || Object.hasOwn(topic, 'sourceSnapshot') || watch.isolatedTopics.has(topic.id)) {
+      if (batch.length) { batches.push(batch); batch = [] }
+      batches.push([topic])
+      continue
+    }
+    if (batch.length && (batch[0].ownerConditionMet !== topic.ownerConditionMet
+      || Boolean(batch[0].intentCondition) !== Boolean(topic.intentCondition) || !fits([...batch, topic]))) { batches.push(batch); batch = [] }
     batch.push(topic)
   }
   if (batch.length) batches.push(batch)
   let attempts = 0
-  const budget = watch.config.maxGenerationCalls ?? 4
   const fail = selected => {
     const applicable = selected.filter(t => topicCurrent(t.id))
     if (!applicable.length) return
@@ -362,11 +347,12 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
       watch.generationCache[t.id] = { key: t.cacheKey, at: watch.now() }
     }
     if (!watch.failedGeneration.size) watch.generationError = ''
+    const selectedProposals = []
     for (const candidate of candidates.filter(c => topicCurrent(c.ruleId))) {
       if (candidate.privateData === true && !await watch.privateSources?.validate(candidate.sourceSnapshot,watch.controller.signal)) continue
       if (!current()) return
       if (!topicCurrent(candidate.ruleId)) continue
-      const existing = watch.proposals.findLast(p => sameOccurrence(p, candidate))
+      let existing = watch.proposals.findLast(p => sameOccurrence(p, candidate))
       if (!watch.fresh(candidate)) { if (existing?.status === 'pending') existing.status = 'expired'; continue }
       // Handled and uncertain occurrences are host-owned receipts, never model-overridable advice.
       if (watch.handledOccurrences[candidate.occurrenceKey] || (existing && ['ignored', 'completed', 'executing', 'unknown'].includes(existing.status))) continue
@@ -378,16 +364,27 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
         ui: candidate.ui,
         ...(candidate.privateData?{privateData:true,privateSourceId:candidate.privateSourceId,privateEventKey:candidate.privateEventKey,sourceSnapshot:structuredClone(candidate.sourceSnapshot)}:{}) }
       const rule = watch.rules().find(rule => rule.id === candidate.ruleId)
-      const approved = rule?.intentRevision ? undefined : watch.availableActions(rule).find(action => action.id === candidate.actionId)
-      if (!rule?.intentRevision && (!approved || candidate.nextStep !== approved.label)) continue
-      if (existing && !rule?.intentRevision && existing.action === null) continue
+      if (!rule || JSON.stringify(rule) !== candidate.ruleVersion) continue
+      const readOnly = readOnlyTopic(rule)
+      const approved = readOnly ? undefined : watch.availableActions(rule).find(action => action.id === candidate.actionId)
+      if (!readOnly && (!approved || candidate.nextStep !== approved.label)) {
+        if (existing?.status === 'pending') existing.status = 'expired'
+        delete watch.generationCache[rule.id]
+        continue
+      }
+      if (existing && !readOnly && existing.action === null) continue
       const action = approved ? structuredClone({ tool: approved.tool, params: approved.params }) : null
+      if (existing && !readOnly && (existing.status === 'expired' || existing.actionId !== approved.id
+        || JSON.stringify(existing.action) !== JSON.stringify(action))) {
+        existing.status = 'expired'
+        existing = undefined
+      }
       const id = existing?.id ?? randomUUID()
       const confirmation = action ? action.tool === 'memory_update' ? `记住 ${action.params.category}：${action.params.value}` : `确认执行 ${id}` : ''
       const binding = { action, confirmation, ...(approved ? { actionId: approved.id, nextStep: approved.label } : {}) }
       if (existing) {
-        if (!rule?.intentRevision && (existing.actionId !== candidate.actionId || JSON.stringify(existing.action) !== JSON.stringify(action))) continue
         Object.assign(existing, record, binding, { status: 'pending' })
+        selectedProposals.push(existing)
         if (rule?.scheduledRide) watch.intents.recordPublication(watch, rule)
         continue
       }
@@ -407,8 +404,20 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
           continue
         }
       }
+      selectedProposals.push(watch.proposals.at(-1))
       if (rule?.scheduledRide) watch.intents.recordPublication(watch, rule)
     }
+    // Preserve the model's order on refresh without changing receipt identities.
+    // Only a successfully evaluated, still-current topic can withdraw its advice.
+    const evaluated = new Set(active.filter(t => topicCurrent(t.id)).map(t => t.id))
+    const retained = new Set(selectedProposals)
+    let index = 0
+    watch.proposals = watch.proposals.map(p => {
+      if (retained.has(p)) return selectedProposals[index++]
+      if (p.status === 'pending' && evaluated.has(p.ruleId)
+          && !candidates.some(candidate => sameOccurrence(p, candidate))) p.status = 'expired'
+      return p
+    })
     for (const receipt of codingReceipts.filter(r => active.some(t => t.id === r.rule.id))) watch.consumeCoding(receipt.rule, receipt.identity, receipt.evidence)
     for (const topic of active.filter(t => t.sourceSnapshot && topicCurrent(t.id))) {
       const candidate = candidates.find(c => c.ruleId === topic.id)
@@ -419,10 +428,11 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
   }
   const evaluate = async selected => {
     if (!current() || attempts >= budget) return
-    if (selected[0].scheduledRide && !topicCurrent(selected[0].id)) return
+    selected = selected.filter(t => topicCurrent(t.id))
+    if (!selected.length) return
     attempts++
     for (const t of selected) {
-      watch.generationAttempts.set(t.id, ++watch.generationSequence)
+      watch.queuedTopics.delete(t.id)
       if (t.scheduledRide) watch.intents.startGeneration(t.id)
     }
     const topicIds = selected.map(t => t.id)
@@ -432,13 +442,17 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
       const raw = await watch.generate(inputFor(selected), value => { diagnostic = projectJudgmentDiagnostic(value) })
       if (!current()) return
       failurePhase = 'validate'
-      const unique = new Map(), intentTopics = new Set()
+      const unique = new Map(), intentTopics = new Set(), seen = new Set()
       for (const s of validateGeneratedBatch(raw, selected, watch.config.maxCandidates ?? 8)) {
+        if (!topicCurrent(s.topicId)) continue
         const occurrence = watch.intents?.key(s.topicId)
         if (occurrence) { if (intentTopics.has(s.topicId)) continue; intentTopics.add(s.topicId); s.key = occurrence }
-        const candidate = identifyCandidate(watch, s, selected.find(t => t.id === s.topicId))
-        const equivalent = [...unique.values()].some(c => c.ruleId === candidate.ruleId && c.advice.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase() === candidate.advice.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase() && observationKey(c.evidence) === observationKey(candidate.evidence))
-        if (!equivalent && topicCurrent(s.topicId)) unique.set(candidate.occurrenceKey, candidate)
+        const evidence = localEvidence.get(s.topicId)
+        const candidate = identifyCandidate(watch, evidence ? { ...s, evidence } : s, selected.find(t => t.id === s.topicId))
+        const key = JSON.stringify([candidate.ruleId, observationKey(candidate.evidence), normalizeAdvice(candidate.advice)])
+        if (seen.has(key) || !topicCurrent(s.topicId)) continue
+        seen.add(key)
+        unique.set(candidate.occurrenceKey, candidate)
       }
       candidates = [...unique.values()].map((c, i) => ({ ...c, id: `c${i}` }))
       auditGeneration({ phase: 'generated', candidates: candidates.length, topics: topicIds, cachedTopics, budget })

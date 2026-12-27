@@ -4,6 +4,49 @@ This runner checks real-model behavior against synthetic reports and a local MCP
 It does not establish production behavior or physical device acceptance.
 The [implementation status](PERSONAL_AGENT_IMPLEMENTATION.md) owns the current verification state.
 
+## Resident and delegation checks
+
+Use temporary test accounts and a private Pi directory.
+The following checks use synthetic inputs.
+They do not activate the Shell or capture microphone or camera data.
+
+| Command | Coverage |
+| --- | --- |
+| `pnpm test:resident:live --plan` | List the available resident cases without a provider request |
+| `pnpm test:resident:live --live` | Check owner turns, speech recognition, application placement, widgets, Intent, packages, file reads, browser reads, and completion |
+| `pnpm test:resident:live --live stop` | Stop a partial reply, verify the provider cancellation, and reject the old ID during a new turn |
+| `pnpm test:resident:live --live memory history` | Check explicit notes and history with a new local Mem0 store |
+| `pnpm test:delegation:live --live` | Check a child, a direct conversation, a room, Hosted Pi, and the native gateway |
+| `pnpm test:proactive:live --run` | Check suggestions and private source handling with test data |
+| `pnpm test:proactive:live --run --corpus` | Check four Data Link suggestions and save the status frames for Shell |
+| `pnpm test:overview:live --run --synthetic-only` | Check Home updates with test readings |
+
+Append case names to select specific resident or delegation checks.
+The speech case uses macOS `say` and `afconvert` with an Aliyun transcription provider.
+The browser case uses an isolated command fixture.
+It checks exact random values from the page and the button label.
+It opens no external page.
+The Intent case uses Jev. The `fallback` case disables Jev.
+For Mem0, configure `ODK_PERSONAL_AGENT_MEM0_CONFIG` and `ODK_PERSONAL_AGENT_MEM0_PYTHON`.
+The resident check copies provider settings and creates a separate local Qdrant collection.
+Use `ODK_AGENT_LIVE_BM25_CACHE` to copy an existing BM25 model cache into the test directory.
+The timed weather check accepts `ODK_INTENT_E2E_MEM0_CACHE` for the same purpose.
+The delegation check uses `DASHSCOPE_API_KEY` with a temporary provider profile.
+The report distinguishes model requests from tool receipts.
+A selected name alone cannot establish execution.
+The [desktop check](../../xfce-agent/README.md) uses synthetic frames and a separate worker.
+
+For a corpus run, set `ODK_PROACTIVE_LIVE_OUTPUT` to a new private directory.
+The runner writes `corpus.json` only after all four checks pass.
+Run the [capture script](../../../runtime/shell/scripts/capture-paradigms.cjs) from `runtime/shell`.
+
+```sh
+pnpm exec electron scripts/capture-paradigms.cjs --corpus "$ODK_PROACTIVE_LIVE_OUTPUT/corpus.json" --out /absolute/private/captures
+```
+
+Shell checks the original advice, read-only next step, provider status, action availability, short labels and card bounds before capture.
+The fixture launcher removes the private profile after Electron stops.
+
 ## Inspect the plan
 
 Run this command from `integrations/personal-agent`.
@@ -35,6 +78,8 @@ The runner adds a known synthetic experience entry before the restart.
 The report identifies that entry as a host fixture.
 The read after restart proves retrieval of that fixture.
 Child acceptance binds the task handle, turn, identity, and identity revision before grading.
+The child and parent must each return the expected result and pass separate completion checks.
+The parent must cite the verified child response.
 Saved-child activity must carry the expected avatar metadata.
 Rendered avatar acceptance remains separate.
 
@@ -74,7 +119,8 @@ Only the new evidence directory is writable on the host.
 MCP executes the local synthetic report server.
 The run creates no production task, deployment, service, order, or capture.
 
-The runner uses the configured custom model and an explicit Jev credential.
+The runner uses the configured custom model.
+Only the `provider-health` scenario requires an explicit Jev credential.
 The SDK supplies missing model defaults without a credential lookup or network refresh.
 The report identifies explicitly configured prices with `pricingKnown`.
 Default zero prices do not prove free service.

@@ -84,7 +84,7 @@ function replyVisibility(message) {
 }
 function rideRouteVisibility(proposal) {
   const card = [...document.querySelectorAll('.personal-agent-proposal')].find(node => node.dataset.proposalId === proposal.id)
-  const panel = card?.querySelector('.personal-agent-ride-route')
+  const panel = card?.querySelector('.personal-agent-preview-fields')
   const choices = [proposal.ridePreview?.from, proposal.ridePreview?.to]
   if (!panel || !choices.every(places => Array.isArray(places) && places.length > 0)) return false
   const route = choices.map(places => places.length === 1 ? String(places[0].name ?? '').slice(0, 256) : 'Choose a place').join(' → ')
@@ -98,11 +98,11 @@ function rideRouteVisibility(proposal) {
 }
 function rideQuoteAction(proposal, activate = false) {
   const card = [...document.querySelectorAll('.personal-agent-proposal')].find(node => node.dataset.proposalId === proposal.id)
-  const panel = card?.querySelector('.personal-agent-ride-route')
+  const panel = card?.querySelector('.personal-agent-preview-fields')
   const preview = proposal.ridePreview
   const choices = [preview?.from, preview?.to]
   const selectors = [...(panel?.querySelectorAll('select') || [])]
-  const button = card?.querySelector('.personal-agent-ride-actions')?.querySelector('[data-proposal-action="ride-quote"]')
+  const button = card?.querySelector('.personal-agent-question-actions')?.querySelector('[data-proposal-action="ride-quote"]')
   if (proposal.status !== 'pending' || !Number.isFinite(preview?.expiresAt) || preview.expiresAt <= Date.now()
     || !choices.every(places => Array.isArray(places) && places.length === 1) || selectors.length !== 2
     || !selectors.every((select, index) => select.getAttribute('aria-label') === ['Pickup', 'Destination'][index]

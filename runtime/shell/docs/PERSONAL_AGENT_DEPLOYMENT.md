@@ -61,26 +61,22 @@ does not create or overwrite either file. Set actual absolute paths on the CM5:
 - `ODK_PERSONAL_AGENT_STT_MODEL`: optional; defaults to `whisper-1` for the OpenAI
   provider and `qwen3-asr-flash` for the Aliyun one. The loopback bridge
   ignores the field, so a device-local endpoint has no reason to set it.
-- Pi runtime: install the candidate's frozen dependency lockfile.
-  The resident coordinator and isolated proactive generation use Pi Durable 1.4.0.
-  The coordinator loads Durable Code Mode. Hosted Pi workers retain Coding Agent 1.4.0 and its Code Mode extension.
-  Extension discovery from user and project configuration stays disabled.
-  No MCP server is registered.
+- Install the frozen dependencies in the [Personal Agent package](../../../integrations/personal-agent/package.json).
+  The resident and Hosted Pi use Pi Durable and Code Mode.
+  User and project configuration cannot enable extension discovery.
+  The [bot guide](../../../integrations/personal-agent/docs/AGENT_TASKS.md#storage-and-bounds) describes the one-time SQLite import and private storage.
   Read the [runtime contract](../../../integrations/personal-agent/docs/CONTRACT.md#durable-runtime) before migrating state or troubleshooting recovery.
-- Pi settings: only the kiosk user's Pi agent directory configures these sessions. A
-  checkout in `ODK_WORKSPACE` never does, which also keeps it from declaring a
-  package to install. Set `"cacheWarming": "off"` there to stop Pi spending provider
-  credentials on an idle prompt-cache refresh; the integration does not write that
-  setting for you.
+- Configure sessions in the kiosk user's Pi agent directory.
+  The service ignores project settings and leaves the operator's cache policy unchanged.
 - Pi owns models and authentication through `settings.json`, `auth.json`, and `models.json` in the service user's agent directory.
   Use `PI_CODING_AGENT_DIR` to select another directory.
-- One gateway serves every chat model. Run `node integrations/personal-agent/scripts/configure-model-gateway.mjs --models-path ~/.pi/agent/models.json`
-  to write the `magpie` provider, the default model, and the client name.
-  The provider ID and provider name are both `magpie`. Request headers name the client `Open deskOS`.
-  Magpie counts a client by the first ASCII-space-separated token of its User-Agent.
-  The script escapes the space as UTF-8 U+00A0, so Usage shows the whole name.
-  Set `MAGPIE_API_KEY` in `runtime.env` with mode `0600`; `models.json` stores only `$MAGPIE_API_KEY`.
-  Jev uses a separate System One endpoint. Keep `ODK_JEV_PROVIDER=disabled` until the gateway serves `/systemone`.
+- Use the existing Pi catalog or register an OpenAI-compatible gateway.
+  Run `node integrations/personal-agent/scripts/configure-model-gateway.mjs --models-path "$catalog" --provider-id "$provider" --gateway-url "$endpoint" --model-id "$model" --key-env "$variable"` from the checkout.
+  Supply an absolute catalog path and the credential variable name. Keep its value in the private service environment.
+  The command preserves other providers and leaves model selection to Pi.
+  An existing provider must have the same endpoint, API, and credential reference.
+  The service sends the configured Open DeskOS client name.
+  The optional Jev classifier needs a System One endpoint.
   The composer provides `/login`, `/model`, and `/thinking`. Submit an exact command to display its controls in the conversation. Partial commands do not open a menu.
   The STT credential does not authenticate the conversation model.
 - `ODK_TASK_TARGETS_FILE`: the Personal Agent coordinator's own Hosted Pi target list
@@ -197,13 +193,12 @@ Keep durable identity after an ambiguous start. Reconcile status rather than cre
 
 ## Client name on every host
 
-The resident agent names its client `Open deskOS` at the model request boundary.
-`integrations/personal-agent/src/model-client-identity.mjs` injects the escaped
-name into chat, completion and judgment requests. A fresh installation does not
-need a configured `models.json` header to show the name in Usage. Set
-`ODK_MODEL_CLIENT_NAME` only to use another name. The gateway URL stays a
-device-local setting; `configure-model-gateway.mjs` is an operator helper, not
-part of installation.
+The default client name is `Open deskOS`.
+Set `ODK_MODEL_CLIENT_NAME` to change the default.
+The host preserves spaces in the name.
+Headers in the model or request take precedence.
+The gateway URL stays on the device.
+The operator can register a provider with `configure-model-gateway.mjs`.
 
 ## Owner Overview preferences
 

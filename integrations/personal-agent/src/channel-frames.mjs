@@ -1,3 +1,10 @@
+// The display and the hub check the same wire contract. A stale, valid ID
+// only refreshes status. A malformed command never reaches a shared channel.
+export function validStopTurn(frame) {
+  return typeof frame.ownerTurnId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(frame.ownerTurnId)
+    && Object.keys(frame).every(key => ['v', 'type', 'ownerTurnId'].includes(key))
+}
+
 // Bound each JSON line separately. Pause the transport while an async handler runs.
 /** @param {import('node:stream').Duplex} stream @param {(frame:any)=>any} handle @param {{maxFrame?:number|(()=>number),maxBatch?:number}} [options] */
 export function readFrames(stream, handle, { maxFrame = 4096, maxBatch = 131072 } = {}) {

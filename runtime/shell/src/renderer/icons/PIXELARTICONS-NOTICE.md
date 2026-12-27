@@ -39,6 +39,7 @@ Replacements applied in the shell (free set, 24x24 grid):
 | `camera` | camera |
 | `compass` | compass |
 | `microphone` | mic |
+| `player-stop` | stop |
 | `edit` | pencil |
 | `chevron-down` | chevron-down |
 | `chevron-left` | chevron-left |

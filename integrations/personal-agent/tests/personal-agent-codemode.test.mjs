@@ -10,7 +10,7 @@ import { agentOptions, createResourceLoader, sessionAdapter } from '../src/agent
 import { fixtureNotes } from './fixtures/mem0.mjs'
 import { createPersonalTools } from '../src/personal-tools.mjs'
 import { createDidiTools } from '../src/didi/index.mjs'
-import { assistant, offlineSession, visibleTools } from './helpers/pi-fixture.mjs'
+import { assistant, offlineSession, transcript, callableNames, registeredNames, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
@@ -29,19 +29,20 @@ test('one codemode call batches reviewed tools through the real pipeline without
     (_context, count) => count === 1 ? assistant([{ type: 'toolCall', id: 'batch', name: 'codemode', arguments: { code:
       'const r=await Promise.allSettled([tools.odk_fixture({id:"one"}),tools.odk_fixture({id:"two"})]); text(r); text({bash:"bash" in tools,write:"write" in tools,process:typeof process,models:typeof models});' } }], 'toolUse') : assistant('两个读数已读取。'))
   t.after(() => session.dispose())
+  await session.setActiveToolsByName(registeredNames(session))
   const snapshots = []
   assert.equal(await sessionAdapter(session).prompt('读取两个读数', value => snapshots.push(value)), '两个读数已读取。')
   assert.deepEqual(calls.sort(), ['one', 'two'])
-  for (const request of requests) assert.deepEqual(visibleTools(request).map(tool => tool.name), ['codemode'])
-  const result = session.messages.find(message => message.role === 'toolResult')
+  for (const request of requests) assert.deepEqual(visibleTools(request).map(tool => tool.name).sort(), ['codemode', 'read', 'grep', 'find', 'ls', 'odk_fixture'].sort())
+  const result = (await transcript(session)).find(message => message.role === 'toolResult')
   assert.equal(result.isError, false, 'optional capability probes must not fail an otherwise useful script')
   assert.ok(!JSON.stringify(result.content).includes('Script failed'))
   assert.match(JSON.stringify(result.content), /fulfilled/)
   assert.match(JSON.stringify(result.content), /undefined/)
   const scriptText = result.content.filter(part => part.type === "text").map(part => part.text).join("\n")
   assert.ok(scriptText.includes('"bash":false') && scriptText.includes('"write":false'))
-  assert.equal(result.nestedCalls.calls.length, 2)
-  assert.ok(result.nestedCalls.calls.every(call => call.name === 'odk_fixture' && call.status === 'ok'))
+  assert.equal(result.details.calls.length, 2)
+  assert.ok(result.details.calls.every(call => call.name === 'odk_fixture' && call.status === 'ok'))
   assert.deepEqual(snapshots, ['两个读数已读取。'])
 })
 
@@ -62,13 +63,14 @@ test('a failed script keeps completed side effects, unawaited work and partial s
     (_context, count) => count === 1 ? assistant([{ type: 'toolCall', id: 'script', name: 'codemode', arguments: { code:
       'store("phase","first"); await tools.note_fixture({id:"one"}); await tools.note_fixture({id:"missing"}); store("phase","never"); text("unreached");' } }], 'toolUse') : assistant('第一步已执行，第二步失败。'))
   t.after(() => session.dispose())
+  await session.setActiveToolsByName(registeredNames(session))
   assert.equal(await sessionAdapter(session).prompt('执行两步'), '第一步已执行，第二步失败。')
   assert.deepEqual(log, ['one', 'missing'], 'each nested call runs once; a failed script is never retried or replayed')
-  const failed = session.messages.find(message => message.role === 'toolResult' && message.toolName === 'codemode')
+  const failed = (await transcript(session)).find(message => message.role === 'toolResult' && message.toolName === 'codemode')
   assert.match(JSON.stringify(failed.content), /Script failed|Error/)
-  const statuses = failed.nestedCalls.calls.map(call => [call.name, call.status])
+  const statuses = failed.details.calls.map(call => [call.name, call.status])
   assert.deepEqual(statuses, [['note_fixture', 'ok'], ['note_fixture', 'error']])
-  const store = session.messages.filter(message => message.role === 'custom' && message.customType === 'codemode-store')
+  const store = (await transcript(session)).filter(message => message.role === 'custom' && message.customType === 'codemode-store')
   assert.equal(store.length, 0, 'store writes persist only for a successful script')
 })
 
@@ -89,9 +91,10 @@ test('a rejected personal script never reaches a mutation the gate refuses, and 
     (_context, count) => count === 1 ? assistant([{ type: 'toolCall', id: 'batch', name: 'codemode', arguments: { code:
       'const r=await Promise.allSettled([tools.allow_fixture({}),tools.deny_fixture({})]); text(r.map(x=>x.status));' } }], 'toolUse') : assistant('一个成功，一个失败。'))
   t.after(() => session.dispose())
+  await session.setActiveToolsByName(registeredNames(session))
   assert.equal(await sessionAdapter(session).prompt('两个独立调用').then(text => text), '一个成功，一个失败。')
   assert.deepEqual(calls.sort(), ['allow', 'deny'])
-  const result = session.messages.find(message => message.role === 'toolResult')
+  const result = (await transcript(session)).find(message => message.role === 'toolResult')
   assert.match(JSON.stringify(result.content), /fulfilled/)
   assert.equal(memory.read instanceof Function, true)
 })
@@ -100,7 +103,7 @@ test('DiDi tools declare structured sequential transaction results for codemode'
   const controller = { snapshot: () => ({ sandbox: true }), search: async () => [{ name: 'fixture' }] }
   const tools = createDidiTools(controller)
   const search = tools.find(tool => tool.name === 'didi_search')
-  assert.ok(tools.every(tool => tool.exposure === 'codemode' && tool.executionMode === 'sequential'))
+  assert.ok(tools.every(tool => tool.outputSchema && tool.executionMode === 'sequential'))
   assert.ok(search.outputSchema)
   const read = await search.execute('fixture', { city: 'fixture', keywords: 'fixture' })
   assert.deepEqual(read.structuredContent, { sandbox: true, result: [{ name: 'fixture' }] })
@@ -113,7 +116,7 @@ test('DiDi tools declare structured sequential transaction results for codemode'
   const query=tools.find(tool=>tool.name==='didi_status')
   assert.deepEqual((await query.execute('empty',{})).structuredContent,{sandbox:true,result:{phase:'idle',noActiveOrder:true}})
   status={...status,phase:'unknown',quote:{id:'uncertain'}}
-  assert.deepEqual((await query.execute('uncertain',{})).structuredContent,{sandbox:true,result:status})
+  assert.deepEqual((await query.execute('uncertain',{})).structuredContent,{sandbox:true,result:{phase:'unknown',noActiveOrder:true}})
 })
 
 test('personal codemode keeps exact-turn memory gates and has no filesystem or shell escape', async t => {
@@ -127,22 +130,38 @@ test('personal codemode keeps exact-turn memory gates and has no filesystem or s
     (_context, count) => count % 2 === 1 ? assistant([{ type: 'toolCall', id: 'memory-' + count, name: 'codemode', arguments: { code:
       'try {text(await tools.memory_update({category:"note",value:"tea"}));} catch(e) {text(e.message);} text(await tools.memory_read({}));text({read:"read" in tools,bash:"bash" in tools,models:typeof models});' } }], 'toolUse') : assistant('该轮请求已处理。'))
   t.after(() => session.dispose())
+  await session.setActiveToolsByName(registeredNames(session))
   const adapter = sessionAdapter(session, { beginTurn: text => memory.beginTurn(text) })
   await adapter.prompt('讨论茶')
   assert.equal(await memory.read(), '{}')
   await adapter.prompt('remember: tea')
   assert.equal(await memory.read(), '{"note":"tea"}')
-  const results = session.messages.filter(message => message.role === 'toolResult')
+  const results = (await transcript(session)).filter(message => message.role === 'toolResult')
   assert.match(JSON.stringify(results[0].content), /exact explicit command/)
   assert.equal(results[1].isError, false, 'personal optional probes must not throw after a permitted mutation')
   assert.ok(!JSON.stringify(results[1].content).includes('Script failed'))
   assert.match(JSON.stringify(results[1].content), /undefined/)
   const scriptText = results[1].content.filter(part => part.type === 'text').map(part => part.text).join('\n')
   assert.ok(scriptText.includes('"bash":false') && scriptText.includes('"read":false'))
-  assert.ok(results[0].nestedCalls.calls.some(call => call.name === 'memory_update' && call.status === 'error'))
-  for (const request of requests) assert.deepEqual(visibleTools(request).map(tool => tool.name), ['codemode'])
-  assert.deepEqual(session.getActiveToolNames(), ['codemode'])
-  assert.deepEqual(session.getCallableToolNames().sort(), tools.map(tool => tool.name).sort())
+  assert.ok(results[0].details.calls.some(call => call.name === 'memory_update' && call.status === 'error'))
+  for (const request of requests) assert.deepEqual(visibleTools(request).map(tool => tool.name).sort(), ['codemode', ...tools.map(tool => tool.name)].sort())
+  assert.deepEqual(session.getActiveToolNames().sort(), ['codemode', ...tools.map(tool => tool.name)].sort())
+  assert.deepEqual((await callableNames(session)).sort(), tools.map(tool => tool.name).sort())
   assert.ok(tools.filter(tool => tool.name.startsWith('memory')).every(tool => tool.executionMode === 'sequential'))
+})
+
+
+test('the memory tool describes exact command fields and rejects an inferred category', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'memory-fields-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = fixtureNotes(join(dir, 'notes.json'))
+  const tool = createPersonalTools({ memory, skillPaths: [] }).find(tool => tool.name === 'memory_update')
+  memory.beginTurn('记住 名称：正文')
+  await assert.rejects(tool.execute('invalid', { category: 'preferences', value: '名称：正文' }), /exact explicit command/)
+  assert.equal(await memory.read(), '{}')
+  assert.match(tool.parameters.properties.category.description, /before.*colon/i)
+  assert.match(tool.parameters.properties.value.description, /after.*colon/i)
+  await tool.execute('save', { category: '名称', value: '正文' })
+  assert.equal(await memory.read(), '{"名称":"正文"}')
 })
 

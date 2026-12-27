@@ -1,3 +1,4 @@
+import { hostedSession } from './helpers/hosted-session.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile, chmod, link } from 'node:fs/promises'
@@ -5,15 +6,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { ProactiveWatch } from '../src/recommendations/index.mjs'
+import { suggestForOwner } from './helpers/owner-generation.mjs'
 import { createRemotePiReader } from '../src/remote-pi-reader.mjs'
 import { createTaskService, goalPreviews, reserveTaskRecord } from '../src/task-service.mjs'
 
-async function fixture(t, runTask = async () => ({ text: '完成', stopReason: 'stop' })) {
+async function fixture(t, reply = async () => ({ text: '完成', stopReason: 'stop' })) {
   const dir = await mkdtemp(join(tmpdir(), 'managed-task-'))
   const root = join(await realpath(dir), 'dev')
   await mkdir(root)
   const config = { roots: [root], stateDir: join(dir, 'state'), socketPath: join(dir, 'socket', 'task.sock') }
-  const service = await createTaskService(config, { runTask })
+  const service = await createTaskService({ ...config, idleMs: 0 }, hostedSession(reply))
   t.after(async () => {
     await service.close()
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -113,7 +115,7 @@ test('malformed persisted receipts fail closed without rewriting or replay', asy
       const file = join(f.config.stateDir, `${record.taskId}.json`)
       const original = JSON.stringify(record)
       await writeFile(file, original)
-      await assert.rejects(createTaskService(f.config, { runTask: async () => { assert.fail('must not replay'); } }), /任务记录损坏/)
+      await assert.rejects(createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay'); })), /任务记录损坏/)
       assert.equal(await readFile(file, 'utf8'), original)
     })
   }
@@ -123,7 +125,7 @@ test('invalid UTF-8 and non-object records fail closed', async t => {
   for (const content of ['null', '[]', '{', Buffer.concat([Buffer.from('{"bad":"'), Buffer.from([0xff]), Buffer.from('"}')])]) {
     const f = await fixture(t)
     await writeFile(join(f.config.stateDir, `${randomUUID()}.json`), content)
-    await assert.rejects(createTaskService(f.config, { runTask: async () => ({ text: '', stopReason: 'stop' }) }), /任务记录损坏/)
+    await assert.rejects(createTaskService(f.config, hostedSession(async () => ({ text: '', stopReason: 'stop' }))), /任务记录损坏/)
   }
 })
 
@@ -133,7 +135,7 @@ test('valid persisted states and UTF-8 boundaries survive restart', async t => {
   records[2].prompt = '汉'.repeat(21845) + 'a'
   records[3].response = '汉'.repeat(5461) + 'a'
   for (const record of records) await writeFile(join(f.config.stateDir, `${record.taskId}.json`), JSON.stringify(record))
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay') } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
   t.after(() => restarted.close())
   for (const record of records) {
     const { task } = await restarted.handle(request('status', { taskId: record.taskId }))
@@ -150,15 +152,15 @@ test('all receipts validate before recovery mutates any of them', async t => {
   const original = JSON.stringify(record)
   await writeFile(file, original)
   await writeFile(join(f.config.stateDir, 'ffffffff-ffff-ffff-ffff-ffffffffffff.json'), '{}')
-  await assert.rejects(createTaskService(f.config, { runTask: async () => { assert.fail('must not replay') } }), /任务记录损坏/)
+  await assert.rejects(createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') })), /任务记录损坏/)
   assert.equal(await readFile(file, 'utf8'), original)
 })
 
-test('restart interrupts an idle live Hosted Pi that cannot keep its SDK session', async t => {
+test('restart interrupts an idle live Hosted Pi that lost its control lease', async t => {
   const f = await fixture(t)
   const req = receipt(f.root, { state: 'settled', lifecycle: 'live', activity: 'idle', turnOutcome: 'finished' })
   await writeFile(join(f.config.stateDir, `${req.taskId}.json`), JSON.stringify(req))
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay') } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
   t.after(() => restarted.close())
   const task = (await restarted.handle(request('status', { taskId: req.taskId }))).task
   assert.equal(task.lifecycle, 'interrupted')
@@ -170,7 +172,7 @@ test('restart marks a turn that was in flight as interrupted', async t => {
   const f = await fixture(t)
   const req = receipt(f.root, { state: 'running', lifecycle: 'live', activity: 'working' })
   await writeFile(join(f.config.stateDir, `${req.taskId}.json`), JSON.stringify(req))
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay') } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
   t.after(() => restarted.close())
   const task = (await restarted.handle(request('status', { taskId: req.taskId }))).task
   assert.equal(task.lifecycle, 'interrupted')
@@ -182,7 +184,7 @@ test('restart interrupts receipts without replay', async t => {
   const req = receipt(f.root)
   await writeFile(join(f.config.stateDir, `${req.taskId}.json`), JSON.stringify(req))
   let replayed = false
-  const restarted = await createTaskService(f.config, { runTask: async () => { replayed = true; return { text: '', stopReason: 'stop' }; } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { replayed = true; return { text: '', stopReason: 'stop' }; }))
   assert.equal((await restarted.handle(request('status', { taskId: req.taskId }))).task.state, 'interrupted')
   assert.equal(replayed, false)
   await restarted.close()
@@ -217,7 +219,7 @@ test('escaped terminal responses fit complete receipts and survive restart witho
     assert.ok(text.startsWith(record.response))
     assert.equal(Buffer.from(record.response).toString('utf8'), record.response)
     assert.ok(Buffer.byteLength(record.response) <= 16 * 1024)
-    const restarted = await createTaskService(f.config, { runTask: async () => ({ text: 'next', stopReason: 'stop' }) })
+    const restarted = await createTaskService(f.config, hostedSession(async () => ({ text: 'next', stopReason: 'stop' })))
     try {
       const {revision,...restored}=(await restarted.handle(request('status', { taskId: req.taskId }))).task
       assert.deepEqual(restored, record)
@@ -249,7 +251,7 @@ test('malformed prompt Unicode is rejected before receipt or adapter execution',
   assert.equal((await f.service.handle(valid)).ok, true)
   await settled(f.service, valid.taskId)
   await f.service.close()
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay'); } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay'); }))
   t.after(() => restarted.close())
   assert.equal((await restarted.handle(request('status', { taskId: valid.taskId }))).task.state, 'finished')
 })
@@ -261,7 +263,7 @@ test('malformed adapter Unicode is normalized before persistence and restart', a
   const task = await settled(f.service, req.taskId)
   assert.equal(task.response, 'bad\ufffd汉\ufffd\u{1f600}')
   await f.service.close()
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay'); } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay'); }))
   t.after(() => restarted.close())
   assert.deepEqual((await restarted.handle(request('status', { taskId: req.taskId }))).task, JSON.parse(JSON.stringify(task)))
 })
@@ -357,45 +359,48 @@ test('private socket preserves jobs across helper exit and rejects oversized fra
 })
 
 
-test('SDK adapter uses persistent isolated resources and waits for final stop reason', async t => {
-  const { runTask } = await import('../src/task-agent.mjs')
+test('Hosted Pi keeps project context and aborts a real Durable request before shutdown', async t => {
+  const { createHostedSession } = await import('../src/task-agent.mjs')
+  const { assistant, offlineRuntime, visibleTools } = await import('./helpers/pi-fixture.mjs')
+  const { isolateAgentDirectory } = await import('./helpers/agent-directory.mjs')
   const f = await fixture(t)
+  await isolateAgentDirectory(t, f.root)
   await writeFile(join(f.root, 'AGENTS.md'), 'Managed test context')
-  const controller = new AbortController()
-  let options
-  let disposed = false
-  let aborted = false
-  let finish
-  const session = {
-    messages: [],
-    prompt: async (_text, opts) => {
-      assert.equal(opts.expandPromptTemplates, false)
-      await new Promise(resolve => { finish = resolve; })
-      session.messages.push({ role: 'assistant', content: [{ type: 'text', text: '最终结果' }], stopReason: 'length' })
-    },
-    abort: async () => { aborted = true; finish(); },
-    subscribe: () => () => {},
-    bindExtensions: async () => {},
-    dispose: () => { disposed = true; },
-  }
-  const job = runTask({ task: { project: f.root, prompt: '任务' }, signal: controller.signal, sessionDir: join(f.config.stateDir, 'sdk') }, {
-    createRuntime: async () => ({}),
-    createSession: async opts => { options = opts; return { session }; },
-  })
-  while (!finish) await new Promise(resolve => setTimeout(resolve, 5))
-  assert.equal(options.sessionManager.isPersisted(), true)
-  assert.equal(options.resourceLoader.getExtensions().extensions.length, 2, 'only codemode and host check evidence factories load')
-  assert.equal(options.resourceLoader.getPrompts().prompts.length, 0)
-  assert.ok(options.resourceLoader.getAgentsFiles().agentsFiles.some(file => file.content.includes('Managed test context')))
-  assert.equal(options.resourceLoader.getSkills().skills.length, 0)
-  assert.equal(options.tools, undefined, 'Hosted Pi must not acquire a restricted voice profile')
-  assert.equal(options.noTools, undefined)
-  assert.equal(options.excludeTools, undefined)
-  assert.ok(options.customTools?.some(tool => tool.name === 'coding_check'), 'host-observed checks must be available')
-  controller.abort()
-  assert.equal((await job).stopReason, 'aborted')
-  assert.equal(aborted, true)
-  assert.equal(disposed, true)
+  const entered = Promise.withResolvers()
+  const runtime = offlineRuntime(() => assert.fail('Unexpected generation'))
+  const seen = []
+  let cancelled = false
+  runtime.streamSimple = (_model, context, { signal }) => offlineRuntime(async () => {
+    seen.push(context)
+    if (seen.length > 1) return assistant('fresh result', 'length')
+    entered.resolve()
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    cancelled = true
+    return assistant('interrupted', 'aborted')
+  }).streamSimple(_model, context)
+  const sessionDir = join(await realpath(f.config.stateDir), 'sessions', randomUUID())
+  const hosted = await createHostedSession({ task: { project: f.root }, sessionDir }, { createRuntime: async () => runtime })
+  try {
+    const job = hosted.prompt('/literal-template exact prompt')
+    await entered.promise
+    await hosted.deliver('do not run this', 'followUp')
+    await hosted.abort()
+    assert.equal((await job).stopReason, 'aborted')
+    assert.equal(cancelled, true)
+    assert.equal(seen.length, 1)
+    assert.equal(hosted.isStreaming, false)
+    assert.match(JSON.stringify(seen[0]), /Managed test context/)
+    assert.match(JSON.stringify(seen[0]), /coding_check/)
+    assert.match(JSON.stringify(seen[0]), /\/literal-template exact prompt/)
+    assert.deepEqual(visibleTools(seen[0]).map(tool => tool.name).sort(), ['bash', 'codemode', 'edit', 'read', 'write'])
+  } finally { await hosted.dispose() }
+  const reopened = await createHostedSession({ task: { project: f.root, sessionFile: hosted.sessionFile }, sessionDir, resume: true },
+    { createRuntime: async () => runtime })
+  try {
+    assert.deepEqual(await reopened.prompt('fresh prompt'), { text: 'fresh result', stopReason: 'length' })
+    assert.equal(seen.length, 2)
+    assert.doesNotMatch(JSON.stringify(seen.at(-1)), /do not run this/)
+  } finally { await reopened.dispose() }
 })
 
 test('malformed submitted project Unicode is rejected before persistence', async t => {
@@ -404,7 +409,7 @@ test('malformed submitted project Unicode is rejected before persistence', async
   const response = await f.service.handle(start(join(f.root, 'project\ud800')))
   assert.equal(response.ok, false)
   await f.service.close()
-  const restarted = await createTaskService(f.config, { runTask: async () => ({ text: 'ok', stopReason: 'stop' }) })
+  const restarted = await createTaskService(f.config, hostedSession(async () => ({ text: 'ok', stopReason: 'stop' })))
   await restarted.close()
 })
 
@@ -438,6 +443,7 @@ function persistentAdapter() {
           onEvent?.({ position: prompts.length, entry: { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: `reply ${prompts.length}` }], stopReason: aborted ? 'aborted' : 'stop' } } })
           return { text: `reply ${prompts.length}`, stopReason: aborted ? 'aborted' : 'stop' }
         },
+        deliver(text, streamingBehavior) { return session.prompt(text, { streamingBehavior }) },
         release() { release?.() },
         async abort() { abortCalls++; aborted = true; release?.() },
         dispose() { disposeCalls++; disposed = true },
@@ -578,13 +584,34 @@ test('accepted launch receipt without a task record reconciles as pending after 
   await mkdir(mutationDir, { recursive: true })
   const name = createHash('sha256').update(`launch\0${mutationId}`).digest('hex')
   await writeFile(join(mutationDir, `${name}.json`), JSON.stringify(receipt))
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay') } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
   t.after(() => restarted.close())
+  for (const mutationId of [randomUUID(), undefined]) {
+    const reused = await restarted.handle(start(f.root, { taskId, mutationId, prompt: 'Another job' }))
+    assert.equal(reused.ok, false, 'a recovered launch owns its task ID before its task record exists')
+  }
   const result = await restarted.handle(requestValue)
   assert.equal(result.ok, true)
   assert.equal(result.pending, true)
   assert.equal(result.task.taskId, taskId)
   assert.equal(result.task.lifecycle, 'launching')
+})
+
+for (const field of ['requestedProject', 'prompt']) test('a duplicate launch refuses a mismatched recovered ' + field, async t => {
+  const f = await fixture(t)
+  const original = start(f.root, { mutationId: randomUUID() })
+  assert.equal((await f.service.handle(original)).ok, true)
+  await settled(f.service, original.taskId)
+  await f.service.close()
+  const file = join(f.config.stateDir, original.taskId + '.json')
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  record[field] = field === 'requestedProject' ? join(f.root, 'alias') : 'Different prompt'
+  await writeFile(file, JSON.stringify(record))
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
+  t.after(() => restarted.close())
+  const duplicate = await restarted.handle({ ...original, requestId: randomUUID() })
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.task, undefined)
 })
 
 test('launch mutation identity reconciles independently from Hosted Pi identity', async t => {
@@ -660,11 +687,44 @@ test('mutation receipts remain durable beyond thirty-two operations', async t =>
     assert.equal((await service.handle(request('prompt', { taskId: launched.taskId, mutationId: `steer-${index}`, prompt: `redirect ${index}`, streamingBehavior: 'steer' }))).ok, true)
   }
   await service.close()
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay') } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
   t.after(() => restarted.close())
   const duplicate = await restarted.handle(request('prompt', { taskId: launched.taskId, mutationId: 'steer-0', prompt: 'redirect 0', streamingBehavior: 'steer' }))
   assert.equal(duplicate.ok, true)
   assert.equal(duplicate.duplicate, true)
+})
+
+test('a failed End stays failed after restart and pending while the worker closes', async t => {
+  const { adapter, service, launched, f } = await streamingFixture(t)
+  const worker = adapter.sessions[0]
+  worker.release()
+  await waitState(service, launched.taskId, 'settled')
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let disposals = 0
+  worker.dispose = async () => { disposals++; entered.resolve(); await release.promise; throw Error('disposal failed') }
+  const end = request('end', { taskId: launched.taskId, mutationId: 'failed-end' })
+  const result = service.handle(end)
+  await entered.promise
+  const file = createHash('sha256').update('end\0failed-end').digest('hex') + '.json'
+  const readReceipt = async () => JSON.parse(await readFile(join(f.config.stateDir, 'mutations', launched.taskId, file), 'utf8'))
+  await service.handle(request('status', { taskId: launched.taskId }))
+  const inflight = await readReceipt()
+  const retry = await service.handle({ ...end, requestId: randomUUID() })
+  release.resolve()
+  const failed = await result
+  assert.equal(failed.ok, false)
+  await service.close()
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
+  t.after(() => restarted.close())
+  const duplicate = await restarted.handle({ ...end, requestId: randomUUID() })
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.error, failed.error)
+  assert.equal(inflight.status, 'accepted')
+  assert.equal(retry.pending, true)
+  assert.equal(retry.duplicate, true)
+  assert.equal(retry.task.lifecycle, 'ended')
+  assert.equal((await readReceipt()).status, 'failed')
+  assert.equal(disposals, 1)
 })
 
 test('mutation receipts survive host restart for terminal end reconciliation', async t => {
@@ -680,7 +740,7 @@ test('mutation receipts survive host restart for terminal end reconciliation', a
   const end = request('end', { taskId: launched.taskId, mutationId: 'durable-end' })
   assert.equal((await service.handle(end)).ok, true)
   await service.close()
-  const restarted = await createTaskService(f.config, { runTask: async () => { assert.fail('must not replay') } })
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
   t.after(() => restarted.close())
   const duplicate = await restarted.handle({ ...end, requestId: randomUUID() })
   assert.equal(duplicate.ok, true)
@@ -726,24 +786,48 @@ test('attach catch-up pages to its boundary before reporting caught up', async t
   assert.deepEqual(sent.map(event => event.position), [1, 2])
 })
 
-test('an unbounded attach catch-up is refused instead of overflowing the Console buffer', async t => {
-  const { adapter, service, launched } = await streamingFixture(t)
-  const total = 30_000
+for (const failure of ['overflow', 'a stalled page', 'a full socket', 'a failed send']) test('a rejected Console catch-up preserves the current owner after ' + failure, async t => {
+  const { adapter, service, launched, f } = await streamingFixture(t)
+  const first = [], owner = { machineName: 'Mac', sessionId: 'console-1' }
+  adapter.sessions[0].boundary = () => 0
+  const accepted = await service.handle(request('attach', { taskId: launched.taskId, console: owner }),
+    { connectionId: 'c1', send: event => first.push(event) })
+  assert.equal(accepted.ok, true)
+  const total = failure === 'a full socket' ? 5 : failure === 'a failed send' ? 1 : 30_000
   adapter.sessions[0].boundary = () => total
   adapter.sessions[0].history = (position = 0, limit = 100) => {
+    if (failure === 'a stalled page' && position) return { events: [], boundary: total, continuation: position }
     const end = Math.min(total, position + Math.min(limit, 100))
     const events = []
-    for (let point = position + 1; point <= end; point += 1) events.push({ position: point, events: [{ kind: 'assistant', text: `event ${point}` }] })
+    for (let point = position + 1; point <= end; point += 1) {
+      const text = failure === 'a full socket' ? 'x'.repeat(60 * 1024) : `event ${point}`
+      events.push({ position: point, events: [{ kind: 'assistant', text }] })
+    }
     return { events, boundary: total, continuation: end < total ? end : null }
   }
   const sent = []
   const response = await service.handle(
-    request('attach', { taskId: launched.taskId, after: 0, attachmentId: 'huge', console: { machineName: 'Mac', sessionId: 'console-1' } }),
-    { connectionId: 'c1', send: (event) => sent.push(event) },
+    request('attach', { taskId: launched.taskId, after: 0, attachmentId: 'huge', console: { machineName: 'Mac', sessionId: 'console-2' } }),
+    { connectionId: 'c2', send: event => {
+      if (failure === 'a failed send' && event.position) throw Error('Disconnected')
+      sent.push(event)
+    } },
   )
   assert.equal(response.ok, false)
-  assert.match(response.error, /有界预算/)
-  assert.equal(sent.length <= 1024, true, 'the host never streams past its bounded catch-up budget')
+  assert.match(response.error, failure === 'a stalled page' ? /incomplete/ : failure === 'a failed send' ? /Disconnected/ : /有界预算/)
+  const current = (await service.handle(request('status', { taskId: launched.taskId }))).task
+  assert.deepEqual(current.controlledBy, owner)
+  assert.deepEqual(current.controlAudit, accepted.task.controlAudit)
+  assert.equal(current.revision, accepted.task.revision)
+  const stored = JSON.parse(await readFile(join(f.config.stateDir, launched.taskId + '.json'), 'utf8'))
+  assert.deepEqual(stored.controlledBy, owner)
+  assert.deepEqual(stored.controlAudit, accepted.task.controlAudit)
+  adapter.sessions[0].release()
+  await waitState(service, launched.taskId, 'settled')
+  assert.equal(first.some(event => event.type === 'replaced'), false)
+  assert.ok(first.some(event => event.type === 'event' && event.position === 1))
+  assert.ok(first.some(event => event.type === 'state' && event.state === 'settled'))
+  assert.deepEqual(sent, [])
 })
 
 test('attach catch-up advances across a page containing only non-message entries', async t => {
@@ -827,7 +911,7 @@ test('list orders by most recent update rather than by the order the store enume
     const seconds = String(enumeration.length - index).padStart(2, '0')
     await writeFile(join(stateDir, `${id}.json`), `${JSON.stringify(receiptFor(id, `2026-01-01T00:00:${seconds}.000Z`))}\n`)
   }
-  const service = await createTaskService({ roots: [root], stateDir, socketPath: join(dir, 'socket', 'task.sock') }, { runTask: async () => ({ text: '', stopReason: 'stop' }) })
+  const service = await createTaskService({ roots: [root], stateDir, socketPath: join(dir, 'socket', 'task.sock') }, hostedSession(async () => ({ text: '', stopReason: 'stop' })))
   t.after(async () => { await service.close(); await rm(dir, { recursive: true, force: true }) })
   assert.deepEqual((await service.handle(request('list', { project: root }))).tasks.map(task => task.taskId), enumeration)
 })
@@ -1114,7 +1198,10 @@ test('actual launch and restored fast turns notify once without observing workin
   }) }; let service = await createTaskService(f.config,adapter); t.after(()=>service.close())
   let clock=Date.now()
   const config={version:1,pollMs:60000,maxAgeMs:86400000,cooldownMs:3600000,quietHours:{start:'22:00',end:'08:00',timeZone:'UTC'},rules:[{id:'coding-complete',delivery:'immediate',urgent:true,advice:'View the completed turn.',coding:{target:'cm5',project:f.root}}],suppressed:[],snoozed:{}}
-  const options={config,now:()=>clock,read:async()=>null,publish(){},save:async()=>{},phrase:async()=> 'View the completed turn.',codingList:async()=>(await service.handle(request('list'))).tasks,codingStatus:async identity=>(await service.handle(request('status',{taskId:identity.taskId}))).task}
+  const generations=[]
+  const options={config,now:()=>clock,read:async()=>null,publish(){},save:async()=>{},
+   generate(input){generations.push(input);return suggestForOwner(input)},
+   codingList:async()=>(await service.handle(request('list'))).tasks,codingStatus:async identity=>(await service.handle(request('status',{taskId:identity.taskId}))).task}
   const watch=new ProactiveWatch(options);t.after(()=>watch.close())
   const accepted=await service.handle(restored ? request('prompt',{project:f.root,taskId:f.task.taskId,prompt:'new owner instruction',mutationId:randomUUID()}) : start(f.root))
   assert.equal(accepted.ok,true,accepted.error);assert.equal(accepted.task.lifecycle,'launching')
@@ -1123,7 +1210,7 @@ test('actual launch and restored fast turns notify once without observing workin
   else { const status=watch.codingStatus;watch.codingStatus=async()=>accepted.task;await watch.tick();watch.codingStatus=status }
   const done=await waitState(service,accepted.task.taskId,'settled')
   if(terminal==='ended'){
-   clock=Date.now();await watch.tick();assert.equal(watch.list().length,1,'a settled terminal turn announces completion without a classifier')
+   clock=Date.now();await watch.tick();assert.equal(watch.list().length,1,'the model selected the observed terminal turn')
    assert.equal((await service.handle(request('end',{taskId:done.taskId,mutationId:randomUUID()}))).ok,true)
   }
   if(terminal==='host_restart'){await service.close();service=await createTaskService(f.config,adapter);assert.equal((await service.handle(request('status',{taskId:done.taskId}))).task.endedReason,'host_restart')}
@@ -1131,12 +1218,22 @@ test('actual launch and restored fast turns notify once without observing workin
   await watch.tick();assert.equal(watch.list().length,1,`${restored}:${ingress}`)
   assert.match(done.lastTurnId,/^[0-9a-f-]{36}$/);assert.equal(done.currentTurnId,undefined)
   assert.equal(JSON.parse(await readFile(join(f.config.stateDir,done.taskId+'.json'),'utf8')).lastTurnId,done.lastTurnId)
-  const proposal=watch.list()[0];await watch.presented([proposal.id]);await watch.respond(proposal.id,'ignore')
+  assert.equal(generations.length,1)
+  assert.equal(generations[0].topics[0].intentPreview,true)
+  assert.equal(generations[0].topics[0].ownerConditionMet,true)
+  const payload=JSON.stringify(generations[0])
+  for(const secret of [done.taskId,done.lastTurnId,f.root,'new owner instruction','same result'])assert.equal(payload.includes(secret),false)
+  const proposal=watch.list()[0]
+  assert.equal(proposal.action,null)
+  assert.equal(proposal.status,'pending')
+  assert.ok(proposal.evidence.some(e=>e.field==='turnOutcome'&&e.value==='finished'))
+  await watch.presented([proposal.id]);await watch.respond(proposal.id,'ignore')
   clock+=3600001
   watch.observeTask('cm5',accepted.task);await watch.tick()
   assert.equal(watch.list().filter(p=>p.status==='pending').length,0,'a stale launch receipt cannot announce the same terminal turn twice')
   const historical=new ProactiveWatch(options);t.after(()=>historical.close());await historical.tick()
   assert.deepEqual(historical.list(),[],'a historical terminal identity alone is not a completion transition')
+  assert.equal(generations.length,1)
   if(restored && terminal!=='ended'){
    const reader=await createRemotePiReader({link:{stop(){}},backfill:async()=>null,targets:[{id:'cm5',roots:[f.root]}],request:async(_target,payload)=>service.handle(request(payload.command,{...payload,...(payload.command==='prompt'?{mutationId:randomUUID()}:{})}))});t.after(()=>reader.close())
    const source=(await reader.read('hosted:0')).records.find(record=>record.taskId===done.taskId)
@@ -1214,10 +1311,18 @@ test('configured completion travels through the actual CLI subscription without 
  t.after(async()=>{await subscription?.close();await server.close();await service.close();await rm(dir,{recursive:true,force:true})})
  const configFile=join(dir,'config.json');await writeFile(configFile,JSON.stringify(config),{mode:0o600})
  const helper=join(dir,'helper');await writeFile(helper,`#!/usr/bin/env node
+process.getBuiltinModule("node:module").registerHooks({ load(url, context, next) {
+  if (url.endsWith('/personal-config.mjs') || url.endsWith('/reviewed-capabilities.mjs')) throw Error('Resident modules unavailable')
+  return next(url, context)
+} })
 process.env.ODK_TASK_CONFIG=${JSON.stringify(configFile)};import(${JSON.stringify(new URL('../src/task-cli.mjs',import.meta.url).href)});`,{mode:0o700})
+ const first=Promise.withResolvers(),completed=Promise.withResolvers()
  let hints=0
- subscription=watchTaskCompletions({id:'cm5',executable:await nodeExecutable(t,helper),roots:[root]},{onCompletion:()=>{hints++}})
- for(let n=0;n<200&&!hints;n++)await new Promise(resolve=>setTimeout(resolve,10))
+ subscription=watchTaskCompletions({id:'cm5',executable:await nodeExecutable(t,helper),roots:[root]},{
+   onCompletion:hint=>{hints++; if(hint)completed.resolve(hint);else first.resolve()},
+   onState:state=>{if(state==='unavailable')first.reject(Error('Hosted Pi subscriber unavailable'))}
+ })
+ await first.promise
  assert.equal(hints,1,'subscription acknowledgement requests one catchup')
  const launched=await service.handle(start(root));assert.equal(launched.ok,true)
  await waitState(service,launched.task.taskId,'running')
@@ -1226,7 +1331,7 @@ process.env.ODK_TASK_CONFIG=${JSON.stringify(configFile)};import(${JSON.stringif
  const attached=await service.handle(request('attach',{project:root,taskId:launched.task.taskId,console:owner}),{connectionId:'exclusive-console',send:()=>{}})
  assert.equal(attached.ok,true);assert.equal(hints,1)
  adapter.sessions[0].release();const task=await waitState(service,launched.task.taskId,'settled')
- for(let n=0;n<100&&hints<2;n++)await new Promise(resolve=>setTimeout(resolve,10))
+ assert.equal((await completed.promise).taskId,task.taskId)
  assert.equal(hints,2);assert.deepEqual(task.controlledBy,owner)
  await subscription.close()
  const after=(await service.handle(request('status',{taskId:task.taskId}))).task

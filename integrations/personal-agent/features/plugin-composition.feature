@@ -15,7 +15,8 @@ Feature: Personal Agent plugin composition
     When Watch restarts from the default saved checkpoint
     Then selected Watch retains its identities and acknowledgement without migration
     When generation produces more accepted candidates than the push limit
-    Then only the highest-ranked candidates remain pending
+    Then pending candidates keep their model order
+    And the push limit restricts automatic presentation only
     When generated delivery is silent or falls within quiet hours
     Then advice remains available without an automatic popup
     And explicit listing can reveal it
@@ -24,14 +25,14 @@ Feature: Personal Agent plugin composition
   Scenario: Independent Watch replacement preserves confirmed owner actions
     Given the resident uses the default or an independent selected Watch
     When an owner rule receives unavailable and then current synthetic evidence
-    Then only current evidence produces the same owner advice and action
+    Then both request generation only for current evidence and bind the same approved action
     And no action executes before presentation and exact confirmation
     And a confirmed action executes once through the resident Agent
     When the operator disables and enables Watch
     Then the service, channel, Agent, and Home retain their identities
     And the released Watch cannot publish or accept a service push
     And a fresh Watch resumes current suggestions
-    When Watch is disabled during reading or phrasing
+    When Watch is disabled during reading or generation
     Then its provider receives cancellation and pending work settles without publication
     And late provider completion cannot change the next Watch instance
     When owner delivery is silent, quiet, routine, snoozed, suppressed, or busy
@@ -63,19 +64,24 @@ Feature: Personal Agent plugin composition
 
   Scenario: Independent Home replacement preserves service updates
     Given the resident uses the default or an independent selected Home implementation
-    When declared reading data reaches the 8192-byte UTF-8 limit
+    When a declared reading reaches the 65536-byte UTF-8 limit
     Then that source remains live at the limit
     When declared reading data exceeds the limit
-    Then required sources retain a bounded error state and optional sources are omitted
+    Then required and optional sources retain a bounded error state
     And omitted counts and undeclared-field filtering remain unchanged
-    When required readings exceed the aggregate 48000-byte budget
-    Then every required source retains its bounded data or error state
+    When individually valid readings together exceed 48000 bytes
+    Then all remain available to the selector
     When current plugin readings change through service pushes
     Then both publish identical facts, source metadata, and unavailable states
+    And a measurement update retains the original selection time
     And hidden sources and undeclared fields stay outside published content
-    And required sources precede optional sources selected by priority within the existing limit
+    And both keep the selected order regardless of declared priority or required mode
+    When the model selects no facts
+    Then only eligible sources that the owner explicitly pinned can appear
+    And an empty selection without a pin has a successful generation time
     When reading access fails and recovers
-    Then both retain stale facts and recover current content without publishing private errors
+    Then both clear unverifiable facts and report an error with no successful generation time
+    And both recover current content without publishing private errors
     When the operator disables Home
     Then its released instance cannot publish and the runtime, service, and channel remain available
     When the operator enables Home
@@ -85,7 +91,7 @@ Feature: Personal Agent plugin composition
     And its late result cannot change the next Home instance
 
   Scenario: Runtime disable cancels pending proactive work
-    Given the default Pi adapter or selected external Agent is generating or phrasing a suggestion
+    Given the default Pi adapter or selected external Agent is generating a suggestion
     When the operator disables the runtime
     Then pending Watch work settles without publishing a proposal
     And the service and channel retain their identities
@@ -96,13 +102,14 @@ Feature: Personal Agent plugin composition
   Scenario: Selected Agent preserves proactive consumers
     Given the resident selects the default Pi adapter or a trusted external Agent
     When the Watch processes an owner rule with synthetic current evidence
-    Then phrasing preserves owner advice and no action executes before presentation and exact confirmation
+    Then the Agent uses the owner goal and receives no source readings
+    And no action executes before presentation and exact confirmation
     And confirmation updates the same private memory data without replay
     When the Watch processes an owner goal
     Then generated advice retains evidence and host-bound facts
     And generated advice has no action or execution authority
-    When the Agent cannot phrase owner advice
-    Then the Watch retains the approved original advice
+    When the Agent abstains
+    Then the Watch publishes no default advice
     When suggestion generation fails and recovers
     Then the Watch reports unavailable generation without exposing private errors and resumes host-validated advice
     When an action fails after reservation
@@ -363,6 +370,9 @@ Feature: Personal Agent plugin composition
   Scenario: A private reply draft uses shared read-only text primitives
     Given a private generator has no tools
     When it returns one fixed reply draft suggestion
-    Then the host accepts a short unsent draft notice and one to eight text paragraphs
+    Then the host requires the unsent state and one to eight text paragraphs
+    And the host supplies the notice in its display language
+    And a statement about delivery cannot set the state through keywords
+    And the draft follows the source language unless the owner requests another language
     And the complete plain text is at most four thousand characters
     And action, option, measurement, metadata, and provenance content are rejected

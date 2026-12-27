@@ -107,38 +107,37 @@ test('a short confirmed native answer remains exact without summary, projection,
  assert.equal(calls,0)
 })
 
-test('a structured native update publishes its exact text before enriching the same message', async t => {
+test('a native result that fits the message stays exact without a layout request across restart', async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-native-layout-')))
   protectProactivePath(directory); t.after(() => rm(directory, { recursive: true, force: true }))
   const source = { ...nativeLiteral(), conclusion: '文档已导出。\n格式：JSON。\n恢复检查待确认。' }
   const frames = []
-  const detail = { text: '文档已导出。', ui: { type: 'Suggestion', props: {}, children: [
-    { type: 'Reading', props: { label: '格式', value: 'JSON' }, children: [] },
-    { type: 'Text', props: { value: '恢复检查待确认。' }, children: [] },
-  ] } }
+  let calls = 0
   const options = { file: join(directory, 'state.json'), read: async () => ({ ok: true, records: [source], total: 1 }),
     readCompletion: async () => source, synthesize: async () => assert.fail('The native result needs no synthesis'),
-    projectPresentation: async original => { assert.equal(original, source.conclusion); return detail }, publish: frame => frames.push(frame) }
+    projectPresentation: async () => { calls++ }, publish: frame => frames.push(frame) }
   const remote = new RemoteConversation(options)
   await remote.receiveCompletion({ target: 'mac', project: source.project, taskId: source.taskId, lastTurnId: source.lastTurnId, outcome: 'finished' })
   await remote.drain()
   const [first, final] = [frames.find(frame => frame.messages.length).messages[0], remote.snapshot().messages[0]]
   assert.equal(first.text, source.conclusion)
-  assert.equal(first.replyPresentation.ui.children[0].props.value, source.conclusion)
+  assert.equal(first.replyPresentation, undefined)
   assert.equal(final.id, first.id)
   assert.equal(final.text, first.text)
   assert.deepEqual(final.sources, first.sources)
-  assert.deepEqual(final.replyPresentation, detail)
+  assert.equal(final.replyPresentation, undefined)
   await remote.close()
   const restarted = new RemoteConversation(options)
+  await restarted.drain()
   assert.deepEqual(restarted.snapshot().messages, [final])
+  assert.equal(calls, 0)
   await restarted.close()
 })
 
 test('a declined enrichment leaves the published native card intact', async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-native-declined-layout-')))
   protectProactivePath(directory); t.after(() => rm(directory, { recursive: true, force: true }))
-  const source = { ...nativeLiteral(), conclusion: '依赖已核对。\n- Windows：43.8.1\n- CM5：43.8.1' }
+  const source = { ...nativeLiteral(), conclusion: '依赖已核对。\n- Windows：43.8.1\n- CM5：43.8.1\n\n' + 'Full output. '.repeat(50) }
   const cards = []
   let calls = 0
   const options = { file: join(directory, 'state.json'),
@@ -354,6 +353,29 @@ test('an exact completion at capacity is published once without evicting current
  assert.equal(restored.snapshot(65).messages[0].id,messages[0].id)
  for(const [index,record] of prior.entries())assert.equal(restored.reference(record.key).messageId,messages[index].id)
 })
+test('a queued Pi message can finish its original turn without claiming a separate answer', async t => {
+  const source = { ...nativeLiteral(), agent: 'pi' }
+  const { taskId, lastTurnId, project, target } = source
+  const hint = { target, taskId, project, lastTurnId, outcome: 'finished' }
+  const task = { taskId, project, agent: 'pi', lastTurnId, state: 'settled', currentTurnId: null, turnOutcome: 'finished' }
+  const owner = { kind: 'user', eventId: lastTurnId, delivery: 'accepted' }
+  const input = { kind: 'user', eventId: 'abcdefab-1234-4123-8123-123456789abd', delivery: 'queued', queuedFor: lastTurnId }
+  const answer = { kind: 'assistant', eventId: 'combined', text: 'Combined result', stopReason: 'stop' }
+  let events = [owner, input, answer]
+  const reader = await createRemoteAgentReader({ env: {}, link: {}, backfill: async () => null,
+    targets: [{ id: target, endpointKind: 'agent_gateway', roots: ['/synthetic'] }],
+    request: async (_, request) => ({ endpointKind: 'agent_gateway', ...(request.command === 'status'
+      ? { task } : { history: { events: [{ events }] } }) }) })
+  t.after(() => reader.close())
+  assert.equal((await reader.readCompletion(hint)).conclusion, answer.text)
+  assert.equal(await reader.readCompletion({ ...hint, lastTurnId: input.eventId }), undefined)
+  for (const invalid of [[input], [owner, { ...input, queuedFor: taskId }], [owner, { ...input, queuedFor: undefined }],
+    [owner, { ...input, delivery: 'unconfirmed' }], [owner, { ...input, delivery: 'accepted' }, input]]) {
+    events = [...invalid, answer]
+    assert.equal((await reader.readCompletion(hint)).conclusion, '')
+  }
+})
+
 test('a known gateway reply reads only its exact completed native turn', async t=>{
  const {createRemoteAgentReader}=await import('../src/remote-pi-reader.mjs')
  const id='12345678-1234-4123-8123-123456789abc',mutationId='abcdefab-1234-4123-8123-123456789abc'
@@ -757,7 +779,7 @@ test('retained presentation failures preserve text and stop after three attempts
      calls++
      if(calls===1)throw Error('private provider details must not reach diagnostics')
      if(calls===2)return {text:'',ui:{type:'Suggestion',props:{},children:[
-      {type:'Reading',props:{label:'Acceptance',value:'Acceptance is pending.'},children:[]},
+      {type:'Reading',props:{label:'Acceptance',value:'Invented outcome.'},children:[]},
       {type:'Text',props:{value:'Private original with `PLAN.md`.'},children:[]},
      ]}}
      return {text:'',ui:{type:'Suggestion',props:{},children:[{type:'ApprovedAction',props:{value:'Acceptance passed.'},children:[]}]}}
@@ -767,7 +789,7 @@ test('retained presentation failures preserve text and stop after three attempts
  }
  assert.equal(calls,3)
  assert.equal(diagnostics.filter(event=>event.phase==='failed').length,3)
- assert.equal(diagnostics[1].category,'unreadable_layout')
+ assert.equal(diagnostics[1].category,'generation_or_validation')
  assert.doesNotMatch(JSON.stringify(diagnostics),/Private original|private provider|Acceptance passed/)
 })
 
@@ -827,15 +849,15 @@ test('a reviewed task layout survives delivery and restart with the original tex
  const normalized=validateRemoteSummary({updates:[{...update,replyPresentation:{text:lead,ui:{...ui,children:[legacyLeaf]}}}],citations},[source])
  assert.deepEqual(normalized.updates[0].replyPresentation,replyPresentation)
  const direct={...ui,children:[{type:'Text',props:{value:lead},children:[]},...ui.children]}
- const composed=validateRemoteSummary({updates:[{...update,replyPresentation:direct}],citations},[source],{composeText:true})
+ const composed=validateRemoteSummary({updates:[{...update,replyPresentation:direct}],citations},[source])
  assert.deepEqual(composed.updates[0].replyPresentation,{text:'',ui:direct})
  const unsafe={...direct,children:[...direct.children,{type:'ApprovedAction',props:{actionId:'send'},children:[]}]}
- const declined=validateRemoteSummary({updates:[{...update,replyPresentation:unsafe}],citations},[source],{composeText:true})
+ const declined=validateRemoteSummary({updates:[{...update,replyPresentation:unsafe}],citations},[source])
  assert.equal(declined.updates[0].replyPresentation,undefined)
  assert.equal(declined.updates[0].text,text)
 })
 
-test('long prose, repeated labels and combined fields fall back to the complete reviewed update', async t => {
+test('model review controls long readings and punctuation without a host text classifier', async t => {
  const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-remote-layout-')))
  protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
  const passage='Screened only the entries from the current task and kept the full wording for the owner to review.'
@@ -848,13 +870,14 @@ test('long prose, repeated labels and combined fields fall back to the complete 
    replyPresentation:{text:'',ui:{type:'Suggestion',props:{},children:[field]}},
  }))
  for (const update of updates) {
-  const [validated]=validateRemoteSummary({updates:[update],citations},[source],{composeText:true}).updates
-  assert.equal(validated.text,source.conclusion)
-  assert.equal(validated.replyPresentation,undefined)
+  const [validated]=validateRemoteSummary({updates:[update],citations},[source]).updates
+  assert.equal(validated.replyPresentation, undefined, 'An unreviewed card cannot remove part of the summary')
+  assert.equal(validated.text, source.conclusion)
  }
  const separated={text:'',ui:{type:'Suggestion',props:{},children:[reading('Windows','可以重新导入'), reading('导出格式','JSON、CSV')]}}
- const [validated]=validateRemoteSummary({updates:[{...updates[0],replyPresentation:separated}],citations},[source],{composeText:true}).updates
- assert.deepEqual(validated.replyPresentation,separated)
+ const [validated]=validateRemoteSummary({updates:[{...updates[0],replyPresentation:separated}],citations},[source]).updates
+ assert.equal(validated.replyPresentation, undefined)
+ assert.equal(validated.text, source.conclusion)
 
  const file=join(directory,'remote.json')
  const messages=updates.map(({text,replyPresentation},index)=>({
@@ -867,7 +890,7 @@ test('long prose, repeated labels and combined fields fall back to the complete 
  const remote=new RemoteConversation({file,read:async()=>({ok:true,records:[],total:0}),synthesize:async()=>{throw Error('No source replay')},publish:()=>{}})
  t.after(()=>remote.close())
  assert.deepEqual(remote.snapshot().messages.map(({text,replyPresentation})=>({text,replyPresentation})),
-  messages.map(message=>({text:message.text,replyPresentation:undefined})))
+  messages.toReversed().map(({text,replyPresentation})=>({text,replyPresentation})))
  assert.deepEqual(JSON.parse(await readFile(file,'utf8')).messages,messages)
 })
 
@@ -2073,4 +2096,82 @@ test('pending retained names preserve concurrent reply receipts and cannot publi
    await restarted.poll();assert.equal(restarted.data.messages[0].sources[0].taskName,'Android 客户端连接','interrupted read-only naming can resume without replaying messages or requests')
   }
  })
+})
+
+test('a fetched history supersedes a cached report even if its tail has no completion', async t => {
+  const source = row('cached-result')
+  let fetched = null
+  const reader = await createRemoteAgentReader({
+    targets: [],
+    link: { conclusions: async () => ({ ok: true, records: [source], total: 1 }), stop: async () => {} },
+    backfill: async () => fetched,
+  })
+  t.after(() => reader.close())
+  const [reported] = (await reader.read()).records
+  assert.equal(reported.conclusion, source.conclusion)
+  assert.equal(reported.backend, 'reported_tail')
+  const previous = { kind: 'assistant', text: source.conclusion, eventId: source.eventId, stopReason: 'stop' }
+  for (const events of [[], [previous, { kind: 'user' }], [previous, { ...previous, stopReason: 'length' }],
+    [{ kind: 'tool', toolCallId: 'unfinished' }, previous]]) {
+    fetched = { events, truncated: false }
+    const [record] = (await reader.read()).records
+    assert.equal(record.conclusionOutcome, 'unknown')
+    assert.equal(record.eventId, null)
+    assert.equal(record.conclusion, '')
+    assert.equal(record.latestEventIsAssistant, false)
+    assert.equal(record.conclusionIsLatestAssistant, false)
+    assert.equal(record.backend, 'configured_log_tail')
+    assert.equal(record.availability, 'unavailable')
+  }
+})
+
+test('native retry evidence excludes earlier drafts for both completion and reply reconciliation', async t => {
+  const source = { ...nativeLiteral(), agent: 'pi' }
+  const { project, taskId, lastTurnId } = source
+  const target = { id: 'mac', endpointKind: 'agent_gateway', roots: ['/synthetic'] }
+  const task = { project, taskId, lastTurnId, agent: 'pi', currentTurnId: null, state: 'settled', turnOutcome: 'finished' }
+  const hint = { target: target.id, project, taskId, lastTurnId, outcome: 'finished' }
+  const receipt = { mutationId: lastTurnId, accepted: true, delivery: 'ran' }
+  const fresh = { kind: 'assistant', text: 'Final answer', eventId: 'fresh', stopReason: 'stop' }
+  const events = [
+    { kind: 'user', eventId: lastTurnId, delivery: 'accepted' },
+    { kind: 'assistant', eventId: 'draft', text: 'Discard this step' },
+    { kind: 'assistant', eventId: 'tool', text: 'Read the total', stopReason: 'toolUse' },
+    { kind: 'assistant', eventId: 'error', text: 'Transient error', stopReason: 'error' },
+    fresh,
+  ]
+  const reader = await createRemoteAgentReader({ env: {}, link: {}, targets: [target], backfill: async () => null,
+    request: async (_, request) => request.command === 'status' ? { endpointKind: 'agent_gateway', task }
+      : { endpointKind: 'agent_gateway', history: { truncated: false, events: [{ events }] } },
+  })
+  t.after(() => reader.close())
+  const selected = { ...source, key: createHash('sha256').update(JSON.stringify([target.id, project, taskId])).digest('hex') }
+  assert.equal((await reader.readCompletion(hint)).conclusion, fresh.text)
+  assert.equal((await reader.replyResult(selected, receipt)).answer, fresh.text)
+  for (const later of [{ ...fresh, partial: true }, { ...fresh, stopReason: 'error' }, { kind: 'tool' }]) {
+    events.push(later)
+    assert.equal((await reader.readCompletion(hint)).conclusion, '')
+    assert.equal(await reader.replyResult(selected, receipt), undefined)
+    events.pop()
+  }
+})
+
+test('the summary and name formats round-trip the same short reference without copying an opaque key', async () => {
+  const { bindRemoteModelResponse, validateRemoteTaskNames, remoteTaskNamesInstructions, remoteSummaryInstructions } =
+    await import('../src/remote-conversation.mjs')
+  const record = row('b'.repeat(64))
+  for (const [instructions, field] of [[remoteTaskNamesInstructions, 'names'], [remoteSummaryInstructions, 'updates']]) {
+    const schema = instructions.match(/\{"(?:names|updates)":.*?"citations":\["s1"\]\}/)?.[0]
+    assert.ok(schema, 'A complete JSON shape is required for ' + field)
+    const generated = JSON.parse(schema)
+    assert.deepEqual(generated.citations, ['s1'])
+    const attribution = value => field === 'updates' ? value.updates[0].sourceKeys[0] : value.names[0].key
+    assert.equal(attribution(generated), 's1')
+    const bound = bindRemoteModelResponse(generated, [record], { s1: record.key })
+    if (field === 'updates') validateRemoteSummary(bound, [record])
+    else validateRemoteTaskNames(bound, [record])
+    assert.equal(attribution(bound), record.key)
+    assert.deepEqual(bound.citations, [{ key: record.key, revision: record.revision, field: 'conclusion', quote: record.conclusion }])
+    assert.throws(() => bindRemoteModelResponse(generated, [record], {}), /Unknown remote source reference/)
+  }
 })

@@ -77,7 +77,8 @@ const { readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 exports.create = async () => {
   const config = await loadTaskConfig();
-  const service = await createTaskService(config, { async runTask({ task, signal }) {
+  const { hostedSession } = require(${JSON.stringify(fileURLToPath(new URL('./helpers/hosted-session.mjs', import.meta.url)))});
+  const service = await createTaskService({ ...config, idleMs: 0 }, hostedSession(async ({ task, signal }) => {
     const saved = JSON.parse(await readFile(join(config.stateDir, task.taskId + '.json'), 'utf8'));
     if (saved.taskId !== task.taskId || saved.state !== 'running') throw Error('receipt must precede execution');
     console.log('selected.task.running');
@@ -87,7 +88,7 @@ exports.create = async () => {
       const abort = () => { console.log('selected.task.aborted'); resolve({ text: '', stopReason: 'aborted' }); };
       if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true });
     });
-  } });
+  }));
   return { ...service, async close() { await service.close(); console.log('selected.service.closed'); } };
 };
 `)
@@ -287,7 +288,7 @@ exports.create = async () => {
       replacementPlugins: independent ? loadHostedPiReplacements(selected.config, { trusted: true }) : [],
       createService: () => {
         assert.equal(independent, false, 'independent service cannot construct the default task engine')
-        return createTaskService(config, { runTask() { assert.fail('saved terminal records cannot execute') } })
+        return createTaskService(config, { createSession() { assert.fail('saved terminal records cannot execute') } })
       },
       openChannel: async handler => { handle = handler; return { disconnectClients() {}, close() { events.push('listener.close') } } },
       endpointFile: () => join(selected.dir, 'endpoint.json'),

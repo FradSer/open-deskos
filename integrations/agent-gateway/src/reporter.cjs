@@ -40,7 +40,10 @@ function createDeskReporter({ gateway, desks = [], intervalMs = 5000, onState = 
           for (const event of (history.events || []).slice(-300).reverse()) {
             const size = Buffer.byteLength(JSON.stringify(event))
             if (bytes + size > 900 * 1024) break
-            retained.unshift(event); bytes += size
+            // Legacy desks discard partial metadata. A draft must never carry
+            // a terminal reason that survives that projection.
+            retained.unshift(event.partial && event.stopReason === 'stop' ? { ...event, stopReason: undefined } : event)
+            bytes += size
           }
           if (send(peer, { type: 'events', sessionId: session.sessionId, replace: true, events: retained,
             truncated: history.truncated || retained.length < history.events.length })) { peer.revisions.set(session.sessionId, digest); peer.signatures.set(session.sessionId, signature) }

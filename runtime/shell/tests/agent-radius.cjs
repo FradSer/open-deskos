@@ -34,12 +34,11 @@ const proposal = {
   offered: true,
   presented: true,
   advice: '检测到盆栽土壤湿度**偏低**，建议检查并记录补水。',
-  preview: {
-    summary: '理想中心（公司） → 静安里（家）',
-    items: [{ label: '预计耗时', value: '52min', tone: 'warn' }, { label: '车型', value: '约 32 元' }],
-    from: [{ handle: 'from-a', name: '理想中心' }],
-    to: [{ handle: 'to-a', name: '静安里' }]
-  },
+  ui: { type: 'Suggestion', props: {}, children: [
+    { type: 'Heading', props: { value: '当前读数' } },
+    { type: 'Reading', props: { label: '湿度', value: '12%', tone: 'warn' } },
+    { type: 'OptionSet', props: { label: '位置', options: ['东侧', '西侧'] } },
+  ] },
   action: { tool: 'memory_update', params: { category: 'watering', value: '已检查盆土' } },
   confirmation: '记住 watering：已检查盆土',
   nextStep: '保存浇水备忘',
@@ -80,7 +79,6 @@ app.whenReady().then(async () => {
   await delay(350)
   await run(`document.querySelector('[data-proposal-action="execute"]')?.click()`)
   await delay(150)
-  await run(`(() => { const d = document.querySelector('.personal-agent-ride-route'); if (d) d.hidden = false })()`)
   await delay(150)
 
   const read = () => run(`(() => {

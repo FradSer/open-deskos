@@ -1,5 +1,5 @@
 import { parseLiveOptions, normalizeLiveModel, finalizeAgentAcceptanceFile } from '../tests/helpers/agent-live-contract.mjs'
-import { generationDeadlineMs } from '../src/proactive-generation-session.mjs'
+import { generationDeadlineMs } from '../src/alma/isolated-generation.mjs'
 import { openLiveHostRelay } from '../tests/helpers/agent-live-relay.mjs'
 
 let options
@@ -32,13 +32,12 @@ if (!options.live) {
     const provider = settings.defaultProvider, source = catalog.providers?.[provider]
     const selected = source?.models?.find(model => model.id === settings.defaultModel)
     if (!selected || typeof source?.apiKey !== 'string' || !source.apiKey || source.apiKey.startsWith('!')) throw Error('A configured custom model with a literal or environment credential is required')
-    const jevKey = process.env.TYPESAFE_API_KEY?.trim()
-    if (!jevKey) throw Error('TYPESAFE_API_KEY is required for this explicit live run')
+    const probe = selection.scenario === 'provider-health'
+    const jevKey = probe ? process.env.TYPESAFE_API_KEY?.trim() : undefined
+    if (probe && !jevKey) throw Error('The explicit Jev health check requires TYPESAFE_API_KEY')
     const api = selected.api ?? source.api
     if (!['openai-responses', 'openai-completions', 'anthropic-messages'].includes(api)) throw Error('This verifier requires a fetch-based custom model API')
-    const { model, pricingKnown } = await normalizeLiveModel({ modelsPath: join(agentDir, 'models.json'), provider, selected, source, limit: plan.maxOutputTokens })
-    const providerConfig = Object.fromEntries(['name', 'baseUrl', 'api', 'headers', 'authHeader'].filter(key => source[key] !== undefined).map(key => [key, source[key]]))
-    providerConfig.apiKey = process.env[source.apiKey] || source.apiKey
+    const { model, pricingKnown, providerConfig } = await normalizeLiveModel({ modelsPath: join(agentDir, 'models.json'), provider, selected, source, limit: plan.maxOutputTokens })
     if (options.hostRelay) {
       relay = await openLiveHostRelay(selected.baseUrl ?? source.baseUrl)
       providerConfig.baseUrl = relay.baseUrl

@@ -42,7 +42,8 @@ const { listen, channelHandshake } = await import(pathToFileURL(join(integration
 const { createDurableAgentSession } = await import(pathToFileURL(join(integrationDir, 'src', 'durable-agent-session.mjs')).href)
 const { BACKGROUND_CONTEXT } = await import(pathToFileURL(join(integrationDir, 'node_modules', '@earendil-works', 'chord', 'dist', 'context', 'index.js')).href)
 const runtimeVersion = JSON.parse(await readFile(join(integrationDir, 'node_modules', '@earendil-works', 'pi-durable', 'package.json'), 'utf8')).version
-if (runtimeVersion !== '1.4.0') throw Error('Expected Pi Durable 1.4.0 runtime required')
+const declared = JSON.parse(await readFile(join(integrationDir, 'package.json'), 'utf8')).dependencies['@earendil-works/pi-durable']
+if (runtimeVersion !== declared) throw Error(`Expected Pi Durable ${declared} runtime`)
 const configured = await loadPersonalConfig(process.env)
 const expectedProfile = process.env.ODK_ACCEPTANCE_EXPECTED_PROFILE || 'personal'
 if (!['coding', 'personal'].includes(expectedProfile) || configured.profile !== expectedProfile) throw Error('Expected resident Personal Agent profile required')
@@ -88,9 +89,9 @@ try {
   failureStage = 'channel-observe'
   client = createConnection(endpoint)
   const outcome = await observePersonalTurn(client, { handshake: channelHandshake(token), states })
-  const view = await session.runtime.conversation.viewState(BACKGROUND_CONTEXT)
+  const view = await session.runtime.conversation.watch(BACKGROUND_CONTEXT)
   const routeEvidence = view.value.entries.flatMap(entry => entry.model ?? []).filter(message => message.role === 'user').map(message => message.content)
-  view.dispose()
+  await view.stop()
   const receipt = { event: 'personal_agent_acceptance', startedAt, completedAt: new Date().toISOString(), installedIntegration: integrationDir, model: agent.generationModel,
     profile: configured.profile, runtime: 'pi-durable', runtimeVersion, injectedTranscript: true, microphone: false, states, transcript: outcome.transcript, finalState: outcome.state,
     response: outcome.message, offeredPrompt: guardedTools?.getOffer(), codingTrace: trace, routeEvidence, expectedTaskId: request.taskId, expectedProject: request.project }

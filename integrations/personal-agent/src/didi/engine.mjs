@@ -32,11 +32,11 @@ function renderActionReply(title, readings, notice, querySandbox = undefined) {
 
 const reading = (label,value) => ({type:'Reading',props:{label,value:String(value)},children:[]});
 
-function orderStatusReply({order, phase, sandbox, reconciliation}) {
+function orderStatusReply({order, phase, sandbox, reconciliation, noActiveOrder = false}) {
   const readings = order ? [reading('订单',order.orderId)] : [];
   const code = statusCode(order?.statusCode);
   const known = order && !order.statusUnavailable && ['active','terminal'].includes(phase) && orderLabels[code];
-  const empty = phase === 'idle' || !order && !blocked(phase) && reconciliation?.currentOrder?.noActiveOrder === true;
+  const empty = phase === 'idle' || !order && !blocked(phase) && (noActiveOrder || reconciliation?.currentOrder?.noActiveOrder === true);
   const notice = known || (empty
     ? '当前没有确认的进行中订单。' : unconfirmed);
   if (order?.statusText && order.statusText.trim().replace(/[。.!！]+$/u,'') !== notice) {
@@ -192,7 +192,11 @@ export async function createRideEngine({stateFile, call, sandbox = true, now = D
   const requireFree = () => { if(blocked(state.phase)) throw new DidiError('已有订单或结果不明；请先查询或人工核实。'); };
   const requireQuote = () => { if(!state.quote || now() >= state.quote.expiresAt) { disarm(); throw new DidiError('报价已过期；请重新估价并确认。'); } };
   const authorized = kind => {
-    if (!state.proposal || state.proposal.kind !== kind || proposalTurn < 0 || turn <= proposalTurn || proposalDeadline && now() >= proposalDeadline || userText.replace(/[\s，。！？,.!?]/g,'') !== state.proposal.confirmationPhrase.replace(/\s/g,'')) throw new DidiError('请在下一次用户输入中完整回复确认口令。');
+    const expected = state.proposal?.confirmationPhrase?.replace(/\s/g,'');
+    const input = userText.replace(/\s/g,'');
+    // Preserve punctuation in the selected label before tolerating speech punctuation.
+    const matches = input.replace(/[，。！？,.!?]+$/u,'') === expected || input.replace(/[，。！？,.!?]/gu,'') === expected;
+    if (!state.proposal || state.proposal.kind !== kind || proposalTurn < 0 || turn <= proposalTurn || proposalDeadline && now() >= proposalDeadline || !matches) throw new DidiError('请在下一次用户输入中完整回复确认口令。');
     disarm();
   };
   const schedule = (retryAfterMs = 0) => {

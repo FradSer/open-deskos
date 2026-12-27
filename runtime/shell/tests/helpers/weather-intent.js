@@ -335,11 +335,11 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     await wait(() => evaluate(`document.querySelector('.agent-latest')?.hidden !== false`),
       'Jump to latest still covered the reminder controls')
     await wait(() => evaluate(`(() => {
-      const more = document.querySelector(${JSON.stringify(cardSelector)} + ' details.personal-agent-proposal-more > summary')
-      const bounds = more?.getBoundingClientRect()
-      const view = more?.closest('.agent-conversation').getBoundingClientRect()
+      const pause = document.querySelector(${JSON.stringify(cardSelector)} + ' button[data-proposal-action="mute"]')
+      const bounds = pause?.getBoundingClientRect()
+      const view = pause?.closest('.agent-conversation').getBoundingClientRect()
       return bounds && bounds.top >= Math.max(0, view.top) && bounds.bottom <= Math.min(innerHeight, view.bottom)
-    })()`), 'The More control was outside the conversation viewport')
+    })()`), 'The Pause reminder control was outside the conversation viewport')
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     if (process.env.ODK_INTENT_E2E_SCREENSHOT) {
       const image = await win.webContents.capturePage()
@@ -407,14 +407,12 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     const matchingCards = proposals().length
     await evaluate(`(() => {
       const card = document.querySelector(${JSON.stringify(cardSelector)})
-      const menu = card.querySelector('details.personal-agent-proposal-more')
-      if (!menu?.open) menu?.querySelector('summary').click()
       const pause = card.querySelector('button[data-proposal-action="mute"]')
       if (!pause || pause.textContent !== 'Pause reminder' || pause.disabled) throw Error('The reminder pause control is unavailable')
       pause.scrollIntoView({ block: 'center', behavior: 'instant' })
     })()`)
     await wait(() => evaluate(`document.querySelector(${JSON.stringify(cardSelector)} + ' button[data-proposal-action="mute"]')?.checkVisibility() === true`),
-      'The pause reminder control did not become visible in More')
+      'The pause reminder control did not become visible inline')
     await evaluate(`document.querySelector(${JSON.stringify(cardSelector)} + ' button[data-proposal-action="mute"]').click()`)
     await wait(() => intentStore().list().find(saved => saved.id === intent.id)?.enabled === false,
       'Pause reminder did not persist the exact Intent disabled')

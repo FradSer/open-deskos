@@ -1,6 +1,6 @@
 # Personal Agent
 
-Resident Pi Durable service with MIC/STT input, streamed Markdown feedback, mandatory typed intent routing and default proactive proposals.
+The resident Pi Durable service accepts speech and text, selects tools through Alma, streams Markdown, and generates private suggestions.
 Electron is the control/status client.
 There is no TTS or wake word.
 CM5 owns inference, transcription, memory, and task state.
@@ -9,7 +9,7 @@ Windows runs the display client with an authenticated local pipe and a restricte
 Windows uses ffmpeg DirectShow for capture; CM5 transcribes its audio.
 Read the [unified architecture](docs/UNIFIED_ARCHITECTURE.md) for authority and reconnect rules.
 
-Read [CONTRACT.md](docs/CONTRACT.md) for authorization, intent routing, Hosted Pi, proposals, and open acceptance limits.
+Read the [contract](docs/CONTRACT.md#tool-selection) for authorization, tool selection, Hosted Pi, proposals, and acceptance limits.
 Use [repository commands](../../docs/MONOREPO.md) for separate recommendation tests, type checks, and module boundary checks.
 Use the [Linux deployment runbook](../../runtime/shell/docs/PERSONAL_AGENT_DEPLOYMENT.md) or [Windows runbook](../../runtime/shell/docs/WINDOWS_HOST.md) for host operations.
 
@@ -34,10 +34,10 @@ Configuration files are private (0600 on POSIX; protected user ACLs on Windows):
 - `~/.config/odk/runtime.env`: shared `ODK_WORKSPACE` and optional `ODK_STT_PORT` (default 17840).
 - `~/.config/odk/perosnal-agent.env`: Agent service and device settings. Pi owns model selection and credentials under `PI_CODING_AGENT_DIR`, which defaults to `~/.pi/agent`.
 - Typed judgments use the configured ordinary model when Jev is unavailable.
-  Set `ODK_JEV_PROVIDER=disabled` to avoid Jev requests for Intent routing and Overview.
+  Set `ODK_JEV_PROVIDER=disabled` to disable the optional classifier and its startup check.
   The Watch starts regardless of that setting, with a 30-minute heartbeat and no owner rules.
   `ODK_PROACTIVE_CONFIG` selects an owner rule file with its own heartbeat.
-  If an enabled Jev request fails, Overview uses local facts and reports an error state.
+  Dialogue, tool selection, Overview, and suggestions use the configured Pi generation model.
 - Jev credentials are optional. Opt into the personal profile through `ODK_PERSONAL_AGENT_CONFIG`; otherwise coding coordination is the default.
 
 STT defaults to the [device-local bridge](../local-stt-bridge/README.md) at `http://127.0.0.1:<ODK_STT_PORT>/inference`, which needs no key.
@@ -49,12 +49,12 @@ Only loopback `/inference` gets the credential-free whisper.cpp contract; other 
 ODK_PERSONAL_AGENT_STT_URL=https://api.openai.com/v1/audio/transcriptions
 ODK_PERSONAL_AGENT_STT_KEY_FILE=/absolute/private/stt.key
 ODK_PERSONAL_AGENT_STT_MODEL=whisper-1
-ODK_PERSONAL_AGENT_STT_LANGUAGE=zh
+ODK_PERSONAL_AGENT_STT_LANGUAGE=auto
 ODK_PERSONAL_AGENT_AUDIO_DEVICE=default
 ```
 
 `ODK_PERSONAL_AGENT_STT_PROVIDER=aliyun` selects DashScope multimodal-generation JSON explicitly, default model `qwen3-asr-flash`, default DashScope endpoint, and private `ALIYUNCS_TOKEN` instead of a key file.
-It sends inline WAV and system transcription context.
+It sends inline WAV and optional transcription context.
 Provider selection is never inferred from the URL.
 All providers share upload/deadline/response limits and safe errors below.
 
@@ -98,10 +98,16 @@ LF-delimited JSON (not an HTTP endpoint):
 {"v":1,"type":"status"}
 {"v":1,"type":"toggle"}
 {"v":1,"type":"cancel_recording"}
+{"v":1,"type":"stop_turn","ownerTurnId":"cb15657d-1dfe-444d-9b06-4abf0a5f8b90"}
 ```
 
 Status queries receive an immediate snapshot.
 Toggle commands acknowledge after their operation settles, so a recording retry cannot echo the previous error as a new failure.
+Speech and text use [one resident turn](docs/CONTRACT.md#durable-runtime).
+The resident remembers up to 5000 accepted text request IDs for 30 minutes in memory.
+An identical request from the same display receives the original admission without another execution.
+The same ID with different content or a different display receives a refusal.
+The display can retry a refused request.
 Connected clients receive state transitions immediately throughout recording and execution:
 
 ```json
@@ -109,20 +115,31 @@ Connected clients receive state transitions immediately throughout recording and
 ```
 
 States: `idle`, `recording`, `transcribing`, `thinking`, `error`.
-After transcription, `thinking` immediately publishes the recognized plain-text `transcript` before starting Pi.
-The display transcript is bounded to 4,096 UTF-16 code units with `[Transcript truncated]` inside the bound; Pi receives the full normalized request.
-During `thinking`, `message` contains accumulated visible assistant Markdown received from actual SDK streaming events.
+After the [private transcription task](docs/CONTRACT.md#durable-runtime), `thinking` publishes the recognized `transcript` before the assistant starts its turn.
+Pi receives the full request. The display keeps up to 4,096 UTF-16 code units, including `[Transcript truncated]` when necessary.
+During `thinking`, `message` contains visible assistant Markdown from the current Durable submission.
 Streaming snapshots coalesce to at most one per 100ms, with identical snapshots suppressed.
 State transitions and the authoritative final `idle` reply publish immediately.
 Partial and final replies are bounded to 16,384 UTF-16 code units with `[Response truncated]` inside the bound.
 
 The adapter subscribes before each prompt and unsubscribes in `finally`.
-It accumulates successful assistant messages from that request, separated by blank lines; thinking, tool arguments/results, and old conversation history never enter feedback.
-Failed/retried attempts are discarded without duplicating successful earlier narration.
-The final response uses those same accumulated successful messages, rather than searching persistent history.
+The adapter separates successful assistant messages with blank lines.
+It excludes reasoning, tool arguments, tool results, and previous requests.
+The adapter discards failed and incomplete attempts.
+The final response uses the successful messages from this submission.
 Failure replaces partial output with safe recovery text and retains the transcript.
-A new recording or shutdown clears both fields; late callbacks and pending timers cannot change finished requests.
-Busy toggles are ignored, not queued.
+A new recording or shutdown clears both fields.
+Late callbacks and timers cannot change finished requests.
+The service ignores toggles while it processes a request.
+
+**Stop response** is available during `thinking` when the resident advertises `stopInput: true`.
+Send `stop_turn` with the exact `ownerTurnId` from that status.
+The resident ignores a repeated or obsolete ID.
+It withdraws the control immediately and clears the draft after it accepts the stop.
+The next turn must wait for cleanup.
+An operation that already started can still take effect.
+See [generation ownership](docs/CONTRACT.md#durable-runtime) for the effect on child tasks.
+
 Toggle begins recording and a second toggle submits manually.
 `cancelInput: true` advertises explicit recording cancellation.
 Clients send `cancel_recording` only when the resident advertises this capability and reports `recording`.
@@ -166,25 +183,27 @@ These contain user speech and coding context: protect and retain/delete them acc
 
 ## Pi runtime
 
-Both resident profiles use Pi Durable 1.4.0 with its Code Mode extension.
-Proposals, home briefings, and proposal phrasing use isolated in-memory Durable conversations.
-Hosted Pi workers retain Coding Agent 1.4.0 and their existing task-control contract.
+[Pi Durable](package.json) runs both resident profiles, the child agents, and Hosted Pi.
+The coordinator and Hosted Pi use separate sets of direct tools and Code Mode tools.
+Private judgments and recommendation generation use isolated memory stores.
+The [bot guide](docs/AGENT_TASKS.md#bot-conversations) describes direct messages, assignments, and discussion rooms.
+Hosted Pi retains its task-control protocol and Console history positions.
 The [runtime contract](docs/CONTRACT.md#durable-runtime) owns storage, legacy context, recovery authority, and provider tool visibility.
 The [Mem0 contract](docs/CONTRACT.md#mem0-setup) gives configuration, scope, and migration instructions.
 The [memory evaluation](docs/MEMORY_EVALUATION.md) gives the public dataset test and its limits.
 The [design research](docs/PERSONAL_AGENT_RESEARCH.md) records 24 surveyed repositories, Pi integration choices, and remaining host acceptance.
 Read its [SSH acceptance procedure](docs/PERSONAL_AGENT_RESEARCH.md#ssh-acceptance) to test the isolated real SSH transport.
 Project settings are untrusted; only the operator agent directory supplies session configuration.
-Generic write/edit/bash/powershell definitions are denied even on resume. [Managed sessions](docs/CONTRACT.md) owns discovery, batching, partial-effect recovery, loader settings and check-history details; [intent routing](docs/CONTRACT.md) owns active/direct tool behavior.
+The [tool selection contract](docs/CONTRACT.md#tool-selection) defines the current tools and their access limits.
+The resident excludes general write, edit, and shell tools after a restart.
 
-Coding Agent worker cache warming reads global settings; this integration does not rewrite them.
-An operator who wants no idle provider refresh sets `"cacheWarming": "off"`; session overrides cannot disable it.
+The host reads operator settings without changing the global cache policy.
 
 ## Transcription language and context
 
-Chinese transcription defaults to `zh`. `ODK_PERSONAL_AGENT_STT_LANGUAGE` accepts two or three lowercase letters for an upstream-supported language code (for example `zh` or `en`), or `auto`.
-Region tags such as `zh-CN` are rejected; a language hint does not select Simplified versus Traditional Chinese.
-Syntactic validation does not guarantee the configured provider supports a particular code.
+The provider identifies the spoken language by default.
+Set `ODK_PERSONAL_AGENT_STT_LANGUAGE` to `auto` or a supported two-letter or three-letter lowercase language code.
+The host rejects region tags such as `zh-CN`.
 
 Loopback HTTP/HTTPS with pathname exactly `/inference` uses whisper.cpp multipart semantics.
 Automatic detection sends `language=auto`.
@@ -192,24 +211,18 @@ Every request sends `translate=false`, preserving the spoken language, including
 For other endpoints, including standard OpenAI `/v1/audio/transcriptions`, `auto` omits `language` and no `translate` field is sent.
 A loopback URL with a different pathname is not inferred to be whisper.cpp.
 
-`ODK_PERSONAL_AGENT_STT_PROMPT` supplies a transcription example/context through the multipart `prompt` field.
-Its default is:
-
-```text
-在 Open DeskOS 的 CM5 上，用 Pi Agent 检查 ESP32-P4。按 MIC 说话，按 Back 返回。查看 Markdown、GitHub 和 TypeScript。
-```
-
-Set this variable to your own short example or vocabulary context, at most 1,024 UTF-16 code units; an explicitly empty value disables the prompt field.
-The override is sent verbatim, not treated as an agent instruction.
+The resident supplies no default vocabulary.
+Set `ODK_PERSONAL_AGENT_STT_PROMPT` to provide up to 1,024 UTF-16 code units of recognition context.
+An empty value omits the prompt.
+The provider receives the exact configured text.
 Restart the service after configuration changes.
 The local mapping to `initial_prompt` follows [whisper.cpp v1.8.2 server source](https://github.com/ggml-org/whisper.cpp/blob/v1.8.2/examples/server/server.cpp#L551-L553).
 
-After the complete response is validated, `opencc-js` pinned at 1.4.2 (`opencc-js/t2cn`, `Converter({ from: 't', to: 'cn' })`) normalizes Chinese transcription to Simplified Chinese.
-The display and agent use the same normalized text, subject only to the display length bound.
-English spelling, case, punctuation and internal line breaks are preserved; surrounding whitespace is trimmed.
-Agent instructions default to Simplified Chinese while respecting explicit requests for another language.
+The resident validates the complete transcript and trims surrounding whitespace.
+It preserves the original characters, punctuation, and internal line breaks.
+The display and agent receive the same text within the display limit.
+The agent follows the language of the owner.
 
-Normalization changes written Chinese forms; it does not repair misheard words.
 Vocabulary context may help product-name recognition but cannot guarantee accurate English or mixed-language recognition.
 Audio capture quality, provider support, and the configured model still determine recognition quality.
 No model download or device configuration change is performed by this adapter.
@@ -226,7 +239,8 @@ Built-in Pi extension discovery is disabled for this headless session.
 
 ## Verification boundary
 
-Default tests are offline: real SDK/resource-loading, socket/state/stream/capture fixtures, WASM VAD, STT fake transport, language normalization, lifecycle and recovery contracts.
+The default tests use Pi Durable, offline providers, local sockets, and simulated recordings.
+They check resource loading, streaming, voice activity detection, language conversion, and recovery.
 They do not prove live provider, physical microphone, deployed service or host acceptance.
 Open acceptance limits live in the contract.
 A real voice/coding acceptance needs separately authorized capture, transcription and verified work on each configured host.
@@ -243,7 +257,10 @@ An exact command submitted from the text field opens the same native control.
 Secrets do not enter conversation history or status broadcasts.
 `/model` lists authenticated native Pi models. `/thinking` lists levels supported by the selected model.
 Selections update the resident and save native Pi defaults.
-Startup uses Pi's new-session selection from those defaults. Legacy conversation imports cannot replace model settings.
+An explicit model takes precedence over the saved Pi scope and defaults.
+When no enabled model is available, startup reports the configuration error.
+An unavailable saved model cannot redirect requests to another provider outside that scope.
+Legacy conversation imports cannot replace model settings.
 Configuration changes require an idle Agent. Close cancels an unfinished login.
 
 Use Pi `/login` on CM5 as the service user to configure credentials outside the Shell.
@@ -260,7 +277,7 @@ Pi serializes and parses classifier requests through `ModelRuntime.classify()`.
 The host retains deadlines, response limits, and the existing typed judgment contract.
 Only `stopReason: "stop"` supplies answers. Jev is not a chat model and is excluded from `/model`.
 Other typed judgments use the ordinary model if Jev is unavailable.
-Overview uses local facts and reports an error if an enabled Jev request fails.
+The [saved Intent judge](docs/CONTRACT.md#saved-intent-judgments) checks conditions and requested changes.
 No OpenCode-specific key file is required.
 
 The service environment file is `~/.config/odk/perosnal-agent.env`.
@@ -280,8 +297,8 @@ Unresolved bound replies still block further replies to the same session.
 
 Overview generation selects integer entries from a host-supplied source catalog.
 The model chooses source order and grouping, without copying values or reference syntax.
-Every current service can supply one complete fact within the 240-character display budget.
-The host completes a partial selection in importance order, then compiles it into the source-bound template.
+An empty or partial selection is valid.
+Only explicit owner pins can add facts within the 240-character display budget.
 Current readings supply labels, values, units, and declared icons.
-Required-source coverage, output limits, and source-change checks still apply.
+The host checks disclosure, output limits, and source changes.
 Source-only loading or error facts do not count as a successful model summary.

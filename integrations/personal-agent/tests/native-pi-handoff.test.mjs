@@ -1,4 +1,4 @@
-import {createJevIntentRouter} from './helpers/isolated-provider.mjs'
+import { externalPiSession } from './helpers/external-pi.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -9,7 +9,7 @@ import { DefaultResourceLoader, SessionManager, SettingsManager } from '@earendi
 import { createPersonalAgent } from '../src/agent.mjs'
 
 import { taskRequest } from '../src/task-client.mjs'
-import { assistant, fixtureModel, offlineSession, until } from './helpers/pi-fixture.mjs'
+import { assistant, fixtureModel, until } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -71,7 +71,7 @@ test('Personal Agent idle, followUp and normal Enter instructions execute in the
   const idlePrompt = '继续原来的任务，把 idle-marker.txt 写成 idle-delivered。'
   const queuedPrompt = '继续原来的任务，把 queued-marker.txt 写成 queued-delivered，作为下一轮执行。'
   const steerPrompt = '继续原来的任务，把 steer-marker.txt 写成 steer-delivered。'
-  worker = await offlineSession({ cwd: project, agentDir, resourceLoader: loader,
+  worker = await externalPiSession({ cwd: project, agentDir, resourceLoader: loader,
     tools: ['write'], sessionManager: SessionManager.create(project, join(dir, 'native-sessions')) }, async context => {
     const user = context.messages.filter(message => message.role === 'user').at(-1)
     const text = typeof user?.content === 'string' ? user.content : user?.content?.map(part => part.text || '').join('')
@@ -91,11 +91,7 @@ test('Personal Agent idle, followUp and normal Enter instructions execute in the
 
   let coordinator, activePrompt, behavior
   bot = await createPersonalAgent({ stateDir: join(dir, 'bot'), personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') } }, {
-    createIntentRouter: () => createJevIntentRouter({ env: { TYPESAFE_API_KEY: 'fixture-only' }, fetchImpl: async (_url, options) => {
-      const { questions } = JSON.parse(options.body)
-      return Response.json({ model: 'jev-fixture', answers: { intent: { type: 'choice', choice: 'session_continue', confidence: 1,
-        probabilities: Object.fromEntries(Object.keys(questions.intent.criteria).map(key => [key, key === 'session_continue' ? 1 : 0])) } } })
-    } }),
+    createToolSelector: () => async () => ({ tools: ['coding_targets','coding_tasks_list','coding_task_status','coding_task_prompt'] }),
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel,
       getAuth: async () => ({auth: {apiKey: 'offline-fixture'}}), streamSimple: (_model, context) => {
         const reply = () => {

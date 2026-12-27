@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
+const { projectConversationFrame } = require('../src/personal-agent-frame')
 
 test('the composer keeps voice and keyboard controls while suggestions use the conversation', () => {
   let page, markup
@@ -60,7 +61,9 @@ function fixture({ readiness = false, hidden = false, startTime = Date.now() } =
   const originalMount = window.odkPersonalAgentSuggestions.mount
   window.odkPersonalAgentSuggestions.mount = (...args) => originalMount(args[0], { ...(args[1] || {}), onState: record })
   const controller = window.odkPersonalAgentSuggestions.mount(content, { focusInput: () => local.focus() })
-  const render = status => controller.update(status)
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/core/openui-dom.js'), 'utf8'),
+    { window, document, console })
+  const render = status => controller.update(projectConversationFrame(status))
 
   return { controller, surface, content, local, commands, ready, render, window, events, document, observers, states, markdown,
     state() { return states.at(-1) || { caption: '', detail: '' } },
@@ -140,7 +143,7 @@ test('a generated scheduled ride has one next step with or without a fresh previ
   f.render({ state: 'idle', proposals: [p] })
   const nodes = flatten(f.content)
   assert.deepEqual(nodes.filter(n => n.className === 'personal-agent-proposal-next-step').map(n => n.textContent), [nextStep])
-  assert.equal(f.content.querySelector('.personal-agent-ride-card'), null)
+  assert.equal(f.content.querySelector('.personal-agent-preview-fields'), null)
   assert.equal(nodes.some(n => n.textContent === 'Get current quote'), false)
 
   f.render({ state: 'idle', proposals: [{ ...p, status: 'expired', ridePreview: undefined, rideEstimateAvailable: true, rideEstimateLabel: '查询最新预估价' }] })
@@ -261,7 +264,7 @@ test('page replacement retains uncertain execution reservations and releases old
   await f.controller.destroy()
   await later.click()
   const replacement = f.window.odkPersonalAgentSuggestions.mount(f.content)
-  replacement.update({ state: 'idle', proposals: [p] })
+  replacement.update(projectConversationFrame({ state: 'idle', proposals: [p] }))
   assert.equal(flatten(f.content).find(n => n.dataset.proposalAction === 'execute').disabled, true)
   assert.equal(f.commands.length, 1)
   assert.match(f.state().detail, /do not repeat an uncertain action/)
@@ -447,7 +450,7 @@ test('ride details are read-only and explicit endpoint selection enters the ordi
   f.window.odkPersonalAgent.sendText = async text => { turns.push(text); return { accepted: true } }
   const ride = { ...proposal(), action: null, confirmation: '', ridePreview: { handle: 'preview-handle', status: 'choose_places', sandbox: true, expiresAt: Date.now() + 60000, measuredAt: new Date().toISOString(), from: [{ handle: 'from-a', name: '<script>起点甲</script>', city: '测试市', address: '测试路' }, { handle: 'from-b', name: '起点乙', city: '测试市' }], to: [{ handle: 'to-a', name: '终点', city: '测试市' }] } }
   f.render({ state: 'idle', proposals: [ride], proposalPopup: true })
-  assert.equal(f.content.querySelector('.personal-agent-ride-route').hidden, true);  assert.equal(turns.length, 0); assert.equal(f.commands.filter(c => c.type === 'proposal_respond').length, 0)
+  assert.equal(f.content.querySelector('.personal-agent-preview-fields').hidden, true);  assert.equal(turns.length, 0); assert.equal(f.commands.filter(c => c.type === 'proposal_respond').length, 0)
   assert.match(f.state().detail, /Sandbox preview, so no real trip\./)
   assert.ok(flatten(f.content).some(n => n.textContent.includes('<script>起点甲</script>')))
   const selects = flatten(f.content).filter(n => n.tagName === 'SELECT')
@@ -469,7 +472,7 @@ test('actual service, private socket and Shell client refresh a restored legacy 
   const { PersonalAgentService } = await load('service.mjs'), { listen } = await load('socket.mjs')
   const { createIntentStore, createIntentRuntime, proposalStateStore, ProactiveWatch, ROUTINE_FILENAME } = await load('recommendations/index.mjs')
   const { createRidePreview } = await load('didi/preview.mjs')
-  const { createProposalTools } = await load('proactive-tools.mjs'), { guardIntentTools } = await load('intent-routing.mjs')
+  const { createProposalTools } = await load('proactive-tools.mjs'), { guardTurnTools } = await load('turn-tools.mjs')
   const { protectProactivePath } = await load('proactive-private.mjs')
   const { createPersonalAgentClient } = require('../src/personal-agent-client.js')
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'odk-ride-wire-'))); protectProactivePath(dir)
@@ -481,7 +484,7 @@ test('actual service, private socket and Shell client refresh a restored legacy 
   const f = fixture()
   const service = new PersonalAgentService({ record: async () => assert.fail('No capture'), transcribe: async () => assert.fail('No transcription'), prompt: async text => {
     turns.push(text); currentText = text
-    const tool = guardIntentTools(createProposalTools(() => watch, () => currentText, { intentPreviews: true }), () => 'ride').find(t => t.name === 'personal_agent_ride_preview')
+    const tool = guardTurnTools(createProposalTools(() => watch, () => currentText, { intentPreviews: true }), () => new Set(['personal_agent_ride_preview'])).find(t => t.name === 'personal_agent_ride_preview')
     await tool.execute('owner-refresh', { handle: text.split(' ')[1] }, new AbortController().signal)
     return '新预览已刷新，请重新选择地点。'
   } })
@@ -491,7 +494,7 @@ test('actual service, private socket and Shell client refresh a restored legacy 
     return { previews, watch: new ProactiveWatch({ config: { version: 2, pollMs: 60000, maxAgeMs: 300000, cooldownMs: 60000, maxCandidates: 8, maxPush: 3, rules: [], suppressed: [], snoozed: {} }, intents, now: () => now,
       loadState: checkpoint.load, saveState: checkpoint.save, publish: frame => service.propose(frame), save: async () => {}, read: async () => null,
       generate: async ({ topics }) => ({ suggestions: [{ topicId: topics[0].id, key: 'ride', advice: '查看行程。', nextStep: '选择起点和终点后查看报价。', evidenceIds: topics[0].evidence.map(e => e.id) }] }),
-      judge: async ({ candidates }) => ({ model: 'jev-test', answers: Object.fromEntries(candidates.map(c => [c.id, { probability: 0.95, groundingProbability: 0.95, threshold: 0.8 }])) }) }) }
+    }) }
   }
   watch = make().watch; service.attachWatch(watch); service.setState('idle', 'Ready')
   await watch.tick(); const old = watch.list()[0].ridePreview; await watch.presented([watch.list()[0].id]); await watch.close()
@@ -969,7 +972,7 @@ test('prepared ride quote is primary and reachable before collapsed details or f
   const p = { ...proposal(), action: null, confirmation: '', advice: 'Go to the gym.', ridePreview: { handle: 'preview-handle', expiresAt: Date.now() + 60000, measuredAt: new Date().toISOString(), from: [{ handle: 'from-a', name: 'Office' }], to: [{ handle: 'to-a', name: 'Gym' }] } }
   f.render({ state: 'idle', proposals: [p], proposalPopup: true })
   const article = f.content.querySelector('.personal-agent-proposal')
-  const details = f.content.querySelector('.personal-agent-ride-route')
+  const details = f.content.querySelector('.personal-agent-preview-fields')
   const quote = flatten(article).find(n => n.tagName === 'BUTTON' && n.textContent === 'Get current quote')
   assert.equal(details.hidden, true)
   assert.equal(details.contains(quote), false, 'The next action cannot require discovering a disclosure')
@@ -987,7 +990,7 @@ test('quote action opens ambiguous place selection without dispatching a turn', 
   f.render({ state: 'idle', proposals: [p], proposalPopup: true })
   await flatten(f.content).find(n => n.tagName === 'BUTTON' && n.textContent === 'Get current quote').click()
   assert.equal(turns.length, 0)
-  assert.equal(f.content.querySelector('.personal-agent-ride-route').hidden, false)
+  assert.equal(f.content.querySelector('.personal-agent-preview-fields').hidden, false)
   assert.equal(flatten(f.content).find(n => n.tagName === 'SELECT').focused, true)
 })
 
@@ -1011,7 +1014,7 @@ test('quote delivery failure is visible outside collapsed details without claimi
   const status = f.content.querySelector('.personal-agent-proposal-request-status')
   assert.match(status.textContent, /Delivery is unconfirmed/)
   assert.equal(status.attributes.role, 'status')
-  assert.equal(f.content.querySelector('.personal-agent-ride-route').contains(status), false)
+  assert.equal(f.content.querySelector('.personal-agent-preview-fields').contains(status), false)
   assert.equal(quote.disabled, true)
 })
 test('feedback memory redraw and page replacement cannot replay a submitted ride quote', async () => {
@@ -1024,11 +1027,11 @@ test('feedback memory redraw and page replacement cannot replay a submitted ride
   assert.equal(flatten(f.content).find(n => n.textContent === 'Get current quote').disabled, true)
   await f.controller.destroy()
   const replacement = f.window.odkPersonalAgentSuggestions.mount(f.content)
-  replacement.update({ state: 'idle', proposals: [p] })
+  replacement.update(projectConversationFrame({ state: 'idle', proposals: [p] }))
   assert.equal(flatten(f.content).find(n => n.textContent === 'Get current quote').disabled, true)
   assert.match(f.content.querySelector('.personal-agent-proposal-request-status').textContent, /Quote requested/)
   assert.equal(turns.length, 1)
-  replacement.update({ state: 'idle', proposals: [{ ...p, ridePreview: { ...p.ridePreview, handle: 'fresh-preview' } }] })
+  replacement.update(projectConversationFrame({ state: 'idle', proposals: [{ ...p, ridePreview: { ...p.ridePreview, handle: 'fresh-preview' } }] }))
   assert.equal(flatten(f.content).find(n => n.textContent === 'Get current quote').disabled, false)
   await replacement.destroy()
 })
@@ -1047,7 +1050,7 @@ test('expired ride preview exposes refresh as the primary recovery action', asyn
   f.render({ state: 'idle', proposals: [p], proposalPopup: true })
   const refresh = flatten(f.content).find(n => n.tagName === 'BUTTON' && n.textContent === 'Refresh preview')
   assert.equal(refresh.className, 'personal-agent-proposal-primary')
-  assert.equal(f.content.querySelector('.personal-agent-ride-route').contains(refresh), false)
+  assert.equal(f.content.querySelector('.personal-agent-preview-fields').contains(refresh), false)
   await refresh.click()
   assert.deepEqual(turns, ['刷新行程 preview-handle'])
 })
@@ -1083,7 +1086,7 @@ test('live acceptance entry follows the actual inline route and quote controller
   }
   const routeVisible = load('rideRouteVisibility'), quoteAction = load('rideQuoteAction')
   assert.equal(routeVisible(p), true)
-  const route = f.content.querySelector('.personal-agent-ride-route')
+  const route = f.content.querySelector('.personal-agent-preview-fields')
   assert.equal(route.hidden, true, 'A unique actual route needs no disclosure')
   assert.equal(routeVisible({ ...p, ridePreview: { ...p.ridePreview, from: [{ handle: 'from-a', name: 'Wrong office' }] } }), false)
   assert.throws(() => quoteAction({ ...p, ridePreview: { ...p.ridePreview, from: [{ handle: 'forged-handle', name: 'Office' }] } }, true), /quote|route/i)
@@ -1137,7 +1140,7 @@ test('a composed OpenUI bubble states its advice exactly once across the real DO
   assert.equal(flatten(bubble).filter(node => node.className?.split(/\s+/).includes('personal-agent-preview-card')).length, 1, 'one card surface')
 })
 
-test('a restated advice sentence in a card Heading is refused before publication', async () => {
+test('an OpenUI heading can reuse advice only with grounded numbers', async () => {
   const { integrationURL } = require('./helpers/repo-root')
   const { parseSuggestionDocument } = await import(integrationURL('personal-agent/src/recommendations/index.mjs'))
   const { validateGeneratedBatch } = await import(integrationURL('personal-agent/src/recommendations/index.mjs'))
@@ -1156,22 +1159,27 @@ b1 = ApprovedAction("open")`
       { id: 'e0', readingId: 'commute.traffic', field: 'minutes', value: 52, state: 'live', measuredAt: new Date().toISOString() },
       { id: 'e1', readingId: 'commute.traffic', field: 'baselineMinutes', value: 24, state: 'live', measuredAt: new Date().toISOString() },
     ] }]
-  assert.throws(() => validateGeneratedBatch({ suggestions }, topics, 8), /restates advice/i)
+  assert.throws(() => validateGeneratedBatch({ suggestions }, topics, 8), /number no cited observation supplies/i)
+  topics[0].evidence.push({ id: 'e2', readingId: 'commute.traffic', field: 'delayMinutes', value: 28, state: 'live', measuredAt: new Date().toISOString() })
+  const [accepted] = validateGeneratedBatch({ suggestions }, topics, 8)
+  assert.equal(accepted.advice, sentence)
+  assert.ok(accepted.uiText.includes(sentence))
+  assert.deepEqual(accepted.ui, suggestions[0].ui)
 })
 
-test('a stored legacy preview does not redraw advice as a second summary', () => {
+test('unbound preview text cannot add content to a proposal', () => {
   const f = fixture()
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/core/openui-dom.js'), 'utf8'),
     { window: f.window, document: f.document, console })
   const sentence = '行程缺口 22 分钟。'
   const p = { ...proposal(), advice: sentence,
-    preview: { summary: sentence, items: [{ label: '缺口', value: '22 分钟' }] } }
+    preview: { summary: 'REMOVED_HEADING', items: [{ label: 'REMOVED_FIELD', value: '990' }] } }
   f.render({ state: 'idle', proposals: [p], proposalPopup: true })
   const bubble = f.content.querySelector('.agent-message-bubble')
   assert.ok(bubble)
   const text = flatten(bubble).map(node => node.textContent).join(' ')
-  assert.equal(text.split(sentence).length - 1, 1, 'legacy preview.summary restating advice is suppressed')
-  assert.ok(text.includes('缺口') && text.includes('22 分钟'), 'distinct readings still render')
+  assert.equal(text.split(sentence).length - 1, 1)
+  assert.doesNotMatch(text, /REMOVED_HEADING|REMOVED_FIELD|990/)
 })
 
 test('an offered OpenUI ride reminder starts a ride through one primary button without submitting an order', async () => {
@@ -1198,4 +1206,86 @@ test('an offered OpenUI ride reminder starts a ride through one primary button w
   assert.equal(f.content.querySelector('[data-proposal-action="ride-start"]').dataset.proposalId, other.id)
   f.render({ state: 'idle', proposals: [p], proposalCapabilities: { read: true, respond: false, acknowledge: false } })
   assert.equal(f.content.querySelector('[data-proposal-action="ride-start"]'), null)
+})
+
+test('the renderer does not translate stored provider objects into controls or text', () => {
+  const f = fixture()
+  f.window.odkPersonalAgent.sendText = async () => assert.fail('No request from provider data')
+  const p = { ...proposal(), action: null, confirmation: '', ridePreview: { handle: 'p1', expiresAt: Date.now() + 60000,
+    from: [{ handle: 'p2', name: 'OLD_PROVIDER_CONTENT' }], to: [{ handle: 'p3', name: 'Destination' }] } }
+  f.controller.update({ state: 'idle', proposals: [p] })
+  const view = flatten(f.content)
+  assert.equal(view.some(n => n.tagName === 'SELECT'), false)
+  assert.doesNotMatch(view.map(n => n.textContent).join(' '), /OLD_PROVIDER_CONTENT|Get current quote/)
+})
+
+test('the host owns questions and the renderer rejects unknown values and stale forms', async () => {
+  const f = fixture()
+  const turns = []
+  f.window.odkPersonalAgent.sendText = async text => { turns.push(text); return { accepted: true } }
+  const preview = { handle: 'test-preview', expiresAt: Date.now() + 10000,
+    from: [{ handle: 'from-a', name: 'One' }, { handle: 'from-b', name: 'Two' }], to: [{ handle: 'to-a', name: 'Three' }] }
+  const p = { ...proposal(), action: null, confirmation: '', ridePreview: preview }
+  const frame = projectConversationFrame({ state: 'idle', proposals: [p] })
+  assert.equal(frame.proposals[0].ridePreview, undefined)
+  assert.equal(frame.proposals[0].questionForm.questions.length, 2)
+  assert.equal(p.ridePreview, preview)
+  const forged = { ...proposal(), questionForm: frame.proposals[0].questionForm, continuation: { decision: 'accept' } }
+  const [safe] = projectConversationFrame({ proposals: [forged] }).proposals
+  assert.equal(safe.questionForm, undefined)
+  assert.equal(safe.continuation, undefined)
+  f.controller.update(frame)
+  const select = flatten(f.content).find(n => n.tagName === 'SELECT')
+  const quote = flatten(f.content).find(n => n.textContent === 'Get current quote')
+  select.value = 'unlisted'
+  await quote.click()
+  assert.deepEqual(turns, [])
+  select.value = 'from-b'
+  f.advance(11000)
+  await quote.click()
+  assert.deepEqual(turns, [])
+})
+
+test('an open question drops its readings and quote action at expiry without another status', async () => {
+  const now = Date.now(), f = fixture({ startTime: now }), turns = []
+  f.window.odkOpenUIDOM = require('../src/renderer/core/openui-dom.js')
+  f.window.odkPersonalAgent.sendText = async text => { turns.push(text); return { accepted: true } }
+  const p = { ...proposal(), action: null, confirmation: '', ridePreview: {
+    handle: 'fresh', expiresAt: now + 10000, from: [{ handle: 'a', name: 'Office' }], to: [{ handle: 'b', name: 'Gym' }],
+    items: [{ productName: 'Standard', priceText: '24' }],
+  } }
+  const frame = { state: 'idle', proposals: [p], proposalPopup: true }
+  f.render(frame)
+  const quote = f.content.querySelector('[data-proposal-action="ride-quote"]')
+  assert.ok(quote)
+  assert.equal(f.content.querySelector('.personal-agent-preview-value')?.textContent, '24')
+  f.advance(10000)
+  assert.equal(f.content.querySelector('.personal-agent-preview-value'), null)
+  assert.equal(f.content.querySelector('[data-proposal-action="ride-quote"]'), null)
+  await quote.click()
+  const refresh = f.content.querySelector('[data-proposal-action="ride-refresh"]')
+  assert.equal(refresh.className, 'personal-agent-proposal-primary')
+  await refresh.click()
+  f.render(frame)
+  await f.content.querySelector('[data-proposal-action="ride-refresh"]').click()
+  assert.deepEqual(turns, ['刷新行程 fresh'])
+})
+
+test('a generated OwnerStep follows its host text across topics without adding a command', () => {
+  const nextStep = 'Compare the reported delays.'
+  const p = { ...proposal(), action: null, confirmation: '', nextStep,
+    ui: { type: 'Suggestion', props: {}, children: [
+      { type: 'Stack', props: {}, children: [{ type: 'OwnerStep', props: { text: nextStep } }] },
+    ] } }
+  for (const [input, visible] of [[p, true], [{ ...p, nextStep: 'Unrelated stored text' }, false],
+    [{ ...p, action: proposal().action }, false], [{ ...p, ui: undefined }, false]]) {
+    const f = fixture()
+    f.render({ state: 'idle', proposals: [input] })
+    const nodes = flatten(f.content)
+    const steps = nodes.filter(node => node.className === 'personal-agent-proposal-next-step')
+    assert.deepEqual(steps.map(node => node.textContent), visible ? [nextStep] : [])
+    assert.ok(!nodes.some(node => node.tagName === 'BUTTON' && [nextStep, 'Run action'].includes(node.textContent)))
+    if (visible) assert.doesNotMatch(f.state().detail, /No executable action/)
+    assert.deepEqual(f.commands, [])
+  }
 })

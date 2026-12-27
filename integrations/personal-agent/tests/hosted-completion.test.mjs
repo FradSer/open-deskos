@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { createHostedCompletionTool } from '../src/agent-plugins/hosted-completion.mjs'
-import { guardIntentTools } from '../src/intent-routing.mjs'
+import { createHostedCompletionTool, verifiedHostedChecks } from '../src/agent-plugins/hosted-completion.mjs'
+import { guardTurnTools } from '../src/turn-tools.mjs'
 
 const digest = value => 'sha256:' + createHash('sha256').update(value).digest('hex')
 const identity = { target: 'mac', project: '/fixture/project', taskId: randomUUID() }
@@ -88,12 +88,44 @@ test('history pagination is bounded and cancellation cannot publish a late pass'
   await assert.rejects(cancelled.tool.execute('verify', identity, controller.signal), /abort/i)
 })
 
-test('task result verification is read-only and unavailable outside an allowed task workflow', async () => {
+test('task result verification is read-only and unavailable without explicit tool selection', async () => {
   const f = fixture()
   assert.equal(f.tool.annotations.readOnlyHint, true)
-  let intent = 'conversation'
-  const [tool] = guardIntentTools([f.tool], () => intent)
-  await assert.rejects(tool.execute('verify', identity), /intent/i)
-  intent = 'task_query'
+  const selected = new Set()
+  const [tool] = guardTurnTools([f.tool], () => selected)
+  await assert.rejects(tool.execute('verify', identity), /unavailable/i)
+  selected.add(f.tool.name)
   assert.equal((await tool.execute('verify', identity)).structuredContent.verification.status, 'passed')
+})
+
+test('hosted verification preserves command evidence without using command names as learning labels', async () => {
+  const facts = []
+  for (const command of ['pnpm test', 'pnpm typecheck', 'git diff --check', 'uv run pytest', 'custom-check --private']) {
+    const events = fixture().events
+    events[2].codingCheck.command = command
+    events[2].codingCheck.commandDigest = digest(command)
+    const f = fixture({ events })
+    const result = await f.tool.execute('verify', identity)
+    assert.equal(result.structuredContent.verification.status, 'passed')
+    const receipt = f.inputs[0].receipts[0]
+    assert.equal(JSON.parse(receipt.text).codingCheck.command, command)
+    assert.equal(Object.hasOwn(receipt, 'checkLabel'), false)
+    const { learningFacts } = verifiedHostedChecks(result)
+    assert.equal(learningFacts.length, 1)
+    assert.equal(learningFacts[0].text.includes(command), false)
+    facts.push(learningFacts[0].text)
+  }
+  assert.equal(new Set(facts).size, 1)
+  assert.match(facts[0], /matching source samples/)
+})
+
+test('only a known read can preserve a check after a subsequent tool call', async () => {
+  for (const name of ['read', 'grep', 'find', 'ls', 'tool_search', 'write']) {
+    const events = fixture().events
+    events.splice(-1, 0, { kind: 'tool', text: 'step', toolName: name, toolCallId: 'step' },
+      { kind: 'result', text: 'done', toolName: name, toolCallId: 'step', isError: false })
+    const f = fixture({ events })
+    const result = await f.tool.execute('verify', identity)
+    assert.equal(result.structuredContent.verification.status, name === 'read' ? 'passed' : 'needs_review', name)
+  }
 })

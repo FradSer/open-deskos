@@ -345,6 +345,34 @@ test('legacy composition cannot admit a consumer readiness request without a fra
 })
 
 
+test('Stop can only send for a trusted consumer and an exact active owner turn', async t => {
+  const trusted = {}, f = fixture({ isConsumerFrame: event => event === trusted })
+  t.after(() => f.host.stop())
+  const id = '473ff80b-3f0a-44f7-a474-fe7526bb4f98'
+  const calls = []
+  f.bot.stopTurn = turnId => { calls.push(turnId); return true }
+  const active = { state: 'thinking', stopInput: true, ownerTurnId: id }
+  f.bot.snapshot = () => active
+  await f.host.start()
+  const stop = f.handlers.get('odk-personal-agent-stop-turn')
+  assert.equal(typeof stop, 'function')
+  assert.deepEqual(stop({}, id), { sent: false })
+  assert.deepEqual(stop(trusted, id.toUpperCase()), { sent: false })
+  assert.deepEqual(stop(trusted, [id]), { sent: false })
+  for (const invalid of [{ stopInput: false }, { ownerOnly: true }, { replyTo: {} }, { state: 'recording' },
+    { state: 'unavailable' }, { ownerTurnId: 'ed951197-7200-4cab-8828-9f4f33a48556' }]) {
+    f.bot.snapshot = () => ({ ...active, ...invalid })
+    assert.deepEqual(stop(trusted, id), { sent: false })
+  }
+  f.bot.snapshot = () => active
+  const count = f.broadcasts.length
+  assert.deepEqual(stop(trusted, id), { sent: true })
+  assert.deepEqual(calls, [id])
+  assert.equal(f.broadcasts.length, count, 'transport cannot publish a completed turn')
+  await f.host.stop()
+  assert.deepEqual(stop(trusted, id), { sent: false })
+})
+
 test('recording cancellation blocks duplicate input until cleanup acknowledgement', async () => {
   const trusted = {}, f = fixture({ isConsumerFrame: event => event === trusted })
   f.bot.cancelRecording = () => { f.calls.push('cancel'); return true }
@@ -420,4 +448,24 @@ test('native Gmail source navigation only opens a currently offered message from
   status = { ...status, proposals: [{ ...p, status: 'expired' }] }
   assert.equal(await open(trusted, p.id, '18b123abcd'), false)
   assert.deepEqual(opened, ['https://mail.google.com/mail/#all/18b123abcd'])
+})
+
+test('only the current trusted Shell frame can request and receive a private bot conversation', async t => {
+  const trusted = {}
+  let current = trusted, calls = 0
+  const f = fixture({ isConsumerFrame: event => event === current })
+  t.after(() => f.host.stop())
+  const privateRead = Promise.withResolvers()
+  f.bot.botCommand = () => { calls++; return privateRead.promise }
+  await f.host.start()
+  const request = f.handlers.get('odk-personal-agent-bot')
+  const command = { action: 'read', id: 'reader' }
+  assert.deepEqual(await request({}, command), { ok: false, reason: 'unavailable' })
+  assert.equal(calls, 0)
+  const reply = request(trusted, command)
+  current = {}
+  privateRead.resolve({ ok: true, role: 'PRIVATE_ROLE' })
+  assert.equal((await reply).ok, false)
+  assert.equal(calls, 1)
+  assert.doesNotMatch(JSON.stringify(f.broadcasts), /PRIVATE_ROLE/)
 })

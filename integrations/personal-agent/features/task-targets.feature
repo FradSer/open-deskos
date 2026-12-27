@@ -97,6 +97,28 @@ Feature: Managed independent coding tasks
     Then the coordinator receives the safe known reason
     And unknown error text is replaced with a generic rejection
 
+  Scenario: A gateway receipt identifies the requested operation
+    Given the gateway binds a configured alias to the session project
+    When a confirmed suggestion reads that session history
+    Then its receipt completes the read without claiming task success
+    And the client rejects a different session or an invalid history page
+    When the host admits a prompt or a launch for the alias
+    Then the receipt confirms only admission to the canonical project
+
+  Scenario: A matching gateway request ID cannot identify a different session
+    Given a gateway response repeats the request ID
+    When its status names a different session or project
+    Then the client rejects the status
+    When a launch receipt has the wrong session, project, or provider or lacks admission
+    Then the outcome stays unknown with the original task ID and mutation ID
+    And the coordinator does not repeat the launch
+
+  Scenario: A gateway inventory stays inside its resolved project
+    Given the gateway resolves a configured alias
+    When a list also contains sessions from a sibling project
+    Then only the canonical project and its descendants reach the coordinator
+    And the inventory counts excluded sessions as missing
+
   Scenario: A shared Mac gateway uses native agent identities
     Given one configured Mac gateway for Pi, Codex, Claude, and additional native providers
     When the owner starts a task or replies to a displayed session

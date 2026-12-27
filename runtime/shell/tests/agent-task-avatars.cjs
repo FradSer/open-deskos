@@ -11,6 +11,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-child-avatars-'))
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 installGeometryFixtures(ipcMain)
+ipcMain.handle('odk-personal-agent-bot', () => ({ ok: true, bots: [] }))
 const saved = { taskId: '64a7f377-3169-447c-9b85-547a2454c28f', identity: { id: 'reporter', name: 'Reporter 中文', avatar: 'book', revision: 'a'.repeat(64) }, state: 'running', updatedAt: '2026-10-16T00:00:00.000Z' }
 let win
 const timer = setTimeout(() => finish(1), 60000)
@@ -50,10 +51,25 @@ app.whenReady().then(async () => {
       win.setContentSize(width, height)
       win.webContents.setZoomFactor(zoom)
       await evaluate(`(async()=>{await odkTheme.set(${JSON.stringify(theme)});window.dispatchEvent(new Event('resize'));await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`)
-      send({ state: 'live', tasks: [long] })
-      await waitFor(`document.querySelector('.agent-child-name')?.textContent === ${JSON.stringify(long.identity.name)}`)
-      const geometry = await evaluate(`(()=>{const row=document.querySelector('.agent-child'),name=row.querySelector('.agent-child-name'),list=document.querySelector('.agent-conversation'),composer=document.querySelector('.agent-composer'),r=row.getBoundingClientRect(),l=list.getBoundingClientRect(),c=composer.getBoundingClientRect();return {inside:r.left>=l.left-1&&r.right<=l.right+1,noOverflow:row.scrollWidth<=row.clientWidth+1,font:parseFloat(getComputedStyle(row.querySelector('.agent-child-state')).fontSize),separate:c.top>=l.bottom-1,literal:name.children.length===0}})()`)
-      assert(geometry.inside && geometry.noOverflow && geometry.font >= 14 && geometry.separate && geometry.literal, `${theme} ${width} ${zoom}: ${JSON.stringify(geometry)}`)
+      send({ state: 'live', tasks: [long], botRevision: saved.taskId })
+      await waitFor(`document.querySelector('.agent-child-name')?.textContent === ${JSON.stringify(long.identity.name)} && !!document.querySelector('.agent-child-open')`)
+      await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+      // History scrolls beneath the fixed composer. Its padding must keep the last action above the composer.
+      const geometry = await evaluate(`(()=>{
+        const row=document.querySelector('.agent-child'), list=document.querySelector('.agent-conversation')
+        const open=row.querySelector('.agent-child-open'), button=open.getBoundingClientRect()
+        const r=row.getBoundingClientRect(), l=list.getBoundingClientRect(), c=document.querySelector('.agent-composer').getBoundingClientRect()
+        return {
+          inside:r.left>=l.left-1 && r.right<=l.right+1,
+          noOverflow:row.scrollWidth<=row.clientWidth+1,
+          font:parseFloat(getComputedStyle(row.querySelector('.agent-child-state')).fontSize),
+          separate:c.top>=l.bottom-parseFloat(getComputedStyle(list).paddingBottom)-1 && r.bottom<=c.top+1,
+          reachable:open.contains(document.elementFromPoint(button.x+button.width/2,button.y+button.height/2)),
+          literal:row.querySelector('.agent-child-name').children.length===0,
+        }
+      })()`)
+      assert(geometry.inside && geometry.noOverflow && geometry.font >= 14 && geometry.separate && geometry.reachable && geometry.literal,
+        `${theme} ${width} ${zoom}: ${JSON.stringify(geometry)}`)
       if (theme === 'pixel') assert.equal(await evaluate(`document.querySelector('.agent-child-avatar svg').getAttribute('fill')`), 'currentColor')
     }
   }

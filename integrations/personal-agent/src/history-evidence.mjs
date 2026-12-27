@@ -1,6 +1,7 @@
 import { AssistantEntry, ResetEntry, ToolResultEntry, UserEntry } from '@earendil-works/pi-durable'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
+import { analysisContext } from './alma/pre-turn.mjs'
 import { memoryDigest } from './mem0.mjs'
 import { sensitiveMemoryPattern, stripLegacyMemoryContext } from './memory.mjs'
 
@@ -14,13 +15,15 @@ const MAX_SOURCE_BYTES = 32768
 const INDEX_RETRY_MS = 60000
 const MAX_INDEX_RETRY_MS = 15 * 60000
 
+function originalInput(entry, content) {
+  const offset = entry.data?.ownerOffset
+  return Number.isSafeInteger(offset) && offset >= REQUEST_MARKER.length && offset <= content.length
+    && content.slice(offset - REQUEST_MARKER.length, offset) === REQUEST_MARKER ? content.slice(offset) : undefined
+}
+
 function ownerText(entry, content) {
   if (entry.kind === OWNER_HISTORY_ENTRY) {
-    const offset = entry.data?.ownerOffset
-    return entry.data?.historyEligible !== false && !entry.data?.historyQuery && Number.isSafeInteger(offset)
-      && offset >= REQUEST_MARKER.length && offset <= content.length
-      && content.slice(offset - REQUEST_MARKER.length, offset) === REQUEST_MARKER
-      ? content.slice(offset) : undefined
+    return entry.data?.historyEligible !== false && !entry.data?.historyQuery ? originalInput(entry, content) : undefined
   }
   // A snapshot or generated wrapper can contain private context from an earlier request.
   if (stripLegacyMemoryContext(content) !== content) return undefined
@@ -36,9 +39,39 @@ function plainText(message) {
   }
 }
 
+// Read one completed exchange from the same journal as the reply. Never skip
+// over a private, cancelled or reset turn to retrieve an older conversation.
+export async function readAnalysisContext(conversation, context) {
+  const page = await conversation.entries({}, 32, undefined, context)
+  let answer, tool = false
+  for (const entry of page.items) {
+    if (ResetEntry.is(entry) || entry.kind === 'odk.legacy-context') return []
+    if (ToolResultEntry.is(entry)) tool = true
+    if (entry.kind === OWNER_HISTORY_ENTRY) {
+      if (!answer || !['exchange', 'owner'].includes(entry.data?.analysis) || entry.data.historyQuery) return []
+      const input = entry.model?.find(item => item.role === 'user')
+      const raw = input && plainText(input)
+      const text = raw && originalInput(entry, raw)
+      if (!text || sensitiveMemoryPattern.test(text) || /^(?:remember|forget)\b|^(?:记住|忘记)/iu.test(text.trim())) return []
+      const messages = [{ role: 'user', text }]
+      if (!tool && entry.data.analysis === 'exchange' && !entry.data.historyUserOnly && !sensitiveMemoryPattern.test(answer)) {
+        messages.push({ role: 'assistant', text: answer })
+      }
+      return analysisContext(messages)
+    }
+    if (UserEntry.is(entry)) return []
+    if (AssistantEntry.is(entry) && !answer) {
+      const message = entry.model?.findLast(item => item.role === 'assistant')
+      if (message?.stopReason !== 'stop') return []
+      answer = plainText(message)
+    }
+  }
+  return []
+}
+
 /** Read eligible source exchanges for ingestion. Durable owns the conversation and reset boundary.
  * @param {import('@earendil-works/pi-durable').Conversation} conversation
- * @param {import('@earendil-works/chord').Context} context
+ * @param {import('@earendil-works/chord/context').Context} context
  */
 export async function readResidentHistory(conversation, context) {
   const entries = []
@@ -190,7 +223,7 @@ export async function createHistoryEvidence(scope, query, signal) {
 /** @param {() => Awaited<ReturnType<typeof createHistoryEvidence>>|undefined} current */
 export function createHistoryTools(current) {
   return [defineTool({
-    name: 'history_search', label: 'Search conversation memory', exposure: 'codemode', executionMode: 'sequential',
+    name: 'history_search', label: 'Search conversation memory', executionMode: 'sequential',
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 512 }) }, { additionalProperties: false }),
     description: 'Search dated Mem0 facts from the current conversation for a specific missing event or qualifier.',

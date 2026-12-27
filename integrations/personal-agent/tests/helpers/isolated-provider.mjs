@@ -1,6 +1,5 @@
 import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {createJevClient as client,checkJevAuthentication as check} from '../../src/jev-client.mjs'
-import {createJevIntentRouter as router} from '../../src/intent-routing.mjs'
 import {createJudgmentClient as judgment} from '../../src/judgment-client.mjs'
 
 // Real Pi authentication with an empty credential store. Never read user credentials or model overrides.
@@ -14,8 +13,7 @@ async function isolatedRuntime(env = {}) {
   }
   return runtime
 }
-const options = input => ({...input,env:{TYPESAFE_API_KEY:'',OPENCODE_API_KEY:'',...input?.env},runtime:input?.runtime ?? isolatedRuntime(input?.env)})
+const options = input => ({...input, fetchImpl:input?.fetchImpl ?? (async () => { throw Error('No transport in isolated tests') }), env:{TYPESAFE_API_KEY:'',OPENCODE_API_KEY:'',...input?.env},runtime:input?.runtime ?? isolatedRuntime(input?.env)})
 export const createJevClient = input => client(options(input))
 export const checkJevAuthentication = input => check(options(input))
-export const createJevIntentRouter = input => router(options(input))
 export const createJudgmentClient = input => judgment({createJev:createJevClient,...input})

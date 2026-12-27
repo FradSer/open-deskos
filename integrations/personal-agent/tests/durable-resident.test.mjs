@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createPersonalAgent, sessionAdapter } from '../src/agent.mjs'
-import { createIntentTurn, guardIntentTools } from '../src/intent-routing.mjs'
+import { PersonalAgentService } from '../src/service.mjs'
+import { pcm16Header } from '../src/alma/speech.mjs'
+import { transcribe } from '../src/transcribe.mjs'
+import { createToolTurn, guardTurnTools } from '../src/turn-tools.mjs'
 import { assistant, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { ProactiveWatch } from '../src/recommendations/index.mjs'
@@ -14,10 +17,33 @@ import { openDurableRuntime, durableCapability, createPiExecutionTarget } from '
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { createHistoryEvidence, readResidentHistory, OWNER_HISTORY_ENTRY } from '../src/history-evidence.mjs'
 import { fixtureMem0 } from './fixtures/mem0.mjs'
-import { EMPTY_DOCUMENT, openuiDocument } from './openui-fixtures.test.mjs'
+import { EMPTY_DOCUMENT, openuiBatch, openuiDocument } from './openui-fixtures.test.mjs'
+import { ownerGenerationInput } from './helpers/owner-generation.mjs'
 import { SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { AssistantEntry, CompactionEntry } from '@earendil-works/pi-durable'
+
+test('a stop after model selection prevents Durable target and storage initialization', async () => {
+  const controller = new AbortController()
+  let opened = false
+  const pending = createDurableAgentSession({
+    cwd: tmpdir(), model: fixtureModel, modelRuntime: runtime(() => assert.fail('No model call')),
+    signal: controller.signal, tools: ['read'],
+  }, { createTarget() { opened = true; throw Error('Unexpected target') } })
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(opened, false)
+})
+
+test('a temporary session cannot escape an abort during Durable startup', async () => {
+  const controller = new AbortController()
+  const pending = createDurableAgentSession({
+    cwd: tmpdir(), model: fixtureModel, modelRuntime: runtime(() => assert.fail('No model call')),
+    ephemeral: true, signal: controller.signal, tools: [],
+    observeInspectionTools(tools) { queueMicrotask(() => controller.abort()); return tools },
+  })
+  await assert.rejects(pending.then(async ({ session }) => session.dispose()), { name: 'AbortError' })
+})
 
 function runtime(reply) {
   const requests = []
@@ -43,6 +69,266 @@ async function fixture(t, profile = 'personal') {
     personal: { profile, memoryFile: join(dir, 'memory.json'), skillPaths: [] }, env: {}, mem0: fixtureMem0() } }
 }
 
+test('the current submission gets one local clock reminder without changing the journal', async t => {
+  const { config } = await fixture(t)
+  const models = runtime(() => assistant('Desk-019'))
+  const bot = await createPersonalAgent(config, {
+    createRuntime: async () => models, createToolSelector: () => async () => ({ tools: [] }),
+  })
+  try {
+    for (const query of ['Return only Desk-019.', 'Repeat that exact value.']) {
+      assert.equal(await bot.prompt(query), 'Desk-019')
+      const messages = models.requests.at(-1).messages
+      const users = messages.filter(m => m.role === 'user')
+      assert.equal(JSON.stringify(users).split('Authoritative Local DateTime:').length, 2)
+      assert.match(JSON.stringify(users.at(-1)), /Authoritative Local DateTime:/)
+      assert.ok(JSON.stringify(users.at(-1)).includes(query))
+      assert.match(JSON.stringify(messages), /Be concise and direct/)
+      assert.match(JSON.stringify(messages), /requested format/)
+    }
+  } finally { await bot.close() }
+  assert.doesNotMatch(await readFile(join(config.stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8'), /Authoritative Local DateTime:/)
+})
+
+test('a typed follow-up after restart sees one unmodified voice turn through Alma tool analysis and Durable', async t => {
+  const { dir, config } = await fixture(t)
+  const audio = Buffer.concat([pcm16Header(64), Buffer.alloc(64, 35)])
+  const path = join(dir, 'synthetic.wav')
+  await writeFile(path, audio)
+  const events = []
+  const models = runtime((context, count) => {
+    if (!visibleTools(context).length) {
+      const input = context.messages.at(-1).content
+      if (count === 3) assert.match(input, /user: 請看這裡\n\nassistant: The first reply\.\n\nCurrent user message: "Continue\."/u)
+      events.push('select ' + input.match(/(?:User|Current user) message: "([^"]+)"/u)?.[1])
+      return assistant('{"tools":[],"reasoning":"private-selection"}')
+    }
+    events.push('assistant')
+    return assistant(count === 2 ? 'The first reply.' : 'The next reply.')
+  })
+  for (const voice of [true, false]) {
+    const bot = await createPersonalAgent(config, { createRuntime: async () => models })
+    const service = new PersonalAgentService({
+      record: async () => ({ stop: async () => path, done: new Promise(() => {}), cleanup: () => rm(path) }),
+      transcribe: (file, signal) => transcribe(file, { url: 'https://voice.invalid/test', model: 'qwen3-asr-flash', provider: 'aliyun' },
+        signal, async () => {
+          events.push('speech')
+          return Response.json({ output: { sentence: [{ text: '請看' }, { text: '這裡' }] } })
+        }, { ALIYUNCS_TOKEN: 'isolated-voice' }),
+      prompt: bot.prompt,
+    })
+    try {
+      if (voice) {
+        await service.toggle()
+        await service.toggle()
+      } else {
+        assert.equal(service.sendText('Continue.'), true)
+        await service.pending
+      }
+      assert.equal(service.status.state, 'idle')
+      assert.equal(service.status.transcript, voice ? '請看這裡' : 'Continue.')
+      assert.equal(service.status.message, voice ? 'The first reply.' : 'The next reply.')
+    } finally {
+      await service.close()
+      await bot.close()
+    }
+  }
+  assert.deepEqual(events, ['speech', 'select 請看這裡', 'assistant', 'select Continue.', 'assistant'])
+  const retained = models.requests[3].messages.filter(message => ['user', 'assistant'].includes(message.role))
+  assert.deepEqual(retained.map(message => message.role), ['user', 'assistant', 'user'])
+  assert.ok(retained[0].content.endsWith('請看這裡'))
+  assert.equal(retained[1].content[0].text, 'The first reply.')
+  assert.ok(retained[2].content.endsWith('Continue.'))
+  const journal = await readFile(join(config.stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8')
+  assert.doesNotMatch(journal, /isolated-voice|private-selection|synthetic\.wav/)
+  assert.ok(!journal.includes(audio.toString('base64')))
+})
+
+test('Alma once blocks retain public package changes across a Durable restart and leave owner content intact', async t => {
+  const { config } = await fixture(t)
+  config.personal.agentPlugins = { enabled: ['catalog', 'mcp'] }
+  const { openAgentCatalog } = await import('../src/agent-catalog/catalog.mjs')
+  const catalog = await openAgentCatalog(join(config.stateDir, 'personal-agent', 'packages'))
+  const install = id => catalog.installMcp({ schemaVersion: 1, kind: 'mcp', id, name: id + ' fixture',
+    transport: { type: 'stdio', command: process.execPath, args: ['--version'] } })
+  await install('orchid')
+  const models = runtime(() => assistant('ack'))
+  const open = () => createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: [] }) })
+  let bot = await open()
+  t.after(() => bot.close())
+  await bot.prompt('First request')
+  await bot.close()
+  bot = await open()
+  const typed = 'Second request\n\n<agent_packages>owner text</agent_packages>'
+  await bot.prompt(typed)
+  await install('lily')
+  await bot.prompt('Third request')
+  await bot.prompt('Fourth request')
+  const views = models.requests.map(ctx => ctx.messages.filter(m => m.role === 'user').map(m => m.content))
+  const occurrences = (view, text) => view.join('').split(text).length - 1
+  assert.deepEqual(views.map(view => occurrences(view, 'Installed agent packages')), [1, 1, 2, 2])
+  assert.ok(views[1][1].endsWith(typed))
+  assert.ok(views[2][2].includes('lily'))
+  const transient = /^\[Context: <reminder>Authoritative Local DateTime: [^\n]+<\/reminder>\]\n\n/
+  assert.deepEqual(views[3].slice(0, 3), views[2].map(text => text.replace(transient, '')
+    .replace('Available tools for this turn: ["widgetReadme","widgetRenderer"].\n', '')))
+  for (const view of views) {
+    assert.equal(occurrences(view, 'Available tools for this turn:'), 1)
+    assert.equal(occurrences(view, 'Authoritative Local DateTime:'), 1)
+    assert.match(view.at(-1), transient)
+  }
+})
+
+for (const obey of [true, false]) test(`delegated budget reserves the final step when the model ${obey ? 'reports' : 'still calls a tool'}`, async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'journal')
+  const choices = [], pending = [], calls = []
+  const models = runtime((_context, step, options) => {
+    choices.push(options?.toolChoice)
+    if (step === 8) pending.push('STEER_BEFORE_REPORT')
+    if (step > 10 || step === 10 && obey) return assistant('Report')
+    const read = key => ({ type: 'toolCall', id: 'call-' + key, name: 'read_value', arguments: { key } })
+    return assistant(step === 1 ? [read(0), read(1)] : [read(step)], 'toolUse')
+  })
+  const { session } = await createDurableAgentSession({
+    cwd: dir, durableDirectory: directory, modelRuntime: models, model: fixtureModel,
+    thread: 'temporary/test', requestId: 'delegated/test/1',
+    subagent: { maxSteps: 10, takeSteers: () => pending.splice(0) },
+    customTools: [{ name: 'read_value', description: 'Read a synthetic value.',
+      parameters: { type: 'object', properties: { key: { type: 'integer' } }, required: ['key'] },
+      execute: async (_id, { key }) => { calls.push(key); return { content: [{ type: 'text', text: String(key) }] } },
+    }],
+  })
+  t.after(() => session.dispose())
+  const answer = session.prompt('Read the sample.')
+  if (obey) await answer
+  else await assert.rejects(answer, /failed/)
+  assert.equal(models.requests.length, 10)
+  assert.deepEqual(calls.sort((a, b) => a - b), Array.from({ length: 10 }, (_, i) => i))
+  const [early, reminder, report] = models.requests.slice(7)
+  assert.doesNotMatch(JSON.stringify(early), /Step budget|reached the step limit/)
+  assert.match(reminder.messages.at(-2).content, /STEER_BEFORE_REPORT/)
+  assert.match(reminder.messages.at(-1).content, /Step budget: this is step 9 of 10/)
+  assert.doesNotMatch(JSON.stringify(report), /Step budget/)
+  assert.match(report.messages.at(-1).content, /reached the step limit/)
+  assert.ok(visibleTools(report).some(tool => tool.name === 'read_value'))
+  assert.deepEqual(choices.map((choice, i) => choice === 'none' ? i + 1 : 0).filter(Boolean), [10])
+  await session.prompt('Resume.', { requestId: 'delegated/test/2' })
+  assert.notEqual(choices.at(-1), 'none')
+  assert.doesNotMatch(JSON.stringify(models.requests.at(-1)), /Step budget|reached the step limit|STEER_BEFORE_REPORT/)
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /Step budget|reached the step limit/)
+})
+
+test('active delegated input survives a real Durable compaction before the report', async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'journal')
+  const model = { ...fixtureModel, contextWindow: 24000 }
+  const summaries = [], requests = [], pending = []
+  const summarize = context => {
+    summaries.push(JSON.stringify(context.messages))
+    return assistant('Compacted checkpoint.')
+  }
+  const models = runtime((context, _index, options) => {
+    if (JSON.stringify(context.messages).includes('<conversation>')) return summarize(context)
+    requests.push({ messages: context.messages, choice: options?.toolChoice })
+    const step = requests.length - 2
+    if (step === 0 || step >= 10) return assistant('Report')
+    if (step === 9) pending.push('STEER_DURING_COMPACTION')
+    return assistant([{ type: 'toolCall', id: 'read-' + step, name: step < 0 ? 'memory_read' : 'read_value',
+      arguments: {} }], 'toolUse')
+  })
+  models.getModel = () => model
+  models.completeSimple = async (_model, context) => summarize(context)
+  const { session } = await createDurableAgentSession({
+    cwd: dir, durableDirectory: directory, modelRuntime: models, model,
+    thread: 'temporary/test', requestId: 'delegated/test/1',
+    subagent: { maxSteps: 10, takeSteers: () => pending.splice(0) },
+    customTools: ['memory_read', 'read_value'].map(name => ({
+      name, description: 'Read a synthetic value.', parameters: { type: 'object', properties: {} },
+      execute: async () => ({ content: [{ type: 'text', text: name === 'memory_read' ? 'HIDDEN_PREVIOUS_NOTE'
+        : requests.length === 11 ? 'x'.repeat(35000) : 'small' }] }),
+    })),
+  })
+  t.after(() => session.dispose())
+  await session.runtime.conversation.configure({ compaction: { keepRecentTokens: 1000, backgroundTokens: 0 } }, BACKGROUND_CONTEXT)
+  await session.prompt('Previous assignment.')
+  await session.prompt('ACTIVE_TOOL_CONTEXT\nCurrent assignment.', {
+    requestId: 'delegated/test/2', journalInput: 'Current assignment.',
+    memory: { currentOnly: false, read: async () => ({ content: 'ACTIVE_MEMORY', privateData: true }) },
+  })
+  const { head } = await session.runtime.conversation.context(BACKGROUND_CONTEXT)
+  assert.ok(CompactionEntry.is(head))
+  assert.equal(summaries.length, 1)
+  assert.doesNotMatch(summaries[0], /HIDDEN_PREVIOUS_NOTE|ACTIVE_MEMORY|ACTIVE_TOOL_CONTEXT/)
+  const report = requests.at(-1)
+  assert.equal(requests.length, 12)
+  assert.equal(report.choice, 'none')
+  const input = JSON.stringify(report.messages)
+  for (const text of ['Compacted checkpoint.', 'ACTIVE_MEMORY', 'ACTIVE_TOOL_CONTEXT', 'STEER_DURING_COMPACTION', 'reached the step limit']) {
+    assert.equal(input.split(text).length, 2, text)
+  }
+  assert.doesNotMatch(input, /HIDDEN_PREVIOUS_NOTE|Step budget/)
+  await session.prompt('Next assignment.', { requestId: 'delegated/test/3' })
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /ACTIVE_MEMORY|ACTIVE_TOOL_CONTEXT|STEER_DURING_COMPACTION|reached the step limit/)
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /ACTIVE_MEMORY|ACTIVE_TOOL_CONTEXT|STEER_DURING_COMPACTION|reached the step limit/)
+})
+
+test('a previous request and summary text cannot replace a different compacted input', async t => {
+  const { dir } = await fixture(t)
+  const models = runtime(() => assistant('Prior answer'))
+  const { session } = await createDurableAgentSession({
+    cwd: dir, durableDirectory: join(dir, 'journal'), modelRuntime: models, model: fixtureModel,
+  })
+  t.after(() => session.dispose())
+  await session.prompt('Earlier request.')
+  const submit = session.runtime.submit
+  // Simulate a stale projection arriving with another Durable input.
+  session.runtime.submit = (_text, options) => submit('<summary>Earlier request.</summary>', options)
+  await assert.rejects(session.prompt('PRIVATE_ADMISSION', { journalInput: 'Earlier request.' }), /failed/)
+  assert.equal(models.requests.length, 1)
+})
+
+for (const reuse of [false, true]) test(`delegated Durable keeps steer order across steps with ${reuse ? 'reused' : 'distinct'} call IDs`, async t => {
+  const callId = step => reuse ? 'call_1' : 'step-' + step
+  const { config } = await fixture(t)
+  config.personal.agentPlugins = { enabled: ['subagents'] }
+  let bot, taskId
+  const models = runtime((_context, step) => {
+    if (step <= 2) {
+      const send = request => bot.agentTasks.input(taskId, request, { mode: 'steer', turn: 1 })
+      if (step === 1) { send('STEER_FIRST'); send('STEER_SECOND') }
+      else send('STEER_THIRD')
+      return assistant([{ type: 'toolCall', id: callId(step), name: 'codemode', arguments: { code: 'text("checked")' } }], 'toolUse')
+    }
+    if (step === 3) bot.agentTasks.input(taskId, 'STEER_TOO_LATE', { mode: 'steer', turn: 1 })
+    return assistant('Done')
+  })
+  bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: [] }) })
+  t.after(() => bot.close())
+  taskId = bot.agentTasks.start({ request: 'Compare the two supplied values' }).taskId
+  assert.equal((await bot.agentTasks.wait(taskId)).state, 'finished')
+  assert.equal(models.requests.length, 3)
+  const steers = ctx => ctx.messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('STEER_'))
+    .map(m => m.content.split('\n').at(-1))
+  assert.deepEqual(steers(models.requests[0]), [])
+  assert.deepEqual(steers(models.requests[1]), ['STEER_FIRST', 'STEER_SECOND'])
+  assert.deepEqual(steers(models.requests[2]), ['STEER_FIRST', 'STEER_SECOND', 'STEER_THIRD'])
+  const messages = models.requests[2].messages
+  const results = messages.flatMap((m, index) => m.role === 'toolResult' ? [index] : [])
+  assert.equal(results.length, 2)
+  for (const [i, index] of results.entries()) {
+    assert.equal(messages[index].toolCallId, callId(i + 1))
+    assert.equal(messages[index - 1].role, 'assistant')
+    assert.equal(messages[index + 1].role, 'user')
+    assert.match(messages[index + 1].content, i ? /STEER_THIRD/ : /STEER_FIRST/)
+  }
+  assert.deepEqual(visibleTools(models.requests[2]).map(tool => tool.name).sort(), ['codemode', 'odk_data', 'user_apps_list', 'user_apps_desktop', 'coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'skill_read', 'memory_read'].sort())
+  bot.agentTasks.input(taskId, 'Continue the task')
+  assert.equal((await bot.agentTasks.wait(taskId)).state, 'finished')
+  assert.equal(models.requests.length, 4)
+  assert.doesNotMatch(JSON.stringify(models.requests[3]), /STEER_/)
+})
+
 for (const profile of ['personal', 'coding']) {
   test(`default ${profile} resident imports legacy context once without restoring tool authority`, async t => {
     const { config } = await fixture(t, profile)
@@ -55,7 +341,7 @@ for (const profile of ['personal', 'coding']) {
     const file = saved.getSessionFile()
     const before = await readFile(file, 'utf8')
     const modelRuntime = runtime(context => {
-      assert.deepEqual(visibleTools(context).map(tool => tool.name), ['codemode'])
+      assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer'].sort())
       assert.equal(context.messages.filter(message => message.role === 'user' && message.content === 'legacy owner fixture').length, 1)
       assert(!JSON.stringify(context.messages).includes('obsolete system fixture'))
       assert(JSON.stringify(context.messages).includes('legacy summary fixture'))
@@ -64,7 +350,7 @@ for (const profile of ['personal', 'coding']) {
       assert(!JSON.stringify(context.messages).includes('later legacy fixture'))
       return assistant('保留原有上下文。')
     })
-    const dependencies = { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'conversation' }) }
+    const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: [] }) }
     let bot = await createPersonalAgent(config, dependencies)
     t.after(() => bot.close())
     assert.equal(await bot.prompt('new owner fixture'), '保留原有上下文。')
@@ -78,7 +364,7 @@ for (const profile of ['personal', 'coding']) {
   test(`default ${profile} resident uses persisted Durable state and actual nested capability execution`, async t => {
     const { config } = await fixture(t, profile)
     const modelRuntime = runtime(context => {
-      assert.deepEqual(visibleTools(context).map(tool => tool.name), ['codemode'])
+      assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer', 'coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history'].sort())
       const result = context.messages.findLast(message => message.role === 'toolResult')
       if (!result) return assistant([{ type: 'toolCall', id: 'targets-1', name: 'codemode', arguments: {
         code: 'text(await tools.coding_targets({}));',
@@ -87,7 +373,7 @@ for (const profile of ['personal', 'coding']) {
       assert.match(JSON.stringify(result.content), /targets/)
       return assistant('当前没有配置目标。')
     })
-    const dependencies = { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'task_query' }) }
+    const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: ['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'coding_task_verify'] }) }
     let bot = await createPersonalAgent(config, dependencies)
     t.after(() => bot.close())
     const snapshots = []
@@ -118,12 +404,12 @@ test('an existing Durable conversation takes precedence over legacy context with
     assert(!JSON.stringify(context.messages).includes('excluded legacy fixture'))
     return assistant('继续已有 Durable 会话。')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'conversation' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: [] }) })
   t.after(() => bot.close())
   assert.equal(await bot.prompt('current request'), '继续已有 Durable 会话。')
 })
 
-test('Durable compaction keeps the Hy4 summary budget for visible output', async t => {
+test('Durable compaction preserves Pi settings without provider overrides', async t => {
   const { config } = await fixture(t)
   const directory = join(config.stateDir, 'durable', 'personal')
   const model = { ...fixtureModel, api: 'openai-completions', provider: 'magpie', id: 'hunyuan-eval/hy4-dev', reasoning: true }
@@ -147,9 +433,8 @@ test('Durable compaction keeps the Hy4 summary budget for visible output', async
   await conversation.compact(undefined, BACKGROUND_CONTEXT)
   await session.runtime.harness.waitForIdle(BACKGROUND_CONTEXT)
   assert.ok(request)
-  assert.equal(request.options.reasoning, undefined)
-  assert.ok(request.options.maxTokens > 0)
-  assert.deepEqual(request.payload, { test: true, reasoning_effort: 'none' })
+  assert.equal(request.options.maxTokens, undefined)
+  assert.equal(request.payload, undefined)
   assert.equal(session.getThinkingLevel(), 'low')
 })
 
@@ -184,6 +469,40 @@ test('history reads original legacy owner turns before compaction and stops at r
   ])
 })
 
+test('a provider cannot mutate an earlier streamed partial to publish private router JSON', async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'router')
+  const models = runtime(() => assistant('public reply'))
+  const normal = models.streamSimple
+  models.streamSimple = (...args) => {
+    models.streamSimple = normal
+    const partial = assistant([{ type: 'thinking', thinking: 'preparing' }])
+    const selection = JSON.stringify({ tools: ['read_status'], reasoning: 'PRIVATE_SELECTION' })
+    return {
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'thinking_start', partial, contentIndex: 0 }
+        const part = { type: 'text', text: '' }
+        partial.content.push(part)
+        yield { type: 'text_start', partial, contentIndex: 1 }
+        for (const delta of ['`', '``js', 'on\n', selection, '\n```']) {
+          part.text += delta
+          yield { type: 'text_delta', delta, partial, contentIndex: 1 }
+        }
+        await new Promise(resolve => setTimeout(resolve, 200))
+        yield { type: 'done', reason: 'stop', message: partial }
+      },
+      result: async () => partial,
+    }
+  }
+  const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: directory, modelRuntime: models, model: fixtureModel })
+  t.after(() => session.dispose())
+  const adapter = sessionAdapter(session), drafts = []
+  await assert.rejects(adapter.prompt('first', text => drafts.push(text)), /failed|empty/i)
+  assert.deepEqual(drafts, [])
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /PRIVATE_SELECTION/)
+  assert.equal(await adapter.prompt('second'), 'public reply')
+})
+
 test('private memory reasoning never enters the Durable journal', async t => {
   const { config } = await fixture(t)
   const directory = join(config.stateDir, 'personal-agent')
@@ -208,12 +527,44 @@ test('private memory reasoning never enters the Durable journal', async t => {
       yield* events
     }, result: () => events.result() }
   }
-  const bot = await createPersonalAgent(config, { createRuntime: async () => models, createIntentRouter: () => async () => ({ intent: 'conversation' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: [] }) })
   t.after(() => bot.close())
   assert.equal(await bot.prompt('An ordinary request.'), 'Visible reply.')
   const journal = await readFile(join(config.stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8')
   assert.equal(journal.includes('ORCHID_PRIVATE'), false)
   assert.match(journal, /Visible reply/)
+})
+
+test('private reasoning follows its tool round even when IDs and timestamps repeat', async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'journal')
+  const rounds = [1, 2, 3, 4].map(key => [
+    ...(key % 2 ? [] : [{ type: 'thinking', thinking: 'PRIVATE_THOUGHT_' + key, thinkingSignature: 'PRIVATE_SIGNATURE_' + key }]),
+    { type: 'toolCall', id: 'call_1', name: 'read_value', arguments: { key } },
+  ])
+  const models = runtime((_context, index) => index <= rounds.length
+    ? { ...assistant(rounds[index - 1], 'toolUse'), timestamp: 12345 }
+    : assistant('Visible reply.'))
+  const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: directory, modelRuntime: models,
+    model: fixtureModel, customTools: [{
+      name: 'read_value', description: 'Read a synthetic value.',
+      parameters: { type: 'object', properties: { key: { type: 'integer' } }, required: ['key'] },
+      execute: async (_id, { key }) => ({ content: [{ type: 'text', text: 'receipt-' + key }], details: { privateData: true } }),
+    }] })
+  t.after(() => session.dispose())
+  // The first result makes later requests private. The third round has no reasoning.
+  const adapter = sessionAdapter(session, { beginTurn() {}, memory: () => ({
+    currentOnly: false, read: async () => ({ content: '', privateData: false }),
+  }) })
+  const drafts = []
+  assert.equal(await adapter.prompt('Read the values.', text => drafts.push(text)), 'Visible reply.')
+  const exchange = models.requests.at(-1).messages.filter(m => ['assistant', 'toolResult'].includes(m.role))
+  assert.deepEqual(exchange.map(m => m.content), rounds.flatMap((content, index) =>
+    [content, [{ type: 'text', text: 'receipt-' + (index + 1) }]]))
+  assert.equal(await adapter.prompt('A new turn.'), 'Visible reply.')
+  assert.doesNotMatch(JSON.stringify(models.requests.at(-1)), /PRIVATE_|receipt-/)
+  assert.doesNotMatch(JSON.stringify(drafts), /PRIVATE_|receipt-/)
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /PRIVATE_/)
 })
 
 test('Mem0 history projection keeps dated facts and bounds follow-up searches', async () => {
@@ -229,32 +580,30 @@ test('Mem0 history projection keeps dated facts and bounds follow-up searches', 
   await assert.rejects(evidence.search('launch'), /budget/)
 })
 
-test('production proactive advice uses scoped tools while briefing and phrasing stay isolated', async t => {
+test('Durable generation isolates owner conditions and briefing from scoped reading access', async t => {
   const { config } = await fixture(t)
-  config.env.ODK_JEV_PROVIDER = 'disabled'
-  const requests = []
+  const suggestion = { topicId: 'owner', key: 'review', advice: 'The selected check passed.',
+    nextStep: 'Review the source.', evidenceIds: ['e0'] }
   const modelRuntime = runtime(context => {
-    requests.push(context)
-    const names = visibleTools(context).map(tool => tool.name).sort()
-    // Only the generation session carries one scoped investigation tool.
-    assert.ok(names.length === 0 || JSON.stringify(names) === JSON.stringify(['proactive_read']),
-      `unexpected model tools: ${JSON.stringify(names)}`)
-    assert(!context.messages.some(message => message.role === 'user' && message.content.includes('resident private fixture')))
-    if (JSON.stringify(context.messages).includes('Organize the owner-approved')) return assistant('[0,1]')
-    if (/openui-lang/i.test(JSON.stringify(context.messages))) return assistant(EMPTY_DOCUMENT)
+    const messages = JSON.stringify(context.messages)
+    assert.doesNotMatch(messages, /resident private fixture/)
+    if (messages.includes('OWNER_GOAL')) return assistant(openuiDocument(suggestion))
+    if (messages.includes('READING_GOAL')) return assistant(EMPTY_DOCUMENT)
     return assistant('{"items":[{"sources":[0]}]}')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'conversation' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: [] }) })
   t.after(() => bot.close())
-  const proposals = await bot.generateProposals({ topics: [], maxCandidates: 1 })
+  const proposals = await bot.generateProposals({ topics: [{ id: 'reading', goal: 'READING_GOAL',
+    evidence: [{ id: 'e0', readingId: 'mail', field: 'count', value: 1 }],
+    actions: [{ id: 'inspect', label: 'Inspect status' }] }], maxCandidates: 1 })
   assert.deepEqual(proposals, { suggestions: [] })
   const briefing = await bot.generateBriefing({ readings: [{ id: 'mail', label: 'Mail', kind: 'package', state: 'live', value: { subject: 'fixture' } }] })
   assert.deepEqual(briefing.items[0].readingIds, ['mail'])
-  assert.equal(await bot.phraseProposal({ advice: '观察读数。检查来源。' }), '观察读数。检查来源。')
-  assert.equal(requests.length, 3)
-  const generation = requests.find(context => /openui-lang/i.test(JSON.stringify(context.messages)))
-  assert.deepEqual(visibleTools(generation).map(tool => tool.name), ['proactive_read'],
-    'the generation session exposes one scoped tool')
+  assert.deepEqual(await bot.generateProposals(ownerGenerationInput('OWNER_GOAL')), openuiBatch([suggestion]))
+  assert.deepEqual(modelRuntime.requests.map(context => visibleTools(context).map(tool => tool.name)), [['proactive_read'], [], []])
+  const ownerMessages = JSON.stringify(modelRuntime.requests[2].messages)
+  assert.match(ownerMessages, /ownerConditionMet/)
+  assert.doesNotMatch(ownerMessages, /READING_GOAL|proactive_read/)
 })
 
 test('default Durable resident keeps exact-turn private memory authorization', async t => {
@@ -271,7 +620,7 @@ test('default Durable resident keeps exact-turn private memory authorization', a
     assert.equal(result.isError, true)
     return assistant('未获得记忆变更授权。')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'memory' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: ['memory_read', 'memory_update', 'memory_forget'] }) })
   t.after(() => bot.close())
   assert.equal(await bot.prompt('我之前说过什么偏好？'), '未获得记忆变更授权。')
   await assert.rejects(readFile(config.personal.memoryFile), /ENOENT/)
@@ -295,14 +644,12 @@ test('a proactive heartbeat uses production Durable generation and preserves ded
       actions: [{ id: 'save-collection', label: '记下取件事项', tool: 'memory_update', params: { category: 'deliveries', value: '领取待取物品' } }] }] }
   const state = proposalStateStore(join(dir, 'private', 'proposals.json'))
   let watch
-  let bot = await createPersonalAgent({ ...config, getWatch: () => watch }, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'conversation' }) })
+  let bot = await createPersonalAgent({ ...config, getWatch: () => watch }, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: [] }) })
   t.after(async () => { await watch?.close(); await bot.close() })
   const createWatch = () => new ProactiveWatch({ config: owner, now: () => now, loadState: state.load, saveState: state.save,
     generate: bot.generateProposals,
     canExecute: action => bot.canExecuteProposal?.(action) === true,
     read: async id => ({ id, label: '物品服务', state: 'live', value: { ready: true, count: 2, measured_at: new Date(now).toISOString() } }),
-    judge: async ({ candidates }) => ({ model: 'jev-fixture', answers: Object.fromEntries(candidates.map(candidate => [candidate.id,
-      { probability: 0.95, groundingProbability: 0.95, threshold: 0.8 }])) }),
     publish: frame => frames.push(frame), save: async () => {}, execute: async () => assert.fail('a proactive heartbeat must not execute an action'),
   })
   watch = createWatch()
@@ -314,7 +661,7 @@ test('a proactive heartbeat uses production Durable generation and preserves ded
   await watch.presented([proposal.id])
   await watch.close()
   await bot.close()
-  bot = await createPersonalAgent({ ...config, getWatch: () => watch }, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'conversation' }) })
+  bot = await createPersonalAgent({ ...config, getWatch: () => watch }, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: [] }) })
   watch = createWatch()
   await watch.tick()
   assert.equal(watch.list()[0].id, proposal.id)
@@ -337,43 +684,68 @@ test('production recovery blocks old tool authority while a fresh persisted requ
   await seed.submit('old fixture request', { requestId: 'old-fixture-turn' })
   await ready
   await seed.close()
-  let oldRejected = false
+  let recoveredRequests = 0
   const modelRuntime = runtime(context => {
     const request = context.messages.findLast(message => message.role === 'user').content
+    if (request === 'old fixture request') recoveredRequests++
     const last = context.messages.at(-1)
     if (last.role === 'toolResult') {
-      if (request === 'old fixture request') {
-        assert.equal(last.isError, true)
-        assert.match(JSON.stringify(last.content), /active owner request|authorization/)
-        oldRejected = true
-      } else assert.equal(last.isError, false)
-      return assistant(request === 'old fixture request' ? '旧请求没有当前授权。' : '新的请求已执行。')
+      assert.equal(last.isError, false)
+      return assistant('新的请求已执行。')
     }
     return assistant([{ type: 'toolCall', id: `fixture-${request}`, name: 'codemode', arguments: { code: 'text(await tools.reviewed_change({}));' } }], 'toolUse')
   })
   const events = []
-  const turn = createIntentTurn({ route: async () => { events.push('jev'); return { intent: 'extension' } }, profile: 'personal', tools: [capability.name] })
-  const guarded = guardIntentTools([capability], turn.getIntent)
+  const turn = createToolTurn({ select: async () => { events.push('select'); return { tools: [capability.name] } }, catalog: () => [capability] })
+  const guarded = guardTurnTools([capability], turn.getSelected)
   const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: directory, customTools: guarded,
-    excludeTools: ['read'], modelRuntime, model: fixtureModel, settingsManager: SettingsManager.inMemory({}) })
+    modelRuntime, model: fixtureModel, settingsManager: SettingsManager.inMemory({}) })
   t.after(() => session.dispose())
   const adapter = sessionAdapter(session, {
     prepareTurn: turn.prepare,
     beginTurn: text => {
       if (text) {
         events.push('begin')
-        assert.equal(oldRejected, true, 'Pending work must settle before the new owner turn begins')
-        assert.equal(effects, 0, 'A recovered submission cannot borrow the newly selected extension intent')
-        assert.equal(turn.getIntent(), 'extension')
+        assert.equal(recoveredRequests, 0, 'Recovery must settle without calling the provider')
+        assert.equal(effects, 0, 'A recovered submission cannot borrow the newly selected extension')
+        assert.deepEqual([...turn.getSelected()], [capability.name])
       } else turn.clear()
     },
   })
   assert.equal(await adapter.prompt('new fixture request'), '新的请求已执行。')
-  assert.deepEqual(events, ['jev', 'begin'])
+  assert.deepEqual(events, ['select', 'begin'])
   assert.equal(effects, 1)
-  const view = await session.runtime.conversation.viewState(BACKGROUND_CONTEXT)
+  const view = await session.runtime.conversation.watch(BACKGROUND_CONTEXT)
   assert(view.value.entries.some(entry => entry.model?.some(message => message.role === 'assistant' && message.content.some(part => part.type === 'text' && part.text === '新的请求已执行。'))))
-  view.dispose()
+  await view.stop()
+})
+
+test('the host cannot inject an automatic correction into a scheduled turn', async t => {
+  const { dir } = await fixture(t)
+  const models = runtime((_context, count) => assistant('draft ' + count))
+  const requestId = 'delegated/test/1'
+  const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: join(dir, 'journal'),
+    requestId, modelRuntime: models, model: fixtureModel })
+  t.after(() => session.dispose())
+  const adapter = sessionAdapter(session, {
+    beginTurn() {},
+    async afterTurn(...args) { assert.equal(args.length, 3); return args[1] },
+  })
+  assert.equal(await adapter.prompt('initial request'), 'draft 1')
+  assert.equal(await session.runtime.prompt('initial request', { requestId }), 'draft 1')
+  assert.equal(models.requests.length, 1)
+})
+
+test('a failed owner projection cannot fall through to an unfiltered model call', async t => {
+  const { dir } = await fixture(t)
+  const models = runtime(() => assistant('Successful turn.'))
+  const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: join(dir, 'journal'),
+    modelRuntime: models, model: fixtureModel })
+  t.after(() => session.dispose())
+  await assert.rejects(session.prompt('First request', { memory: { read: async () => { throw Error('Projection unavailable') } } }))
+  assert.equal(models.requests.length, 0)
+  assert.equal(await sessionAdapter(session).prompt('Second request'), 'Successful turn.')
+  assert.equal(models.requests.length, 1)
 })
 
 test('the production coding coordinator reads through Durable tools and finds files through Pi env', async t => {
@@ -403,7 +775,7 @@ test('the production coding coordinator reads through Durable tools and finds fi
     } }], 'toolUse')
   })
   const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: join(dir, 'durable'), modelRuntime, model: fixtureModel,
-    excludeTools: ['write', 'edit', 'bash', 'powershell'], settingsManager: SettingsManager.inMemory({}) }, {
+    tools: ['read', 'find', 'ls', 'grep', 'codemode'], settingsManager: SettingsManager.inMemory({}) }, {
     createTarget: options => {
       const target = createPiExecutionTarget(options)
       const list = target.env.listFiles.bind(target.env)
@@ -417,12 +789,11 @@ test('the production coding coordinator reads through Durable tools and finds fi
   assert.equal(inventoryCalls, 4, 'every actual search uses the Pi environment daemon')
 })
 
-test('committed Durable partials preserve identical text across tool turns and exclude thinking', async t => {
+test('identical progress and final text across a Durable tool boundary appear once', async t => {
   const { config } = await fixture(t)
-  let releaseFirst, releaseSecond, calls = 0
+  let releaseFirst, calls = 0
   const first = new Promise(resolve => { releaseFirst = resolve })
-  const second = new Promise(resolve => { releaseSecond = resolve })
-  t.after(() => { releaseFirst(); releaseSecond() })
+  t.after(() => releaseFirst())
   const modelRuntime = { getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel,
     getAuth: async () => ({auth: {apiKey: 'offline-fixture'}}), streamSimple: () => {
       const turn = ++calls
@@ -430,21 +801,20 @@ test('committed Durable partials preserve identical text across tool turns and e
       const partial = assistant([{ type: 'thinking', thinking: 'private reasoning fixture' }, { type: 'text', text: '相同的内容。' }])
       return { async *[Symbol.asyncIterator]() {
         yield { type: 'text_delta', contentIndex: 1, delta: '相同的内容。', partial }
-        await (turn === 1 ? first : second)
+        if (turn === 1) await first
         yield { type: 'done', reason: message.stopReason, message }
       }, result: async () => message }
     },
   }
-  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'task_query' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: ['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'coding_task_verify'] }) })
   t.after(() => bot.close())
   const snapshots = []
   const text = await bot.prompt('查询任务并保持回复内容', snapshot => {
     snapshots.push(snapshot)
     if (snapshot === '相同的内容。') releaseFirst()
-    if (snapshot === '相同的内容。\n\n相同的内容。') releaseSecond()
   })
-  assert.equal(text, '相同的内容。\n\n相同的内容。')
-  assert.equal(snapshots.at(-1), text)
+  assert.equal(text, '相同的内容。')
+  assert.deepEqual(snapshots, [text])
   assert(snapshots.every(snapshot => !/private reasoning|targets|Script/.test(snapshot)))
   assert.equal(calls, 2)
 })
@@ -459,7 +829,7 @@ for (const action of ['abort', 'close']) {
       entered()
       return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(Error('fixture model aborted')), { once: true }))
     })
-    const dependencies = { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'conversation' }) }
+    const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: [] }) }
     let bot = await createPersonalAgent(config, dependencies)
     t.after(() => bot.close())
     const work = bot.prompt('保持请求运行')
@@ -476,10 +846,10 @@ for (const action of ['abort', 'close']) {
   })
 }
 
-test('historical direct capability calls retain the same Durable guard while only Code Mode is offered', async t => {
+test('direct capability calls use the same Durable guard as scripts', async t => {
   const { config } = await fixture(t)
   const modelRuntime = runtime(context => {
-    assert.deepEqual(visibleTools(context).map(tool => tool.name), ['codemode'])
+    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer', 'coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history'].sort())
     const last = context.messages.at(-1)
     if (last.role === 'toolResult') {
       assert.equal(last.isError, false, JSON.stringify(last.content))
@@ -488,7 +858,7 @@ test('historical direct capability calls retain the same Durable guard while onl
     }
     return assistant([{ type: 'toolCall', id: 'historical-direct', name: 'coding_targets', arguments: {} }], 'toolUse')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'task_query' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: ['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'coding_task_verify'] }) })
   t.after(() => bot.close())
   assert.equal(await bot.prompt('查询任务目标'), '直接调用已通过当前意图检查。')
 })
@@ -503,7 +873,7 @@ test('direct and nested Durable entries share one mutation reservation after an 
   config.capabilityPaths = [capability]
   let calls = 0
   const modelRuntime = runtime(context => {
-    assert.deepEqual(visibleTools(context).map(tool => tool.name), ['codemode'])
+    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer', 'reviewed_change'].sort())
     const last = context.messages.at(-1)
     if (++calls === 1) return assistant([{ type: 'toolCall', id: 'first-change', name: 'reviewed_change', arguments: { value: 7 } }], 'toolUse')
     assert.equal(last.isError, true)
@@ -514,7 +884,7 @@ test('direct and nested Durable entries share one mutation reservation after an 
     assert.match(JSON.stringify(last.content), /already attempted|replay refused/)
     return assistant('变更结果未知，未重试。')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'extension' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: ['reviewed_change'] }) })
   t.after(() => bot.close())
   assert.equal(await bot.prompt('执行一次已审核的测试变更'), '变更结果未知，未重试。')
   assert.deepEqual((await import(pathToFileURL(capability).href)).calls, [7])
@@ -526,7 +896,7 @@ test('native Pi dropdown defaults survive Durable close and reopen without chang
  const first={...fixtureModel,id:'first',reasoning:true},second={...fixtureModel,id:'second',reasoning:true}
  const models={getAuth:async()=>({auth:{apiKey:'offline-fixture'}}),getAvailable:async()=>[first,second],getAvailableSnapshot:()=>[first,second],getModels:()=>[first,second],
   getModel:(_provider,id)=>[first,second].find(m=>m.id===id),hasConfiguredAuth:()=>true,getError:()=>undefined,getProviders:()=>[]}
- const dependencies={createRuntime:async()=>models,createIntentRouter:()=>async()=>({intent:'conversation'})}
+ const dependencies={createRuntime:async()=>models,createToolSelector:()=>async()=>({ tools: [] })}
  let agent=await createPersonalAgent(config,dependencies)
  t.after(()=>agent.close())
  const settings=()=>SettingsManager.create(dir,process.env.PI_CODING_AGENT_DIR,{projectTrusted:false})
@@ -537,4 +907,302 @@ test('native Pi dropdown defaults survive Durable close and reopen without chang
  assert.equal(agent.selection.model.id,'second');assert.equal(agent.selection.thinkingLevel,'high')
  await agent.close();agent=await createPersonalAgent(config,dependencies)
  assert.equal(agent.selection.model.id,'second');assert.equal(agent.selection.thinkingLevel,'high')
+})
+
+test('a selection payload beside a tool call never reaches snapshots, continuations or the journal', async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'selection')
+  const drafts = []
+  let effects = 0
+  const models = runtime((_context, count) => {
+    if (count === 1) return assistant([{ type: 'text', text: '{"tools":["probe"],"reasoning":"PRIVATE_ANALYSIS"}' },
+      { type: 'toolCall', id: 'run-probe', name: 'probe', arguments: {} }], 'toolUse')
+    if (count === 2) return assistant([{ type: 'text', text: 'Checking again.' },
+      { type: 'toolCall', id: 'run-probe-2', name: 'probe', arguments: {} }], 'toolUse')
+    return assistant('Checked.')
+  })
+  const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: directory, modelRuntime: models, model: fixtureModel,
+    customTools: [{ name: 'probe', description: 'Read a fixture.', label: 'Fixture', parameters: { type: 'object', properties: {} },
+      execute: async () => { effects++; return { content: [{ type: 'text', text: 'observed' }] } } }] })
+  t.after(() => session.dispose())
+  const reply = await sessionAdapter(session).prompt('read', text => drafts.push(text))
+  assert.equal(effects, 2)
+  assert.doesNotMatch(JSON.stringify([drafts, reply, models.requests]), /PRIVATE_ANALYSIS/)
+  assert.ok(drafts.includes('Checking again.'))
+  assert.equal(reply, 'Checked.')
+  assert.equal(drafts.at(-1), reply)
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /PRIVATE_ANALYSIS/)
+})
+
+for (const phase of ['next', 'result']) test(`an ignored abort during provider ${phase} releases the owner turn`, async t => {
+  const { dir } = await fixture(t)
+  const waiting = Promise.withResolvers()
+  const late = Promise.withResolvers()
+  const models = runtime(() => assistant('New reply.'))
+  const normal = models.streamSimple
+  const drafts = []
+  models.streamSimple = (_model, _context, options) => {
+    models.streamSimple = normal
+    return {
+      [Symbol.asyncIterator]() { return this },
+      async next() {
+        if (phase === 'next') { waiting.resolve(options.signal); await late.promise }
+        return { done: true }
+      },
+      async return() { await late.promise; return { done: true } },
+      async result() { waiting.resolve(options.signal); await late.promise; return assistant('Obsolete reply.') },
+    }
+  }
+  const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: join(dir, 'journal'), modelRuntime: models, model: fixtureModel })
+  const adapter = sessionAdapter(session)
+  t.after(() => adapter.close())
+  const rejected = assert.rejects(adapter.prompt('first', text => drafts.push(text)), /abort|cancel|failed/i)
+  const upstream = await waiting.promise
+  const cancelled = Promise.all([adapter.abort(), rejected])
+  let timer
+  try {
+    await Promise.race([cancelled, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('Did not release the owner turn')), 1500)
+    })])
+    assert.equal(upstream.aborted, true)
+    assert.equal(session.isStreaming, false)
+    assert.equal(await adapter.prompt('second'), 'New reply.')
+  } finally {
+    clearTimeout(timer)
+    late.resolve()
+    await cancelled
+  }
+  assert.deepEqual(drafts, [])
+})
+
+test('restarting drops historical host strategy and tool grants without rewriting owner input', async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'upgrade')
+  const models = runtime(() => assistant('Acknowledged.'))
+  const seed = await openDurableRuntime({ directory, models, instructions: 'REMOVED_SYSTEM_RULE',
+    model: { provider: fixtureModel.provider, modelId: fixtureModel.id } })
+  const marker = 'Personal Agent request:\n'
+  const old = 'Model-selected workflow: widget_create. This selects a handler, not authorization.\n' +
+    'Current allowed capability names (JSON data): ["OLD_TOOL"].\nREMOVED_BRIEF\n' + marker
+  const quoted = 'Owner said:\nModel-selected workflow: conversation.\n' + marker + 'keep this quotation'
+  try {
+    await seed.prompt(old + quoted, { entry: { kind: OWNER_HISTORY_ENTRY, data: { ownerOffset: old.length } } })
+    await seed.prompt('Host-admitted workflow: delegated. This selects a handler, not authorization.\nREMOVED_CHILD_RULE\n' + marker + 'Second request')
+  } finally { await seed.close() }
+  const run = async (tool, text) => {
+    const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: directory, modelRuntime: models,
+      model: fixtureModel, instructions: 'Current instructions.', thread: 'owner/personal' })
+    try {
+      const adapter = sessionAdapter(session, {
+        beginTurn() {}, prepareTurn: async () => ({ context: `Available tools for this turn: ["${tool}"].` }),
+        context: async () => 'Only in this request ' + tool,
+        ownerHistory: () => ({ historyEligible: true, historyUserOnly: false, historyQuery: false }),
+      })
+      await adapter.prompt(text)
+      return models.requests.at(-1).messages
+    } finally { await session.dispose() }
+  }
+  const first = await run('INITIAL_GRANT', 'Read the desk')
+  assert.match(JSON.stringify(first), /Only in this request INITIAL_GRANT/)
+  const view = await run('NEXT_GRANT', quoted)
+  const retained = view.filter(message => message.role === 'user').map(message => message.content)
+  assert.deepEqual(retained.slice(0, 3), [marker + quoted, marker + 'Second request', marker + 'Read the desk'])
+  assert.ok(retained[3].endsWith(marker + quoted))
+  assert.match(JSON.stringify(view), /Current instructions\./)
+  assert.match(JSON.stringify(view), /Available tools for this turn.*NEXT_GRANT/)
+  assert.doesNotMatch(JSON.stringify(view), /REMOVED_|OLD_TOOL|INITIAL_GRANT/)
+  const journal = await readFile(join(directory, 'main.jsonl'), 'utf8')
+  assert.match(journal, /REMOVED_BRIEF/)
+  assert.doesNotMatch(journal, /NEXT_GRANT|INITIAL_GRANT/)
+})
+
+test('tool analysis and the answer use the same current Pi reasoning setting', async t => {
+  const { config } = await fixture(t)
+  const model = { ...fixtureModel, reasoning: true }
+  const levels = []
+  const models = runtime((context, _, options) => {
+    levels.push(options.reasoning)
+    return assistant(visibleTools(context).length ? 'Reply.' : '{"tools":[]}')
+  })
+  Object.assign(models, { getAvailable: async () => [model], getAvailableSnapshot: () => [model],
+    getModel: () => model, getModels: () => [model] })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models })
+  t.after(() => bot.close())
+  for (const thinkingLevel of ['high', 'off']) {
+    await bot.configureSelection({ thinkingLevel })
+    await bot.prompt('Sample')
+  }
+  assert.deepEqual(levels, ['high', 'high', undefined, undefined])
+})
+
+test('the provider stream withholds a later partial selection and keeps public text', async () => {
+  const { guardDurableTurn } = await import('../src/alma/durable-turn.mjs')
+  const text = { type: 'text', text: 'Public.' }
+  const partial = assistant([text, { type: 'text', text: '{"tools":[],"reasoning":"PRIVATE' }])
+  const message = assistant([text, { type: 'text', text: '{"tools":[],"reasoning":"PRIVATE"}' }])
+  const { models } = guardDurableTurn({ streamSimple: () => ({
+    async *[Symbol.asyncIterator]() {
+      yield { type: 'text_delta', contentIndex: 0, delta: text.text, partial: assistant([text]) }
+      yield { type: 'text_delta', contentIndex: 1, delta: partial.content[1].text, partial }
+      yield { type: 'done', message, reason: message.stopReason }
+    },
+    result: async () => message,
+  }) })
+  const stream = models.streamSimple(fixtureModel, {})
+  const events = await Array.fromAsync(stream)
+  assert.deepEqual(events.map(e => e.type), ['text_delta', 'done'])
+  assert.deepEqual(events.at(-1).message.content, [text])
+  assert.deepEqual((await stream.result()).content, [text])
+})
+
+test('Durable compaction excludes private exchanges while preserving the visible answer', async t => {
+  const { config } = await fixture(t)
+  const directory = join(config.stateDir, 'durable', 'personal')
+  const requests = []
+  const summary = context => {
+    requests.push(context)
+    if (requests.length === 1) return { ...assistant([], 'error'), errorMessage: 'Synthetic summary failure' }
+    return assistant('Summary of the retained conversation.')
+  }
+  const models = runtime((context, index) => {
+    if (JSON.stringify(context.messages).includes('<conversation>')) return summary(context)
+    if (index === 1) return assistant([{ type: 'toolCall', id: 'note-lookup', name: 'memory_read', arguments: {} }], 'toolUse')
+    if (index === 2) return assistant('The private note count is one.')
+    return assistant('Ordinary reply.')
+  })
+  models.completeSimple = async (_model, context) => summary(context)
+  const { session } = await createDurableAgentSession({ cwd: config.stateDir, durableDirectory: directory, modelRuntime: models,
+    model: fixtureModel, settingsManager: SettingsManager.inMemory({}), customTools: [{
+      name: 'memory_read', description: 'Read a synthetic note.', parameters: { type: 'object', properties: {} },
+      execute: async () => ({ content: [{ type: 'text', text: 'HIDDEN_NOTE_IN_TOOL' }], details: { privateData: true } }),
+    }] })
+  t.after(() => session.dispose())
+  await session.setActiveToolsByName(['memory_read'])
+  await session.prompt('Count the notes.')
+  assert.match(JSON.stringify(models.requests[1].messages.at(-1)), /HIDDEN_NOTE_IN_TOOL/)
+  for (const part of ['first', 'second', 'third']) await session.prompt((part + ' retained text ').repeat(6000))
+  await session.runtime.conversation.compact(undefined, BACKGROUND_CONTEXT)
+  await session.runtime.harness.waitForIdle(BACKGROUND_CONTEXT)
+  assert.equal(requests.length, 1)
+  assert.equal(JSON.stringify(requests[0].messages).includes('HIDDEN_NOTE_IN_TOOL'), false)
+  await session.runtime.conversation.compact(undefined, BACKGROUND_CONTEXT)
+  await session.runtime.harness.waitForIdle(BACKGROUND_CONTEXT)
+  assert.equal(requests.length, 2)
+  const prompt = JSON.stringify(requests[1].messages)
+  assert.match(prompt, /The private note count is one/)
+  assert.equal(prompt.includes('HIDDEN_NOTE_IN_TOOL'), false)
+  assert.equal(JSON.stringify(models.requests[2].messages).includes('HIDDEN_NOTE_IN_TOOL'), false)
+})
+
+for (const exposure of ['private', 'public', 'mixed']) test(`a ${exposure} MCP result inside Code Mode keeps its disclosure scope`, async t => {
+  const { config } = await fixture(t)
+  const models = runtime((_context, index) => {
+    if (index === 1) return assistant([{ type: 'toolCall', id: 'connector-lookup', name: 'codemode', arguments: {
+      code: exposure === 'mixed'
+        ? 'text(await tools.agent_mcp_call({})); text(await tools.agent_mcp_call({}))'
+        : 'text(await tools.agent_mcp_call({}))',
+    } }], 'toolUse')
+    return assistant(index === 2 ? 'There is one message.' : 'Another answer.')
+  })
+  let calls = 0
+  const { session } = await createDurableAgentSession({ cwd: config.stateDir, durableDirectory: join(config.stateDir, 'durable', 'personal'),
+    modelRuntime: models, model: fixtureModel, settingsManager: SettingsManager.inMemory({}), customTools: [{
+      name: 'agent_mcp_call', description: 'Read a synthetic private message.', parameters: { type: 'object', properties: {} },
+      execute: async () => ({ content: [{ type: 'text', text: 'MCP_BODY_IN_SCRIPT' }], details: { privateData: exposure !== 'public' && ++calls === 1 } }),
+    }] })
+  t.after(() => session.dispose())
+  await session.setActiveToolsByName(['agent_mcp_call', 'codemode'])
+  await session.prompt('Count the messages.')
+  assert.match(JSON.stringify(models.requests[1].messages.at(-1)), /MCP_BODY_IN_SCRIPT/)
+  await session.prompt('Give me an unrelated example.')
+  const prompt = JSON.stringify(models.requests[2].messages)
+  assert.match(prompt, /There is one message/)
+  assert.equal(prompt.includes('MCP_BODY_IN_SCRIPT'), exposure === 'public')
+  assert.equal(prompt.includes('connector-lookup'), exposure === 'public')
+})
+
+for (const tool of ['memory_read', 'memory_update', 'memory_forget', 'history_search']) {
+  test(`disabled Mem0 keeps ${tool} in an isolated Durable request without granting the tool`, async t => {
+    const { config } = await fixture(t)
+    config.mem0.enabled = false
+    const selections = []
+    const models = runtime((_context, index) => assistant(['Previously visible context.', 'Je ne peux pas vérifier cette information.', 'Another turn.'][index - 1]))
+    const bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async input => {
+      selections.push(input)
+      return { tools: selections.length === 2 ? [tool] : [] }
+    } })
+    t.after(() => bot.close())
+    await bot.prompt('A previous unrelated question.')
+    const answer = await bot.prompt('PRIVATE_NOTE_QUESTION. Réponds en français.')
+    assert.equal(answer, 'Je ne peux pas vérifier cette information.')
+    assert.equal(models.requests.length, 2)
+    const prompt = JSON.stringify(models.requests[1].messages)
+    assert.match(prompt, /PRIVATE_NOTE_QUESTION/)
+    assert.match(prompt, /Mem0 [^\n]*unavailable/)
+    assert.doesNotMatch(prompt, /Previously visible context|A previous unrelated question/)
+    assert.match(prompt, /Available tools for this turn: \[\]/)
+    assert.equal(bot.canExecuteProposal({ tool: 'memory_update', params: { category: 'key', value: 'item' } }), false)
+    await bot.prompt('Next question.')
+    assert.equal(JSON.stringify(selections[2].history).includes('PRIVATE_NOTE_QUESTION'), false)
+    assert.deepEqual(config.mem0.requests, [])
+  })
+}
+
+test('Pi inlines only current callable declarations before a script in Code Mode only', async t => {
+  const { config } = await fixture(t)
+  await writeFile(join(process.env.PI_CODING_AGENT_DIR, 'settings.json'), JSON.stringify({ codemode: { mode: 'only' } }))
+  const models = runtime(() => assistant('完成。'))
+  let tools = ['odk_data']
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools }) })
+  t.after(() => bot.close())
+  await bot.prompt('查看读数')
+  tools = []
+  await bot.prompt('谢谢')
+  const [reading, chat] = models.requests.map(request => {
+    assert.deepEqual(visibleTools(request).map(tool => tool.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer'])
+    return JSON.stringify(request.messages.filter(message => message.role === 'system'))
+  })
+  assert.match(reading, /declare const tools: \{ odk_data\(args: \{[^;]*id\?: string/)
+  assert.doesNotMatch(reading, /memory_update\(args:/)
+  assert.doesNotMatch(chat, /odk_data\(args:/)
+})
+
+test('old entries need an explicit scope before tool analysis can use them', async () => {
+  const { readAnalysisContext } = await import('../src/history-evidence.mjs')
+  const marker = 'Personal Agent request:\n'
+  const read = analysis => readAnalysisContext({ entries: async () => ({ items: [
+    { kind: AssistantEntry.kind, model: [assistant('Answer')] },
+    { kind: OWNER_HISTORY_ENTRY, data: { analysis, ownerOffset: marker.length }, model: [{ role: 'user', content: marker + 'Question' }] },
+  ] }) })
+  const owner = { role: 'user', text: 'Question' }
+  assert.deepEqual(await read('owner'), [owner])
+  assert.deepEqual(await read('exchange'), [owner, { role: 'assistant', text: 'Answer' }])
+  for (const scope of [true, 'private', 'old', false, null, undefined]) assert.deepEqual(await read(scope), [])
+})
+
+test('public history evaluation uses a private Durable question and only the resident search tool', async t => {
+  const { answerHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { dir } = await fixture(t)
+  const selected = fixtureModel.provider + '/' + fixtureModel.id
+  const evidence = { preview: [{ text: 'The first reading was twelve.', source: '1' }], search: async query => {
+    assert.equal(query, 'second reading')
+    return [{ text: 'The second reading was five.', source: '2' }]
+  } }
+  const models = runtime((context, count) => {
+    assert.deepEqual(visibleTools(context).map(tool => tool.name), ['history_search'])
+    const request = JSON.stringify(context.messages)
+    assert.match(request, /second measurement/)
+    assert.match(request, /first reading was twelve/)
+    assert.doesNotMatch(request, /REFERENCE_ANSWER|Isolated fixture skill/)
+    if (count === 1) return assistant([{ type: 'toolCall', id: 'evidence', name: 'history_search', arguments: { query: 'second reading' } }], 'toolUse')
+    assert.match(request, /second reading was five/)
+    return assistant('Five.')
+  })
+  const input = { cwd: dir, modelRuntime: models, selected, evidence,
+    question: 'What was the second measurement?', questionDate: '2026-03-10', answer: 'REFERENCE_ANSWER' }
+  await assert.rejects(answerHistoryQuestion({ ...input, selected: 'missing/model' }), /unavailable/)
+  assert.equal(models.requests.length, 0)
+  assert.equal(await answerHistoryQuestion(input), 'Five.')
+  assert.equal(models.requests.length, 2)
 })

@@ -1,8 +1,9 @@
-Feature: Simplified Chinese and mixed-language voice transcription
-  Scenario: Chinese is the default speech recognition language
+Feature: Chinese and mixed-language voice transcription
+  Scenario: The provider identifies the spoken language by default
     Given no speech recognition language override
     When captured audio is sent for transcription
-    Then the multipart language is "zh"
+    Then the standard multipart request omits the language hint
+    And the local whisper service receives "auto"
 
   Scenario: Operators select an upstream language code
     Given ODK_PERSONAL_AGENT_STT_LANGUAGE is a two or three lowercase letter language code
@@ -27,23 +28,22 @@ Feature: Simplified Chinese and mixed-language voice transcription
     And the error does not include the configured value
     And startup guidance recommends a two or three letter code or auto without region suffixes
 
-  Scenario: Complete validated transcripts are normalized to Simplified Chinese
+  Scenario: Complete validated transcripts preserve the provider script
     Given a provider returns Traditional Chinese mixed with English names and punctuation
     When the complete valid transcript is received
-    Then OpenCC converts Traditional Chinese to Simplified Chinese
+    Then all original characters remain unchanged after trimming the outer whitespace
     And English spelling, case, punctuation and line breaks remain unchanged
-    And the voice display and agent receive the same normalized transcript within the display bound
+    And the voice display and agent receive the same transcript within the display bound
 
   Scenario: English transcription is not translated or rewritten
     Given a provider returns only English with product names and punctuation
     When the complete valid transcript is received
     Then the original English is preserved
 
-  Scenario: A short mixed-language transcription context supplies product vocabulary
+  Scenario: Unconfigured recognition uses only the recording
     Given no ODK_PERSONAL_AGENT_STT_PROMPT override
-    When captured audio is sent for transcription
-    Then the multipart prompt is a short Simplified Chinese and English transcription example
-    And it includes Open DeskOS, CM5, ESP32-P4, Pi, Agent, MIC, Back, Markdown, GitHub and TypeScript
+    When the resident submits audio
+    Then the request includes no preset examples or product names
 
   Scenario: Operators can replace or disable transcription context
     Given ODK_PERSONAL_AGENT_STT_PROMPT is configured with at most 1024 characters
@@ -57,10 +57,10 @@ Feature: Simplified Chinese and mixed-language voice transcription
     Then a safe configuration error rejects the prompt before transcription I/O
     And the error does not include the configured value
 
-  Scenario: Agent instructions default to Simplified Chinese
-    Given the Personal Agent coordinator loads its instructions
-    Then it defaults to Simplified Chinese for understanding, delegation and replies
-    And it respects an explicitly requested other language
+  Scenario: The assistant follows the owner language
+    Given a spoken or typed request
+    When the resident builds the agent instructions
+    Then the assistant uses the language of the owner
 
   Scenario: Chinese requests and replies retain mixed project names
     Given a Chinese transcript mentioning Open DeskOS and pi-session-control

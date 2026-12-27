@@ -1,13 +1,13 @@
 # Personal Agent design research
 
-Research date: 2026-10-15. This document records source findings and the proposed migration.
+The original survey dates from 2026-10-15. The runtime review dates from 2026-12-26.
 It does not certify deployed behavior.
 
 ## Required result
 
 The Personal Agent must offer useful suggestions without a user message.
 It must control explicitly configured local and remote Pi sessions.
-Its resident conversation runtime must use Pi Durable 1.4.0.
+The resident and Hosted Pi must use the same [Pi Durable release](../package.json).
 It must use applicable Pi extensions, including `pi-env`, instead of duplicating their functions.
 CM5, Windows x64, and macOS remain supported Shell Hosts.
 
@@ -18,7 +18,7 @@ Read @../../../runtime/shell/CONTEXT.md for product terms.
 
 Searches covered personal assistants, heartbeat monitors, scheduled agents, remote execution, memory, and durable workflows.
 The survey read first-party repository READMEs for 24 projects.
-The current Pi API check uses installed 1.4.0 manifests, README examples, and exported types.
+The Pi API check uses the installed manifests, published examples, and exported types.
 Search results helped find sources. Repository documentation supplied the evidence.
 Repository claims are not independent runtime verification.
 No repository ranking depends on stars or benchmark claims.
@@ -29,8 +29,8 @@ Each design implication below is an Open DeskOS proposal, not an upstream compat
 
 | Project and source | Observed design | Open DeskOS implication |
 | --- | --- | --- |
-| [Pi Durable](https://github.com/earendil-works/pi/blob/v1.4.0/packages/durable/README.md) | Commits conversations, submissions, tasks, and tool results. Unsafe interrupted tools do not rerun. | Use its Harness as the resident runtime. Preserve uncertain external outcomes. |
-| [Pi env](https://github.com/earendil-works/pi/blob/v1.4.0/packages/env/README.md) | Remote ExecutionEnv over a framed daemon connection. Storage and provider credentials stay local. | Use one durable runtime with explicit execution targets. Keep remote connectivity separate from session control. |
+| [Pi Durable](https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/README.md) | Commits conversations, submissions, tasks, and tool results. Unsafe interrupted tools do not rerun. | Use its Harness as the resident runtime. Preserve uncertain external outcomes. |
+| [Pi env](https://github.com/earendil-works/pi/blob/v1.12.0/packages/env/README.md) | Remote ExecutionEnv over a framed daemon connection. Storage and provider credentials stay local. | Use one durable runtime with explicit execution targets. Keep remote connectivity separate from session control. |
 | [Pi chat](https://github.com/earendil-works/pi-chat/blob/main/README.md) | Channel workspaces, shared memory, scoped Skills, and Gondolin micro-VMs. | Separate conversation contexts and share only owner-approved data. |
 | [OpenClaw](https://github.com/openclaw/openclaw/blob/main/docs/gateway/heartbeat.md) | Scheduled heartbeat, owner-routed alerts, silent replies, active hours, and busy deferral. | Make quiet operation normal. Do not infer recurring permission from chat history. |
 | [NanoClaw](https://github.com/nanocoai/nanoclaw/blob/main/README.md) | Container isolation, agent workspaces, scheduled tasks, and script gates. | Check cheap conditions before a model wake. Report execution and delivery separately. |
@@ -61,12 +61,12 @@ The table contains 25 rows because the Pi repository contributes two separately 
 
 ```mermaid
 flowchart TD
-  Owner[Owner text or voice] --> Route[Existing Jev intent router]
+  Owner[Owner text or voice] --> Route[Alma tool selection in a private Durable task]
   Route --> Resident[Pi Durable resident conversation]
   Facts[Open DeskOS Data and task observations] --> Watch[Proactive monitor]
   Schedule[Persisted schedule occurrence] --> Watch
   Watch --> Generate[Isolated Durable generation conversation]
-  Generate --> Judge[Existing evidence validation and Jev judgment]
+  Generate --> Judge[Host evidence and action checks]
   Judge --> Proposal[Private proposal state and quiet-hour delivery]
   Proposal --> Owner
   Resident --> Tools[Reviewed Durable extensions and Code Mode]
@@ -84,11 +84,11 @@ The proactive generator receives bounded observations and owner goals. It receiv
 The host validates evidence, applies quiet hours, records deduplication, and publishes eligible suggestions.
 An accepted suggestion follows the existing exact subsequent-turn confirmation contract.
 
-## Pi 1.4 integration map
+## Pi integration map
 
 | Pi component | Intended use | Integration rule |
 | --- | --- | --- |
-| `pi-durable` Harness | Resident and proactive conversations, submissions, task graph, and usage | Pin 1.4.0. Use persisted storage for resident state. |
+| `pi-durable` Harness | Resident, bot, Hosted Pi, and recommendation conversations | Use persistent storage for conversations that must survive a restart. |
 | Durable JSONL storage | Portable host-owned conversation state | Use a new private directory. Preserve legacy Coding Agent session files. |
 | `pi-ai` Models | Provider routing and model credentials | Reuse operator provider configuration. Do not copy provider keys to remote hosts. |
 | `chord` Context | Cancellation, committed views, and extension contracts | Cancelling a wait does not abort work. Abort the conversation explicitly. |
@@ -98,11 +98,11 @@ An accepted suggestion follows the existing exact subsequent-turn confirmation c
 | Durable tool search | Deferred discovery for large reviewed catalogs | Discovery does not grant authority. Intent and tool guards still apply. |
 | Durable sections and hooks | Identity, instructions, Skills, tool gates, and audit | Port each required hook deliberately. Do not assume Coding Agent hook parity. |
 | Pi MCP integration | Operator-reviewed external tools | Adapt declared schemas into Durable tools. Preserve connector authorization and lifecycle. |
-| Pi Coding Agent | Existing Hosted Pi sessions during migration | Keep its public task contract until Durable worker parity is verified. |
+| Pi Coding Agent library | Settings, model setup, Skill loading, and legacy context | Use Durable for execution. Preserve the task-control protocol. |
 
 Pi packages, Coding Agent extensions, and Durable extensions have different entry points.
 Installing a package does not prove that a Durable conversation loaded its tools or hooks.
-The [Durable extension API](https://github.com/earendil-works/pi/blob/v1.4.0/packages/durable/src/harness/types.ts) defines the conversion boundary.
+The [Durable extension API](https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/src/harness/types.ts) defines the conversion boundary.
 
 ## Recovery requirements
 
@@ -112,7 +112,7 @@ Use replay-safe declarations only for operations that can safely run again.
 Treat read-only hints as catalog metadata, not proof of replay safety.
 Keep side-effecting tools unsafe unless their external service enforces idempotency.
 Do not replay a lost prompt, purchase, installation, or deployment result.
-Resume durable model work without restoring transient user authorization.
+Withdraw unfinished work before a new owner request can grant authority.
 Pending action recovery must reconcile its existing receipt before another mutation.
 Record silent, deferred, rejected, delivered, interrupted, and unknown outcomes distinctly.
 
@@ -120,7 +120,7 @@ Record silent, deferred, rejected, delivered, interrupted, and unknown outcomes 
 
 | Requirement | Evidence required |
 | --- | --- |
-| Durable resident runtime | Production construction uses Harness 1.4.0. Restart retains conversation and request identity. |
+| Durable resident runtime | Production uses the pinned Harness. Restart retains conversation and request identity. |
 | Proactive suggestions | A configured goal produces evidence-backed advice without an owner turn. Quiet hours and deduplication survive restart. |
 | Local Pi control | Start, list, status, history, prompt, cancel, and end preserve existing receipts and identity. |
 | Remote Pi control | The same operations use an authenticated configured endpoint. Disconnection retains unknown admission without replay. |
@@ -131,7 +131,7 @@ Record silent, deferred, rejected, delivered, interrupted, and unknown outcomes 
 
 ### Candidate implementation and offline evidence
 
-The current candidate pins Coding Agent, Durable, env, AI, Code Mode, and Chord to 1.4.0.
+The [package manifest](../package.json) pins Coding Agent, Durable, env, AI, Code Mode, and Chord to one release.
 `src/durable-runtime.mjs` opens a real Harness with private JSONL storage and reviewed capability adapters.
 `src/durable-storage.mjs` rejects linked files and holds one storage lease for the runtime lifetime.
 Storage operations validate private file handles. Appended commit data is flushed before completion.
@@ -148,7 +148,7 @@ The separate [SSH acceptance](#ssh-acceptance) verifies the real loopback SSH tr
 These fixtures do not prove cross-machine execution or device deployment.
 
 Both resident profiles now construct the Durable session port by default.
-Proposals, home briefings, and proposal phrasing use isolated in-memory Durable conversations without tools or owner history.
+Proposals and Home briefings use separate memory stores with explicit tools and context.
 The production monitor test generates a proposal without an owner turn and preserves delivery deduplication after restart.
 Owner conversation tests retain history across restart and import legacy projected context once without changing legacy files.
 They exercise actual Code Mode, structured results, direct-call compatibility, exact-turn memory guards, streaming, cancellation, and asynchronous shutdown.
@@ -157,13 +157,13 @@ The [runtime contract](CONTRACT.md#durable-runtime) owns these implementation de
 
 An offline native Pi handoff test drives an existing SDK session through the Durable coordinator.
 It covers idle prompts, follow-up, steering, identity retention, and unknown-delivery receipts without creating replacement sessions.
-Its model and Jev responses are deterministic fixtures.
+The model and tool selection responses use deterministic fixtures.
 It proves integration behavior, not live provider quality or physical device control.
-The complete offline integration suite and related Shell checks pass on macOS.
-Targeted runtime tests and typechecking also pass in an isolated Linux arm64 container with frozen dependencies.
-The container does not prove CM5 hardware behavior.
+Each release needs new host checks. Container tests cannot establish CM5 hardware behavior.
 
-Hosted Pi workers retain Coding Agent and their existing task-control contract.
+Hosted Pi workers use Durable submissions for prompts, steering, and follow-up messages.
+They retain the original task-control contract and Console history positions.
+The [bot guide](AGENT_TASKS.md#discussion-rooms) identifies the Alma source and the DeskOS adaptations.
 RemoteExecutionEnv is not selectable for resident inspection; remote Pi sessions use the existing authenticated control endpoints.
 Large-catalog tool search, new MCP connectors, and additional remote environment selection remain proposed extensions.
 

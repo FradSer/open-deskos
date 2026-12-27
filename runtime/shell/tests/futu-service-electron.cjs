@@ -74,7 +74,7 @@ app.whenReady().then(async () => {
     await peer.send({ type: 'data', snapshot, updatedAt: current.now() })
     let selections = 0
     const data = current.host.get(DESK_PORTS.data)
-    home = new HomeBriefing({ requireBindings: true, now: current.now,
+    home = new HomeBriefing({ now: current.now,
       list: async () => data.registry.list(), read: async id => (await data.control.dispatch({ command: 'read', readingId: id })).reading,
       generate: async ({ readings }) => {
         selections++

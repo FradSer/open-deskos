@@ -37,6 +37,22 @@ for (const agent of ['pi', 'codex']) test(agent + ' keeps one native session acr
   assert.equal(runtime.snapshot().nativeSessionId, initial.nativeSessionId)
 })
 
+test('Codex live updates omit hidden text and cannot cross a turn boundary', async t => {
+  const events = []
+  const runtime = await openNativeSession('codex', { cwd: process.cwd(), command: process.execPath,
+    args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'codex'],
+    protectCommand: (command, args) => ({ command, args }), spawnProcess: spawn,
+    onEvent: event => events.push(event) })
+  t.after(() => runtime.close())
+  await runtime.prompt('projection')
+  await until(() => events.some(event => event.type === 'turn-ended'))
+  const messages = events.filter(event => event.type === 'message').map(event => event.event)
+  assert.ok(messages.some(m => m.partial), 'public text still streams')
+  assert.deepEqual([...new Set(messages.map(m => m.text.trim()))], ['Visible'])
+  assert.deepEqual(messages.filter(m => m.stopReason === 'stop').map(m => m.text), ['Visible'])
+  assert.equal(events.some(event => event.type === 'request'), false)
+})
+
 for(const api of [undefined,{baseUrl:'https://api.example.test',model:'chosen-model',credential:{service:'odk-test',account:'claude'}}])test('Claude uses one SDK input stream and preserves native identity for the next reply'+(api?' with API authentication':''), async t => {
   const events = [], input = [], nativeSessionId = '12345678-1234-4123-8123-123456789abc'
   let release, sdkOptions
@@ -213,6 +229,51 @@ test('an additional ACP provider uses the same reply and cancellation contract',
   assert.equal(events.at(-1).outcome, 'cancelled')
 })
 
+for (const rejected of [false, true]) test('ACP settles before reading later records in the same frame' + (rejected ? ' after rejection' : ''), async t => {
+  const events = []
+  const runtime = await openNativeSession('additional-agent', { protocol: 'acp', cwd: process.cwd(), command: process.execPath,
+    args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'acp'],
+    protectCommand: (command, args) => ({ command, args }), onEvent: event => events.push(event) })
+  t.after(() => runtime.close())
+  await runtime.prompt(rejected ? 'same frame rejection' : 'same frame')
+  await until(() => events.some(event => event.type === 'turn-ended'))
+  assert.equal(events.some(event => event.type === 'request' || event.event?.text === 'late'), false)
+  assert.deepEqual(events.filter(event => event.event?.stopReason === 'stop').map(event => event.event.text), rejected ? [] : ['answer'])
+  assert.equal(runtime.snapshot().state, rejected ? 'error' : 'idle')
+})
+
+test('ACP prompt timeout cannot make an uncertain worker reusable', async t => {
+  const events = []
+  const runtime = await openNativeSession('additional-agent', { protocol: 'acp', cwd: process.cwd(), command: process.execPath,
+    args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'acp'], turnTimeoutMs: 80,
+    protectCommand: (command, args) => ({ command, args }), onEvent: event => events.push(event) })
+  t.after(() => runtime.close())
+  await runtime.prompt('hold')
+  await until(() => events.some(event => event.type === 'turn-ended'))
+  assert.equal(runtime.snapshot().state, 'ended')
+  assert.equal(events.some(event => event.event?.stopReason === 'stop'), false)
+  await assert.rejects(runtime.prompt('again'))
+})
+
+test('ACP cancellation grace closes only the unsettled prompt', async t => {
+  const events = []
+  const runtime = await openNativeSession('additional-agent', { protocol: 'acp', cwd: process.cwd(), command: process.execPath,
+    args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'acp'], cancelGraceMs: 70,
+    protectCommand: (command, args) => ({ command, args }), onEvent: event => events.push(event) })
+  t.after(() => runtime.close())
+  const first = await runtime.prompt('hold')
+  await runtime.cancel(first.nativeTurnId)
+  await until(() => runtime.snapshot().state === 'idle')
+  const second = await runtime.prompt('hold-ignore')
+  await delay(150)
+  assert.equal(runtime.snapshot().nativeTurnId, second.nativeTurnId, 'settled timer cannot close the next prompt')
+  await runtime.cancel(second.nativeTurnId)
+  await until(() => events.some(event => event.type === 'closed'))
+  assert.deepEqual(events.filter(event => event.type === 'turn-ended').map(event => [event.nativeTurnId, event.outcome]), [
+    [first.nativeTurnId, 'cancelled'], [second.nativeTurnId, 'cancelled'],
+  ])
+})
+
 test('ACP limit and refusal responses cannot certify a completed answer', async t => {
   const events=[]
   const runtime=await openNativeSession('additional-agent',{protocol:'acp',cwd:process.cwd(),command:process.execPath,
@@ -227,11 +288,60 @@ test('ACP limit and refusal responses cannot certify a completed answer', async 
     assert.equal(turn.some(event=>event.type==='message'&&event.event.stopReason==='stop'),false,reason)
     assert(turn.some(event=>event.type==='message'&&event.event.partial===false),'retain the native response without a false success marker')
   }
-  await runtime.prompt('first');await until(()=>runtime.snapshot().state==='idle')
+  const completed = await runtime.prompt('first')
+  await until(() => runtime.snapshot().state === 'idle')
+  await assert.rejects(runtime.cancel(completed.nativeTurnId), /turn/i)
   assert.equal(events.findLast(event=>event.type==='turn-ended').outcome,'finished')
   await runtime.prompt('hold-complete');await runtime.cancel(runtime.snapshot().nativeTurnId)
   await until(()=>runtime.snapshot().state==='idle')
   assert.equal(events.findLast(event=>event.type==='turn-ended').outcome,'finished','the native end_turn takes precedence over a requested cancellation')
+})
+
+test('ACP Stop preserves a native end_turn receipt and cannot overwrite synchronous settlement', async t => {
+  const { EventEmitter } = require('node:events')
+  const spawnProcess = () => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdin = Object.assign(new EventEmitter(), { writable: true, end() {}, write(line) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'session/prompt') { child.prompt = id; return }
+      const result = method === 'initialize' ? { protocolVersion: 1 }
+        : method === 'session/new' ? { sessionId: 'native' } : { stopReason: 'end_turn' }
+      child.stdout.emit('data', Buffer.from(JSON.stringify({ id: id ?? child.prompt, result }) + '\n'))
+    } })
+    child.kill = () => child.emit('close', 0)
+    return child
+  }
+  const events = []
+  const runtime = await openNativeSession('additional-agent', { protocol: 'acp', cwd: process.cwd(), command: process.execPath,
+    args: [], spawnProcess, protectCommand: (command, args) => ({ command, args }), onEvent: event => events.push(event) })
+  t.after(() => runtime.close())
+  const turn = await runtime.prompt('pending')
+  await runtime.cancel(turn.nativeTurnId)
+  assert.equal(runtime.snapshot().state, 'idle')
+  assert.equal(runtime.snapshot().nativeTurnId, null)
+  assert.equal(events.at(-1).outcome, 'finished')
+})
+
+for (const status of ['failed', 'completed']) test('ACP records one initial terminal tool call and splits text blocks for ' + status, async t => {
+  const events = []
+  const runtime = await openNativeSession('additional-agent', { protocol: 'acp', cwd: process.cwd(), command: process.execPath,
+    args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'acp'],
+    protectCommand: (command, args) => ({ command, args }), onEvent: event => events.push(event) })
+  t.after(() => runtime.close())
+  await runtime.prompt('terminal-tool:' + status)
+  await until(() => runtime.snapshot().state === 'idle')
+  const committed = events.filter(event => event.type === 'message' && !event.event.partial).map(event => event.event)
+  assert.deepEqual(committed.map(event => [event.kind, event.text]), [
+    ['assistant', 'checking'], ['tool', 'read'], ['result', 'read ' + status], ['assistant', 'answer'],
+  ])
+  assert.notEqual(committed[0].eventId, committed[3].eventId)
+  assert.equal(committed[1].toolCallId, 'r1')
+  assert.equal(committed[2].toolCallId, 'r1')
+  assert.equal(Boolean(committed[2].isError), status === 'failed')
+  assert.equal(committed[0].stopReason, undefined)
+  assert.equal(committed[3].stopReason, 'stop')
 })
 
 test('an ACP provider maps only declared storage into its private native directory', async t=>{
@@ -262,4 +372,102 @@ test('ACP load replay cannot replace retained completed answers with partial dra
   assert.equal(output.at(-1).event.text,'Native answer: first')
   assert.equal(output.at(-1).event.stopReason,'stop')
   assert.equal(new Set(output.map(event=>event.event.eventId)).size,1)
+})
+
+const piAssistant = (stopReason, text = '', extra = []) => ({
+  role: 'assistant', stopReason, content: [...(text ? [{ type: 'text', text }] : []), ...extra],
+})
+const piRun = (messages, willRetry = false) => [
+  { type: 'agent_start' },
+  ...messages.map(message => ({ type: 'message_end', message })),
+  { type: 'agent_end', messages, willRetry },
+]
+const piSettled = { type: 'agent_settled', aborted: false }
+const piDraft = { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Draft' } }
+
+async function piPeer(t) {
+  const records = []
+  const runtime = await openNativeSession('pi', { cwd: process.cwd(), command: process.execPath,
+    args: [path.join(__dirname, 'fixtures/native-cli.cjs'), 'pi'],
+    protectCommand: (command, args) => ({ command, args }), onEvent: event => records.push(event) })
+  t.after(() => runtime.close())
+  return async (events, disposition = 'started') => {
+    records.length = 0
+    const receipt = await runtime.prompt('rpc:' + JSON.stringify({ events, disposition }))
+    assert.equal(receipt.accepted, true)
+    if (disposition !== 'handled') await until(() => records.some(record => record.type === 'turn-ended'))
+    assert.equal(runtime.snapshot().nativeTurnId, null)
+    return {
+      outcomes: records.filter(record => record.type === 'turn-ended').map(record => record.outcome),
+      messages: records.filter(record => record.type === 'message').map(record => record.event),
+    }
+  }
+}
+
+test('Pi keeps native nonterminal reasons and never promotes a draft or prior answer', async t => {
+  const prompt = await piPeer(t)
+  const cases = [
+    ...['length', 'toolUse', 'error', 'aborted', 'pending', 'deferred', undefined].map(reason => [
+      String(reason), piRun([piAssistant(reason, 'Visible')]), reason === 'aborted' ? 'cancelled' : 'failed', reason,
+    ]),
+    ['draft only', [piDraft, { type: 'agent_end', messages: [], willRetry: false }], 'failed'],
+    ['no response', piRun([]), 'failed'],
+    ['silent error', piRun([piAssistant('stop', 'Earlier'), { ...piAssistant('error'), errorMessage: 'private-failure' }]), 'failed'],
+    ['silent abort', piRun([piAssistant('aborted')]), 'cancelled'],
+    ['empty stop', piRun([piAssistant('stop', '  ')]), 'failed'],
+    ['summary missing tool result', [{ type: 'message_end', message: piAssistant('stop', 'Earlier') },
+      { type: 'agent_end', messages: [piAssistant('toolUse', '', [{ type: 'toolCall', id: 'missing' }]), piAssistant('stop', 'Earlier')], willRetry: false }], 'failed'],
+    ['summary error', [{ type: 'message_end', message: piAssistant('stop', 'Earlier') },
+      { type: 'agent_end', messages: [piAssistant('error')], willRetry: false }], 'failed'],
+  ]
+  for (const [name, events, outcome, reason] of cases) {
+    await t.test(name, async () => {
+      const result = await prompt([...events, piSettled])
+      assert.deepEqual(result.outcomes, [outcome])
+      assert.ok(result.messages.every(message => message.stopReason !== 'stop'))
+      if (reason) assert.deepEqual(result.messages.map(message => message.stopReason), [reason])
+      if (name === 'draft only') assert.equal(result.messages[0].partial, true)
+      assert.ok(!JSON.stringify(result).includes('private-failure'))
+    })
+  }
+  const next = await prompt([...piRun([piAssistant('stop', 'New answer')]), piSettled])
+  assert.deepEqual(next.outcomes, ['finished'])
+  assert.deepEqual(next.messages.map(message => message.stopReason), ['stop'])
+})
+
+test('Pi waits for settlement across retries and continuations and honors the final abort', async t => {
+  const prompt = await piPeer(t)
+  const retry = await prompt([...piRun([piAssistant('error', 'Retrying')], true),
+    ...piRun([piAssistant('stop', 'Recovered')]), piSettled])
+  assert.deepEqual(retry.outcomes, ['finished'])
+  assert.deepEqual(retry.messages.map(message => message.stopReason), ['error', 'stop'])
+  const failed = await prompt([...piRun([piAssistant('stop', 'First step')]), ...piRun([piAssistant('error')]), piSettled])
+  assert.deepEqual(failed.outcomes, ['failed'])
+  assert.ok(!failed.messages.some(message => message.stopReason === 'stop'))
+  const aborted = await prompt([...piRun([piAssistant('stop', 'Interrupted')]), { ...piSettled, aborted: true }])
+  assert.deepEqual(aborted.outcomes, ['cancelled'])
+  assert.ok(!aborted.messages.some(message => message.stopReason === 'stop'))
+})
+
+test('Pi requires all native tool results before a terminal assistant stop', async t => {
+  const prompt = await piPeer(t)
+  const tool = piAssistant('stop', 'Calling', [{ type: 'toolCall', id: 'one', name: 'read' }, { type: 'toolCall', id: 'two', name: 'read' }])
+  const answer = piAssistant('stop', 'Finished')
+  const result = toolCallId => ({ role: 'toolResult', toolCallId, content: [] })
+  for (const [messages, expected] of [[[tool], 'failed'], [[tool, result('one'), answer], 'failed'],
+    [[tool, result('one'), result('two')], 'failed'], [[tool, result('one'), result('two'), answer], 'finished']]) {
+    const turn = await prompt([...piRun(messages), piSettled])
+    assert.deepEqual(turn.outcomes, [expected])
+    assert.deepEqual(turn.messages.filter(message => message.stopReason === 'stop').map(message => message.text),
+      expected === 'finished' ? ['Finished'] : [])
+  }
+})
+
+test('a Pi input handled without a run releases admission and claims no answer', async t => {
+  const prompt = await piPeer(t)
+  const handled = await prompt([], 'handled')
+  assert.equal(handled.outcomes.length, 1)
+  assert.notEqual(handled.outcomes[0], 'finished')
+  assert.deepEqual(handled.messages, [])
+  assert.deepEqual((await prompt([...piRun([piAssistant('stop', 'Next')]), piSettled])).outcomes, ['finished'])
 })

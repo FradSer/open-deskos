@@ -32,6 +32,41 @@ async function fixture(t) {
     agentPlugins: { enabled: ['experience', 'completion', 'learning'] } }, env: {} } }
 }
 
+test('the resident passes each isolated operation its own stop signal and keeps the owner available', async t => {
+  const { config } = await fixture(t)
+  const { createDurableAgentSession } = await import('../src/durable-agent-session.mjs')
+  const opening = Promise.withResolvers()
+  const ready = Promise.withResolvers()
+  const signals = []
+  let disposed = 0
+  const agent = await createPersonalAgent(config, {
+    createRuntime: async () => offline(() => assistant('Ready.')),
+    createToolSelector: () => async () => ({ tools: [] }),
+    createSession: async options => {
+      if (!options.ephemeral) return createDurableAgentSession(options)
+      signals.push(options.signal)
+      if (signals.length === 2) ready.resolve()
+      await opening.promise
+      return { session: { dispose() { disposed++ } } }
+    },
+  })
+  t.after(() => agent.close())
+  const first = new AbortController()
+  const second = new AbortController()
+  const requests = [first, second].map(({ signal }) =>
+    assert.rejects(agent.prepareReply({ source: 'Fixture', signal }), { code: 'generation_cancelled' }))
+  await ready.promise
+  first.abort()
+  const afterFirst = signals.map(signal => signal.aborted)
+  second.abort()
+  await Promise.all(requests)
+  opening.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(afterFirst, [true, false])
+  assert.equal(disposed, 2)
+  assert.equal(await agent.prompt('Status?'), 'Ready.')
+})
+
 test('completion receives literal Durable tool receipts without promoting them to learning', async t => {
   const { directory, config } = await fixture(t)
   const workspace = join(directory, 'workspace')
@@ -67,9 +102,10 @@ test('completion receives literal Durable tool receipts without promoting them t
     if (context.messages.at(-1).role !== 'toolResult') return assistant([{ type: 'toolCall', id: 'literal-read', name: 'codemode', arguments: { code: 'text(await tools.read({path:"procedure.txt"}));' } }], 'toolUse')
     return assistant('Read the supplied procedure.')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => models, createIntentRouter: () => async () => ({ intent: 'coding_work' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: ['coding_task_start', 'coding_targets', 'coding_task_status', 'read', 'grep', 'ls', 'find', 'coding_task_verify'] }) })
   try {
     await bot.prompt('Read the supplied procedure.')
+    assert.equal(config.mem0.requests.filter(item => item.kind === 'experience' && item.operation === 'search').length, 1)
     assert.equal(literalObserved[0], true, 'The provider-visible user message must contain the original literal JSON')
     assert.deepEqual(seen, ['completion', 'completion'])
     assert.equal(bot.lastTaskResult.verification.status, 'passed')
@@ -82,7 +118,7 @@ test('explicit owner notes reach real Durable context after restart and reflect 
   config.personal.agentPlugins = undefined
   let expected = {}, routed = 0, inspected = 0
   const modelRuntime = offline(context => {
-    assert.deepEqual(visibleTools(context).map(tool => tool.name), ['codemode'])
+    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'memory_read', 'memory_update', 'memory_forget'].sort())
     const message = context.messages.findLast(message => message.role === 'user')
     const text = typeof message.content === 'string' ? message.content : message.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
     const currentMemory = /Current saved MEMORY data [^\n]*\n([^\n]*)\nEnd MEMORY data\./.exec(text)
@@ -112,7 +148,7 @@ test('explicit owner notes reach real Durable context after restart and reflect 
     } else assert.equal(context.messages.at(-1).isError, false)
     return assistant(JSON.stringify(current))
   })
-  const dependencies = { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => { routed++; return { intent: 'memory' } } }
+  const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async () => { routed++; return { tools: ['memory_read', 'memory_update', 'memory_forget'] } } }
   let bot = await createPersonalAgent(config, dependencies)
   try {
     await bot.prompt('remember beverage: tea')
@@ -157,8 +193,8 @@ test('owner Markdown and Mem0 notes coexist in the active Durable request', asyn
     currentInput = context.messages.findLast(message => message.role === 'user').content
     return assistant('Fixture reply.')
   })
-  const dependencies = { createRuntime: async () => modelRuntime, createIntentRouter: () => async ({ text }) => ({
-    intent: text === '查看你的记忆' ? 'memory' : 'conversation',
+  const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async ({ text }) => ({
+    tools: text === '查看你的记忆' ? ['memory_read'] : [],
   }) }
   let bot = await createPersonalAgent(config, dependencies)
   t.after(() => bot.close())
@@ -203,8 +239,8 @@ test('Durable indexes eligible owner history through Mem0 and reuses it after re
     try {
       const raw = context.messages.findLast(message => message.role === 'user').content
       if (!raw.includes('Recall the Atlas')) return assistant('Noted.')
-      assert.match(raw, /workflow: history/)
-      assert.match(raw, /Current allowed capability names \(JSON data\): \["history_search"\]/)
+      assert.match(raw, /history_search/)
+      assert.match(raw, /Available tools for this turn: \["history_search"\]/)
       assert.doesNotMatch(JSON.stringify(context.messages), /independent note marker|local Markdown marker|bicycle wheel/)
       assert.equal(context.messages.filter(message => message.role === 'user').length, 1)
       const preview = /Dated conversation memory[^\n]*\n([^\n]*)\nEnd conversation memory\./.exec(raw)
@@ -220,8 +256,8 @@ test('Durable indexes eligible owner history through Mem0 and reuses it after re
       return assistant('Copper hinge.')
     } catch (error) { modelError = error; throw error }
   })
-  const dependencies = { createRuntime: async () => modelRuntime, createIntentRouter: () => async ({ text }) => ({
-    intent: text.startsWith('Recall the Atlas') ? 'history' : 'conversation',
+  const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async ({ text }) => ({
+    tools: text.startsWith('Recall the Atlas') ? ['history_search'] : [],
   }) }
   let bot = await createPersonalAgent(config, dependencies)
   try {
@@ -249,7 +285,7 @@ test('Durable indexes eligible owner history through Mem0 and reuses it after re
   }
 })
 
-test('configured Durable query verifies, skips procedural learning, and clears shortcut outcomes across restart', async t => {
+test('configured Durable query verifies, skips procedural learning, and clears unused receipts across restart', async t => {
   const { directory, config } = await fixture(t)
   const stages = []
   let residentCalls = 0
@@ -273,15 +309,16 @@ test('configured Durable query verifies, skips procedural learning, and clears s
       return assistant(JSON.stringify({ lessons: [{ title: 'Resolve configured targets', body: 'Read configured target inventory before selecting a task host.', evidence: [{ id: receipt.id, quote: 'targets' }] }] }))
     }
     residentCalls++
+    if (user.content.endsWith('下一项请求')) return assistant('请说明要查的项目。')
     assert.doesNotMatch(user.content, /Resolve configured targets/)
     const latest = context.messages.at(-1)
     if (latest.role !== 'toolResult') return assistant([{ type: 'toolCall', id: `query-${residentCalls}`, name: 'codemode', arguments: { code: 'text(await tools.coding_targets({}));' } }], 'toolUse')
     return assistant('没有配置可用目标。')
   })
-  let selectedIntent = 'task_query'
-  const deps = { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => {
-    if (selectedIntent === 'failure') throw Error('fixture route unavailable')
-    return { intent: selectedIntent }
+  let tools = ['coding_targets']
+  const deps = { createRuntime: async () => modelRuntime, createToolSelector: () => async () => {
+    if (!tools) throw Error('fixture analysis unavailable')
+    return { tools }
   } }
   let bot = await createPersonalAgent(config, deps)
   t.after(() => bot.close())
@@ -290,22 +327,15 @@ test('configured Durable query verifies, skips procedural learning, and clears s
   assert.equal(bot.lastTaskResult.verification.status, 'passed')
   assert.equal(bot.lastTaskResult.learning.status, 'skipped')
   await assert.rejects(readFile(config.personal.memoryFile), /ENOENT/)
-  for (const shortcut of ['clarify', 'failure', 'suggestions']) {
-    if (shortcut !== 'clarify') {
-      selectedIntent = 'task_query'
-      await bot.prompt('再次查询配置目标')
-      assert.equal(bot.lastTaskResult.verification.status, 'passed')
-    }
+  for (tools of [[], undefined, ['personal_agent_proposals']]) {
     const previousStages = [...stages]
     const previousCalls = residentCalls
-    selectedIntent = shortcut
-    const answer = await bot.prompt('下一项请求')
-    assert.match(answer, shortcut === 'clarify' ? /请说明/ : shortcut === 'failure' ? /暂时不可用/ : /建议/)
-    assert.equal(bot.lastTaskResult, null, 'A shortcut answer cannot retain previous completion evidence')
-    assert.deepEqual(stages, previousStages, 'A shortcut must not run completion or learning')
-    assert.equal(residentCalls, previousCalls, 'A shortcut must not prompt the reasoning model')
+    assert.equal(await bot.prompt('下一项请求'), '请说明要查的项目。')
+    assert.equal(bot.lastTaskResult.verification.status, 'not_run')
+    assert.deepEqual(stages, previousStages)
+    assert.equal(residentCalls, previousCalls + 1)
   }
-  selectedIntent = 'task_query'
+  tools = ['coding_targets']
   await bot.close()
   bot = await createPersonalAgent(config, deps)
   assert.equal(await bot.prompt('再次查询配置目标'), '没有配置可用目标。')
@@ -323,7 +353,7 @@ test('a failed completion check changes the final answer and never starts learni
     if (context.messages.at(-1).role !== 'toolResult') return assistant([{ type: 'toolCall', id: 'query', name: 'codemode', arguments: { code: 'text(await tools.coding_targets({}));' } }], 'toolUse')
     return assistant('查询完成。')
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'task_query' }) })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: ['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'coding_task_verify'] }) })
   t.after(() => bot.close())
   const snapshots = []
   const answer = await bot.prompt('查询目标', text => snapshots.push(text))
@@ -360,7 +390,7 @@ test('actual Code Mode computation supports derivation while printed external su
       assert.equal(context.messages.at(-1).isError, false)
       return assistant(external ? 'Email delivered.' : 'The mean is 5.')
     })
-    const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createIntentRouter: () => async () => ({ intent: 'conversation' }) })
+    const bot = await createPersonalAgent(config, { createRuntime: async () => modelRuntime, createToolSelector: () => async () => ({ tools: [] }) })
     try {
       await bot.prompt(external ? 'Deliver an email.' : 'Calculate the mean of supplied values [3,5,7].')
       assert.equal(bot.lastTaskResult.verification.status, external ? 'needs_review' : 'passed')
@@ -377,13 +407,13 @@ test('personal config validates fixed plugin identities without admitting Pi pac
   await assert.rejects(loadPersonalConfig({ ODK_PERSONAL_AGENT_CONFIG: file }), /Invalid personal/)
 })
 
-test('an unsupported tool-free completion claim is visibly unverified', async t => {
+test('the host never certifies a tool-free claim or adds a scripted correction', async t => {
   const { config } = await fixture(t)
   const bot = await createPersonalAgent(config, { createRuntime: async () => offline(() => assistant('任务已完成。')),
-    createIntentRouter: () => async () => ({ intent: 'coding_work' }) })
+    createToolSelector: () => async () => ({ tools: ['coding_task_start', 'coding_targets', 'coding_task_status', 'read', 'grep', 'ls', 'find', 'coding_task_verify'] }) })
   t.after(() => bot.close())
-  assert.match(await bot.prompt('完成报告'), /本轮没有可验证的操作回执，尚不能确认完成。/)
-  assert.equal(bot.lastTaskResult.verification.status, 'needs_review')
+  assert.equal(await bot.prompt('完成报告'), '任务已完成。')
+  assert.equal(bot.lastTaskResult.verification.status, 'not_run')
   assert.equal(bot.lastTaskResult.learning.status, 'skipped')
 })
 
@@ -413,7 +443,7 @@ test('remote synthesis uses zero-tool Durable providers and keeps exact referenc
    ownerCalls++;assert.match(user.content,/synthetic-Mac/);assert.match(user.content,/report_only/)
    return assistant('This source is report-only. Select its configured control target before a follow-up.')
  })
- const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>{routes++;return {intent:'session_continue'}}})
+ const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>{routes++;return { tools: ['remote_pi_updates', 'remote_pi_followup', 'coding_task_prompt', 'coding_task_resume', 'coding_task_status'] }}})
  try {
    const summary=await bot.summarizeRemote({records,omitted:0,incomplete:false})
    assert.equal(routes,0,'received data cannot create an owner turn')
@@ -433,6 +463,7 @@ test('remote summary and faithfulness correction require one citation per actual
    const user=context.messages.findLast(message=>message.role==='user'),all=JSON.stringify(context.messages),input=JSON.parse(user.content.slice('Personal Agent request:\n'.length))
    const kind=all.includes('Review only the faithfulness of a remote Pi summary')?'review':'remote';calls[kind]++
    assert.deepEqual(input.records,records)
+   if (kind === 'remote') assert.doesNotMatch(all, /replyPresentation|Suggestion tree|OpenUI reply/)
    let citations=records.map(record=>({key:record.key,revision:record.revision,field:'conclusion',quote:'Computed total: 6.'}))
    if(calls[kind]===1){
     assert.equal(input.formatCorrection,undefined)
@@ -443,7 +474,7 @@ test('remote summary and faithfulness correction require one citation per actual
    }
    return assistant(JSON.stringify(kind==='review'?{status:'passed',reason:'The summary attributes the supplied report without independent verification.',citations}:{updates:[{text:'Pi reports a total of 6; this is not independently verified.',taskName:'Task result',sourceKeys:records.map(r=>r.key)}],citations}))
   })
-  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
   try{const summary=await bot.summarizeRemote({records,omitted:0,incomplete:false});assert.equal(summary.citations.length,count);assert.deepEqual(calls,{remote:2,review:2});assert.equal(corrections.length,2);for(const correction of corrections){assert.match(correction,new RegExp('exactly '+count+' citations'));assert.match(correction,/each unique (?:source )?key exactly once/);assert.match(correction,/512/)}}finally{await bot.close()}
  })
 })
@@ -552,7 +583,7 @@ test('remote faithfulness review holds unsupported numeric, execution, and evide
    }
    ownerCalls++;assert.fail('Unrequested provider context')
   })
-  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('Received reports cannot create owner turns')})
+  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('Received reports cannot create owner turns')})
   const {RemoteConversation}=await import('../src/remote-conversation.mjs')
   const remote=new RemoteConversation({file:join(config.stateDir,'personal-agent','remote.json'),read:async cursor=>({ok:true,records:cursor?[]:records,total:2,omitted:1,nextCursor:'next'}),synthesize:input=>bot.summarizeRemote(input),publish(){}})
   try{
@@ -573,33 +604,33 @@ test('explicit Intent plugin persists through actual Durable Code Mode only afte
     return assistant('已保存提醒意愿；没有下单权限。')
   })
   const bot = await createPersonalAgent(config, { createRuntime: async () => models,
-    createIntentRouter: () => async () => { order.push('owner-Jev'); return { intent: 'intent_manage' } },
-    createIntentJudgment: () => ({ authorize: async ({ ownerText }) => { order.push('faithful-Jev'); assert.equal(ownerText, '每天午间十一点半提醒我看行程'); return true }, condition: async () => assert.fail('No timer in the agent') }) })
+    createToolSelector: () => async () => { order.push('tool-selection'); return { tools: ['intent_save', 'intent_mute', 'intent_list', 'odk_data'] } },
+    createIntentJudgment: () => ({ authorize: async ({ ownerText }) => { order.push('authorization'); assert.equal(ownerText, '每天午间十一点半提醒我看行程'); return true }, condition: async () => assert.fail('No timer in the agent') }) })
   try {
     await bot.prompt('每天午间十一点半提醒我看行程')
-    assert.deepEqual(order, ['owner-Jev', 'faithful-Jev']); assert.equal(bot.intents.store.list()[0].wish, input.wish)
+    assert.deepEqual(order, ['tool-selection', 'authorization']); assert.equal(bot.intents.store.list()[0].wish, input.wish)
   } finally { await bot.close() }
 })
 
-test('ordinary Personal Agent replies receive result-first writing instructions', async t => {
+test('ordinary answers receive no product workflow or writing template', async t => {
   const { config } = await fixture(t)
   const answer = '发布仍缺少签名凭据。构建文件已经生成。'
   const runtime = offline(context => {
     const instructions = JSON.stringify(context.messages)
-    assert.match(instructions, /The first visible sentence gives the answer, result, or blocker/)
-    assert.match(instructions, /Put material limitations beside the result/)
-    assert.match(instructions, /Keep exact requested wording, commands, and other literal deliverables intact and show them once/)
+    assert.match(instructions, /Only the current owner/)
+    assert.match(instructions, /Reply in the same language the user writes in/)
+    assert.doesNotMatch(instructions, /The first visible sentence|workflow:|generation quality brief|滴滴|Simplified Chinese/)
     return assistant(answer)
   })
   const bot = await createPersonalAgent(config, {
     createRuntime: async () => runtime,
-    createIntentRouter: () => async () => ({ intent: 'conversation' }),
+    createToolSelector: () => async () => ({ tools: [] }),
   })
   try { assert.equal(await bot.prompt('现在能发布吗？'), answer) }
   finally { await bot.close() }
 })
 
-test('remote providers create short Chinese task updates and review their own source assignments',async t=>{
+test('remote generation and review use the language of the supplied conversation without host copy rules',async t=>{
  const {config}=await fixture(t);config.personal.agentPlugins={enabled:['completion','remote_conversation'],autoLearn:false}
  const records=[{key:'ui',revision:'a'.repeat(64),conclusion:'已修复窗口缩放后的文字遮挡，相关布局检查通过。'},{key:'build',revision:'b'.repeat(64),conclusion:'构建仍在等待签名凭据，尚未生成发布文件。'}]
  const updates=[{text:'窗口缩放后的文字遮挡已经修好了，相关布局检查也通过了。',taskName:'Task result',sourceKeys:['ui']},{text:'构建还卡在签名凭据这一步，发布文件暂时没生成。',taskName:'Task result',sourceKeys:['build']}]
@@ -607,20 +638,19 @@ test('remote providers create short Chinese task updates and review their own so
  const runtime=offline(context=>{
   assert.deepEqual(visibleTools(context),[])
   const all=JSON.stringify(context.messages),user=context.messages.findLast(m=>m.role==='user'),input=JSON.parse(user.content.slice('Personal Agent request:\n'.length))
-  assert.deepEqual(input.records,records);assert.match(all,/Simplified Chinese/);assert.match(all,/sourceKeys/);assert.match(all,/taskName/);assert.match(all,/not a miniature handoff document/)
-  assert.match(all,/Technical provenance remains available through remote_pi_updates/)
-  assert.match(all,/The first visible sentence gives the answer, result, or blocker/)
-  assert.doesNotMatch(all,/Aim for 80 to 180 Chinese characters/)
-  assert.match(all,/Do not append blanket reported or unverified disclaimers/)
-  assert.match(all,/Address the owner's task directly/);assert.match(all,/do not narrate receiving, reading, or summarizing a report/);assert.match(all,/An arranged next step requires source evidence of that arrangement/)
+  assert.deepEqual(input.records,records)
+  assert.match(all,/same language as the user's message/)
+  assert.doesNotMatch(all,/Simplified Chinese|The first visible sentence|miniature handoff|Pi 报告|Example update:|report-centered narration/)
+  assert.match(all,/sourceKeys/)
+  assert.match(all,/taskName/)
   if(all.includes('Summarize supplied connected Pi reports')){summaries++;return assistant(JSON.stringify({updates,citations}))}
-  assert.match(all,/Review only the faithfulness/);assert.match(all,/readability/);assert.match(all,/own sourceKeys/)
-  assert.match(all,/Use needs_review when supporting detail comes before the result or its material limitation/)
-  assert.match(all,/a value contains an unrelated second field/)
+  assert.match(all,/Review only the faithfulness/)
+  assert.match(all,/own sourceKeys/)
+  assert.match(all,/read-only card/)
   reviews++;assert.deepEqual(input.updates,updates);assert.equal(input.summary,undefined)
   return assistant(JSON.stringify({status:'passed',reason:'两条简短更新分别说明了各自任务的结果与阻塞，没有扩大核验范围。',citations}))
  })
- const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+ const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
  try{const value=await bot.summarizeRemote({records,omitted:0,incomplete:false});assert.deepEqual(withoutValidatedPresentations(value),{updates,citations});assert.equal(summaries,1);assert.equal(reviews,1)}finally{await bot.close()}
 })
 
@@ -635,12 +665,14 @@ test('a real zero-tool remote reviewer can hold swapped assignments and unreadab
    assert.deepEqual(visibleTools(context),[])
    const all=JSON.stringify(context.messages),user=context.messages.findLast(m=>m.role==='user'),input=JSON.parse(user.content.slice('Personal Agent request:\n'.length))
    if(all.includes('Summarize supplied connected Pi reports')){summaries++;return assistant(JSON.stringify({updates,citations}))}
-   assert.match(all,/Review only the faithfulness/);assert.match(all,/Reject swapped task attribution/);assert.match(all,/audit-style dump/);assert.match(all,/unarranged promises/);assert.match(all,/needs_review for even one generic verification disclaimer/);assert.match(all,/task-specific gaps/)
-   assert.match(all,/Address the owner's task directly/);assert.match(all,/Use needs_review for report-centered narration/);assert.match(all,/Judge the exact supplied update wording; do not silently rewrite/);assert.match(all,/An arranged next step requires source evidence of that arrangement/)
+   assert.match(all,/Review only the faithfulness/)
+   assert.match(all,/Reject swapped task attribution/)
+   assert.match(all,/unsupported actions or promises/)
+   assert.doesNotMatch(all,/report-centered narration|audit-style dump/)
    assert.deepEqual(input.updates,updates);assert.deepEqual(input.records,records);reviews++
    return assistant(JSON.stringify({status:'needs_review',reason:'文本的任务归属或助理表达不符合要求。',citations}))
   })
-  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
   const {RemoteConversation}=await import('../src/remote-conversation.mjs')
   const remote=new RemoteConversation({file:join(config.stateDir,'personal-agent','remote.json'),read:async()=>({ok:true,records,total:2,nextCursor:null,omitted:0}),synthesize:input=>bot.summarizeRemote(input),publish:()=>{}})
   try{await remote.poll();await remote.poll();assert.equal(remote.snapshot().messages.length,0);assert.equal(remote.snapshot().heldCount,2);assert.equal(summaries,1);assert.equal(reviews,1)}finally{await remote.close();await bot.close()}
@@ -658,16 +690,14 @@ test('actual zero-tool remote providers preserve conditional acceptance scope',a
   assert.deepEqual(visibleTools(context),[])
   const all=JSON.stringify(context.messages),user=context.messages.findLast(m=>m.role==='user'),input=JSON.parse(user.content.slice('Personal Agent request:\n'.length))
   assert.deepEqual(input.records,records)
-  assert.match(all,/Preserve source tense and conditional scope/)
-  assert.match(all,/settled and reported_finished mean only that the Pi turn ended/)
   assert.match(all,/conditions, acceptance criteria, and plans are not completed work/)
-  assert.match(all,/Do not upgrade a condition or plan into a completed result/)
+  assert.match(all,/settled and reported_finished mean only that the Pi turn ended/)
   if(all.includes('Summarize supplied connected Pi reports')){summaries++;return assistant(JSON.stringify({updates,citations}))}
-  assert.match(all,/When reviewing, use needs_review when an update upgrades a condition or plan into a completed result/)
+  assert.match(all,/needs_review/)
   reviews++;assert.deepEqual(input.updates,updates)
   return assistant(JSON.stringify({status:'needs_review',reason:'来源说明验收条件，摘要却声称已完成比对并通过。',citations}))
  })
- const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+ const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
  const {RemoteConversation}=await import('../src/remote-conversation.mjs')
  const remote=new RemoteConversation({file:join(config.stateDir,'personal-agent','remote.json'),read:async()=>({ok:true,records,total:1,nextCursor:null,omitted:0}),synthesize:input=>bot.summarizeRemote(input),publish:()=>{}})
  try{await remote.poll();await remote.poll();assert.equal(remote.snapshot().messages.length,0);assert.equal(remote.snapshot().heldCount,1);assert.equal(summaries,1);assert.equal(reviews,1)}finally{await remote.close();await bot.close()}
@@ -682,7 +712,7 @@ test('actual Durable owner acknowledgement keeps unknown delivery separate from 
   if(context.messages.at(-1).role!=='toolResult')return assistant([{type:'toolCall',id:'uncertain-followup',name:'codemode',arguments:{code:'text(await tools.remote_pi_followup({sourceKey:"synthetic-source",sourceRevision:"'+ 'a'.repeat(64) +'",prompt:"Continue the original task."}));'}}],'toolUse')
   return assistant('已发送并完成任务。')
  })
- const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>({intent:'session_continue'})});bot.attachRemoteContext(()=> 'Synthetic displayed task.',undefined,async()=>{sends++;return {accepted:false,delivery:'unknown'}})
+ const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>({ tools: ['remote_pi_updates', 'remote_pi_followup', 'coding_task_prompt', 'coding_task_resume', 'coding_task_status'] })});bot.attachRemoteContext(()=> 'Synthetic displayed task.',undefined,async()=>{sends++;return {accepted:false,delivery:'unknown'}})
  try{const snapshots=[];assert.equal(await bot.prompt('Continue the original task.',value=>snapshots.push(value)),'暂不能确认原会话的指令投递结果。');assert.deepEqual(snapshots,[]);assert.equal(sends,1);assert.ok(ownerContexts.length>=2);}finally{await bot.close()}
 })
 
@@ -696,13 +726,13 @@ test('remote updates address the owner with concrete facts without claiming unar
  const runtime=offline(context=>{
   assert.deepEqual(visibleTools(context),[])
   const all=JSON.stringify(context.messages),input=JSON.parse(context.messages.findLast(m=>m.role==='user').content.slice('Personal Agent request:\n'.length))
-  assert.match(all,/Address the owner's task directly/);assert.match(all,/do not narrate receiving, reading, or summarizing a report/);assert.match(all,/An arranged next step requires source evidence of that arrangement/)
+  assert.match(all,/An arranged next step requires source evidence/)
   assert.deepEqual(input.records,records);calls++
   if(all.includes('Summarize supplied connected Pi reports'))return assistant(JSON.stringify({updates,citations}))
-  assert.match(all,/Judge the exact supplied update wording; do not silently rewrite/);assert.deepEqual(input.updates,updates)
+  assert.match(all,/Judge the submitted wording/);assert.deepEqual(input.updates,updates)
   return assistant(JSON.stringify({status:'passed',reason:'直接说明配置事实和当前验证范围，没有来源叙述或未安排的承诺。',citations}))
  })
- const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+ const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
  try{assert.deepEqual(withoutValidatedPresentations(await bot.summarizeRemote({records,omitted:0,incomplete:false})),{updates,citations});assert.equal(calls,2)}finally{await bot.close()}
 })
 
@@ -716,13 +746,13 @@ test('actual zero-tool remote providers preserve the scope of unavailable eviden
   assert.deepEqual(visibleTools(context),[])
   const all=JSON.stringify(context.messages),input=JSON.parse(context.messages.findLast(m=>m.role==='user').content.slice('Personal Agent request:\n'.length));contexts.push(all)
   assert.deepEqual(input.records,records)
-  assert.match(all,/evidence-access limits/);assert.match(all,/a source's limited observations are not global facts/)
+  assert.match(all,/A limited observation cannot establish a global fact/)
   if(all.includes('Summarize supplied connected Pi reports')){summaries++;return assistant(JSON.stringify({updates,citations}))}
-  assert.match(all,/Judge the exact supplied update wording; do not silently rewrite/)
+  assert.match(all,/Judge the submitted wording/)
   assert.deepEqual(input.updates,updates);reviews++
   return assistant(JSON.stringify({status:'needs_review',reason:'本次没有取得证据不能说明全局没有执行。',citations}))
  })
- const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+ const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
  const {RemoteConversation}=await import('../src/remote-conversation.mjs')
  const remote=new RemoteConversation({file:join(config.stateDir,'personal-agent','remote-scope.json'),read:async()=>({ok:true,records,total:1,nextCursor:null,omitted:0}),synthesize:input=>bot.summarizeRemote(input),publish:()=>{}})
  try{await remote.poll();await remote.poll();assert.equal(remote.snapshot().messages.length,0);assert.equal(remote.snapshot().heldCount,1);assert.equal(summaries,1);assert.equal(reviews,1);assert.equal(contexts.length,2)}finally{await remote.close();await bot.close()}
@@ -743,14 +773,13 @@ test('actual zero-tool remote providers keep missing evidence within its visible
    assert.deepEqual(visibleTools(context),[])
    const all=JSON.stringify(context.messages),input=JSON.parse(context.messages.findLast(m=>m.role==='user').content.slice('Personal Agent request:\n'.length))
    assert.deepEqual(input.records,records)
-   assert.match(all,/A missing-evidence statement must explicitly retain the source's session or read access boundary/)
-   assert.match(all,/Current or currently alone does not identify that boundary/)
+   assert.match(all,/Preserve the session or read boundary/)
    if(all.includes('Summarize supplied connected Pi reports')){summaries++;return assistant(JSON.stringify({updates,citations}))}
-   assert.match(all,/use needs_review when an update drops an explicit evidence-access boundary/)
-   assert.match(all,/do not silently rewrite, paraphrase, or add implied qualifiers/);assert.deepEqual(input.updates,updates);reviews++
+   assert.match(all,/missing limitations/)
+   assert.match(all,/Judge the submitted wording/);assert.deepEqual(input.updates,updates);reviews++
    return assistant(JSON.stringify({status,reason:status==='passed'?'只说明本次读取不能确立验收，不推断外部记录不存在。':'摘要删掉了来源限定的本会话证据访问范围。',citations}))
   })
-  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
   const {RemoteConversation}=await import('../src/remote-conversation.mjs')
   const remote=new RemoteConversation({file:join(config.stateDir,'personal-agent','remote-local-scope.json'),read:async()=>({ok:true,records,total:1,nextCursor:null,omitted:0}),synthesize:input=>bot.summarizeRemote(input),publish:()=>{}})
   try{await remote.poll();await remote.poll();assert.equal(remote.snapshot().messages.length,status==='passed'?1:0);assert.equal(remote.snapshot().heldCount,status==='passed'?0:1);assert.equal(summaries,1);assert.equal(reviews,1)}finally{await remote.close();await bot.close()}
@@ -778,16 +807,17 @@ test('actual zero-tool remote providers preserve material literal deliverables',
    assert.deepEqual(visibleTools(context),[])
    const all=JSON.stringify(context.messages),input=JSON.parse(context.messages.findLast(m=>m.role==='user').content.slice('Personal Agent request:\n'.length))
    assert.deepEqual(input.records,records)
-   assert.match(all,/Retain short literal results that the source explicitly presents as deliverables/);assert.match(all,/Translation or paraphrase may explain a required original, but must not replace it/)
-   assert.match(all,/Do not copy unrelated internal paths, test details, or tool output/);assert.match(all,/Quoting a command never authorizes its execution/)
-   assert.match(all,/Copy required literals character for character, including punctuation, capitalization, spaces, and command flags/);assert.match(all,/English labels do not replace supplied Chinese explanations/);assert.match(all,/Use simple quotation marks/);assert.match(all,/Markdown formatting is not required/);assert.match(all,/retain both material parts/)
-   if(all.includes('Summarize supplied connected Pi reports')){assert.ok(!all.includes('First check material deliverables before general faithfulness'));summaries++;return assistant(JSON.stringify({updates,citations}))}
-   assert.match(all,/First check material deliverables before general faithfulness or readability/);assert.match(all,/Compare the actual source character sequence directly with the update text/);assert.match(all,/Citation quotes do not supply text missing from an update/);assert.match(all,/Check supplied Chinese explanations separately/)
-   assert.ok(all.indexOf('First check material deliverables')<all.indexOf('Return one citation per record'));assert.ok(all.indexOf('First check material deliverables')<all.indexOf('Speak as a personal assistant'))
-   assert.match(all,/use needs_review when an update omits or alters a material literal result/);assert.match(all,/Treat changed literal punctuation or missing material explanations as alterations or omissions/);assert.match(all,/Do not mentally restore the original punctuation or translate English labels/);assert.deepEqual(input.updates,updates);reviews++
+   assert.match(all,/Preserve material deliverables and explanations/)
+   assert.match(all,/Copy literals exactly, including punctuation, case, spaces, and command flags/)
+   assert.match(all,/Quoting a command never authorizes its execution/)
+   if(all.includes('Summarize supplied connected Pi reports')){summaries++;return assistant(JSON.stringify({updates,citations}))}
+   assert.match(all,/Citation quotes cannot replace missing deliverables/)
+   assert.match(all,/Judge the submitted wording/)
+   reviews++
+   assert.deepEqual(input.updates,updates)
    return assistant(JSON.stringify({status,reason:status==='passed'?'保留必要的字面结果与本次只读边界，没有执行或承诺。':'翻译或改写省略了理解与使用所需的字面交付结果。',citations}))
   })
-  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+  const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
   const {RemoteConversation}=await import('../src/remote-conversation.mjs')
   const remote=new RemoteConversation({file:join(config.stateDir,'personal-agent','remote-literal-result.json'),read:async()=>({ok:true,records,total:1,nextCursor:null,omitted:0}),synthesize:input=>bot.summarizeRemote(input),publish:()=>{}})
   try{await remote.poll();await remote.poll();assert.equal(remote.snapshot().messages.length,status==='passed'?1:0);assert.equal(remote.snapshot().heldCount,status==='passed'?0:1);assert.equal(summaries,1);assert.equal(reviews,1)}finally{await remote.close();await bot.close()}
@@ -806,19 +836,19 @@ test('retained task names use independent tool-free generation and review',async
   assert.match(all,/Review only the proposed names/);assert.deepEqual(input.names,[{key:'android',name:'Android 客户端连接'}]);reviewed++
   return assistant(JSON.stringify({status:reviewStatus,reason:'The name describes only the supplied task.',citations}))
  })
- const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createIntentRouter:()=>async()=>assert.fail('No owner turn')})
+ const bot=await createPersonalAgent(config,{createRuntime:async()=>runtime,createToolSelector:()=>async()=>assert.fail('No owner turn')})
  try {const value=await bot.nameRemoteTasks({records});assert.equal(value.names[0].name,'Android 客户端连接');assert.equal(generated,1);assert.equal(reviewed,1);reviewStatus='needs_review';await assert.rejects(bot.nameRemoteTasks({records}),{code:'REMOTE_NAMES_REVIEW_REQUIRED'})}finally{await bot.close()}
 })
 
 
-test('bounded zero-tool judgment and desk Intent generation isolate Hunyuan request overrides from the owner session', async t => {
+test('tool selection and private generations respect native provider settings', async t => {
   const cases = [
-    { provider: 'magpie', id: 'hunyuan-eval/hy4-dev', api: 'openai-completions', disablesReasoning: true },
-    { provider: 'magpie', id: 'hunyuan-eval/another-model', api: 'openai-completions', disablesReasoning: false },
-    { provider: 'other-provider', id: 'hunyuan-eval/hy4-dev', api: 'openai-completions', disablesReasoning: false },
-    { provider: 'magpie', id: 'hunyuan-eval/hy4-dev', api: 'openai-responses', disablesReasoning: false },
+    { provider: 'magpie', id: 'hunyuan-eval/hy4-dev', api: 'openai-completions', checkBatch: true },
+    { provider: 'magpie', id: 'hunyuan-eval/another-model', api: 'openai-completions', checkBatch: false },
+    { provider: 'other-provider', id: 'hunyuan-eval/hy4-dev', api: 'openai-completions', checkBatch: false },
+    { provider: 'magpie', id: 'hunyuan-eval/hy4-dev', api: 'openai-responses', checkBatch: false },
   ]
-  for (const { disablesReasoning, ...selection } of cases) await t.test(JSON.stringify(selection), async t => {
+  for (const { checkBatch, ...selection } of cases) await t.test(JSON.stringify(selection), async t => {
     const { config } = await fixture(t)
     config.personal.agentPlugins = undefined
     config.env.ODK_JEV_PROVIDER = 'disabled'
@@ -854,13 +884,13 @@ test('bounded zero-tool judgment and desk Intent generation isolate Hunyuan requ
       const topics = [{ id: 'intent-weather', goal: 'Take a coat', intentPreview: true, intentCondition: 'Below 20 degrees',
         evidence: [{ id: 'e0', readingId: 'odk.tile.weather', field: 'temperatureC', value: 17 }] }]
       assert.deepEqual(await bot.generateProposals({ topics, maxCandidates: 1 }), { suggestions: [] })
-      const [judgment, owner, scoped] = requests
+      const [selectionRequest, owner, scoped] = requests
       assert.equal(requests.length, 3)
-      const payload = { reasoning_effort: disablesReasoning ? 'none' : 'high', unrelated: 'preserved' }
-      const reasoning = disablesReasoning ? undefined : 'high'
-      assert.deepEqual(judgment, { tools: [], maxTokens: disablesReasoning ? 1024 : undefined, reasoning, payload })
-      assert.deepEqual(scoped, { tools: [], maxTokens: disablesReasoning ? 2048 : undefined, reasoning, payload })
-      assert.deepEqual(owner.tools, ['codemode'])
+      const payload = { reasoning_effort: 'high', unrelated: 'preserved' }
+      const reasoning = 'high'
+      assert.deepEqual(selectionRequest, { tools: [], maxTokens: undefined, reasoning, payload })
+      assert.deepEqual(scoped, { tools: [], maxTokens: undefined, reasoning, payload })
+      assert.deepEqual(owner.tools.sort(), ['codemode', 'skill_read', 'widgetReadme', 'widgetRenderer'])
       assert.deepEqual(owner.payload, { reasoning_effort: 'high', unrelated: 'preserved' })
       assert.notEqual(owner.maxTokens, 1024)
       assert.notEqual(owner.maxTokens, 2048)
@@ -868,16 +898,56 @@ test('bounded zero-tool judgment and desk Intent generation isolate Hunyuan requ
       assert.equal(bot.selection.thinkingLevel, 'high')
       const batched = [...topics, { ...topics[0], id: 'intent-weather-other' }]
       assert.deepEqual(await bot.generateProposals({ topics: batched, maxCandidates: 2 }), { suggestions: [] })
-      assert.deepEqual(requests[3], { tools: [], maxTokens: disablesReasoning ? 4096 : undefined, reasoning, payload })
-      if (disablesReasoning) {
+      assert.deepEqual(requests[3], { tools: [], maxTokens: undefined, reasoning, payload })
+      if (checkBatch) {
         assert.deepEqual(await bot.generateProposals({ topics: batched, maxCandidates: 1 }), { suggestions: [] })
-        assert.equal(requests[4].maxTokens, 2048)
+        assert.equal(requests[4].maxTokens, undefined)
         const questions = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`q${i}`, { type: 'noul', instructions: 'Is the supplied fixture ready?' }]))
         const judged = await bot.judge({ state: { ready: true }, questions })
         assert.equal(Object.keys(judged.answers).length, 16)
         assert.equal(judged.answers.q15.noul, 0.99)
-        assert.deepEqual(requests.at(-1), { tools: [], maxTokens: 2048, reasoning: undefined, payload })
+        assert.deepEqual(requests.at(-1), { tools: [], maxTokens: undefined, reasoning, payload })
       }
     } finally { await bot.close() }
   })
+})
+
+test('a normal turn after restart retains the answer but cannot read a forgotten Code Mode result', async t => {
+  const { config } = await fixture(t)
+  const notes = config.mem0.scope(config.stateDir, 'notes')
+  const marker = 'ORCHID_RETIRED_FIXTURE'
+  await notes.put('fixture', marker)
+  config.personal.agentPlugins.enabled = []
+  let step = 0
+  const received = []
+  const models = offline(context => {
+    received.push(structuredClone(context.messages))
+    step++
+    if (step === 1) return assistant([{ type: 'toolCall', id: 'count-notes', name: 'codemode', arguments: {
+      code: 'text(await tools.memory_read({}));' } }], 'toolUse')
+    if (step === 2) return assistant('One note is saved.')
+    if (step === 3) return assistant([{ type: 'toolCall', id: 'forget-note', name: 'codemode', arguments: {
+      code: 'text(await tools.memory_forget({category:"fixture"}));' } }], 'toolUse')
+    if (step === 4) return assistant('The note was deleted.')
+    return assistant('Ready.')
+  })
+  const dependencies = { createRuntime: async () => models, createToolSelector: () => async ({ text }) => ({
+    tools: text === 'Count my notes.' ? ['memory_read'] : text === 'forget fixture' ? ['memory_forget'] : [],
+  }) }
+  const bot = await createPersonalAgent(config, dependencies)
+  try {
+    assert.equal(await bot.prompt('Count my notes.'), 'One note is saved.')
+    assert.match(JSON.stringify(received[1].at(-1)), /ORCHID_RETIRED_FIXTURE/)
+    assert.equal(await bot.prompt('forget fixture'), 'The note was deleted.')
+    assert.deepEqual(await notes.list(), [])
+  } finally { await bot.close() }
+  const fresh = await createPersonalAgent(config, dependencies)
+  t.after(() => fresh.close())
+  assert.equal(await fresh.prompt('Are you ready?'), 'Ready.')
+  const history = JSON.stringify(received.at(-1))
+  assert.match(history, /One note is saved/)
+  assert.match(history, /The note was deleted/)
+  assert.doesNotMatch(history, /ORCHID_RETIRED_FIXTURE|count-notes|forget-note/)
+  const journal = await readFile(join(config.stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8')
+  assert.match(journal, /count-notes/)
 })

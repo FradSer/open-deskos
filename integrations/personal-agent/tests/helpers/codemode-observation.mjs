@@ -17,7 +17,7 @@ async function fixture(t, code, observer, tools = []) {
     return { async *[Symbol.asyncIterator]() { const message = await result; yield { type: 'done', reason: message.stopReason, message } }, result: () => result }
   } }
   ;({ session } = await createDurableAgentSession({ cwd: root, durableDirectory: join(root, 'durable'),
-    excludeTools: ['read'], model: fixtureModel, modelRuntime: models, customTools: tools, observeCodeModeExecution: observer }))
+    model: fixtureModel, modelRuntime: models, customTools: tools, observeCodeModeExecution: observer }))
   return session
 }
 
@@ -82,7 +82,8 @@ test('cancelled Code Mode cannot report late computation under another request',
 test('ownerless Durable work cannot create computation observations', async t => {
   const starts = []
   const session = await fixture(t, 'text(42)', start => { starts.push(start); return () => {} })
-  await session.runtime.prompt('Run ownerless work', { requestId: 'unowned-persisted-request' })
+  await assert.rejects(session.runtime.prompt('Run ownerless work', { requestId: 'unowned-persisted-request' }),
+    /Durable agent request failed/)
   assert.equal(starts.length, 0)
   await session.prompt('Run the current owner computation')
   assert.equal(starts.length, 1)

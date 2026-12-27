@@ -1,7 +1,8 @@
-import net from 'node:net';
-import { randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { setTimeout as delay } from 'node:timers/promises';
+import { maxScroll, maxTextLength, maxWaitMs, minWaitMs, scrollTicks, shortcuts } from './desktop-input.mjs';
+
+export { connectQmp } from './alma-qmp.mjs';
 
 const crcTable = Array.from({ length: 256 }, (_, value) => {
   let crc = value;
@@ -51,60 +52,6 @@ export function ppmToPng(bytes) {
   return { width, height, png: Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(scanlines)), chunk('IEND', Buffer.alloc(0))]) };
 }
 
-/** Connect only to the operator-selected local QMP socket. */
-export async function connectQmp(socketPath, { timeoutMs = 10000, onEvent } = {}) {
-  const socket = net.createConnection({ path: socketPath });
-  const pending = new Map();
-  let buffered = '';
-  let greeted;
-  let rejectGreeting;
-  const greeting = new Promise((resolve, reject) => { greeted = resolve; rejectGreeting = reject; });
-  const fail = () => {
-    rejectGreeting(Error('QMP connection unavailable'));
-    for (const entry of pending.values()) entry.reject(Error('QMP command interrupted'));
-    pending.clear();
-  };
-  socket.on('error', fail);
-  socket.on('close', () => { fail(); onEvent?.('DISCONNECTED'); });
-  socket.on('data', bytes => {
-    buffered += bytes.toString('utf8');
-    if (buffered.length > 1024 * 1024) { socket.destroy(); return; }
-    let newline;
-    while ((newline = buffered.indexOf('\n')) >= 0) {
-      const line = buffered.slice(0, newline).trim();
-      buffered = buffered.slice(newline + 1);
-      if (!line) continue;
-      let response;
-      try { response = JSON.parse(line); } catch { socket.destroy(); return; }
-      if (response.QMP) greeted();
-      if (response.event) onEvent?.(response.event);
-      const entry = pending.get(response.id);
-      if (entry) {
-        pending.delete(response.id);
-        if (response.error) entry.reject(Error('QMP command rejected'));
-        else entry.resolve(response.return);
-      }
-    }
-  });
-  const command = async (name, args = {}) => {
-    if (socket.destroyed) throw Error('QMP connection unavailable');
-    const id = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => { pending.delete(id); reject(Error('QMP command deadline exceeded')); }, timeoutMs);
-      const finish = callback => value => { clearTimeout(timeout); callback(value); };
-      pending.set(id, { resolve: finish(resolve), reject: finish(reject) });
-      socket.write(JSON.stringify({ execute: name, arguments: args, id }) + '\n', error => {
-        if (error) { pending.get(id)?.reject(Error('QMP write failed')); pending.delete(id); }
-      });
-    });
-  };
-  const greetingTimeout = setTimeout(() => socket.destroy(), timeoutMs);
-  try { await greeting; await command('qmp_capabilities'); }
-  catch (error) { socket.destroy(); throw error; }
-  finally { clearTimeout(greetingTimeout); }
-  return { command, close: () => { socket.destroy(); } };
-}
-
 const characters = {
   ' ': ['spc'], '-': ['minus'], '_': ['shift', 'minus'], '=': ['equal'], '+': ['shift', 'equal'],
   '.': ['dot'], ',': ['comma'], '/': ['slash'], '?': ['shift', 'slash'], ':': ['shift', 'semicolon'],
@@ -113,7 +60,6 @@ const characters = {
   '&': ['shift', '7'], '*': ['shift', '8'], '(': ['shift', '9'], ')': ['shift', '0'],
   '[': ['bracket_left'], ']': ['bracket_right'], '\\': ['backslash'],
 };
-const shortcuts = { Enter: ['ret'], Tab: ['tab'], Escape: ['esc'], Backspace: ['backspace'], 'Control+a': ['ctrl', 'a'] };
 
 export const RELEASED_KEYS = [...new Set([...'abcdefghijklmnopqrstuvwxyz0123456789', ...Object.values(characters).flat(), ...Object.values(shortcuts).flat(), 'alt', 'alt_r', 'ctrl_r', 'shift_r', 'meta_l', 'meta_r'])];
 
@@ -151,22 +97,22 @@ export function createInputController({ command, width, height }) {
         signal?.throwIfAborted();
       } finally { await release(); }
     } else if (action.type === 'type') {
-      if (typeof action.text !== 'string' || !action.text || action.text.length > 160) throw Error('Invalid focused text');
+      if (typeof action.text !== 'string' || !action.text || action.text.length > maxTextLength) throw Error('Invalid focused text');
       const sequence = textKeys(action.text);
       if (sequence.some(keys => !keys)) throw Error('Unsupported text character');
       for (const keys of sequence) await press(keys, signal);
     } else if (action.type === 'key') {
-      if (!shortcuts[action.key]) throw Error('Unsupported shortcut');
+      if (!Object.hasOwn(shortcuts, action.key)) throw Error('Unsupported shortcut');
       await press(shortcuts[action.key], signal);
     } else if (action.type === 'scroll') {
-      if (!Number.isInteger(action.dy) || Math.abs(action.dy) > 700 || action.dy === 0) throw Error('Invalid scroll');
+      if (!Number.isInteger(action.dy) || Math.abs(action.dy) > maxScroll || action.dy === 0) throw Error('Invalid scroll');
       const button = action.dy > 0 ? 'wheel-down' : 'wheel-up';
-      for (let index = 0; index < Math.ceil(Math.abs(action.dy) / 120); index++) {
+      for (let index = 0; index < scrollTicks(action.dy); index++) {
         signal?.throwIfAborted(); buttons.add(button);
         try { await send([{ type: 'btn', data: { button, down: true } }]); } finally { await release(); }
       }
     } else if (action.type === 'wait') {
-      if (!Number.isInteger(action.ms) || action.ms < 100 || action.ms > 3000) throw Error('Invalid wait');
+      if (!Number.isInteger(action.ms) || action.ms < minWaitMs || action.ms > maxWaitMs) throw Error('Invalid wait');
       await delay(action.ms, undefined, { signal });
     } else throw Error('Unsupported desktop action');
   }

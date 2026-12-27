@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFile, lstat, chmod, unlink, realpath } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { WebSocketServer } from 'ws';
+import { InputQueue } from './alma-screen.mjs';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const methods = new Set(['submit', 'status', 'result', 'cancel', 'resume']);
@@ -26,7 +27,8 @@ function failure(response, code = 'request_refused', status = 200) { respond(res
 /** Separate the task socket from authenticated operator input and VNC. */
 export async function startDesktopServer({ runtime, driver, rpcSocket, operatorKey, operatorPort = 0, vncSocket, assetsDirectory, operatorHtml } = {}) {
   if (typeof operatorKey !== 'string' || operatorKey.length < 32) throw Error('Operator credential unavailable');
-  let stopping = false, fenced = false, operatorEpoch = 0, inputTail = Promise.resolve(), inputAbort = new AbortController(), transitionTail = Promise.resolve();
+  const operatorInput = new InputQueue();
+  let stopping = false, fenced = false, operatorEpoch = 0, inputAbort = new AbortController(), transitionTail = Promise.resolve();
   let closing, rpcIdentity;
   const connections = new Set();
   const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
@@ -56,8 +58,9 @@ export async function startDesktopServer({ runtime, driver, rpcSocket, operatorK
       if (stopping) throw Error('Operator unavailable');
       beginFence();
       try {
-        await inputTail.catch(() => {});
-        await driver.release();
+        await operatorInput.drained();
+        // The running owner must abort its input sequence before release can drain.
+        if (task.status !== 'running') await driver.release();
         if (stopping) throw Error('Operator unavailable');
         return await operation();
       } finally {
@@ -79,7 +82,7 @@ export async function startDesktopServer({ runtime, driver, rpcSocket, operatorK
   const unsubscribe = driver.onInvalidation?.(() => {
     stopping = true;
     beginFence();
-    void inputTail.then(() => driver.release()).catch(() => {});
+    void operatorInput.drained().then(() => driver.release()).catch(() => {});
   });
   async function result(taskId) { return { ...await runtime.status(taskId), ...await runtime.result(taskId) }; }
   const taskServer = http.createServer(async (request, response) => {
@@ -160,9 +163,7 @@ export async function startDesktopServer({ runtime, driver, rpcSocket, operatorK
           await privateAuthorization(taskId, input, epoch);
           await driver.act(action, { signal: inputAbort.signal });
         };
-        const next = inputTail.then(execute);
-        inputTail = next.catch(() => {});
-        await next;
+        await operatorInput.enqueue(execute);
         output = { taskId, privateInputDispatched: true };
       } else {
         if (!exact(input, ['interventionId', 'expectedRevision'])) throw Error('Invalid operator transition');
@@ -198,11 +199,15 @@ export async function startDesktopServer({ runtime, driver, rpcSocket, operatorK
         web.on('message', bytes => {
           if (entry.queuedBytes + bytes.length > 1024 * 1024) return stop();
           entry.queuedBytes += bytes.length;
-          const next = inputTail.then(async () => {
-            try { await privateAuthorization(match[1], ticket, epoch); if (!stream.destroyed) stream.write(bytes); }
+          void operatorInput.enqueue(async () => {
+            try {
+              await privateAuthorization(match[1], ticket, epoch);
+              if (!stream.destroyed) await new Promise((resolve, reject) => {
+                stream.write(bytes, error => error ? reject(error) : resolve());
+              });
+            }
             finally { entry.queuedBytes -= bytes.length; }
-          });
-          inputTail = next.catch(stop);
+          }).catch(stop);
         });
         stream.on('data', bytes => {
           stream.pause();
@@ -233,7 +238,7 @@ export async function startDesktopServer({ runtime, driver, rpcSocket, operatorK
           try {
             unsubscribe?.();
             await transitionTail;
-            await inputTail.catch(() => {});
+            await operatorInput.drained();
             await driver.release();
           } catch (error) { errors.push(error); }
           finally {

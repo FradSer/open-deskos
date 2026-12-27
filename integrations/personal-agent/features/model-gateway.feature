@@ -1,28 +1,33 @@
-Feature: One Open deskOS model gateway
+Feature: Native Pi model configuration
 
-  Scenario: Read-only OpenUI generation uses a Magpie routing group
-    Given the selected model is a Magpie OpenAI-compatible routing group
-    When a read-only generation turn requests JSON
-    Then the transport requests one JSON object with low reasoning effort
-    And the output limit is at most 4096 tokens
-    And ordinary group turns retain their requested reasoning options
+  Scenario: A private generation uses the configured model options
+    Given an operator selected a model with custom reasoning settings
+    When a read-only generation requests structured output
+    Then the transport retains the Pi model options without a provider-specific override
 
-  Scenario: Every chat model in open-deskos and CM5 uses the same gateway
-    Given the operator supplies the gateway key through an approved secret store
-    When the Open deskOS model configuration is applied to a Pi agent directory
-    Then the only configured provider and provider name are "magpie"
-    And the only model is "hunyuan-eval/hy4-dev"
-    And requests go to "http://10.10.0.195:3425/v1/chat/completions"
-    And the request identifies its client as "Open deskOS"
-    And the client name escapes its space so magpie does not cut it to "Open"
-    And the provider name and the client name stay independent
-    And the configuration file contains no literal credential
-    And every client of the project reads the same client name from ODK_MODEL_CLIENT_NAME
+  Scenario: Register a gateway without changing model selection
+    Given an operator specifies a provider, endpoint, model ID and credential variable
+    When the operator adds the gateway to the Pi model catalog
+    Then existing providers, model capabilities and settings stay unchanged
+    And the gateway references the credential variable without saving a credential
+    And no default endpoint, provider, model or thinking level is imposed
+
+  Scenario: Reject an incomplete or conflicting gateway
+    Given an existing Pi profile
+    When the request omits a required binding or would redirect a configured provider
+    Then no profile file changes
 
   Scenario: The client name does not depend on a configured models.json
     Given a fresh installation has no gateway headers in its Pi agent directory
     When any Open DeskOS model runtime sends a request
     Then the request carries the Open deskOS client name
+    And the name retains its spaces without gateway-specific encoding
+
+  Scenario: The model and caller can supply their own client headers
+    Given the model has a client header and the caller supplies another header
+    When Pi prepares the request
+    Then the host adds defaults only for names that neither supplied
+    And different capitalization cannot create a duplicate header
 
   Scenario: Model requests mask recognized private text on the device
     Given an owner turn, a tool result, and a classifier state contain private values

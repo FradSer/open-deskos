@@ -1,9 +1,8 @@
+import { runPrivateTask } from './durable-private-task.mjs'
+import { capAnalysis } from './alma/pre-turn.mjs'
+import { qwenAsrBody, openaiCompatibleForm, outputText } from './alma/speech.mjs'
 import { readFile, stat } from 'node:fs/promises'
-import { Converter } from 'opencc-js/t2cn'
 import { AudioLimitError } from './errors.mjs'
-
-const simplify = Converter({ from: 't', to: 'cn' })
-const defaultPrompt = '在 Open DeskOS 的 CM5 上，用 Pi Agent 检查 ESP32-P4。按 MIC 说话，按 Back 返回。查看 Markdown、GitHub 和 TypeScript。'
 
 /**
  * @typedef {object} TranscriptionConfig
@@ -21,10 +20,9 @@ const defaultPrompt = '在 Open DeskOS 的 CM5 上，用 Pi Agent 检查 ESP32-P
 // and a top-level `messages` field are rejected by those endpoints, so the model is declared by the
 // desk and the audio is inlined as a WAV data URI because these endpoints do not read local paths.
 const cloudModel = 'qwen3-asr-flash'
-const cloudAudioUri = 'data:audio/wav;x-pcm-16bit;base64,'
 
 /** @param {string} [prompt] */
-export function transcriptionPrompt(prompt = defaultPrompt) {
+export function transcriptionPrompt(prompt = '') {
   if (prompt.length > 1024) throw Error('Invalid transcription prompt')
   return prompt
 }
@@ -62,7 +60,7 @@ export function transcriptionProvider(provider = 'openai') {
 }
 
 /** @param {string} [language] */
-export function transcriptionLanguage(language = 'zh') {
+export function transcriptionLanguage(language = 'auto') {
   if (language !== 'auto' && !/^[a-z]{2,3}$/.test(language)) {
     throw Error('Invalid transcription language')
   }
@@ -101,94 +99,36 @@ async function assertRecordingSize(path, maxAudioBytes) {
   if ((await stat(path)).size > limit) throw new AudioLimitError(limit)
 }
 
-/**
- * `enable_itn: false` is always sent: inverse text normalization would rewrite the digits inside
- * product vocabulary that the transcription context exists to protect. An explicit language is sent
- * as the provider language code; `auto` asks the provider to identify the language instead.
- * @param {string} model
- * @param {Buffer} audio
- * @param {string} language
- * @param {string} prompt
- */
-function cloudRequest(model, audio, language, prompt) {
-  const context = prompt ? [{ role: 'system', content: [{ text: prompt }] }] : []
-  const speech = [{ role: 'user', content: [{ audio: `${cloudAudioUri}${audio.toString('base64')}` }] }]
-  const asrOptions = language === 'auto' ? { enable_itn: false, enable_lid: true } : { enable_itn: false, language }
-  return JSON.stringify({ model, input: { messages: [...context, ...speech] }, parameters: { result_format: 'message', asr_options: asrOptions } })
-}
+class OversizeResponse extends Error {}
+class EmptyTranscript extends Error {}
 
-/** @param {Response} response */
-async function readResponse(response) {
-  let size = 0
-  const chunks = []
+/** @param {Response} response @param {AbortSignal} signal */
+async function readResponse(response, signal) {
   if (!response.body) throw Error('Missing response')
+  const reader = response.body.getReader()
+  const stop = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener('abort', stop, { once: true })
   try {
-    for await (const chunk of response.body) {
-      size += chunk.byteLength
-      if (size > 65_536) break
-      chunks.push(chunk)
+    const chunks = []
+    let size = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal.throwIfAborted()
+      if (done) break
+      size += value.byteLength
+      if (size > 65_536) {
+        stop()
+        throw new OversizeResponse('Response too large')
+      }
+      chunks.push(value)
     }
-  } catch {
-    throw Error('Transcription failed')
-  }
-  if (size > 65_536) throw Error('Response too large')
-  try {
     const result = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     if (!result || typeof result !== 'object') throw Error('Invalid response')
     return result
-  } catch {
-    throw Error('Transcription failed')
+  } finally {
+    signal.removeEventListener('abort', stop)
+    reader.releaseLock()
   }
-}
-
-/**
- * One bounded POST for both transports: the deadline composes with the caller's signal, redirects
- * are refused, an error status cancels the body instead of reading it, and nothing from the request
- * or the provider reaches an error message.
- * @param {string} url
- * @param {{headers:Record<string,string>, body:FormData|string, timeoutMs?:number}} request
- * @param {typeof fetch} fetcher
- * @param {AbortSignal} [signal]
- */
-async function sendRequest(url, request, fetcher, signal) {
-  const deadline = AbortSignal.timeout(request.timeoutMs ?? 45_000)
-  let response
-  try {
-    response = await fetcher(url, {
-      method: 'POST', headers: request.headers, body: request.body,
-      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-      redirect: 'error',
-    })
-  } catch {
-    throw Error('Transcription failed')
-  }
-  if (!response.ok) {
-    try {
-      await response.body?.cancel()
-    } finally {
-      throw Error('Transcription failed')
-    }
-  }
-  return response
-}
-
-/**
- * The cloud path answers every rejected request with one vocabulary, so an oversize, truncated or
- * unexpected provider payload cannot reach the display as a size or shape specific message. Only a
- * provider that returned a message with blank text reports an empty transcript.
- * @param {Response} response
- */
-async function readTranscript(response) {
-  let result
-  try {
-    result = await readResponse(response)
-  } catch {
-    throw Error('Transcription failed')
-  }
-  const text = result?.output?.choices?.[0]?.message?.content?.[0]?.text
-  if (typeof text !== 'string') throw Error('Transcription failed')
-  if (!text.trim()) throw Error('Empty transcript')
-  return text.trim()
 }
 
 /** @param {string} path
@@ -202,25 +142,36 @@ export async function transcribe(path, config, signal, fetcher = fetch, environm
   const language = transcriptionLanguage(config.language)
   const prompt = transcriptionPrompt(config.prompt)
   const url = new URL(config.url)
-  if (cloud) checkEndpoint(url)
+  checkEndpoint(url)
   await assertRecordingSize(path, config.maxAudioBytes)
-  if (cloud) {
-    // The credential is proven only after the recording is bounded, the audio is read only once
-    // the credential exists, and a configured key file is never opened on this transport.
-    const headers = { Authorization: `Bearer ${cloudCredential(environment)}`, 'Content-Type': 'application/json' }
-    const body = cloudRequest(config.model || cloudModel, await readFile(path), language, prompt)
-    return simplify(await readTranscript(await sendRequest(url.href, { headers, body, timeoutMs: config.timeoutMs }, fetcher, signal)))
+  const deviceLocal = !cloud && isDeviceLocalStt(url)
+  // Authorize the selected transport before reading audio. A loopback
+  // inference server needs no key. DashScope never opens the key file.
+  const headers = {}
+  if (!deviceLocal) {
+    const key = cloud ? cloudCredential(environment) : await credential(config.keyFile)
+    headers.Authorization = `Bearer ${key}`
   }
-  const deviceLocal = isDeviceLocalStt(url)
-  // A device-local endpoint ignores a bearer, so the desk does not need a credential to reach it.
-  const headers = deviceLocal ? {} : { Authorization: `Bearer ${await credential(config.keyFile)}` }
-  const form = new FormData()
-  form.set('model', config.model)
-  if (language !== 'auto' || deviceLocal) form.set('language', language)
-  if (deviceLocal) form.set('translate', 'false')
-  if (prompt) form.set('prompt', prompt)
-  form.set('file', new Blob([await readFile(path)], { type: 'audio/wav' }), 'audio.wav')
-  const result = await readResponse(await sendRequest(config.url, { headers, body: form, timeoutMs: config.timeoutMs }, fetcher, signal))
-  if (typeof result.text !== 'string' || !result.text.trim()) throw Error('Empty transcript')
-  return simplify(result.text.trim())
+  if (cloud) headers['Content-Type'] = 'application/json'
+  const audio = await readFile(path)
+  const body = cloud
+    ? qwenAsrBody({ model: config.model || cloudModel, audio, language, prompt })
+    : openaiCompatibleForm({ model: config.model, audio, language, prompt, deviceLocal })
+  try {
+    return await runPrivateTask({ name: 'odk.transcription', signal }, active =>
+      capAnalysis(async (live, requestSignal) => {
+        const response = await fetcher(url.href, { method: 'POST', headers, body, signal: requestSignal, redirect: 'error' })
+        if (!response.ok || !live()) {
+          await response.body?.cancel()
+          throw Error('Transcription failed')
+        }
+        const result = await readResponse(response, requestSignal)
+        const text = cloud ? outputText(result) : result.text
+        if (typeof text !== 'string' || !text.trim()) throw new EmptyTranscript('Empty transcript')
+        return text.trim()
+      }, config.timeoutMs ?? 45_000, active))
+  } catch (error) {
+    if (error instanceof EmptyTranscript || (!cloud && error instanceof OversizeResponse)) throw error
+    throw Error('Transcription failed')
+  }
 }

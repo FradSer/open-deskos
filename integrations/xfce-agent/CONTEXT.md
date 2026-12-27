@@ -68,11 +68,16 @@ It does not edit the production package or its configuration.
 Template: `/mnt/ssd/open-deskos/vm-lab/xfce-fixture-v1/worker-template.json`.
 The operator port is 18082 on loopback. Task sockets and capture buffers use private host tmpfs.
 Public evidence and journals use the private SSD pool. Never export `operator-key.json`.
-Provider configuration: `/home/orangepi/.pi/agent/models.json`, provider `bailian`, model `gpt-6-luna`.
-Credentials are read internally. Image capability and reasoning settings change only in worker memory.
+The previous CM5 run used `/home/orangepi/.pi/agent/models.json`.
+The current worker requires an explicit image input declaration.
+See [visual model selection](README.md#visual-model-selection) for the worker settings.
 
-The coordinator uses actual Pi Durable 1.2, Code Mode, and fixed reviewed task tools.
-Its acceptance decisions are synthetic. It never receives screenshots or private tickets.
+The coordinator uses Pi Durable, Code Mode, and fixed reviewed task tools.
+The visual worker uses a new in-memory Durable conversation for each public frame.
+The [manifest](package.json) specifies the worker runtime versions.
+The coordinator never receives screenshots or private tickets.
+The [live model check](README.md#live-model-check-with-simulated-input) uses real coordinator decisions with a simulated display.
+The device fixture uses synthetic coordinator decisions.
 `fixture-controller-worker.mjs` is explicitly synthetic and demonstrates no model vision.
 Use `--synthetic-worker` only for device control tests.
 Default live acceptance uses the actual configured visual model.

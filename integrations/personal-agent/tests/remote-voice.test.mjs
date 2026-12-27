@@ -52,6 +52,7 @@ test('voice ownership uses the actual connection and stale leases cannot cancel 
 
 test('invalid voice frames or WAV bytes cancel before ASR without retaining temporary audio',async t=>{
  const cases=[
+  ['non-ASCII RIFF',async(f,id)=>{const b=wav();b[0]|=128;await f.chunk(id,b);await f.handle({type:'voice_end',leaseId:id,seq:1})}],
   ['sequence jump',async(f,id)=>f.chunk(id,wav(),1)],
   ['duplicate sequence',async(f,id)=>{await f.chunk(id,wav());await f.chunk(id,wav())}],
   ['noncanonical base64',async(f,id)=>f.handle({type:'voice_chunk',leaseId:id,seq:0,data:'Zg==='})],
