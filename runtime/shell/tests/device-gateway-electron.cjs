@@ -104,7 +104,7 @@ ipcMain.handle('odk-pi-sessions', () => ({ sessions: [] }))
 ipcMain.handle('odk-remote-publish-page-state', () => true)
 
 app.whenReady().then(async () => {
-  assert.equal(createHash('sha256').update(fs.readFileSync(sdkPath)).digest('hex'), 'b4a02c66dbc857483f055b95a363d5ff85bf7172495c6b9e98b998e3a5d77219')
+  assert.equal(createHash('sha256').update(fs.readFileSync(sdkPath)).digest('hex'), '30d784231503778aaf3712091d5f8c08df40a007e6027cfadd4d472dd2168ac3')
   assert.equal(createHash('sha256').update(fs.readFileSync(path.resolve(__dirname, '../src/renderer/index.html'))).digest('hex'), '320d37d051faef6de3c94d6c3bd860ed9bd5bdfd95969aeb89e5c9874f5c5a52')
 
   const win = new BrowserWindow({ width: 1280, height: 800, show: false, webPreferences: {

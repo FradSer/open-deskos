@@ -110,7 +110,7 @@ async function main() {
   for (const reading of results) {
     const where = `${reading.panel} ${reading.state} ${reading.theme}`
     assert.equal(reading.headingAbsent, true, `${where}: no redundant visible heading`)
-    assert.match(reading.accessibleName, /Pi Sessions/, `${where}: App entry keeps its accessible name`)
+    assert.equal(reading.accessibleName, 'Open Agent Sessions', `${where}: App entry keeps its accessible name`)
     assert.equal(reading.capsuleBelowCount, true, `${where}: capsule follows the count`)
     assert.equal(reading.idleBelowCapsule, true, `${where}: idle count follows the capsule`)
     assert.equal(reading.details, 0, `${where}: task details belong to the App`)
