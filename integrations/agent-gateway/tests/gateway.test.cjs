@@ -109,6 +109,8 @@ test('all providers share durable reply, revision, cancellation, and event inter
     f.runtimes.at(-1).emit({type:'message',event:{kind:'assistant',text:'An unfinished cancelled draft',eventId:'cancelled-draft-'+id,partial:true}})
     assert.equal((await f.request({ command: 'cancel', sessionId: id, nativeTurnId: 'another turn', mutationId: randomUUID(), expectedRevision: active.revision })).ok, false)
     assert.equal((await f.request({ command: 'cancel', sessionId: id, nativeTurnId: active.nativeTurnId, mutationId: randomUUID(), expectedRevision: active.revision })).accepted, true)
+    const cancelledHistory = await f.request({ command: 'history', sessionId: id })
+    assert.equal(cancelledHistory.events.some(event => event.eventId === 'cancelled-draft-' + id), false)
     const events = await f.request({ command: 'events', sessionId: id, after: oldPosition })
     assert.ok(events.records.every(record => record.position > oldPosition))
     assert.equal(f.calls.filter(call => call.agent === agent).length, 2)

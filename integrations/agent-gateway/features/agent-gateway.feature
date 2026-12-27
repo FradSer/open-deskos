@@ -22,6 +22,34 @@ Feature: One resident gateway for remote coding agents
     And session identity includes the provider and native identity
     And a readable history does not grant control of a running terminal
 
+  Scenario: Native history contains only the conversation and its tool records
+    Given the native transcript contains agent instructions, a skill, a summary, or an approval review
+    When the gateway reads the history and builds the session preview
+    Then the goal contains only the owner's input
+    And the answer excludes internal notes, memory citations, and approval verdicts
+    And Codex event notifications cannot create or repeat conversation messages
+    And a compaction cannot turn private notes into a completed answer
+
+  Scenario: Each native turn owns its completion
+    Given a session contains several turns
+    When the provider ends a turn
+    Then completion applies only to the answer in that turn
+    And interrupted work and late items cannot complete another turn
+    And Claude sidechains, summaries, and local command output cannot start a turn
+
+  Scenario: Explicit Codex boundaries control the observed turn
+    Given Codex has started a turn and written a final answer
+    When the turn has no completion or interruption event
+    Then it still runs
+    When the turn ends and a background tool writes its result
+    Then the late result cannot restart that turn
+
+  Scenario: The active Codex turn uses the same public text as saved history
+    Given Codex sends a partial citation, a review verdict, or an event for a previous turn
+    When the gateway publishes live updates
+    Then only the current turn can publish a reply or a request for input
+    And the live reply excludes the same internal text as saved history
+
   Scenario: A session keeps its native display name
     Given Codex, Pi, and Claude have saved session names
     When the gateway reads their sessions and their native metadata
@@ -169,6 +197,40 @@ Feature: One resident gateway for remote coding agents
     Then the gateway retains the partial answer without claiming successful completion
     And only an end_turn response completes the turn successfully
     And a cancellation request does not replace a different native stop reason
+
+  Scenario: A prompt settles during the ACP cancellation write
+    Given an ACP prompt has produced a draft
+    When its provider responds before the cancellation write returns
+    Then the native receipt determines the outcome
+    And cancellation cannot change the settled session back to running
+    And a cancelled prompt leaves no draft in history
+
+  Scenario: The first ACP tool packet already has a result
+    Given a prompt has streamed text without a message identity
+    When a tool call arrives with a completed or failed status
+    Then the gateway records the preceding text, one tool call, and one result in order
+    And a duplicate tool update cannot repeat the call or result
+    And the next text starts a separate answer
+
+  Scenario: An ACP prompt owns its answer and permission requests
+    Given an ACP prompt contains several assistant messages
+    When the provider ends the prompt and sends more records in the same frame
+    Then only the last answer has the terminal stop reason
+    And late text and permission requests cannot enter the session
+    And the same boundary applies to a rejected prompt
+
+  Scenario: The gateway loses an ACP prompt receipt
+    Given the provider has not confirmed the end of its prompt
+    When the prompt deadline expires
+    Then the gateway closes that connection before it accepts another prompt
+    And it does not turn the unknown outcome into a successful answer
+
+  Scenario: An ACP provider ignores cancellation
+    Given the owner stops a prompt but its provider does not respond
+    When the cancellation grace period expires
+    Then the gateway closes only that provider connection
+    And the original prompt has one cancelled outcome
+    And a completed prompt cannot close a later turn
 
   Scenario: An additional provider keeps its configuration read-only
     Given a provider declares its original configuration paths

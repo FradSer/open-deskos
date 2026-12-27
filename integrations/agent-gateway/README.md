@@ -186,7 +186,14 @@ An empty or image-only result identifies the matching call without copying the i
 When original events contradict an old completion, the reader corrects the view and keeps the journal unchanged.
 
 Codex uses App Server JSON-RPC. Claude uses its official Agent SDK input stream.
+The [transcript reader](src/alma-transcript.cjs) adapts [Alma Herdr](https://github.com/yetone/alma/blob/3bf6b2f674418c2fb5240bb81598e7f439d32ed7/electron/herdr/transcript.ts) under its [MIT license](src/ALMA-LICENSE).
+It removes internal context and keeps native turn boundaries.
+An explicit Codex task start takes precedence over an inferred message boundary.
+
 ACP providers negotiate their native session capabilities.
+The [ACP adapter](src/acp-session.cjs) follows [Alma stream handling](https://github.com/yetone/alma/blob/3bf6b2f674418c2fb5240bb81598e7f439d32ed7/server-go/ai/acp/stream.go).
+It separates text before a tool call from the answer after that call.
+It records each terminal tool result once, including a result in the first event.
 ACP output limits and refusal remain failed turns. Only `end_turn` reports successful completion.
 The native stop reason takes precedence over a requested cancellation.
 The gateway preserves configured models and permissions. Approval responses apply once.

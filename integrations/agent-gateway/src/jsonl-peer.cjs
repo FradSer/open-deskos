@@ -44,12 +44,17 @@ function createJsonlPeer(command, args, { cwd, env, spawnProcess = spawn, protec
       const response = request && (record.type === 'response' || Object.hasOwn(record, 'result') || Object.hasOwn(record, 'error'))
       if (response) {
         pending.delete(record.id); clearTimeout(request.timer)
-        if (record.success === false || record.error) request.reject(new NativeProtocolError('native_request_refused', { cause: record.error || record.data }))
-        else {
-          // The rest of this chunk can already contain events for this reply.
-          try { request.onResponse?.(record); request.resolve(record) }
-          catch (error) { request.reject(error) }
-        }
+        // A later line in this chunk can already belong to the next turn.
+        try {
+          if (record.success === false || record.error) {
+            const error = new NativeProtocolError('native_request_refused', { cause: record.error || record.data })
+            request.onRefusal?.(error)
+            request.reject(error)
+          } else {
+            request.onResponse?.(record)
+            request.resolve(record)
+          }
+        } catch (error) { request.reject(error) }
       } else {
         try { onRecord?.(record) } catch { child.kill('SIGTERM') }
       }
@@ -57,12 +62,12 @@ function createJsonlPeer(command, args, { cwd, env, spawnProcess = spawn, protec
   })
   return {
     child, exited, send,
-    request(record, { timeout = timeoutMs, onResponse } = {}) {
+    request(record, { timeout = timeoutMs, onResponse, onRefusal } = {}) {
       const id = record.id || randomUUID()
       if (pending.has(id) || pending.size >= 64) return Promise.reject(new NativeProtocolError('native_request_capacity'))
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => { pending.delete(id); reject(new NativeProtocolError('native_receipt_unknown')) }, timeout)
-        pending.set(id, { resolve, reject, timer, onResponse })
+        pending.set(id, { resolve, reject, timer, onResponse, onRefusal })
         try { send({ ...record, id }) } catch (error) { pending.delete(id); clearTimeout(timer); reject(error) }
       })
     },

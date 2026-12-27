@@ -6,6 +6,7 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { inspectNativeProcesses, nativeTurnState } = require('./native-status.cjs')
+const { transcriptMessages, userText } = require('./alma-transcript.cjs')
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const AGENTS = ['pi', 'codex', 'claude']
@@ -286,22 +287,15 @@ function linkPersistedPiReplies(root, record, events, completeJournal) {
 }
 
 function normalizeEvents(agent, identity, rows) {
-  const result = [], fallback = []
+  const result = []
   const piReplies = agent === 'pi' ? completedPiReplies(rows) : null
   const emit = (kind, text, position, index = 0, extra = {}) => {
     if (typeof text !== 'string' || !text.trim()) return
     const body = bounded(text, BODY_LIMITS[kind])
-    result.push({ kind, text: body, position, part: index, eventId: hash([agent, identity.nativeSessionId, position, kind, index]),
+    result.push({ kind, text: body, eventId: hash([agent, identity.nativeSessionId, position, kind, index]),
       ...(Buffer.byteLength(body) < Buffer.byteLength(text) ? { truncated: true } : {}), ...extra })
   }
-  for (const { row, offset } of rows) {
-    if (agent === 'codex' && row.type === 'event_msg' && ['agent_message', 'user_message'].includes(row.payload?.type)) {
-      fallback.push({ row, offset }); continue
-    }
-    const message = agent === 'codex' && row.type === 'response_item' ? row.payload
-      : agent === 'pi' && row.type === 'message' ? row.message
-        : agent === 'claude' && ['user', 'assistant'].includes(row.type) ? row.message : null
-    if (!message || typeof message !== 'object') continue
+  for (const { message, offset } of transcriptMessages(agent, rows)) {
     if (agent === 'codex' && ['function_call', 'custom_tool_call'].includes(message.type)) {
       emit('tool', message.arguments ?? message.input ?? message.name, offset, 0, { toolName: bounded(message.name || 'Tool', 200), toolCallId: bounded(message.call_id || '', 200) }); continue
     }
@@ -310,7 +304,7 @@ function normalizeEvents(agent, identity, rows) {
     }
     const role = message.role
     const text = messageText(message.content)
-    if (role === 'user') emit('user', text, offset)
+    if (role === 'user') emit('user', userText(text), offset)
     if (role === 'assistant' && message.channel !== 'analysis') {
       let stopReason = message.stopReason ?? message.stop_reason
       if (piReplies) {
@@ -339,25 +333,13 @@ function normalizeEvents(agent, identity, rows) {
       if (part?.type === 'tool_result') emit('result', messageText(part.content), offset, index + 1, { toolCallId: bounded(part.tool_use_id || '', 200), ...(part.is_error ? { isError: true } : {}) })
     }
   }
-  // Codex records public messages twice in some versions. Prefer response_item;
-  // event_msg is a fallback for versions that have no corresponding records.
-  for (const kind of ['user', 'assistant']) {
-    if (result.some(event => event.kind === kind)) continue
-    for (const { row, offset } of fallback) if (row.payload.type === (kind === 'assistant' ? 'agent_message' : 'user_message')) emit(kind, row.payload.message, offset)
+  let start = result.length, bytes = 0
+  while (start > 0 && result.length - start < 300) {
+    bytes += Buffer.byteLength(result[start - 1].text)
+    if (bytes > 1024 * 1024) break
+    start--
   }
-  result.sort((a, b) => a.position - b.position || a.part - b.part)
-  if (agent === 'codex') {
-    const latest = result.findLast(event => event.kind === 'assistant')
-    if (latest && rows.some(({ row, offset }) => offset > latest.position && row.type === 'event_msg' && row.payload?.type === 'task_complete')) latest.stopReason = 'stop'
-  }
-  const retained = []; let bytes = 0
-  for (let i = result.length - 1; i >= 0 && retained.length < 300; i--) {
-    const size = Buffer.byteLength(result[i].text)
-    if (bytes + size > 1024 * 1024) break
-    const { position, part, ...event } = result[i]
-    retained.push(event); bytes += size
-  }
-  return retained.reverse()
+  return result.slice(start)
 }
 
 function metadataFiles(root, relative) {

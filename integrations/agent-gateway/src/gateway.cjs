@@ -119,7 +119,15 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
         drafts.delete(record.sessionId)
         delete record.errorCode
       }
-      if (event.type === 'turn-ended') { record.state = event.outcome === 'failed' ? 'error' : 'idle'; record.lastTurnOutcome = event.outcome; record.lastTurnId = record.currentTurnId || event.nativeTurnId; record.currentTurnId = null; record.controlEpoch++; if (event.outcome === 'failed') diagnose(record, record.errorCode || 'native_turn_failed') }
+      if (event.type === 'turn-ended') {
+        if (event.outcome === 'cancelled') drafts.delete(record.sessionId)
+        record.state = event.outcome === 'failed' ? 'error' : 'idle'
+        record.lastTurnOutcome = event.outcome
+        record.lastTurnId = record.currentTurnId || event.nativeTurnId
+        record.currentTurnId = null
+        record.controlEpoch++
+        if (event.outcome === 'failed') diagnose(record, record.errorCode || 'native_turn_failed')
+      }
       if (event.type === 'closed') {
         record.state = 'ended'; record.lifecycle = 'ended'; record.controlEpoch++
         // A failed handshake still reports its error through the opening job.

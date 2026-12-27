@@ -8,6 +8,7 @@ const { randomUUID, createHash } = require('node:crypto')
 const { createJsonlPeer, NativeProtocolError } = require('./jsonl-peer.cjs')
 const { protectNativeCommand, ensureStateDirectory } = require('./config-protection.cjs')
 const { normalizeEvents, bounded, trackPiMessage } = require('./readers.cjs')
+const { codexAssistantText } = require('./alma-transcript.cjs')
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
@@ -64,7 +65,7 @@ async function openNativeSession(agent, options = {}) {
   let peer, sdkQuery, sdkDrain, sdkInput, sdkChild, sessionFile = options.sessionFile, nativeSessionId = options.nativeSessionId || '', nativeTurnId = null
   let state = 'starting', closed = false, cancelling = false, sequence = 0, lastMessage = null, piMessageId = null
   const partial = new Map(), piCalls = new Set()
-  let piAnswer, piReason
+  let piAnswer, piReason, codexStarting
   const notify = event => {
     if (event.type === 'request') requestDescriptions.set(event.requestId, event)
     if (['turn-ended', 'closed'].includes(event.type)) requestDescriptions.clear()
@@ -152,19 +153,29 @@ async function openNativeSession(agent, options = {}) {
       return
     }
     const params = record.params || {}
-    if (params.threadId && params.threadId !== nativeSessionId) return
+    if (!nativeTurnId || (params.threadId && params.threadId !== nativeSessionId) || (params.turnId && params.turnId !== nativeTurnId)) {
+      if (record.id !== undefined && record.method) peer.send({ id: record.id, error: { code: -32600, message: 'Inactive native turn' } })
+      return
+    }
     if (record.method === 'turn/started' && params.turn?.id) {
+      if (nativeTurnId !== codexStarting && params.turn.id !== nativeTurnId) return
       nativeTurnId = params.turn.id; state = 'running'
       notify({ type: 'turn-started', nativeTurnId })
     }
     if (record.method === 'item/agentMessage/delta') {
       const id = digest([nativeSessionId, params.itemId])
-      const text = bounded((partial.get(id) || '') + (params.delta || ''), 16384)
-      partial.set(id, text); emitMessage({ kind: 'assistant', eventId: id, text, partial: true })
+      const raw = bounded((partial.get(id) || '') + (params.delta || ''), 16384)
+      partial.set(id, raw)
+      const text = codexAssistantText(raw, true)
+      if (text) emitMessage({ kind: 'assistant', eventId: id, text, partial: true })
     }
     if (record.method === 'item/completed') {
       const item = params.item || {}, id = digest([nativeSessionId, item.id])
-      if (item.type === 'agentMessage' && typeof item.text === 'string') emitMessage({ kind: 'assistant', eventId: id, text: bounded(item.text, 16384), partial: false })
+      if (item.type === 'agentMessage' && typeof item.text === 'string') {
+        partial.delete(id)
+        const text = codexAssistantText(item.text)
+        if (text) emitMessage({ kind: 'assistant', eventId: id, text: bounded(text, 16384), partial: false })
+      }
       if (item.type === 'commandExecution') {
         emitMessage({ kind: 'tool', eventId: id + '-call', text: bounded(item.command || '', 4096), toolName: 'Command', toolCallId: String(item.id) })
         if (typeof item.aggregatedOutput === 'string') emitMessage({ kind: 'result', eventId: id, text: bounded(item.aggregatedOutput, 65536), toolCallId: String(item.id), ...(item.exitCode ? { isError: true } : {}) })
@@ -266,9 +277,14 @@ async function openNativeSession(agent, options = {}) {
           nativeTurnId: disposition === 'started' ? messageId : nativeTurnId }
       }
       if (agent === 'codex') {
-        const result = await peer.request({ method: 'turn/start', params: { threadId: nativeSessionId, input: [{ type: 'text', text }] } })
-        // A fast native turn may finish before the response reaches this client.
-        if (nativeTurnId === messageId) nativeTurnId = result.result.turn.id
+        codexStarting = messageId
+        const result = await peer.request({ method: 'turn/start', params: { threadId: nativeSessionId, input: [{ type: 'text', text }] } }, {
+          // Bind the native ID before the next event in this same chunk.
+          onResponse({ result }) {
+            if (nativeTurnId === messageId) nativeTurnId = result.turn.id
+            codexStarting = undefined
+          },
+        })
         return { accepted: true, delivery: result.result.turn.startedAt === null ? 'queued' : 'accepted', nativeSessionId, nativeTurnId: result.result.turn.id }
       }
       sdkInput.push({ type: 'user', uuid: messageId, session_id: nativeSessionId, parent_tool_use_id: null, message: { role: 'user', content: text } })

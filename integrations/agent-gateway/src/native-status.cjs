@@ -1,6 +1,7 @@
 'use strict'
 
 const { execFileSync } = require('node:child_process')
+const { codexTimeline } = require('./alma-transcript.cjs')
 
 function processTable(text) {
   return text.split('\n').flatMap(line => {
@@ -71,32 +72,72 @@ function inspectNativeProcesses({ execute = execFileSync, platform = process.pla
   } catch { return { available: false, processes: [] } }
 }
 
+// Ported from yetone/alma electron/herdr/core-status.ts at 3bf6b2f674418c2fb5240bb81598e7f439d32ed7.
+// Copyright (c) 2025-2026 yetone. See ./ALMA-LICENSE.
+const LOCAL_OUTPUT = /^<(?:local-command-stdout|local-command-stderr|bash-stdout|bash-stderr)>/
+const LOCAL_COMMAND = /^<(?:command-name|bash-input)>/
+
+function claudeTurn(rows, previousStatus) {
+  let local = false, ranLocal = false
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const { row } = rows[i]
+    if (row.isSidechain) continue
+    if (row.type === 'system') {
+      if (row.subtype === 'turn_duration' || row.subtype === 'stop_hook_summary') return 'settled'
+      if (row.subtype === 'compact_boundary' && ranLocal) return 'settled'
+      continue
+    }
+    const message = row.message
+    if (!message || row.isMeta || row.isCompactSummary || row.isVisibleInTranscriptOnly) continue
+    const content = message.content
+    const blocks = Array.isArray(content) ? content : []
+    if (row.type === 'user') {
+      const text = (typeof content === 'string' ? content : blocks.map(b => b?.text ?? '').join('')).trim()
+      if (text.startsWith('[Request interrupted by user')) return 'settled'
+      if (LOCAL_OUTPUT.test(text)) { local = ranLocal = true; continue }
+      if (local && LOCAL_COMMAND.test(text)) { local = false; continue }
+      return 'running'
+    }
+    if (row.type === 'assistant') {
+      if (blocks.some(b => b?.type === 'tool_use')) return 'running'
+      const stop = message.stop_reason || message.stopReason
+      if (stop === 'end_turn' && blocks.length && !blocks.some(b => b?.type === 'text')) return 'running'
+      return ['stop', 'end_turn', 'max_tokens', 'length', 'aborted', 'error'].includes(stop) ? 'settled' : 'running'
+    }
+  }
+  return previousStatus
+}
+
+// As in Alma's codexTurn, a turn boundary outranks every message or
+// background tool event. A bounded tail may contain no boundary at all.
+function codexTurn(rows, previousStatus) {
+  let boundary, inferred = previousStatus
+  for (const { row } of codexTimeline(rows)) {
+    const event = row.type === 'event_msg' ? row.payload : null
+    if (event?.type === 'task_started') boundary = 'running'
+    if (['task_complete', 'turn_aborted', 'task_failed'].includes(event?.type)) boundary = 'settled'
+    if (boundary) continue
+    if (event?.type === 'user_message' || event?.turn_id && (event.type === 'item_started'
+      || event.type === 'item_completed' && ['Reasoning', 'CommandExecution', 'ImageView', 'WebSearch', 'FileChange', 'McpToolCall'].includes(event.item?.type))) inferred = 'running'
+    const item = row.type === 'response_item' ? row.payload : null
+    if (['function_call', 'custom_tool_call', 'function_call_output', 'custom_tool_call_output', 'reasoning'].includes(item?.type)) inferred = 'running'
+    if (item?.type === 'message' && item.role === 'assistant' && ['final', 'final_answer'].includes(item.channel || item.phase)) inferred = 'settled'
+  }
+  return boundary ?? inferred
+}
+
 function nativeTurnState(agent, rows, previousStatus = 'unknown') {
+  if (agent === 'claude') return claudeTurn(rows, previousStatus)
+  if (agent === 'codex') return codexTurn(rows, previousStatus)
   let status = previousStatus
-  const completed = new Set()
   for (const { row } of rows) {
-    if (agent === 'codex') {
-      const event = row.type === 'event_msg' ? row.payload : null
-      if (['task_complete', 'turn_aborted', 'task_failed'].includes(event?.type)) {
-        status = 'settled'
-        if (event.turn_id) completed.add(event.turn_id)
-      }
-      else if (['task_started', 'user_message'].includes(event?.type)) status = 'running'
-      else if (event?.turn_id && !completed.has(event.turn_id) && (event.type === 'item_started'
-        || event.type === 'item_completed' && ['Reasoning', 'CommandExecution', 'ImageView', 'WebSearch', 'FileChange', 'McpToolCall'].includes(event.item?.type))) status = 'running'
-      const item = row.type === 'response_item' ? row.payload : null
-      if (['function_call', 'custom_tool_call', 'function_call_output', 'custom_tool_call_output', 'reasoning'].includes(item?.type)) status = 'running'
-      if (item?.type === 'message' && item.role === 'assistant' && ['final', 'final_answer'].includes(item.channel || item.phase)) status = 'settled'
-    } else {
-      const message = agent === 'pi' && row.type === 'message' ? row.message
-        : agent === 'claude' && ['user', 'assistant'].includes(row.type) ? row.message : null
-      if (!message) continue
-      if (message.role === 'user' || ['tool', 'toolResult'].includes(message.role)) status = 'running'
-      if (message.role === 'assistant') {
-        const stop = message.stopReason || message.stop_reason
-        if (['stop', 'end_turn', 'max_tokens', 'length', 'aborted', 'error'].includes(stop)) status = 'settled'
-        else if (['toolUse', 'tool_use'].includes(stop)) status = 'running'
-      }
+    const message = agent === 'pi' && row.type === 'message' ? row.message : null
+    if (!message) continue
+    if (message.role === 'user' || ['tool', 'toolResult'].includes(message.role)) status = 'running'
+    if (message.role === 'assistant') {
+      const stop = message.stopReason || message.stop_reason
+      if (['stop', 'end_turn', 'max_tokens', 'length', 'aborted', 'error'].includes(stop)) status = 'settled'
+      else if (['toolUse', 'tool_use'].includes(stop)) status = 'running'
     }
   }
   return status

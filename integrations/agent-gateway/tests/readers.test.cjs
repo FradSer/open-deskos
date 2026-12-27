@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { createSessionInventory } = require('../src/readers.cjs')
+const { createSessionInventory, normalizeEvents } = require('../src/readers.cjs')
 const { inspectNativeProcesses, processTable, writableFiles, nativeTurnState } = require('../src/native-status.cjs')
 
 function fixture(t) {
@@ -55,6 +55,100 @@ test('one inventory reads three native histories without changing source configu
     assert.ok(result.events.every(e => typeof e.eventId === 'string'))
   }
   for (const dir of Object.values(f.roots)) assert.equal(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'), '{"unchanged":true}\n')
+})
+
+const codexMessage = (role, text) => ({ type: 'response_item', payload: { type: 'message', role,
+  content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] } })
+const codexEvent = (type, turn_id, message) => ({ type: 'event_msg', payload: { type, turn_id, message } })
+
+test('Alma transcript projection keeps native context out of every public preview and history', async t => {
+  const f = fixture(t), cwd = '/workspace', id = '12345678-1234-4123-8123-123456789abc'
+  const privateNotes = 'internal notes\n' + 'x'.repeat(18000)
+  f.write(path.join(f.roots.codex, 'sessions', 'one.jsonl'), [
+    { type: 'session_meta', payload: { id, cwd } },
+    codexMessage('user', 'Owner request'), codexEvent('user_message', 'one', 'Owner request'),
+    codexMessage('assistant', 'Public answer<oai-mem-citation>internal reference</oai-mem-citation>'),
+    codexEvent('task_complete', 'one'),
+    codexMessage('user', '# AGENTS.md instructions for /workspace'),
+    codexMessage('user', '<environment_context>internal paths</environment_context>'),
+    codexMessage('user', 'The following is the Codex agent history being assessed.'),
+    codexMessage('user', 'Host notice\n>>> RETAINED USER INSTRUCTIONS START'),
+    codexMessage('assistant', '```json\n{"risk_level":"low","outcome":"allow"}\n```'),
+    codexMessage('assistant', privateNotes),
+    { type: 'compacted', payload: { message: 'Recap\n' + privateNotes } },
+    codexEvent('task_complete', 'two'),
+  ])
+  f.write(path.join(f.roots.pi, 'sessions', 'one.jsonl'), [
+    { type: 'session', id, cwd },
+    { type: 'message', message: { role: 'user', content: '<skill name="review" location="/local">\ninternal instructions\n</skill>\n\nOwner request' } },
+    { type: 'message', message: { role: 'assistant', content: 'Public answer', stopReason: 'stop' } },
+  ])
+  const claude = (role, content, extra = {}) => ({ type: role, sessionId: id, cwd,
+    message: { role, content, stop_reason: role === 'assistant' ? 'end_turn' : undefined }, ...extra })
+  f.write(path.join(f.roots.claude, 'projects', '-workspace', id + '.jsonl'), [
+    claude('user', '<system-reminder>internal instructions</system-reminder>Owner request'),
+    claude('assistant', 'Public answer'),
+    claude('assistant', 'internal child response', { isSidechain: true }),
+    claude('user', 'internal metadata', { isMeta: true }),
+    claude('user', 'internal summary', { isCompactSummary: true }),
+    claude('user', 'hidden', { isVisibleInTranscriptOnly: true }),
+    claude('user', '<local-command-stdout>internal output</local-command-stdout>'),
+  ])
+  const inventory = createSessionInventory({ roots: f.roots, inspectProcesses: () => [] })
+  const { sessions } = await inventory.scan()
+  assert.equal(sessions.length, 3)
+  for (const session of sessions) {
+    assert.equal(session.latestGoal, 'Owner request', session.agent)
+    assert.equal(session.activity, 'Public answer', session.agent)
+    const { events } = await inventory.history(session.sessionId)
+    assert.deepEqual(events.map(e => [e.kind, e.text, e.stopReason]), [
+      ['user', 'Owner request', undefined], ['assistant', 'Public answer', 'stop'],
+    ], session.agent)
+  }
+})
+
+test('Codex uses response items as the sole source of conversation text', () => {
+  const read = (...rows) => normalizeEvents('codex', { nativeSessionId: 'thread' }, rows.map((row, offset) => ({ row, offset })))
+  assert.deepEqual(read(codexEvent('user_message', 'one', 'internal notes'), codexEvent('agent_message', 'one', 'review')), [])
+  const { text } = read(codexMessage('assistant', '{"risk_level":"example","field":"public"}'))[0]
+  assert.equal(text, '{"risk_level":"example","field":"public"}')
+})
+
+test('Codex completes only the answer for its own turn', () => {
+  const rows = [
+    codexEvent('task_started', 'one'), codexMessage('assistant', 'First'), codexEvent('task_complete', 'one'),
+    codexEvent('task_started', 'two'), codexMessage('assistant', 'Second'), codexEvent('task_complete', 'two'),
+    codexEvent('task_started', 'three'), codexMessage('assistant', 'Interrupted'), codexEvent('turn_aborted', 'three'),
+    codexEvent('task_started', 'four'), codexMessage('user', 'Next request'), codexEvent('task_complete', 'four'),
+    codexEvent('task_started', 'five'), codexMessage('assistant', 'Pending'), codexEvent('task_complete', 'four'),
+  ].map((row, offset) => ({ row, offset }))
+  const events = normalizeEvents('codex', { nativeSessionId: 'thread' }, rows)
+  assert.deepEqual(events.filter(e => e.stopReason === 'stop').map(e => e.text), ['First', 'Second'])
+  assert.equal(nativeTurnState('codex', rows), 'running')
+})
+
+test('Codex task boundaries take precedence over final answers and late tool results', () => {
+  const state = (...rows) => nativeTurnState('codex', rows.map(row => ({ row })))
+  const start = codexEvent('task_started', 'one')
+  const complete = codexEvent('task_complete', 'one')
+  const final = codexMessage('assistant', 'Answer')
+  final.payload.phase = 'final_answer'
+  const late = { type: 'response_item', payload: { type: 'function_call_output', turn_id: 'one', output: 'done' } }
+  assert.equal(state(start, final), 'running')
+  assert.equal(state(complete, late), 'settled')
+  assert.equal(state(start, final, complete, late, codexEvent('task_started', 'two'), final), 'running')
+  assert.equal(state(start, codexEvent('turn_aborted', 'one'), late), 'settled')
+})
+
+test('Claude status follows the main turn through local commands, compaction, and interruption', () => {
+  const state = (...rows) => nativeTurnState('claude', rows.map(row => ({ row })))
+  const user = (content, flags) => ({ type: 'user', message: { role: 'user', content }, ...flags })
+  const finished = { type: 'system', subtype: 'turn_duration' }
+  assert.equal(state(user('Prompt'), finished, user('summary', { isCompactSummary: true }), user('other', { isSidechain: true }),
+    user('<command-name>/model</command-name>'), user('<local-command-stdout>OK</local-command-stdout>')), 'settled')
+  assert.equal(state(user('Prompt'), user('summary', { isCompactSummary: true })), 'running')
+  assert.equal(state(user('Prompt'), user('[Request interrupted by user]')), 'settled')
+  assert.equal(state({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking' }], stop_reason: 'end_turn' } }), 'running')
 })
 
 test('native title metadata survives long histories, renames, and provider collisions', async t => {
