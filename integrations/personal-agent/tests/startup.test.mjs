@@ -1,4 +1,5 @@
 import { endpoint as privateEndpoint, fixtureToken } from './helpers/private-channel.mjs'
+import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
 import { test } from 'node:test'
@@ -341,7 +342,9 @@ test('Windows display entry keeps text available without a microphone or inferen
   const directory=await mkdtemp(join(tmpdir(),'odk-display-entry-'))
   const local=privateEndpoint(directory,'display'),upstream=privateEndpoint(directory,'central')
   const token=fixtureToken,commands=[],frames=[],peers=new Set()
-  let child,client,fixtureError,stderr=''
+  const firstTurn = randomUUID(), nextTurn = randomUUID()
+  const stop = { v: 1, type: 'stop_turn', ownerTurnId: firstTurn }
+  let child,client,fixtureError,stderr='',finishNext
   const server=createServer(peer=>{
     peers.add(peer);peer.on('error',()=>{})
     let pending=''
@@ -351,18 +354,26 @@ test('Windows display entry keeps text available without a microphone or inferen
         let end
         while((end=pending.indexOf('\n'))>=0) {
           const command=JSON.parse(pending.slice(0,end));pending=pending.slice(end+1)
-          assert.equal(command.v,1);assert.ok(['host_apps_hello','status','text'].includes(command.type));commands.push(command)
+          assert.equal(command.v,1);assert.ok(['host_apps_hello','status','text','stop_turn'].includes(command.type));commands.push(command)
           if(command.type==='host_apps_hello') {
             assert.equal(command.host.platform,'win32')
             peer.write(JSON.stringify({v:1,type:'host_apps_ready'})+'\n')
             continue
           }
-          if(command.type==='text') {
-            assert.equal(command.text,'Synthetic central text request')
+          const status = { v: 1, type: 'status', state: 'idle', textInput: true, replyInput: true }
+          const publish = fields => peer.write(JSON.stringify({ ...status, ...fields }) + '\n')
+          if (command.type === 'stop_turn') {
+            assert.deepEqual(command, stop)
+            assert.equal(finishNext, undefined, 'a stale stop reached the central host')
+            publish({ ownerTurnId: firstTurn, message: 'Stopped' })
+          } else if (command.type === 'text') {
+            const first = command.text === 'First request'
+            if (!first) assert.equal(command.text, 'Synthetic central text request')
             peer.write(JSON.stringify({v:1,type:'text_receipt',requestId:command.requestId,accepted:true})+'\n')
-          }
-          peer.write(JSON.stringify({v:1,type:'status',state:'idle',textInput:true,replyInput:true,
-            transcript:command.type==='text'?command.text:'',message:command.type==='text'?'Synthetic central answer':''})+'\n')
+            publish({ state: 'thinking', textInput: false, replyInput: false, stopInput: true,
+              ownerTurnId: first ? firstTurn : nextTurn, transcript: command.text, message: 'Partial reply' })
+            if (!first) finishNext = () => publish({ ownerTurnId: nextTurn, transcript: command.text, message: 'Synthetic central answer' })
+          } else publish({})
         }
       } catch(error){fixtureError=error;peer.destroy()}
     })
@@ -409,11 +420,25 @@ registerHooks({resolve(specifier,context,next){
     return frames.find(predicate)
   }
   await waitFor(frame=>frame.type==='status'&&frame.state==='idle'&&frame.textInput===true)
-  const requestId='11111111-1111-4111-8111-111111111111'
-  client.write(JSON.stringify({v:1,type:'text',requestId,text:'Synthetic central text request'})+'\n')
-  assert.equal((await waitFor(frame=>frame.type==='text_receipt'&&frame.requestId===requestId)).accepted,true)
-  assert.equal((await waitFor(frame=>frame.message==='Synthetic central answer')).transcript,'Synthetic central text request')
-  assert.equal(commands.filter(command=>command.type==='text').length,1)
+  const send = frame => client.write(JSON.stringify(frame) + '\n')
+  async function start(text, ownerTurnId) {
+    const requestId = randomUUID()
+    send({ v: 1, type: 'text', requestId, text })
+    assert.equal((await waitFor(frame => frame.type === 'text_receipt' && frame.requestId === requestId)).accepted, true)
+    return waitFor(frame => frame.ownerTurnId === ownerTurnId && frame.state === 'thinking' && frame.stopInput && frame.message === 'Partial reply')
+  }
+  await start('First request', firstTurn)
+  send(stop)
+  await waitFor(frame => frame.ownerTurnId === firstTurn && frame.state === 'idle' && frame.message === 'Stopped')
+  const next = await start('Synthetic central text request', nextTurn)
+  const before = frames.length
+  send(stop)
+  const refreshed = await waitFor((frame, index) => index >= before && frame.ownerTurnId === nextTurn)
+  assert.deepEqual(refreshed, next)
+  finishNext()
+  assert.equal((await waitFor(frame => frame.ownerTurnId === nextTurn && frame.message === 'Synthetic central answer')).transcript, 'Synthetic central text request')
+  assert.deepEqual(commands.filter(command => command.type === 'stop_turn'), [stop])
+  assert.equal(commands.filter(command=>command.type==='text').length,2)
   assert.equal(stderr,'','the display did not load forbidden provider or recording paths')
   await assert.rejects(lstat(join(env.LOCALAPPDATA,'odk','display-captures')),{code:'ENOENT'},'no recording was started')
   const resident=spawn(process.execPath,['src/main.mjs'],{cwd:new URL('..',import.meta.url),env,stdio:['ignore','ignore','pipe']})
