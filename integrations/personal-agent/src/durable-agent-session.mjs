@@ -380,7 +380,7 @@ export async function createDurableAgentSession(options, { createTarget = create
           projected[index] = { ...message }
           applyTurnContext(projected[index], { memory: current.content })
         }
-        if (bound.privateResponse) restorePrivateThinking(projected, index + 1, bound.privateRounds)
+        if (bound.privateResponse && !historyReport) restorePrivateThinking(projected, index + 1, bound.privateRounds)
         if (bound.projection.currentOnly) projected = [...projected.slice(0, index).filter(item => item.role === 'system'), ...projected.slice(index)]
       }
       if (codeMode && !bound?.projection.currentOnly) {

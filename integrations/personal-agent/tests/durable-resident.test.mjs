@@ -606,6 +606,9 @@ test('history evaluation reserves a tool-free final generation after a batch of 
     assert.equal(choices[1], 'none')
     assert.deepEqual(visibleTools(final), [])
     assert.match(JSON.stringify(final.messages), /seven hours/)
+    assert.equal(JSON.stringify(final.messages).match(/seven hours/g).length, 1)
+    assert.deepEqual([...new Set(final.messages.map(message => message.role))], ['system', 'user'])
+    assert.doesNotMatch(JSON.stringify(final.messages), /history_search|hours-1|hours-2/)
     assert.match(final.messages.at(-1).content, /final answer/i)
     assert.equal(result.answerStatus, ignore ? 'tool_boundary' : 'complete')
   }
@@ -667,6 +670,7 @@ test('resident history stops offering direct and Code Mode searches when the ava
   assert.deepEqual(visibleTools(final), [])
   assert.equal(choices[1], 'none')
   assert.doesNotMatch(JSON.stringify(final.messages.filter(m => ['system', 'user'].includes(m.role))), /history_search/)
+  assert.doesNotMatch(JSON.stringify(final.messages), /tools\.history_search|codemode/)
   assert.match(JSON.stringify(final.messages), /Original question/)
   assert.deepEqual(visibleTools(next).map(tool => tool.name).sort(), ['codemode', 'history_search'])
   assert.doesNotMatch(JSON.stringify(next), /Original question|final answer now/)

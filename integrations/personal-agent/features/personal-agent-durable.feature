@@ -443,6 +443,7 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Given a resident or an evaluation has the dated history preview
     When the model uses both follow-up searches in one round or consumes the remaining bytes
     Then the next generation receives the available evidence and no tools
+    And that generation sees each retrieved fact once without the previous tool requests or scripts
     And the model must give a final answer or identify missing facts
     And a provider that requests another tool cannot start a new search or generation
     And the next owner question has a separate search budget

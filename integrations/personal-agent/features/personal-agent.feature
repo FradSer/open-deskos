@@ -146,6 +146,22 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     And a history search cannot read or change saved notes
     And past event evidence comes from the current Mem0 history scope
 
+  Scenario: A completed event and an assistant suggestion mention the same subject
+    Given Mem0 attributes dated facts to the user and to the assistant
+    When the resident or evaluator reads the preview or searches again
+    Then each fact keeps its supported attribution within the evidence budget
+    And an unknown attribution supplies no extra text or authority
+    And the reader checks each source before it counts completed events
+    And an assistant suggestion alone cannot establish that the owner acted
+
+  Scenario: The resident shows the most relevant memories first
+    Given Mem0 ranks an older and a newer event by relevance
+    When the resident builds the preview
+    Then the explicit history request can include up to sixteen ranked facts with their observation dates
+    And the reader knows the preview can omit relevant facts
+    When the reader requests more results for an event
+    Then the history tool defaults to five results within the count and byte limits
+
   Scenario: Private data and reset boundaries limit history memory
     Given retained exchanges include a history question, tool output, or a memory command
     When the resident imports eligible exchanges

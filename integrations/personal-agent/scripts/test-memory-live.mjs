@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { createHistoryEvidence } from '../src/history-evidence.mjs'
+import { createHistoryEvidence, historyIngestionPrompt } from '../src/history-evidence.mjs'
 import { createMem0Backend } from '../src/mem0.mjs'
 import { createMemoryStore } from '../src/memory.mjs'
 import { readProactiveFile } from '../src/proactive-private.mjs'
@@ -63,8 +63,7 @@ try {
   let facts = 0
   for (const [ordinal, { index, date }] of order.entries()) {
     const messages = row.haystack_sessions[index].map(({ role, content }) => ({ role, content }))
-    const result = await history.ingest(String(index + 1), messages, { created_at: date },
-      `The messages were recorded at ${date}. Use this as their observation date. Preserve distinct events, completed actions, plans, and estimates.`)
+    const result = await history.ingest(String(index + 1), messages, { created_at: date }, historyIngestionPrompt(date))
     facts += result.length
     if ((ordinal + 1) % 10 === 0 || ordinal + 1 === order.length) console.log(JSON.stringify({ indexed: ordinal + 1, total: order.length, facts }))
   }

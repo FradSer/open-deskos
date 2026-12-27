@@ -18,7 +18,8 @@ It uses the labels only after retrieval.
 
 Pass `--answer-model=provider/id` to select an authenticated Pi model.
 The [reader](../scripts/history-eval-durable.mjs) opens an isolated Durable session.
-It uses the resident history instructions, evidence projection, and bounded `history_search` tool.
+The test uses the resident extraction instructions for each public session.
+The reader uses the resident evidence projection, history instructions, and bounded `history_search` tool.
 Only the scorer can read the reference answer.
 For a short test, use `longmemeval_oracle.json` from the same release.
 This subset excludes unrelated sessions and cannot measure full-bank retrieval.
@@ -30,6 +31,7 @@ Keep this report private.
 ## Read the result
 
 Check `recalledReferenceSources` against `referenceSources` for the initial retrieval.
+One fact from a session counts toward coverage. The reader can still miss a required fact from that session.
 Check `turns` for each stream status, Pi stop reason, tool call count, and available output token count.
 The test exits with an error if the final turn has no valid answer.
 Use `answerStatus` to identify a truncated stream, an output limit, an unfinished tool request, or an incomplete answer.
