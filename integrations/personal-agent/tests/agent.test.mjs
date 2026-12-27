@@ -922,7 +922,11 @@ test('private mail recommendation generation stays inside its supplied source ev
       field: 'subject', value: 'Interview invitation', state: 'live', measuredAt: new Date().toISOString() }] }
   const bot = await generationFixture(t, {}, async emit => {
     emit({ type: 'message_end', message: assistant('root = Suggestions([])') })
-  }, options => { assert.deepEqual(options.tools, []); assert.deepEqual(options.customTools, []) })
+  }, options => {
+    assert.deepEqual(options.tools, [])
+    assert.deepEqual(options.customTools, [])
+    assert.doesNotMatch(options.instructions, /proactive_read/)
+  })
   assert.deepEqual(await bot.generateProposals({ topics: [topic], maxCandidates: 1 }), { suggestions: [] })
 })
 
@@ -932,7 +936,11 @@ test('suggestion generation investigates through scoped tools inside the ephemer
   let tools = []
   const bot = await generationFixture(t, { TYPESAFE_API_KEY: 'fixture-only' }, async (emit, text) => {
     emit({ type: 'message_end', message: assistant('root = Suggestions([])') })
-  }, options => { tools = options.customTools })
+  }, options => {
+    tools = options.customTools
+    assert.match(options.instructions, /proactive_read.*readingId.*before deciding/i)
+    assert.match(options.instructions, /omit.*if.*unclear/i)
+  })
   await bot.generateProposals({ topics: [topic], maxCandidates: 1 })
   assert.deepEqual(tools.map(tool => tool.name), ['proactive_read'])
   // The scope is this round's citations: an outside reading is refused even though the desk holds it.
@@ -1705,20 +1713,36 @@ for (const provider of ['bailian', 'magpie']) {
   })
 }
 
-test('oversized selections receive exact character costs and a specific retry correction', async t => {
+test('a displayable Overview fact can use the last partial character bucket', async t => {
+  const bot = await generationFixture(t, {}, async (emit, text) => {
+    const request = JSON.parse(text.slice(text.indexOf('{')))
+    assert.equal(request.variables[0].displayable, true)
+    assert.equal(request.variables[0].characters, request.maxCharacters)
+    emit({ type: 'message_end', message: assistant('{"items":[{"sources":[0]}]}') })
+  })
+  const readings = [{ id: 's', label: 'S', state: 'live', value: { note: 'x'.repeat(220) } }]
+  const result = await bot.generateBriefing({ readings })
+  assert.deepEqual(result.items[0].readingIds, ['s'])
+})
+
+test('oversized selections receive bounded character costs and a specific retry correction', async t => {
   let attempts = 0
   const bot = await generationFixture(t, { ODK_JEV_PROVIDER: 'disabled' }, async (emit, text) => {
     const request = JSON.parse(text.slice(text.indexOf('{')))
     if (++attempts === 2) {
       assert.match(request.formatCorrection, /character budget/)
+      assert.match(request.formatCorrection, /exceeded.*240.*across both items/i)
+      assert.doesNotMatch(request.formatCorrection, /Source 0|xxxx/)
       assert.equal(request.maxCharacters, 240)
       assert.ok(request.variables.every(fact => fact.characters > fact.text.length), 'display cost measures the local fact')
     }
-    emit({ type: 'message_end', message: assistant(JSON.stringify({ items: [{ sources: attempts === 1 ? [0, 1] : [0] }] })) })
+    emit({ type: 'message_end', message: assistant(JSON.stringify({ items: attempts === 1
+      ? [{ sources: [0] }, { sources: [1] }] : [{ sources: [1] }] })) })
   })
   const readings = [0, 1].map(index => ({ id: `s${index}`, label: `Source ${index}`, state: 'live', value: { note: 'x'.repeat(120) } }))
-  await bot.generateBriefing({ readings })
+  const result = await bot.generateBriefing({ readings })
   assert.equal(attempts, 2)
+  assert.deepEqual(result.items[0].readingIds, ['s1'])
 })
 
 test('an earlier request cannot be spliced into a later owner instruction',async t=>{

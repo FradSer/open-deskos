@@ -288,6 +288,14 @@ Feature: Owner controlled proactive Personal Agent proposals
     And read calls stay within a bounded budget
     And no Skill, project context, owner memory or persisted transcript becomes available
 
+  Scenario: A proposed action depends on the meaning of an observation
+    Given a cited observation does not explain a value that the owner goal depends on
+    When the host offers the scoped reading tool
+    Then the model receives instructions to read the cited context before deciding
+    And the model can stay silent if the meaning remains unclear
+    And the extra context grants no authority to cite new fields or perform an action
+    But a private source request without the tool receives no instruction to call it
+
   Scenario: The generation session has no judgment tool
     Given a generation round supplies topics with cited owner-selected readings
     When the ephemeral Durable session starts
@@ -936,6 +944,12 @@ Feature: Owner controlled proactive Personal Agent proposals
     When Overview refreshes again before the next model call
     Then the lost selection remains stale without a successful generation time
 
+  Scenario: An empty source catalog cannot supply a generation time
+    Given no sources are eligible or the last selected source becomes hidden
+    When Overview checks the catalog without requesting a selection
+    Then it clears all displayed facts and sets the generation time to zero
+    And repeated checks do not restore a withdrawn selection
+
   Scenario: Overview selection compiles source-bound facts without copying reference syntax
     Given the host supplies a finite catalog of declared Home sources
     When the model selects source indices and their grouping
@@ -1367,6 +1381,21 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given an action refers to a completed task turn
     When the owner confirms it after the task starts a new turn
     Then the resident reads the task again and rejects the old confirmation
+
+  Scenario: A native gateway task finishes in the owner's project
+    Given the Watch reads an active session from the configured gateway
+    When that session becomes idle with a new finished turn
+    Then the Watch can request one suggestion for that turn
+    And the gateway response text cannot supply an activity state
+    And an earlier result, a repeated observation, a pending turn, a failure, or a cancellation cannot establish a new completion
+    And sessions from other projects stay outside the subscription
+
+  Scenario: An unresolved launch cannot become a new suggestion by naming the default agent
+    Given an owner-confirmed Pi launch has an unknown result in the private checkpoint
+    When the owner restarts the Watch with the same launch and an equivalent default agent setting
+    Then the Watch retains the unknown receipt without offering a retry
+    And a different authorized agent or project can still receive its own suggestion
+    And confirmation and execution use the exact saved action parameters
 
   Scenario: A later completion batch fails
     Given a fresh task suggestion is still pending

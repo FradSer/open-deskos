@@ -171,6 +171,19 @@ Feature: Owner-configured Overview preferences
     When it receives the request again
     Then both requests permit at most two items with eight facts each
 
+  Scenario: Both Overview items share a single display budget
+    Given the model selected two items that each fit separately but overflow together
+    When the host asks the model to repair the selection
+    Then the correction explains that the previous selection exceeded the shared limit
+    And it gives the combined limit without copying source text or selecting a substitute
+    And the model can choose fewer facts from either item
+
+  Scenario: A displayable fact can use the full Overview budget
+    Given one fact fits the display but its rounded cost exceeds the limit
+    When the model receives the candidate list
+    Then the advertised cost of that fact fits the shared limit
+    And the host validates the final text with its actual length
+
   Scenario: Display validation has one input format for all services
     Given the model selected two percentage readings from independent sources
     When the host validates the display

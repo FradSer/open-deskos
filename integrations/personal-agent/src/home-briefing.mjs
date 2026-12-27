@@ -3,7 +3,7 @@ import { AlmaBriefPipeline } from './recommendations/index.mjs'
 import { GenerationRegistry } from './alma/generation-registry.mjs'
 import { DEFAULT_OVERVIEW_PREFERENCES, isExcludedOverviewSource } from './overview-preferences.mjs'
 import { projectHydraSnapshot } from './producer-readings.mjs'
-import { resolveHomeTemplate, homeFactVariables, compileHomeSelection, homeSelectionInstructions, withOwnerFacts, rebindHomeSelection, stripHomeJoiner } from './home-template.mjs'
+import { HOME_MAX_CHARACTERS, resolveHomeTemplate, homeFactVariables, compileHomeSelection, homeSelectionInstructions, withOwnerFacts, rebindHomeSelection, stripHomeJoiner } from './home-template.mjs'
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const STATES = new Set(['live', 'stale', 'unavailable', 'unconfigured', 'unauthorized', 'error'])
 const ICONS = new Set(['sessions', 'plants', 'weather', 'mail', 'calendar', 'tasks', 'reading', 'portfolio', 'quota', 'apps', 'status'])
@@ -59,7 +59,9 @@ export const homeInstructions = homeSelectionInstructions
 /** Validate whole statements; truncation could change their factual meaning. */
 export function validateHomeBriefing(template, readings, now, preferences) {
   const { items } = resolveHomeTemplate(template, readings, now, preferences)
-  if (items.reduce((sum, item) => sum + item.text.length, 0) > 240) throw Error('Home sentence too long')
+  if (items.reduce((sum, item) => sum + item.text.length, 0) > HOME_MAX_CHARACTERS) {
+    throw Object.assign(Error('Home sentence too long'), { code: 'home_character_budget' })
+  }
   return items.map(item => {
     if (!item.text.trim() || /[\x00-\x08\x0b-\x1f]/.test(item.text)) throw Error('Invalid home statement')
     if (item.segments.some(segment => !ICONS.has(segment.icon) || !segment.text.trim())) throw Error('Invalid home segments')
@@ -279,7 +281,7 @@ export class HomeBriefing {
         if (this.template && this.templateReadings) this.template = retainVisibleSelection(this.template, this.templateReadings, readings, this.templateReadingsAt, this.preferences)
         if (!readings.length) {
           this.fingerprint = ''
-          this.emit(omittedSources ? 'unavailable' : 'empty', { items: [], generatedAt: this.now(), omittedSources })
+          this.emit(omittedSources ? 'unavailable' : 'empty', { items: [], generatedAt: 0, omittedSources })
           return
         }
         const layout = layoutFingerprint(readings)

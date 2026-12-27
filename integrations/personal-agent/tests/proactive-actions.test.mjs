@@ -1,6 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ProactiveWatch, validateOwnerConfig } from '../src/recommendations/index.mjs'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ProactiveWatch, proposalStateStore, validateOwnerConfig } from '../src/recommendations/index.mjs'
+import { mutationKey } from '../src/turn-tools.mjs'
 
 const time = Date.parse('2026-10-23T10:00:00Z')
 const action = { id: 'inspect', label: 'Inspect the current task history.', tool: 'coding_task_history', params: { target: 'cm5', project: '/workspace/example', taskId: 'e311a280-c0b9-4411-96cd-4e1e92385349' } }
@@ -44,6 +48,48 @@ test('accepted unknown failed and restarted execution never report completed or 
     await f.watch.tick(); const p = f.watch.list()[0]; await f.watch.presented([p.id]); await f.watch.respond(p.id, 'accept', p.confirmation)
     assert.equal(f.watch.list()[0].status, 'unknown'); assert.match(f.watch.list()[0].result, new RegExp(outcome))
     const restored = new ProactiveWatch(f.options); await restored.tick(); await assert.rejects(restored.respond(p.id, 'accept', p.confirmation)); assert.equal(executions, 1)
+  }
+})
+
+test('an unresolved launch still blocks the equivalent default agent after restart', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-proactive-actions-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const base = { target: 'mac', project: '/work', prompt: 'Inspect the task.' }
+  const explicit = { ...base, agent: 'pi' }
+  for (const [previous, next] of [[base, explicit], [explicit, base]]) {
+    const store = proposalStateStore(join(dir, (previous.agent ?? 'implicit') + '.json'))
+    const executions = []
+    const boot = params => {
+      const c = config()
+      c.rules[0].actions = [{ id: 'inspect', label: 'Start inspection', tool: 'coding_task_start', params }]
+      const f = fixture({ config: c, loadState: store.load, saveState: store.save, mutationKey,
+        execute: async (...args) => { executions.push(args); return { outcome: 'unknown', text: 'Unconfirmed.' } } })
+      t.after(() => f.watch.close())
+      return f
+    }
+    const first = boot(previous)
+    await first.watch.tick()
+    const [offer] = first.watch.list()
+    await first.watch.presented([offer.id])
+    await first.watch.respond(offer.id, 'accept', offer.confirmation)
+    assert.deepEqual(executions[0].slice(0, 3), ['coding_task_start', previous, offer.confirmation])
+    await first.watch.close()
+    const restarted = boot(next)
+    await restarted.watch.tick()
+    assert.equal(restarted.requests.length, 0)
+    assert.deepEqual(restarted.watch.list().map(p => p.status), ['unknown'])
+    assert.deepEqual(store.load().proposals[0].action.params, previous)
+    await assert.rejects(restarted.watch.respond(offer.id, 'accept', offer.confirmation), /pending/)
+    for (const params of [{ ...next, agent: 'codex' }, { ...next, project: '/other' }]) {
+      const distinct = boot(params)
+      await distinct.watch.tick()
+      const fresh = distinct.watch.list().find(p => p.status === 'pending')
+      assert.deepEqual(fresh.action.params, params)
+      assert.equal(fresh.presented, false)
+      await distinct.watch.presented([fresh.id])
+      await assert.rejects(distinct.watch.respond(fresh.id, 'accept', offer.confirmation), /confirmation/)
+    }
+    assert.equal(executions.length, 1)
   }
 })
 

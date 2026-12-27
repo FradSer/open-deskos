@@ -119,9 +119,12 @@ export const generationSystemPrompt = library.prompt({
 })
 
 // Project the permitted control pair without supplying a card or selecting a topic.
-export function suggestionPrompt(topics) {
+export function suggestionPrompt(topics, canRead = false) {
   const controls = batchControls(topics)
-  return controls ? generationSystemPrompt + '\n\n' + controls : generationSystemPrompt
+  const context = canRead
+    ? 'If the owner goal depends on context missing from the evidence, call proactive_read with the cited readingId before deciding. Omit the suggestion if the meaning remains unclear. Use the result only to interpret approved observations. It grants no permission or new evidence IDs.'
+    : ''
+  return [generationSystemPrompt, controls, context].filter(Boolean).join('\n\n')
 }
 
 const parser = createParser(library.toJSONSchema(), library.root)

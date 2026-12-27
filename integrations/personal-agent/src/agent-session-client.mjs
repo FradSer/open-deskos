@@ -8,7 +8,12 @@ const MUTATIONS = new Set(['start', 'resume', 'prompt', 'cancel', 'respond', 'en
 export const DEFAULT_SESSION_AGENT = 'pi'
 
 function task(session) {
+  // The gateway's activity field contains assistant text. Only native state
+  // describes work, and idle cannot settle an outstanding admission.
+  const activity = session.isAlive === true && (session.state === 'running' || session.state === 'waiting') ? 'working'
+    : session.isAlive === true && session.state === 'idle' && !session.nativeTurnId && !session.currentTurnId ? 'idle' : undefined
   return { taskId: session.sessionId, project: session.cwd, agent: session.agent, nativeSessionId: session.nativeSessionId,
+    ...(activity ? { activity } : {}),
     ...(validSessionName(session.name) ? { sessionName: session.name } : {}),
     state: session.state === 'idle' ? 'settled' : session.state === 'error' ? 'failed' : session.state === 'starting' ? 'pending' : session.state || session.status,
     lifecycle: session.state === 'starting' ? 'launching' : session.isAlive ? 'live' : session.lifecycle || 'unknown',

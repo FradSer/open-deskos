@@ -39,6 +39,21 @@ function proposalReferences(watch) {
   return { ...(confirmations.length ? { confirmations } : {}), ...(feedback.length ? { feedback } : {}) }
 }
 
+// Identify the effect without changing the parameters authorized by the owner.
+export function mutationKey(name, params) {
+  const effect = { ...params }
+  if (name === 'coding_task_start' && effect.agent === undefined) effect.agent = DEFAULT_SESSION_AGENT
+  // Waiting and version checks cannot identify a new operation.
+  if (name === 'agent_start' || name === 'agent_input') delete effect.run_in_background
+  if (name === 'agent_input' && effect.mode === 'input') delete effect.mode
+  if (name === 'agent_package_install' || name === 'agent_mcp_call') delete effect.revision
+  if (name === 'agent_package_install') delete effect.expectedRevision
+  if (name === 'intent_save' && effect.schedule !== undefined) delete effect.windowMinutes
+  const canonical = JSON.stringify(effect, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value)
+  return `${name}:${createHash('sha256').update(canonical).digest('hex')}`
+}
+
 // Both direct calls and confirmed proposal dispatch reserve the operation
 // before awaiting it. No private arguments are retained in the reservation.
 export function createMutationReservation(getTurn) {
@@ -48,19 +63,7 @@ export function createMutationReservation(getTurn) {
     if (tool.annotations?.readOnlyHint === true) return
     const current = getTurn()
     if (current !== turn) { turn = current; attempted.clear() }
-    // Use the same launch identity as the gateway without changing the submitted arguments.
-    const input = tool.name === 'coding_task_start' && params?.agent === undefined
-      ? { ...params, agent: DEFAULT_SESSION_AGENT } : params
-    // Waiting and version checks cannot identify a new operation.
-    const effect = { ...input }
-    if (tool.name === 'agent_start' || tool.name === 'agent_input') delete effect.run_in_background
-    if (tool.name === 'agent_input' && effect.mode === 'input') delete effect.mode
-    if (tool.name === 'agent_package_install' || tool.name === 'agent_mcp_call') delete effect.revision
-    if (tool.name === 'agent_package_install') delete effect.expectedRevision
-    if (tool.name === 'intent_save' && effect.schedule !== undefined) delete effect.windowMinutes
-    const canonical = JSON.stringify(effect, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value)
-    const key = `${tool.name}:${createHash('sha256').update(canonical).digest('hex')}`
+    const key = mutationKey(tool.name, params)
     if (attempted.has(key)) throw Error('Mutation already attempted in this user turn. Use its original receipt or reconcile with a read-only status tool.')
     attempted.add(key)
     return () => { if (current === turn) attempted.delete(key) }

@@ -22,6 +22,7 @@ import { ProactiveWatch } from './recommendations/index.mjs'
 import { resolveProactiveConfig } from './recommendations/index.mjs'
 import { odkDataRequest } from './odk-data.mjs'
 import { loadTargets, taskRequest } from './task-client.mjs'
+import { mutationKey } from './turn-tools.mjs'
 import { createRideNotifier } from './ride-notification.mjs'
 import { attachRemoteConversation } from './remote-pi-reader.mjs'
 import { HomeBriefing } from './home-briefing.mjs'
@@ -278,6 +279,7 @@ async function main() {
         ...{ onFeedback: record => console.info(JSON.stringify({ event: 'proactive_feedback', ...record })) },
         read: async (id, signal) => (await odkDataRequest('read', { id, signal, env, platform })).reading,
         save: saveOwner,
+        mutationKey,
         execute: runtime.agent.executeProposal,
         canExecute: action => runtime?.agent?.canExecuteProposal?.(action) === true,
         codingList: async (scope, signal) => {

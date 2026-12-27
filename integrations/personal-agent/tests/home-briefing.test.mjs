@@ -107,6 +107,29 @@ test('Overview replaces an earlier selection with a successful empty response', 
   assert.deepEqual(home.frame.items, [])
 })
 
+test('an empty Overview catalog cannot claim a generation time or restore a hidden fact', async t => {
+  let now = 1234, calls = 0, sources = []
+  const home = new HomeBriefing({ now: () => now, list: async () => sources, read: async () => reading(),
+    generate: async ({ readings }) => { calls++; return selectFacts(readings, 0) }, publish() {} })
+  t.after(() => home.close())
+  await home.refresh()
+  assert.equal(calls, 0)
+  assert.equal(home.frame.generatedAt, 0)
+  sources = [reading()]
+  await home.refresh()
+  assert.equal(home.frame.generatedAt, now)
+  assert.equal(home.frame.items.length, 1)
+  sources[0].home = { mode: 'hidden' }
+  for (const next of [sources, [], [reading()]]) {
+    sources = next
+    now += 1000
+    await home.refresh()
+    assert.equal(calls, 1)
+    assert.deepEqual(home.frame.items, [])
+    assert.equal(home.frame.generatedAt, 0)
+  }
+})
+
 test('Pi activity bursts update selected identities without another model call inside fifteen minutes', async t => {
   let now = 1000, calls = 0
   let task = { taskId: 'build', name: 'Build', state: 'running', activity: 'Starting' }

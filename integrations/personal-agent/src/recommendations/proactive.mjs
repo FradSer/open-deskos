@@ -135,7 +135,7 @@ function ownerTopic(rule) {
 
 /** The model decides which suggestions exist; code owns observations, delivery, facts and explicit actions. */
 export class ProactiveWatch {
-  constructor({ config, intents = undefined, privateSources = undefined, scheduleConflict = undefined, read, publish, save, execute, prepareReply = undefined, canExecute = undefined, generate = undefined, onGeneration = (_record) => {}, onFeedback = (_record) => {}, feedbackStore = undefined, feedbackMemoryEnabled = undefined, canRefineFeedbackMemory = (_proposal) => true, codingStatus = undefined, codingList = undefined, loadState = () => ({ version: 1, proposals: [] }), saveState = (_state) => {}, now = Date.now }) {
+  constructor({ config, intents = undefined, privateSources = undefined, scheduleConflict = undefined, read, publish, save, execute, prepareReply = undefined, canExecute = undefined, mutationKey = undefined, generate = undefined, onGeneration = (_record) => {}, onFeedback = (_record) => {}, feedbackStore = undefined, feedbackMemoryEnabled = undefined, canRefineFeedbackMemory = (_proposal) => true, codingStatus = undefined, codingList = undefined, loadState = () => ({ version: 1, proposals: [] }), saveState = (_state) => {}, now = Date.now }) {
     this.config = validateOwnerConfig(config)
     this.intents = intents
     this.privateSources = privateSources
@@ -146,6 +146,7 @@ export class ProactiveWatch {
     this.execute = execute
     this.prepareReply = prepareReply
     this.canExecute = canExecute
+    this.mutationKey = mutationKey
     this.generate = generate ?? (async () => { throw Error('Suggestion generation unavailable') })
     this.onGeneration = onGeneration
     this.onFeedback = onFeedback
@@ -452,7 +453,8 @@ export class ProactiveWatch {
   }
   uncertainAction(action, except = undefined) {
     return this.proposals.some(p => p !== except && p.action !== null && ['executing', 'unknown'].includes(p.status)
-      && isDeepStrictEqual(p.action, { tool: action.tool, params: action.params }))
+      && p.action.tool === action.tool && (isDeepStrictEqual(p.action.params, action.params)
+        || (this.mutationKey && this.mutationKey(p.action.tool, p.action.params) === this.mutationKey(action.tool, action.params))))
   }
   availableActions(rule, except = undefined) {
     return (rule.actions ?? []).filter(action => {
@@ -582,8 +584,11 @@ export class ProactiveWatch {
     const working = codingWorking(task)
     const finished = codingFinished(task)
     const newTerminalTurn = previous !== undefined && typeof task.lastTurnId === 'string' && task.lastTurnId !== previous.lastTurnId
+    // A refused or interrupted admission can return to idle with the prior
+    // turn's result. Only legacy hosts lack a terminal identity to compare.
+    const legacyCompletion = previous?.working && !previous.lastTurnId && !task.lastTurnId
     const finishedPending = finished && (!task.lastTurnId || task.lastTurnId !== previous?.deliveredTurnId) &&
-      (previous?.working || newTerminalTurn || (previous?.finishedPending &&
+      (legacyCompletion || newTerminalTurn || (previous?.finishedPending &&
         (task.lastTurnId !== undefined || previous.lastTurnId !== undefined
           ? typeof task.lastTurnId === 'string' && previous.lastTurnId === task.lastTurnId
           : previous.updatedAt === task.updatedAt)))

@@ -694,7 +694,9 @@ export async function createPersonalAgent(config, { createSession = createDurabl
           choose: (request, variables, batchSignal) => generateWithinDeadline({
           parse: parseHomeSelection,
           signal: batchSignal, timeoutMs: Math.max(1000, deadlineAt - Date.now()),
-          formatCorrection: homeSelectionFormat,
+          formatCorrection: error => error instanceof Error && 'code' in error && error.code === 'home_character_budget'
+            ? `Your previous selection exceeded ${request.maxCharacters} characters across both items. Select fewer or shorter facts. ${homeSelectionFormat}`
+            : homeSelectionFormat,
           serialize: request => JSON.stringify({
             task: homeSelectionFormat,
             ...request,
@@ -738,7 +740,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
           serialize: request => JSON.stringify(modelInput(request)),
           validate: raw => { validateGeneratedBatch(raw, input.topics, input.maxCandidates) },
           create: async () => {
-            return openGenerator(suggestionPrompt(input.topics), { customTools: investigation.tools })
+            return openGenerator(suggestionPrompt(input.topics, investigation.tools.length > 0), { customTools: investigation.tools })
           },
           prompt: (generator, text) => sessionAdapter(generator).prompt(text),
         }, input)
