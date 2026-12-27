@@ -1,7 +1,7 @@
 {
   "devDependencies": {
-    "unocss": "^66.8.1",
-    "@unocss/cli": "^66.8.1"
+    "unocss": "^66.14.0",
+    "@unocss/cli": "^66.14.0"
   },
   "name": "@odk/repository",
   "private": true,
