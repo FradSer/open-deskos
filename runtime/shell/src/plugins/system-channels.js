@@ -1,6 +1,6 @@
 'use strict'
 
-const { parseProposalSources, isGmailMessageId, projectConversationFrame } = require('../personal-agent-frame')
+const { canStopTurn, parseProposalSources, isGmailMessageId, projectConversationFrame } = require('../personal-agent-frame')
 const { parseReplyTo } = require('../personal-agent-reply-reference')
 
 const SYSTEM_PORTS = Object.freeze({
@@ -164,6 +164,11 @@ function createSystemChannelPlugins() {
             broadcast('odk-personal-agent-status', { ...current, state: 'sending', message: '' })
           }
           return { accepted: sent }
+        })
+        bind(ctx, 'odk-personal-agent-stop-turn', (event, ownerTurnId) => {
+          if (ctx.signal.aborted || pendingToggle || config.isConsumerFrame?.(event) !== true) return { sent: false }
+          const current = client.snapshot()
+          return { sent: canStopTurn(current) && ownerTurnId === current.ownerTurnId && client.stopTurn?.(ownerTurnId) === true }
         })
         bind(ctx, 'odk-personal-agent-bot', async (event, command) => {
           const current = () => !ctx.signal.aborted && config.isConsumerFrame?.(event) === true

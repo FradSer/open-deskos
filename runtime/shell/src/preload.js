@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld('odkPersonalAgent', {
   },
   toggle: () => ipcRenderer.invoke('odk-personal-agent-toggle'),
   cancelRecording: () => ipcRenderer.invoke('odk-personal-agent-cancel'),
+  stopTurn: ownerTurnId => ipcRenderer.invoke('odk-personal-agent-stop-turn', ownerTurnId),
   supportsReplyTo: true,
   sendText: (text, replyTo) => replyTo === undefined ? ipcRenderer.invoke('odk-personal-agent-text', text) : ipcRenderer.invoke('odk-personal-agent-text', text, replyTo),
   replyAction: id => ipcRenderer.invoke('odk-personal-agent-reply-action', id),

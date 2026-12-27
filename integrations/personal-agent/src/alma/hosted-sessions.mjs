@@ -1,5 +1,5 @@
 // Ported from yetone/alma server-go/internal/acpsession/turnguard.go at 64c99d641741b7a63a8d87e7e6c600e29f51a1fa. See ../agent-tasks/ALMA-LICENSE.
-// Ported from yetone/alma server-go/internal/acpsession/manager.go at 64c99d641741b7a63a8d87e7e6c600e29f51a1fa. See ../agent-tasks/ALMA-LICENSE.
+// Ported from yetone/alma server-go/internal/acpsession/manager.go at 3bf6b2f674418c2fb5240bb81598e7f439d32ed7. See ../agent-tasks/ALMA-LICENSE.
 const DEFAULT_CANCEL_GRACE_MS = 10000
 const STOPPED_PROMPT_WAIT_MS = 3000
 
@@ -67,7 +67,7 @@ export class HostedTurnGuard {
 }
 
 function available(task, entry) {
-  return task?.lifecycle === 'live' && task.activity === 'idle' && !entry.attached && !entry.guard?.hasInflight
+  return task?.lifecycle === 'live' && task.activity === 'idle' && !entry.attached && !entry.guard?.hasInflight && !entry.draining
 }
 
 // ReapIdle takes a snapshot and checks its owner and last activity again
@@ -84,8 +84,24 @@ export async function reapHostedIdle(live, records, now, ttl, freeSlot, park) {
   for (const { key, entry, task, last, timer } of idle) {
     const expired = now - Date.parse(last) >= ttl
     if (!expired && !freeSlot) break
-    if (live.get(key) !== entry || !available(task, entry) || task.updatedAt !== last || entry.idleTimer !== timer) continue
-    await park(task, entry, expired ? 'idle_expired' : 'evicted')
-    if (freeSlot) return
+    if (live.get(key) !== entry || records.get(key) !== task || !available(task, entry) || task.updatedAt !== last || entry.idleTimer !== timer) continue
+    const parked = await park(task, entry, expired ? 'idle_expired' : 'evicted')
+    if (freeSlot) return parked
   }
+}
+
+// Manager.ReapIdle and Manager.take release ownership under the lock and
+// dispose outside it. Keep the host slot until the worker actually exits.
+export function retireHosted(live, key, entry) {
+  if (entry.draining) return entry.draining
+  const release = () => { if (live.get(key) === entry) live.delete(key) }
+  entry.draining = Promise.resolve(entry.guard?.stopping)
+    .then(() => entry.hosted.dispose())
+    .then(() => {
+      // Disposal itself can release a pending prompt.
+      if (entry.turn) void entry.turn.then(release)
+      else release()
+      return true
+    }, () => false)
+  return entry.draining
 }

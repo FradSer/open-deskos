@@ -92,7 +92,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_PERSONAL_AGENT_CONFIG` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/personal-config.mjs | coding profile | Private profile, reviewed capability declarations, Skill paths, and fixed plugin selection. |
 | `ODK_PERSONAL_AGENT_MEM0_CONFIG` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/mem0.mjs | Unset | Absolute path to the private Mem0 provider configuration. Use file mode 0600. |
 | `ODK_PERSONAL_AGENT_MEM0_PYTHON` | L3 device | perosnal-agent.env | integrations/personal-agent/src/mem0.mjs | Mem0 package virtual environment | Absolute path to the Python executable for the Mem0 worker. |
-| `ODK_REPLY_PROJECTION_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | 15000 | Time limit for the optional OpenUI reply projection in milliseconds. |
+| `ODK_REPLY_PROJECTION_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/remote-generation.mjs | 15000 for reply projection, 30000 for native layouts | Time limit for the optional OpenUI reply projection in milliseconds. |
 | `MEM0_DIR` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | Private Mem0 state directory | The worker sets the path for its state. |
 | `MEM0_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | false | The worker disables Mem0 telemetry. |
 | `HF_HUB_DISABLE_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | 1 | The worker disables Hugging Face Hub telemetry. |

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createAgentPluginRuntime, validateAgentPlugins } from '../src/agent-plugins/runtime.mjs'
 import { experienceDigest, experienceRevision } from '../src/agent-plugins/experience.mjs'
-import { validateCompletion, completionInstructions, completionNotice, AgentValidationError, pluginFormatCorrection } from '../src/agent-plugins/completion.mjs'
+import { validateCompletion, completionInstructions, completionNotice, completionPrompt, AgentValidationError, pluginFormatCorrection } from '../src/agent-plugins/completion.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 
 // Given a Windows Limited user, when a fixture creates private state, then apply the actual host ACL policy.
@@ -132,6 +132,44 @@ test('Given literal JSON text When tool and computation evidence is captured The
     const changed = quote.replace('fixture', 'invented')
     assert.throws(() => validateCompletion({ status: 'passed', summary: 'Invalid quote', checks: [{ requirement: 'Read', scope: computation ? 'derivation' : 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: changed }] }] }, receipts))
   }
+})
+
+test('MCP completion receipts keep literal text, connector metadata and distinct structured data', async t => {
+  const directory = await fixture(t)
+  const quote = '"values": [3, 4]'
+  const revision = 'a'.repeat(64)
+  const raw = '{ "values": [3, 4], "label": "fixture" }'
+  const judgment = text => ({ status: 'passed', summary: 'Checked.', checks: [{ requirement: 'Read values',
+    scope: 'completion', status: 'passed', evidence: [{ id: 'tool-1', quote: text }] }] })
+  let receipts
+  const runtime = createAgentPluginRuntime({ store: fixtureExperience(join(directory, 'mcp.json')), config: { enabled: ['completion'] },
+    infer: async (_kind, input) => { receipts = input.receipts; return judgment(quote) } })
+  const run = async ({ data = { label: 'fixture', values: [3, 4] }, text = raw, id = 'fixture-server',
+    details = {}, isError = false, name = 'agent_mcp_call' } = {}) => {
+    receipts = undefined
+    const result = { content: [{ type: 'text', text: 'Summary' }, { type: 'text', text, _meta: { page: 2 } }],
+      structuredContent: data, isError, extra: 'retained' }
+    const structuredContent = { value: { id, revision, result } }
+    const serialized = JSON.stringify(structuredContent)
+    const output = { content: [{ type: 'text', text: serialized }], structuredContent, details, isError }
+    runtime.beginTurn('Read the connector values.')
+    const [tool] = runtime.observeTools([{ name, execute: async () => output }])
+    assert.equal(await tool.execute('read', {}), output)
+    assert.equal(JSON.stringify(structuredContent), serialized)
+    return (await runtime.finishTurn('Read the values.')).verification.status
+  }
+  assert.equal(await run(), 'passed')
+  const receipt = receipts[0]
+  assert(receipt.text.includes('Summary\n' + raw))
+  for (const field of ['fixture-server', revision, '"page":2', '"extra":"retained"']) assert(receipt.text.includes(field))
+  assert(!receipt.text.includes('structuredContent'))
+  assert.throws(() => validateCompletion(judgment('"values": [3, 5]'), receipts), error => error.code === 'citation')
+  assert.equal(await run({ data: { label: 'fixture', values: [3, 5] } }), 'passed')
+  assert(receipts[0].text.includes('"structuredContent":{"label":"fixture","values":[3,5]}'))
+  for (const invalid of [{ isError: true }, { id: 'invalid id' }, { data: null }, { name: 'other' }, { details: { linesTruncated: true } },
+    { text: raw + 'x'.repeat(33000) }]) assert.equal(await run(invalid), 'needs_review')
+  assert.equal(await run({ details: { privateData: true } }), 'not_run')
+  assert.equal(receipts, undefined)
 })
 
 const derivedCheck = (scope = 'derivation', quote = 'computed total: 6') => ({ status: 'passed', summary: 'The supplied calculation was checked.', checks: [
@@ -533,7 +571,6 @@ test('a computation cited for external completion identifies the exact conflict'
 })
 
 test('the completion example only cites scopes supported by observed receipt types', async () => {
-  const { completionPrompt } = await import('../src/agent-plugins/completion.mjs')
   const observed = { id: 'tool-1', status: 'succeeded', text: 'private source' }
   const calculation = { ...observed, id: 'tool-2', kind: 'computation' }
   assert.match(completionPrompt({ receipts: [observed] }), /"scope":"completion"/)
@@ -569,11 +606,121 @@ test('only a verified foreground child can document a completed handoff', async 
         assert.equal(captured.admissionOnly, false)
         assert.equal(captured.text.split('sample answer').length, 2)
         assert.equal(outcome.verification.status, 'passed')
-      } else if (name !== 'agent_status') {
-        assert.equal(captured.admissionOnly, true)
+      } else {
+        assert.equal(captured.admissionOnly, name !== 'agent_status')
+        assert.doesNotMatch(captured.text, /sample answer/)
         assert.equal(outcome.verification.status, 'needs_review')
       }
     }
+  }
+})
+
+const finishedChild = { taskId: '7a05c6c2-574d-41fb-9a3a-d09a185d94b0', turn: 1, state: 'finished',
+  verification: { status: 'passed' }, response: 'Child observation' }
+const otherChild = { ...finishedChild, taskId: '83aead7e-2f99-422e-8ba1-8ee82b88d002' }
+const unverifiedChild = { ...finishedChild, verification: { status: 'needs_review' } }
+const runningChild = { ...unverifiedChild, state: 'running', response: '' }
+const parentRead = ['agent_mcp_call', { result: 'Parent observation' }]
+
+test('a skipped independent check preserves the review notice for an unresolved foreground handoff', async () => {
+  let calls = 0
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] }, infer: async () => { calls++ } })
+  for (const reason of ['memory_read', 'private_context', 'private_result']) {
+    for (const background of [false, true]) {
+      runtime.beginTurn('Get a child observation', new Set([reason, 'agent_start']))
+      if (reason === 'private_context') runtime.markPrivateData()
+      const value = background ? runningChild : unverifiedChild
+      const [start] = runtime.observeTools([{ name: 'agent_start', execute: async () => ({
+        content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value },
+        details: { privateData: reason === 'private_result' },
+      }) }])
+      await start.execute('id', { run_in_background: background })
+      const { verification } = await runtime.finishTurn('Private parent answer')
+      assert.equal(verification.status, background ? 'not_run' : 'needs_review')
+      const notice = completionNotice(verification)
+      if (background) assert.equal(notice, '')
+      else assert.match(notice, /子任务/)
+      assert.doesNotMatch(notice, /Private parent|Child observation/)
+    }
+  }
+  assert.equal(calls, 0)
+})
+
+async function checkDelegation(calls, citations, scope = 'completion') {
+  let input
+  const judgment = { status: 'passed', summary: 'Observed.', checks: [{ requirement: 'Obtain the result', scope, status: 'passed',
+    evidence: citations.map(([id, quote]) => ({ id: 'tool-' + id, quote })) }] }
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] },
+    infer: async (_kind, value) => { input = value; return judgment } })
+  runtime.beginTurn('Get the observation.')
+  for (const [name, value, params = {}] of calls) {
+    const [tool] = runtime.observeTools([{ name, annotations: { readOnlyHint: name === 'agent_status' }, execute: async () => {
+      if (value instanceof Error) throw value
+      return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { value } }
+    } }])
+    if (value instanceof Error) await assert.rejects(tool.execute('id', params), value)
+    else await tool.execute('id', params)
+  }
+  const { verification } = await runtime.finishTurn('Observed.')
+  return { ...input, judgment, verification }
+}
+
+test('an unverified child status can substantiate its state but never its response', async () => {
+  const { receipts, verification } = await checkDelegation([['agent_status', unverifiedChild]], [[1, 'needs_review']])
+  assert.equal(verification.status, 'passed')
+  assert.doesNotMatch(JSON.stringify(receipts), /Child observation/)
+})
+
+test('foreground work cannot pass on a parent read or an admission after an unverified child result', async () => {
+  for (const tool of ['agent_start', 'agent_input']) {
+    const calls = [[tool, runningChild, { run_in_background: false }], ['agent_status', unverifiedChild], parentRead]
+    const result = await checkDelegation(calls, [[3, 'Parent observation']])
+    assert.equal(result.verification.status, 'needs_review')
+    assert.equal(result.verification.reason, 'invalid_evidence')
+    assert.throws(() => validateCompletion(result.judgment, result.receipts), error => {
+      assert.equal(error.code, 'handoff_required')
+      assert.match(pluginFormatCorrection(error, result.receipts), /needs_review/)
+      return true
+    })
+    assert.match(completionPrompt(result), /foreground/)
+    assert.equal((await checkDelegation(calls, [[1, 'taskId']], 'admission')).verification.status, 'needs_review')
+  }
+})
+
+test('a foreground wait accepts only a completion citation for the matching task and turn', async () => {
+  const wait = ['agent_start', runningChild]
+  for (const status of [otherChild, { ...finishedChild, turn: 2 }]) {
+    const result = await checkDelegation([wait, ['agent_status', status]], [[2, status.response]])
+    assert.equal(result.verification.status, 'needs_review')
+  }
+  const calls = [wait, ['agent_status', finishedChild], parentRead]
+  assert.equal((await checkDelegation(calls, [[3, 'Parent observation']])).verification.status, 'needs_review')
+  assert.equal((await checkDelegation(calls, [[2, finishedChild.response]], 'admission')).verification.status, 'needs_review')
+  const result = await checkDelegation(calls, [[2, finishedChild.response]])
+  assert.equal(result.verification.status, 'passed')
+  assert.equal(result.workKind, 'execution')
+})
+
+test('each task needs its latest admitted foreground result even after another task retries', async () => {
+  const retry = { ...finishedChild, turn: 2 }
+  const calls = [['agent_start', finishedChild], ['agent_start', otherChild], ['agent_input', retry],
+    ['agent_input', Error('Rejected before admission')]]
+  const cite = id => [id, finishedChild.response]
+  for (const ids of [[1, 2], [3], [2]]) {
+    assert.equal((await checkDelegation(calls, ids.map(cite))).verification.status, 'needs_review')
+  }
+  assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
+  calls[0][1] = unverifiedChild
+  assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
+})
+
+test('background admissions, steers, status queries and failed starts impose no foreground handoff', async () => {
+  for (const call of [['agent_start', runningChild, { run_in_background: true }],
+    ['agent_input', runningChild, { run_in_background: true }], ['agent_input', { taskId: runningChild.taskId, turn: 1, state: 'queued' }, { mode: 'steer' }]]) {
+    assert.equal((await checkDelegation([call], [[1, 'taskId']], 'admission')).verification.status, 'passed')
+  }
+  for (const call of [['agent_status', unverifiedChild], ['agent_start', Error('Failed before admission')]]) {
+    assert.equal((await checkDelegation([call, parentRead], [[2, 'Parent observation']])).verification.status, 'passed')
   }
 })
 
@@ -651,7 +798,6 @@ test('a child result cannot pass completion by quoting task metadata', async t =
 })
 
 test('a split calculation cannot lose its computation in a second check', async () => {
-  const { completionPrompt } = await import('../src/agent-plugins/completion.mjs')
   const receipts = [
     { id: 'tool-1', text: 'private source', status: 'succeeded' },
     { id: 'tool-2', text: 'private computation', kind: 'computation', status: 'succeeded', truncated: true },

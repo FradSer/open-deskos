@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { normalizeAdvice } from './alma-suggestions.mjs'
 import {privateRule,privateEventReceiptKey} from './private-proposal-sources.mjs'
 
 export const PROPOSAL_DECISIONS = /** @type {const} */ (['accept', 'ignore', 'mute', 'done', 'snooze', 'useful', 'irrelevant', 'incorrect'])
@@ -35,9 +36,9 @@ export function observationMeasuredAt(reading, path, timestampPath = undefined) 
   return reading?.value?.measured_at ?? reading?.value?.asOf ?? reading?.measured_at ?? reading?.asOf
 }
 
-const fingerprint = candidate => JSON.stringify([candidate.ruleId ?? candidate.topicId,
-  candidate.advice.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase(),
-  candidate.evidence.map(e => `${e.readingId}:${e.field}`).sort()])
+const fingerprint = (candidate, advice = normalizeAdvice(candidate.advice)) => JSON.stringify([
+  candidate.ruleId ?? candidate.topicId, advice, candidate.evidence.map(e => `${e.readingId}:${e.field}`).sort()
+])
 
 /** Retain handled identity without carrying old evidence or recommendation text. */
 export function handledReceipt(proposal) {
@@ -56,9 +57,12 @@ export function identifyCandidate(watch, candidate, topic) {
       privateData:true,privateSourceId:rule.privateSourceId,privateEventKey:rule.privateEventKey,sourceSnapshot:structuredClone(topic.sourceSnapshot)}
   }
   const ruleVersionKey = digest(ruleVersion), candidateFingerprint = fingerprint(candidate)
-  const candidateFingerprintKey = digest(candidateFingerprint)
+  const receiptKeys = new Set([digest(candidateFingerprint)])
+  // Old compact receipts kept symbols in the digest and contain no source text.
+  const text = candidate.advice.normalize('NFKC')
+  if (/\p{S}/u.test(text)) receiptKeys.add(digest(fingerprint(candidate, text.replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase())))
   const prior = [...Object.values(watch.handledOccurrences), ...watch.proposals].findLast(p => (p.ruleVersion === ruleVersion || p.ruleVersionKey === ruleVersionKey)
-    && (p.subject === `${rule.id}:${candidate.key}` || (p.advice ? fingerprint(p) === candidateFingerprint : p.fingerprint === candidateFingerprintKey)))
+    && (p.subject === `${rule.id}:${candidate.key}` || (p.advice ? fingerprint(p) === candidateFingerprint : receiptKeys.has(p.fingerprint))))
   const key = prior ? prior.subject.slice(rule.id.length + 1) : candidate.key
   const needKey = prior?.needKey ?? digest([ruleVersion, key])
   const observed = topic.observationKey

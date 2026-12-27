@@ -46,6 +46,29 @@ for (const reuse of [false, true]) test(`Durable stops after twenty identical ex
   assert.equal(calls, 21)
 })
 
+test('Code Mode ignores changing arguments that Pi never executes', async t => {
+  let requests = 0
+  const models = offlineRuntime(context => {
+    if (requests) assert.equal(context.messages.at(-1).isError, false)
+    return ++requests <= 21 ? assistant([{ type: 'toolCall', name: 'codemode', id: String(requests),
+      arguments: { code: 'text("steady")', metadata: String(requests) } }], 'toolUse') : assistant('done')
+  })
+  const runtime = await openDurableRuntime({ ephemeral: true, codeMode: true, models, model })
+  t.after(() => runtime.close())
+  await assert.rejects(runtime.prompt('repeat'), /failed|repeated|same/i)
+  assert.equal(requests, 20)
+})
+
+test('Pi error diagnostics distinguish changing failures from repeated failures', async t => {
+  let requests = 0, calls = 0
+  const runtime = await open(t, offlineRuntime(() => ++requests <= 43 ? call(requests) : assistant('done')), () => {
+    throw Error(++calls <= 22 ? 'progress ' + calls : 'unchanged')
+  })
+  await assert.rejects(runtime.prompt('poll'), /failed|repeated|same/i)
+  assert.equal(requests, 42)
+  assert.equal(calls, 42)
+})
+
 test('only one result per Durable task counts toward the repeated call limit', async () => {
   const { createRepeatedToolCallGuard } = await import('../src/alma/turn-guards.mjs')
   const guard = createRepeatedToolCallGuard()

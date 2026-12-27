@@ -66,6 +66,9 @@ export function createStreamGuard() {
 
 const REPEATED_CALL_MAX = 20
 function keyOf(call, result) {
+  // Pi accepts extra Code Mode fields but executes only args.code.
+  const input = call.name === 'codemode' && typeof call.arguments?.code === 'string'
+    ? { code: call.arguments.code } : call.arguments
   let output = result.structuredOutput ?? result.output
   // Pi emits the elapsed time as its own first text block. Ignore just
   // that metadata, never matching text in the script's actual output.
@@ -79,7 +82,9 @@ function keyOf(call, result) {
     ? Object.fromEntries(Object.keys(output).sort().filter(k => !k.endsWith('Ms') && !k.endsWith('At')).map(k => [k, output[k]]))
     : output
   const state = result.isError ? 'output-error' : 'output-available'
-  return [call.name, JSON.stringify(call.arguments ?? null), state, JSON.stringify(stable ?? null)].join('\0')
+  // Pi supplies Alma's errorText through diagnostics when a tool throws.
+  const errors = result.isError ? (result.diagnostics ?? []).filter(item => item.severity === 'error').map(item => item.message) : []
+  return [call.name, JSON.stringify(input ?? null), state, JSON.stringify([stable, errors])].join('\0')
 }
 
 export function createRepeatedToolCallGuard() {

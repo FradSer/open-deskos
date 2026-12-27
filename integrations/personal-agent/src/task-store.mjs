@@ -69,6 +69,9 @@ export const RECORD_LIMIT = 80 * 1024
 export const HOSTED_VIEW = 'odk.hosted-view'
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+export function validTaskId(value) {
+  return typeof value === 'string' && TASK_ID.test(value)
+}
 export function validText(value, limit) {
   return typeof value === 'string' && Buffer.byteLength(value) <= limit && Buffer.from(value).toString('utf8') === value
 }
@@ -78,20 +81,20 @@ function validProject(value) {
 function validDate(value) {
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 }
-function validControlIdentity(value) {
+export function validControlIdentity(value) {
   return value && typeof value === 'object' && !Array.isArray(value) &&
     validText(value.machineName, 256) && !!value.machineName.trim() &&
     validText(value.sessionId, 256) && !!value.sessionId.trim()
 }
 function validRecord(record, name) {
   return record && typeof record === 'object' && !Array.isArray(record) &&
-    typeof record.taskId === 'string' && TASK_ID.test(record.taskId) && name === `${record.taskId}.json` &&
+    validTaskId(record.taskId) && name === `${record.taskId}.json` &&
     ['pending', 'running', 'settled', 'interrupted', 'finished', 'failed', 'cancelled'].includes(record.state) &&
     (record.lifecycle === undefined || ['launching', 'live', 'ended', 'interrupted'].includes(record.lifecycle)) &&
     (record.activity === undefined || ['working', 'idle'].includes(record.activity)) &&
     (record.turnOutcome === undefined || ['finished', 'failed', 'cancelled', 'interrupted'].includes(record.turnOutcome)) &&
-    (record.currentTurnId === undefined || (typeof record.currentTurnId === 'string' && TASK_ID.test(record.currentTurnId))) &&
-    (record.lastTurnId === undefined || (typeof record.lastTurnId === 'string' && TASK_ID.test(record.lastTurnId))) &&
+    (record.currentTurnId === undefined || validTaskId(record.currentTurnId)) &&
+    (record.lastTurnId === undefined || validTaskId(record.lastTurnId)) &&
     (record.endedReason === undefined || ['explicit', 'idle_expired', 'evicted', 'host_restart'].includes(record.endedReason)) &&
     (record.sessionFile === undefined || (validProject(record.sessionFile) && normalize(record.sessionFile) === record.sessionFile)) &&
     (record.controlledBy === undefined || validControlIdentity(record.controlledBy)) &&
@@ -186,7 +189,7 @@ export async function resumeSessionHeader(task, sessionDir) {
     try { header = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, end))) }
     catch { throw Error('原会话头无效') }
     const after = await handle.stat()
-    if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || !header || typeof header !== 'object' || header.type !== 'session' || header.version !== 3 || typeof header.id !== 'string' || !TASK_ID.test(header.id) || header.cwd !== task.project || !basename(file).endsWith(`_${header.id}.jsonl`)) throw Error('原会话身份不匹配')
+    if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || !header || typeof header !== 'object' || header.type !== 'session' || header.version !== 3 || !validTaskId(header.id) || header.cwd !== task.project || !basename(file).endsWith(`_${header.id}.jsonl`)) throw Error('原会话身份不匹配')
     // Never recreate missing Durable state when an existing identity claims it.
     const directory = join(sessionDir, header.id + '.durable')
     let durable

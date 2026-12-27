@@ -184,6 +184,19 @@ Feature: Owner controlled proactive Personal Agent proposals
     And only a corrected candidate with advice and a next step can pass
     And two responses without advice fail without a generated fallback or new permission
 
+  Scenario: A generator can read a complete example for its permitted control
+    Given a batch permits only owner steps or only approved actions
+    When the model receives the initial contract or a correction for missing advice
+    Then the syntax example parses with Advice and the permitted control
+    And the correction identifies the missing component without a draft or private values
+    And the model still decides whether to offer a suggestion and how to present it
+
+  Scenario: A structural repair retains numeric evidence requirements
+    Given a suggestion has a syntax error and uses an approximate measurement
+    When the host asks the model to repair that document
+    Then the last field after the observations states the repair and the original sign requirement
+    And the model cannot round or negate a measurement in a badge or next step
+
   Scenario: The format correction uses the current topic's permitted controls
     Given the host sends only read-only topics to the generator
     And the first request describes the required pair of Advice and OwnerStep
@@ -191,6 +204,12 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the correction requires one OwnerStep and no ApprovedAction per candidate
     And it states the key syntax without copying the candidate or the owner's private condition
     And an ordinary topic still requires the supplied ApprovedAction
+
+  Scenario: A syntax error identifies only an approved component
+    Given the model passed an extra argument to a shared component
+    When the host asks for one repair
+    Then it supplies the registered component signature without copying the model output
+    And a private draft example parses with the unsent marker and no action
 
   Scenario: The sign and unit of a reading agree with its source
     Given an observation supplies a negative temperature
@@ -301,6 +320,12 @@ Feature: Owner controlled proactive Personal Agent proposals
     And no automatic popup repeats after a service restart
     But materially changed observations can create a new suggestion
 
+  Scenario: Decoration cannot create a new occurrence
+    Given the owner has seen advice for an unchanged observation
+    When the model changes its key, case, spacing, punctuation or decorative symbols
+    Then the Watch keeps the same receipt across rounds and restarts
+    And the Watch does not offer handled advice again
+
   Scenario: The generation model alone decides which suggestions exist
     Given owner goals and fresh observations from arbitrary subscribed services
     When a heartbeat or selected service event arrives
@@ -325,6 +350,7 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given a cited observation does not explain a value that the owner goal depends on
     When the host offers the scoped reading tool
     Then the model receives instructions to read the cited context before deciding
+    And the instructions cover explicit requests for a contextual read in the owner goal
     And the model can stay silent if the meaning remains unclear
     And the extra context grants no authority to cite new fields or perform an action
     But a private source request without the tool receives no instruction to call it
@@ -571,6 +597,12 @@ Feature: Owner controlled proactive Personal Agent proposals
     Given a source refresh is already in progress
     When the owner asks for suggestions
     Then the proposals tool waits for that refresh and returns the new measurement
+
+  Scenario: A suggestion query includes checks that already wait in the queue
+    Given a heartbeat owns the Watch and a source check waits behind it
+    When the owner asks for suggestions
+    Then the Watch waits for both checks before it returns the updated advice
+    And it does not run a second copy of either check
 
   Scenario: Local advice stays out of model conversations
     Given a schedule conflict and a private Widget Intent are in the conversation list

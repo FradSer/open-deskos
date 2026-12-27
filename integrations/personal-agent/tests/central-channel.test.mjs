@@ -17,6 +17,48 @@ import {endpoint,fixtureToken} from './helpers/private-channel.mjs'
 
 async function until(check){const deadline=Date.now()+2500;while(!check()){if(Date.now()>deadline)assert.fail('Central state did not arrive');await new Promise(r=>setTimeout(r,5))}}
 
+test('a display relays only an exact generation stop and the resident rejects a stale ID', {
+  timeout: 6000, skip: process.platform === 'win32' ? 'This fixture uses a POSIX hub socket.' : false,
+}, async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-turn-stop-')))
+  const local = endpoint(directory, 'display'), socket = endpoint(directory, 'hub')
+  const stopped = [], clients = [], frames = []
+  const id = randomUUID(), status = { v: 1, type: 'status', state: 'thinking', ownerTurnId: id, stopInput: true }
+  const service = { status, subscribe: () => () => {}, stopTurn: value => { stopped.push(value); return true } }
+  const hub = await listen(socket, service, { token: fixtureToken })
+  const relay = await createDisplayRelay({ endpoint: local, stateDir: directory, alias: 'cm5-agent', token: fixtureToken,
+    connect: () => net.connect(socket) })
+  t.after(async () => {
+    clients.forEach(client => client.destroy())
+    await relay.close()
+    await hub.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  async function open(path) {
+    const client = net.connect(path)
+    clients.push(client)
+    readFrames(client, frame => frames.push(frame))
+    await once(client, 'connect')
+    await writeFrame(client, { v: 1, type: 'status' })
+    return client
+  }
+  const display = await open(local)
+  await until(() => frames.some(frame => frame.stopInput))
+  const stop = { v: 1, type: 'stop_turn', ownerTurnId: id }
+  await writeFrame(display, stop)
+  await until(() => stopped.length > 0 || display.destroyed)
+  assert.deepEqual(stopped, [id])
+  const direct = await open(socket)
+  await writeFrame(direct, { ...stop, ownerTurnId: randomUUID() })
+  await writeFrame(direct, { ...stop, text: 'invalid' })
+  await until(() => direct.destroyed)
+  const badDisplay = await open(local)
+  await writeFrame(badDisplay, { ...stop, ownerTurnId: 'invalid' })
+  await until(() => badDisplay.destroyed)
+  assert.equal(display.destroyed, false)
+  assert.deepEqual(stopped, [id])
+})
+
 test('a reconnected display can recover one admission receipt without repeating a turn', { skip: process.platform === 'win32' }, async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-receipt-')))
   const socket = endpoint(directory, 'hub'), calls = [], clients = []

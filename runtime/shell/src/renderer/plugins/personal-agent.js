@@ -102,6 +102,7 @@
       let voiceSubmissionPending = false
       let cancelling = false
       let cancelRequested = false
+      let stopControl, requestedStop
       let activeSubmission = null
       let inputRevision = 0
       function voiceAvailable() { return root.odkPersonalAgent?.supportsVoiceInput !== false }
@@ -142,6 +143,50 @@
           if (!released && revision === checkedRevision) render(status)
         } catch { if (!released) showNotice('Connection unavailable. Your draft is kept.', 'Check status', checkStatus) }
       }
+      function restoreStopFocus() {
+        if (!stopControl || document.activeElement !== stopControl || document.getElementById('app-view')?.hidden === false) return
+        const field = fieldControl()
+        const target = field.disabled || field.hidden ? conversation : field
+        target.focus({ preventScroll: true })
+      }
+      function renderStopControl() {
+        const status = lastSnapshot
+        const id = !selectedThreadId && !selectedReply && status?.state === 'thinking' && status.stopInput === true
+          && status.replyTo === undefined && (status.ownerOnly === undefined || status.ownerOnly === false)
+          && typeof status.ownerTurnId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(status.ownerTurnId)
+          && typeof root.odkPersonalAgent?.stopTurn === 'function' ? status.ownerTurnId : undefined
+        sendControl.hidden = Boolean(id)
+        if (stopControl?.dataset.ownerTurnId === id) return
+        // A pointer or key release for the old button cannot target a new turn.
+        restoreStopFocus()
+        stopControl?.remove()
+        stopControl = undefined
+        if (!id) return
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'agent-send agent-stop'
+        button.dataset.ownerTurnId = id
+        button.setAttribute('aria-label', 'Stop response')
+        button.title = 'Stop response'
+        button.innerHTML = '<svg data-tabler="player-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10" /></svg>'
+        button.disabled = requestedStop === id
+        button.addEventListener('click', async () => {
+          if (released || ctx.signal?.aborted || button !== stopControl || button.disabled) return
+          requestedStop = id
+          restoreStopFocus()
+          button.disabled = true
+          let receipt
+          try { receipt = await root.odkPersonalAgent.stopTurn(id) } catch { /* Delivery is unknown. */ }
+          if (released || ctx.signal?.aborted || button !== stopControl || receipt?.sent === true) return
+          if (receipt?.sent === false) {
+            requestedStop = undefined
+            button.disabled = false
+            showNotice('Stop request was not sent.', 'Check status', checkStatus)
+          } else showNotice('Stop request unconfirmed.', 'Check status', checkStatus)
+        })
+        stopControl = button
+        composer.append(button)
+      }
       function renderVoiceControl() {
         const recording = lastStatus === 'recording' && voiceAvailable(), keyboard = composerMode === 'keyboard'
         const busy = busyStates.includes(lastStatus) || pending || voicePending || voiceSubmissionPending || cancelling || cancelRequested || Boolean(activeSubmission) || lastSnapshot?.voiceFailure === 'cleanup'
@@ -155,7 +200,7 @@
         cancelControl.disabled = !recording || cancelling || cancelRequested || lastSnapshot?.cancelInput !== true || typeof root.odkPersonalAgent?.cancelRecording !== 'function'
         recordingFeedback.hidden = !recording
         input.hidden = recording || !keyboard
-        sendControl.hidden = false
+        renderStopControl()
         sendControl.disabled = recording ? voicePending || voiceSubmissionPending || cancelling || cancelRequested : busy || lastStatus === 'unavailable' || !keyboard || !input.value.trim()
         const label = recording ? 'Send voice request' : 'Send message'
         sendControl.setAttribute('aria-label', label);sendControl.title = label

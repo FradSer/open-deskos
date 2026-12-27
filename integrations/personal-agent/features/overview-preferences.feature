@@ -141,6 +141,22 @@ Feature: Owner-configured Overview preferences
     Then Overview displays only the confirmed value
     And the host makes no second model request
 
+  Scenario: A catalog change can withdraw a source before its first read
+    Given Overview requests a catalog that contains an eligible source
+    When the owner hides that source before the catalog arrives
+    Then Overview checks the catalog again without reading the withdrawn source
+
+  Scenario: A withdrawn source cannot enter Overview during a retry
+    Given a catalog update invalidates the first source check
+    When another update hides the source during the second check
+    Then Overview discards the obsolete readings before generation and display
+    And it can select facts again after the catalog settles
+
+  Scenario: A catalog update supersedes measurements during generation
+    Given Overview refreshes measurements while the model selects facts
+    When the owner hides a source before the refresh completes
+    Then Overview cannot display the obsolete readings or coverage
+
   Scenario: A synthetic Overview run uses the configured Pi model without connected readings
     Given the operator selects synthetic sources for live model acceptance
     When the verifier generates Overview from the synthetic source inventory
@@ -176,6 +192,7 @@ Feature: Owner-configured Overview preferences
     When the host asks the model to repair the selection
     Then the correction explains that the previous selection exceeded the shared limit
     And it gives the combined limit without copying source text or selecting a substitute
+    And it describes a single fact as a valid smaller selection
     And the model can choose fewer facts from either item
 
   Scenario: A displayable fact can use the full Overview budget

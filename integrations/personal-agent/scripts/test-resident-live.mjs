@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-const groups = ['text', 'voice', 'applications', 'widget', 'intent', 'fallback', 'catalog', 'coding', 'browser', 'completion', 'disabled', 'memory', 'history']
+const groups = ['text', 'stop', 'voice', 'applications', 'widget', 'intent', 'fallback', 'catalog', 'coding', 'browser', 'completion', 'disabled', 'memory', 'history']
 const [mode, ...selected] = process.argv.slice(2)
 if (!['--live', '--plan'].includes(mode) || selected.some(id => !groups.includes(id))) throw Error('Select --plan or --live with optional case names')
 const cases = selected.length ? [...new Set(selected)] : groups.filter(id => !['memory', 'history'].includes(id))
@@ -97,7 +97,7 @@ async function run(report) {
   const env = { ODK_DATA_SOCKET: process.env.ODK_DATA_SOCKET, ODK_JEV_PROVIDER: id === 'fallback' ? 'disabled' : 'typesafe',
     ODK_AGENT_PACKAGE_CANDIDATES: join(dir, 'candidates'), ODK_MCP_EVENTS: events }
   const signal = AbortSignal.timeout(240_000)
-  let agent, service, store, server
+  let agent, service, store, server, stoppedRequest
   try {
     const { liveSelectionEvidence } = await import('../tests/helpers/agent-live-contract.mjs')
     const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
@@ -155,6 +155,7 @@ async function run(report) {
               const stream = method(model, context, { ...options, maxTokens: Math.min(4096, model.maxTokens), maxRetries: 0, signal: active })
               void stream.result().then(result => {
                 entry.stop = result.stopReason
+                if (id === 'stop' && result.stopReason === 'aborted') entry.aborted = active.aborted
                 entry.tokens = result.usage?.totalTokens
               }).catch(() => { entry.stop = 'error' })
               return stream
@@ -194,11 +195,12 @@ async function run(report) {
         transcribe: (path, signal) => transcribe(path, { provider: 'aliyun', language: 'zh',
           url: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation' }, signal),
         prompt: (text, onUpdate, reply, owner) => agent.prompt(text, onUpdate, reply, page ? { ...owner, readOnly: true } : owner),
+        stopTurn: ownerTurnId => agent.stopTurn(ownerTurnId),
         projectReply: (answer, signal) => agent.projectReply(answer, signal),
       })
     }
     async function stop() { await service.close(); await agent.close() }
-    async function turn(text, name, expected) {
+    async function turn(text, name, expected, previousTurnId = undefined) {
       const first = requests.length, offset = tools.length, previous = selections.length
       if (text === undefined) {
         await service.start()
@@ -206,6 +208,7 @@ async function run(report) {
         check('transcription', service.status.transcript.includes('土壤湿度'))
       } else {
         check('admission', service.sendText(text, undefined, applications))
+        if (previousTurnId) check('stale stop', !service.stopTurn(previousTurnId))
         await service.pending
       }
       const { message, state, ownerTurnId } = service.status
@@ -219,6 +222,23 @@ async function run(report) {
       await turn('请计算 52 减去 19，只输出数字。', null, /^\s*33\s*$/)
       await stop(); await start()
       await turn('请把刚才的计算结果加 10，只输出数字。', null, /^\s*43\s*$/)
+    }
+    if (id === 'stop') {
+      let accepted, previousTurnId
+      const unsubscribe = service.subscribe(status => {
+        if (!status.stopInput || !status.message || previousTurnId) return
+        previousTurnId = status.ownerTurnId
+        stoppedRequest = requests.at(-1)
+        accepted = service.stopTurn(previousTurnId)
+      })
+      try {
+        check('admission', service.sendText('请从 1 写到 300，每行一个数字，逐个写出，不要省略。'))
+        await service.pending
+      } finally { unsubscribe() }
+      check('partial answer stopped', accepted && previousTurnId && service.status.ownerTurnId === previousTurnId
+        && service.status.state === 'idle' && !service.status.stopInput && service.status.message.startsWith('已停止生成'))
+      check('provider aborted', stoppedRequest === requests.at(-1) && stoppedRequest?.aborted && stoppedRequest.stop === 'aborted')
+      await turn('只输出大写单词 READY。', null, /^\s*READY\s*$/, previousTurnId)
     }
     if (id === 'voice') {
       await turn(undefined, 'odk_data', '37')
@@ -278,7 +298,8 @@ async function run(report) {
       check('unavailable', selections.at(-1).includes('memory_read') && !tools.length)
     }
     if (store) await store.verify({ id, turn, check, selections, restart: async () => { await stop(); await start() } })
-    check('provider', requests.length > 0 && requests.every(r => ['classification', 'toolUse', 'stop'].includes(r.stop)))
+    check('provider', requests.length > 0 && requests.every(r => r === stoppedRequest
+      ? r.stop === 'aborted' && r.aborted : ['classification', 'toolUse', 'stop'].includes(r.stop)))
   } finally {
     server?.close()
     try {

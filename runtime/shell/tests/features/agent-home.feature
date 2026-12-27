@@ -574,6 +574,20 @@ Feature: Personal Agent home briefing
     When the receipt confirms delivery
     Then the Agent keeps the completed response and quiet idle header
 
+  Scenario: Stop replaces Send during an eligible response
+    Given the resident offers Stop for the displayed owner turn
+    When the user activates Stop response in the composer
+    Then the Shell sends only that turn identifier and keeps the draft and partial reply
+    And the composer waits for the resident to confirm the outcome
+    And an old button or a late receipt cannot stop or change the next turn
+    And a recording still has separate Send and Cancel controls
+
+  Scenario: A focused Stop control expires when the resident finishes
+    Given the user has keyboard focus on Stop response
+    When the resident finishes before the user activates the control
+    Then focus returns to the composer without submitting the draft
+    And the retired control cannot affect the next response
+
   Scenario: The resident microphone stops and starts voice turns
     Given the Agent is recording a voice request
     When the user selects Send voice request

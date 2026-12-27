@@ -122,6 +122,34 @@ test('a broken round isolates that room without losing access to the roster or p
   finally { check.close() }
 })
 
+test('a failed room write does not suppress Stop or let the cache publish abandoned replies', async t => {
+  const gate = Promise.withResolvers()
+  const f = await fixture(t, spec => spec.room && spec.identity.id !== 'writer' ? gate.promise : 'Early answer')
+  const { runtime, id } = await f.setup()
+  try {
+    assert.equal(post(runtime, view(runtime, id).room, 'Everyone').ok, true)
+    await until(() => view(runtime, id).turns.map(row => row.state).join() === 'running,running,finished', 'Round did not start')
+    const db = new DatabaseSync(join(f.directory, 'bots.sqlite'))
+    try { db.exec("CREATE TRIGGER fail_round BEFORE UPDATE ON rounds BEGIN SELECT RAISE(FAIL, 'unavailable'); END") }
+    finally { db.close() }
+    assert.equal(stop(runtime, id, 1).reason, 'unavailable')
+    for (const spec of f.calls) if (spec.identity.id !== 'writer') assert.equal(spec.signal.aborted, true)
+    assert.equal(view(runtime, id).reason, 'unavailable')
+    assert.equal(command(runtime, 'list').rooms[0].unavailable, true)
+  } finally { gate.resolve('Late reply') }
+  await f.idle()
+  assert.equal(send(runtime, 'reader', 'Private').ok, true)
+  await f.idle()
+  await runtime.close()
+  const db = new DatabaseSync(join(f.directory, 'bots.sqlite'))
+  try { db.exec('DROP TRIGGER fail_round') }
+  finally { db.close() }
+  const resumed = await f.open()
+  assert.deepEqual(view(resumed, id).turns.map(row => row.state), ['interrupted', 'interrupted', 'finished'])
+  assert.equal(view(resumed, id).turns[2].response, 'Early answer')
+  assert.equal(f.calls.length, 4)
+})
+
 test('the registry imports private threads once and preserves the original bot and thread', async t => {
   const { directory, open, idle, calls } = await fixture(t)
   const saved = validateIdentity(profile)
@@ -250,6 +278,32 @@ test('bounded room reads retain whole rounds and continue the sequence after a r
   assert.equal(context.length, 8)
   assert.equal(context[0].request, '@writer 26')
   assert.equal(context.at(-1).answers.length, 3)
+})
+
+test('the newest room round keeps every speaker and marks the reader even when 2000 runes per reply exceed 32 KiB', async t => {
+  const answer = '🎯'.repeat(2048)
+  const f = await fixture(t, () => answer)
+  const { runtime } = await f.setup()
+  runtime.saveIdentity({ ...profile, id: 'fourth', name: 'Fourth' })
+  const all = [...members, 'fourth']
+  const { id } = command(runtime, 'room_create', { name: 'Wide round', members: all })
+  const request = 'Question ' + '"'.repeat(2800)
+  assert.equal(post(runtime, view(runtime, id).room, request).ok, true)
+  await f.idle()
+  const previous = view(runtime, id)
+  assert.ok(previous.turns.every(row => row.response === answer && row.request === request))
+  assert.equal(post(runtime, previous.room, 'Follow up').ok, true)
+  await f.idle()
+  assert.equal(f.calls.length, 8)
+  for (const { room, identity } of f.calls.slice(4)) {
+    assert.ok(Buffer.byteLength(JSON.stringify({ room: room.history })) <= 32768)
+    assert.equal(room.history.length, 1)
+    const [round] = room.history
+    assert.equal(round.request, request.slice(0, 2000) + '…')
+    assert.deepEqual(round.answers.map(row => row.id), all)
+    assert.deepEqual(round.answers.filter(row => row.you).map(row => row.id), [identity.id])
+    for (const row of round.answers) assert.match(row.response, /^🎯{1,2000}…$/u)
+  }
 })
 
 test('atomic room admission and cancellation fence late drafts and preserve finished replies', async t => {

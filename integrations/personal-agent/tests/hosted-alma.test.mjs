@@ -58,6 +58,104 @@ for (const extra of [false, true]) test('a late steer claims a follow-up on the 
   } finally { await session.dispose() }
 })
 
+test('a refused launch cannot leave a mutation that breaks host recovery', async t => {
+  const { a, config } = await fixture(t)
+  const adapter = { async createSession() { return { async prompt() { return { text: 'ok', stopReason: 'stop' } }, dispose() {} } } }
+  const service = await createTaskService(config, adapter)
+  const mutationId = randomUUID()
+  try {
+    const rejected = await service.handle({ ...start('bad-id', a), mutationId })
+    assert.equal(rejected.ok, false)
+  } finally { await service.close() }
+  const restarted = await createTaskService(config, adapter)
+  try {
+    assert.equal((await restarted.handle({ ...start([randomUUID()], a), mutationId })).ok, false)
+    const corrected = { ...start(randomUUID(), a), mutationId }
+    assert.equal((await restarted.handle(corrected)).ok, true)
+    assert.equal((await restarted.handle(corrected)).duplicate, true)
+  } finally { await restarted.close() }
+})
+
+test('a live idle session must reacquire the project before a prompt or Console attach', async t => {
+  const { a, config } = await fixture(t)
+  const child = join(a, 'child')
+  await mkdir(child)
+  const idle = randomUUID(), working = randomUUID()
+  const held = Promise.withResolvers(), release = Promise.withResolvers(), calls = []
+  const service = await createTaskService(config, {
+    async createSession({ task }) {
+      return {
+        async prompt(text) {
+          calls.push(text)
+          if (task.taskId === working) { held.resolve(); await release.promise }
+          return { text: 'answer', stopReason: 'stop' }
+        },
+        boundary: () => 0, dispose() {},
+      }
+    },
+  })
+  try {
+    await service.handle(start(idle, a))
+    await until(async () => (await status(service, idle)).activity === 'idle')
+    await service.handle(start(working, child))
+    await held.promise
+    const retry = request('prompt', idle, { mutationId: randomUUID(), prompt: 'follow-up' })
+    const attach = request('attach', idle, { console: { machineName: 'test', sessionId: 'console' } })
+    const results = await Promise.all([service.handle(retry), service.handle(attach, { connectionId: 'console' })])
+    assert.deepEqual(results.map(r => r.ok), [false, false])
+    assert.deepEqual(calls, ['start', 'start'])
+    release.resolve()
+    await until(async () => (await status(service, working)).activity === 'idle')
+    assert.equal((await service.handle(retry)).ok, true)
+    assert.equal((await service.handle(retry)).duplicate, true)
+    assert.deepEqual(calls, ['start', 'start', 'follow-up'])
+  } finally { release.resolve(); await service.close() }
+})
+
+for (const mode of ['immediate', 'expiry', 'capacity']) test('slow idle disposal keeps controls responsive during ' + mode, async t => {
+  const { a, b, config } = await fixture(t)
+  const disposing = Promise.withResolvers(), release = Promise.withResolvers()
+  const opened = [], retired = []
+  const service = await createTaskService({ ...config, idleMs: mode === 'capacity' ? 60000 : mode === 'expiry' ? 30 : 0 }, {
+    async createSession({ task }) {
+      opened.push(task.taskId)
+      return {
+        async prompt() { return { text: 'answer', stopReason: 'stop' } },
+        async dispose() { retired.push(task.taskId); disposing.resolve(task); await release.promise },
+      }
+    },
+  })
+  try {
+    for (let i = 0; i < (mode === 'capacity' ? 4 : 1); i++) {
+      const id = randomUUID(), project = join(a, String(i))
+      await mkdir(project)
+      assert.equal((await service.handle(start(id, project))).ok, true)
+      if (mode === 'capacity') await until(async () => (await status(service, id)).activity === 'idle')
+    }
+    const next = { ...start(randomUUID(), b), mutationId: randomUUID() }
+    const launch = mode === 'capacity' ? service.handle(next) : undefined
+    const worker = await disposing.promise
+    const duplicate = launch && service.handle({ ...next, requestId: randomUUID() })
+    let timer
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000) })
+    const observed = await Promise.race([status(service, worker.taskId), timeout]).finally(() => clearTimeout(timer))
+    assert.ok(observed, 'global control queue blocked on idle disposal')
+    assert.equal(observed.lifecycle, 'ended')
+    if (!launch) assert.equal((await service.handle(start(randomUUID(), worker.project))).ok, false)
+    assert.equal(opened.includes(next.taskId), false)
+    assert.deepEqual(retired, [worker.taskId])
+    release.resolve()
+    if (launch) {
+      const replies = await Promise.all([launch, duplicate])
+      assert.deepEqual(replies.map(r => r.ok), [true, true])
+      assert.equal(replies.filter(r => r.duplicate).length, 1)
+      await until(async () => (await status(service, next.taskId)).activity === 'idle')
+      assert.equal(opened.filter(id => id === next.taskId).length, 1)
+      assert.deepEqual(retired, [worker.taskId])
+    }
+  } finally { release.resolve(); await service.close() }
+})
+
 test('a slow stop cannot monopolize host control or duplicate an in-flight cancel', async t => {
   const { a, b, config } = await fixture(t)
   const first = randomUUID(), other = randomUUID()

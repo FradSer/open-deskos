@@ -46,6 +46,47 @@ test('Alma EndGoTurn only ends the generation that owns the thread', () => {
 import { sessionAdapter } from '../src/agent.mjs'
 import { assistant } from './helpers/pi-fixture.mjs'
 
+test('explicit Stop belongs to one active owner claim and ends before cleanup', async () => {
+  const preparing = Promise.withResolvers(), cleanup = Promise.withResolvers()
+  const ready = Promise.withResolvers(), release = Promise.withResolvers()
+  let current, aborts = 0, stops = 0, listener
+  const adapter = sessionAdapter({
+    subscribe(cb) { listener = cb; return () => {} },
+    async abort() { aborts++ },
+    async prompt() { listener({ type: 'message_end', message: assistant('complete') }) },
+  }, {
+    stopThreadSubagents() { stops++ },
+    async prepareTurn(text, signal) {
+      current = text
+      if (text === 'preparing') { ready.resolve(signal); await preparing.promise }
+    },
+    async beginTurn(text) {
+      if (!text && current === 'finished') { cleanup.resolve(); await release.promise }
+    },
+  })
+  const run = id => adapter.prompt(id, undefined, undefined, { id })
+  const first = assert.rejects(run('preparing'), { name: 'AbortError' })
+  const active = await ready.promise
+  assert.equal(adapter.stopTurn('other'), false)
+  assert.equal(adapter.stopTurn('preparing'), true)
+  assert.equal(adapter.stopTurn('preparing'), false)
+  assert.equal(active.aborted, true)
+  await assert.rejects(run('early'), /progress/)
+  preparing.resolve()
+  await first
+  const next = run('finished')
+  await cleanup.promise
+  assert.equal(adapter.stopTurn('preparing'), false)
+  assert.equal(adapter.stopTurn('finished'), false)
+  release.resolve()
+  assert.equal(await next, 'complete')
+  const last = assert.rejects(run('shutdown'), { name: 'AbortError' })
+  await adapter.abort()
+  await last
+  assert.equal(stops, 1)
+  assert.equal(aborts, 2)
+})
+
 test('stale adapters cannot stop or dispose the current generation', async () => {
   const started = Promise.withResolvers(), done = Promise.withResolvers()
   let listener, aborts = 0, disposals = 0

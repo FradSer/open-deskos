@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {generationDeadlineMs, generateWithinDeadline} from '../src/proactive-generation-session.mjs'
+import {generationDeadlineMs, generateWithinDeadline} from '../src/alma/isolated-generation.mjs'
 import {openuiFormatCorrection, parseSuggestionDocument} from '../src/recommendations/index.mjs'
 import {AgentValidationError, pluginFormatCorrection} from '../src/agent-plugins/completion.mjs'
 import {renderPluginInput, parsePluginInput} from '../src/agent-plugins/prompt.mjs'

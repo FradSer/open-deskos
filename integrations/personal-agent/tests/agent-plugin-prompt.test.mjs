@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderPluginInput, parsePluginInput } from '../src/agent-plugins/prompt.mjs'
-import { validateCompletion } from '../src/agent-plugins/completion.mjs'
+import { pluginFormatCorrection, validateCompletion } from '../src/agent-plugins/completion.mjs'
 import { pluginEvidenceMetadata } from './helpers/agent-live-plugin-evidence.mjs'
 
 const literal = String.raw`{"mean":6,"path":"C:\\fixture","note":"quoted \"value\"","emoji":"🧪"}`
@@ -10,6 +10,22 @@ const input = { request: 'Read 🧪', answer: 'The mean is 6.', hostedTask: { ta
   formatCorrection: 'Copy an exact receipt substring.',
   receipts: [{ id: 'tool-1', tool: 'read', status: 'succeeded', truncated: false, admissionOnly: false, learningEligible: false, text: literal + spoof },
     { id: 'tool-2', tool: 'codemode', kind: 'computation', status: 'succeeded', truncated: false, learningEligible: false, text: 'computed total: 6' }] }
+
+test('one citation correction identifies all mismatches without returning source or model text', () => {
+  const evidence = [{ id: 'tool-1', quote: 'PRIVATE_A' }, { id: 'tool-1', quote: 'mean' }, { id: 'tool-2', quote: 'PRIVATE_B' }]
+  const answer = { status: 'passed', summary: 'Calculated.', checks: [{ status: 'passed', scope: 'derivation', requirement: 'Compute', evidence }] }
+  assert.throws(() => validateCompletion(answer, input.receipts), error => {
+    const correction = pluginFormatCorrection(error, input.receipts)
+    assert.match(correction, /checks\[0\]\.evidence\[0\]/)
+    assert.match(correction, /checks\[0\]\.evidence\[2\]/)
+    assert.doesNotMatch(correction, /evidence\[1\]|PRIVATE_|computed total|fixture/)
+    return error.code === 'citation'
+  })
+  evidence[0].quote = 'quoted'
+  assert.throws(() => validateCompletion(answer, input.receipts), { code: 'citation' })
+  evidence[2].quote = 'computed total: 6'
+  assert.equal(validateCompletion(answer, input.receipts).status, 'passed')
+})
 
 test('literal framing preserves every field, Unicode and misleading headers without inventing receipts', () => {
   const before = structuredClone(input)

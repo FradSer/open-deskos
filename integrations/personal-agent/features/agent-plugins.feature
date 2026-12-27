@@ -483,6 +483,60 @@ Feature: Personal Agent owns a bounded plugin runtime
     And an active or unverified child cannot prove a completed handoff
     And acceptance checks the exact answer and verification of both participants
 
+  Scenario: Each foreground task requires its own result
+    Given the host admitted a foreground task and the wait expired
+    When the parent reads a source or computes the answer independently
+    Then those receipts cannot substitute for the child's verified answer
+    And a completion check can cite a later verified status for that exact task and turn
+    And a different task or an earlier turn cannot satisfy the handoff
+
+  Scenario: A retry replaces only its previous foreground turn
+    Given the parent admitted two foreground tasks
+    When the parent resumes one task and obtains a verified answer
+    Then completion requires a citation for the latest foreground turn of each task
+    And an unsuccessful tool call without an admission cannot change the required turns
+
+  Scenario: A status query can report an unverified state
+    Given the parent reads an unverified child task
+    When the host prepares the status receipt
+    Then the verifier can cite the observed state but cannot cite the unverified answer
+    And a status query, background launch or steering message creates no foreground handoff
+    And the parent can still confirm a background admission
+
+  Scenario: A private child result stays out of independent completion checks
+    Given a delegated child uses a private connector
+    When the parent reports the child's answer or reads it again after restart
+    Then no separate completion request receives the private answer
+    And the host keeps the privacy flag out of task status, lists and tool content
+    And continuing that task preserves its privacy
+    And a new assignment can still provide a verified result
+
+  Scenario: A stored answer without a privacy flag stays private
+    Given an earlier version stored a child answer and its verification status
+    When the parent reads the answer after restart or continues that task
+    Then the owner can still read the answer and its original verification status
+    And no independent completion request receives the old answer
+
+  Scenario: An interrupted task can have private history
+    Given a child read private data before the process stopped
+    And the last saved task record still marked its input as public
+    When the owner continues the interrupted task after restart
+    Then the host treats the retained task history as private
+    And a separate new public assignment can still use independent verification after restart
+
+  Scenario: The owner can see an unresolved handoff without another model request
+    Given the parent has private context or selected the note reader
+    When a foreground task lacks a verified answer
+    Then the owner sees that the delegated result still needs review
+    And no private text enters the notice or an independent check
+    And a background admission alone requires no foreground notice
+
+  Scenario: An admission check cannot certify a delegated result
+    Given a child has only confirmed that a request was accepted
+    When the parent reads the child's answer
+    Then the owner can see that delivery still needs review
+    And the parent has no verified result for that handoff
+
   Scenario: The parent cites a literal child answer
     Given a finished and verified child returns quoted text on several lines
     When the completion checker reads the task receipt

@@ -939,6 +939,7 @@ test('suggestion generation investigates through scoped tools inside the ephemer
   }, options => {
     tools = options.customTools
     assert.match(options.instructions, /proactive_read.*readingId.*before deciding/i)
+    assert.match(options.instructions, /goal explicitly requests a read/i)
     assert.match(options.instructions, /omit.*if.*unclear/i)
   })
   await bot.generateProposals({ topics: [topic], maxCandidates: 1 })
@@ -1732,6 +1733,7 @@ test('oversized selections receive bounded character costs and a specific retry 
     if (++attempts === 2) {
       assert.match(request.formatCorrection, /character budget/)
       assert.match(request.formatCorrection, /exceeded.*240.*across both items/i)
+      assert.match(request.formatCorrection, /one displayable selector/i)
       assert.doesNotMatch(request.formatCorrection, /Source 0|xxxx/)
       assert.equal(request.maxCharacters, 240)
       assert.ok(request.variables.every(fact => fact.characters > fact.text.length), 'display cost measures the local fact')

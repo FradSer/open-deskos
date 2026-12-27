@@ -14,13 +14,19 @@ const sessionGenerations = new WeakMap()
 /** @typedef {Awaited<ReturnType<typeof import('../durable-agent-session.mjs').createDurableAgentSession>>['session']} ResidentSession
  * @param {Pick<ResidentSession, 'isStreaming'|'subscribe'|'abort'|'dispose'|'prompt'> &
  * Partial<Pick<ResidentSession, 'scheduledRequestId'|'recover'|'hasBufferedConnectorCompletion'|'validateConnectorPublication'>>} session
- * @param {{beginTurn: (text: string, owner?: import('../session-replies.mjs').OwnerTurn, signal?: AbortSignal) => void | Promise<void>, ownerHistory?: () => {analysis?: boolean | string, historyQuery: boolean, historyEligible: boolean, historyUserOnly: boolean}, forwardReply?: (text: string, reply: import('../session-replies.mjs').BoundSessionReply, owner: import('../session-replies.mjs').OwnerTurn | undefined, signal: AbortSignal) => Promise<string>, context?: () => Promise<string>, memory?: () => import('../durable-agent-session.mjs').OwnerMemoryProjection | undefined, prepareTurn?: (text: string, signal: AbortSignal, reply?: import('../session-replies.mjs').BoundSessionReply, owner?: import('../session-replies.mjs').OwnerTurn) => Promise<{context?: string}>, streamResponse?: () => boolean, afterTurn?: (text: string, answer: string, signal: AbortSignal) => Promise<string>}} hooks */
+ * @param {{stopThreadSubagents?: () => void, beginTurn: (text: string, owner?: import('../session-replies.mjs').OwnerTurn, signal?: AbortSignal) => void | Promise<void>, ownerHistory?: () => {analysis?: boolean | string, historyQuery: boolean, historyEligible: boolean, historyUserOnly: boolean}, forwardReply?: (text: string, reply: import('../session-replies.mjs').BoundSessionReply, owner: import('../session-replies.mjs').OwnerTurn | undefined, signal: AbortSignal) => Promise<string>, context?: () => Promise<string>, memory?: () => import('../durable-agent-session.mjs').OwnerMemoryProjection | undefined, prepareTurn?: (text: string, signal: AbortSignal, reply?: import('../session-replies.mjs').BoundSessionReply, owner?: import('../session-replies.mjs').OwnerTurn) => Promise<{context?: string}>, streamResponse?: () => boolean, afterTurn?: (text: string, answer: string, signal: AbortSignal) => Promise<string>}} hooks */
 export function sessionAdapter(session, hooks = { beginTurn: (_text) => {} }) {
   const generations = sessionGenerations.get(session) ?? new GenerationRegistry()
   sessionGenerations.set(session, generations)
   const thread = 'root'
-  let activeController
+  let activeController, stoppable
   let closing, stopping
+  function abort() {
+    if (!activeController || activeController.signal.aborted) return stopping ?? Promise.resolve()
+    stoppable = undefined
+    activeController.abort()
+    return stopping = Promise.resolve().then(() => session.abort())
+  }
   return {
     /** @param {string} text @param {(snapshot: string) => void} [onResponseSnapshot] @param {import('../session-replies.mjs').BoundSessionReply} [reply] @param {import('../session-replies.mjs').OwnerTurn} [owner] */
     prompt: async (text, onResponseSnapshot, reply = undefined, owner = undefined) => {
@@ -28,6 +34,7 @@ export function sessionAdapter(session, hooks = { beginTurn: (_text) => {} }) {
       const requestId = session.scheduledRequestId ?? owner?.id ?? randomUUID()
       if (session.isStreaming || !generations.claimIdle(thread, requestId)) throw Error('Agent request already in progress')
       const controller = activeController = new AbortController()
+      if (!reply && !owner?.readOnly && requestId === owner?.id) stoppable = requestId
       let generation
       const current = () => !controller.signal.aborted && generations.isCurrent(generation)
       const publish = snapshot => {
@@ -80,6 +87,8 @@ export function sessionAdapter(session, hooks = { beginTurn: (_text) => {} }) {
         else if (result !== draft) publish(result)
         return result
       } finally {
+        // Alma turns/finwindow.go closes the stop gate before final cleanup.
+        stoppable = undefined
         try {
           await hooks.beginTurn('')
         } finally {
@@ -91,10 +100,16 @@ export function sessionAdapter(session, hooks = { beginTurn: (_text) => {} }) {
         }
       }
     },
-    abort() {
-      if (!activeController || activeController.signal.aborted) return stopping ?? Promise.resolve()
-      activeController.abort()
-      return stopping = Promise.resolve(session.abort())
+    abort,
+    // Adapted from yetone/alma server-go/internal/threads/{genctl,localstop}.go
+    // at 3bf6b2f674418c2fb5240bb81598e7f439d32ed7. Only an explicit owner
+    // stop also cancels delegations. Keep the claim until Durable releases it.
+    stopTurn(ownerTurnId) {
+      if (!ownerTurnId || ownerTurnId !== stoppable || closing) return false
+      void abort().catch(() => {})
+      try { hooks.stopThreadSubagents?.() }
+      catch { console.warn(JSON.stringify({ event: 'delegation_stop_failed' })) }
+      return true
     },
     close() {
       if (closing) return closing

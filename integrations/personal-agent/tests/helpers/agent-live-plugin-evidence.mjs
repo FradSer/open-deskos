@@ -13,7 +13,7 @@ export function toolExecutionMetadata(context) {
   const names = new Set()
   for (const part of Array.isArray(assistant?.content) ? assistant.content : []) {
     if (part.type !== 'toolCall') continue
-    if (part.name !== 'codemode' && knownTools.has(part.name)) names.add(part.name)
+    if (knownTools.has(part.name)) names.add(part.name)
     if (part.name !== 'codemode' || typeof part.arguments?.code !== 'string') continue
     for (const match of part.arguments.code.slice(0, 32768).matchAll(/tools\.([a-z][a-z0-9_]*)/g)) if (knownTools.has(match[1])) names.add(match[1])
   }

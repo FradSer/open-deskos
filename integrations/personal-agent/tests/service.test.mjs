@@ -15,6 +15,94 @@ function fixture(overrides = {}) {
   return { service, calls }
 }
 
+for (const source of ['text', 'voice']) test('stop only the active ' + source + ' generation and drain it before another turn', async () => {
+  const pending = Promise.withResolvers(), started = Promise.withResolvers()
+  let stops = 0, drafts, projections = 0, turns = 0
+  const { service } = fixture({
+    prompt: async (_text, emit, _reply, owner) => {
+      if (++turns > 1) return 'current'
+      drafts = emit
+      emit('partial reply')
+      started.resolve(owner.id)
+      return pending.promise
+    },
+    stopTurn: () => { stops++; return true },
+    projectReply: async () => { projections++ },
+  })
+  if (source === 'text') service.sendText('first')
+  else {
+    await service.toggle()
+    assert.equal(service.status.stopInput, undefined)
+    void service.toggle()
+  }
+  const id = await started.promise
+  assert.equal(service.status.stopInput, true)
+  assert.equal(service.stopTurn('previous'), false)
+  assert.equal(service.stopTurn(id), true)
+  assert.equal(service.stopTurn(id), false)
+  assert.equal(service.status.stopInput, undefined)
+  assert.equal(service.sendText('too early'), false)
+  assert.equal(stops, 1)
+  drafts('late draft')
+  pending.resolve('late answer')
+  await service.pending
+  assert.equal(service.status.state, 'idle')
+  assert.match(service.status.message, /已停止生成/)
+  assert.equal(service.status.ownerTurnId, id)
+  assert.equal(projections, 0)
+  assert.equal(service.sendText('second'), true)
+  assert.equal(service.stopTurn(id), false)
+  await service.pending
+  assert.equal(service.status.message, 'current')
+  assert.equal(projections, 1)
+  await service.close()
+})
+
+test('a failed delegation stop cannot reverse the owner stop or republish its control', async t => {
+  const log = t.mock.method(console, 'warn', () => {})
+  const ready = Promise.withResolvers(), release = Promise.withResolvers()
+  let advertised
+  const adapter = sessionAdapter({ abort() {} }, {
+    beginTurn() {},
+    async prepareTurn() { ready.resolve(); await release.promise },
+    stopThreadSubagents() {
+      advertised = service.status.stopInput
+      throw Error('private-task')
+    },
+  })
+  const { service } = fixture(adapter)
+  t.after(() => service.close())
+  service.sendText('hello')
+  await ready.promise
+  try {
+    assert.equal(service.stopTurn(service.status.ownerTurnId), true)
+    assert.equal(advertised, undefined)
+    assert.equal(service.status.stopInput, undefined)
+    assert.equal(log.mock.callCount(), 1)
+    assert.doesNotMatch(JSON.stringify(log.mock.calls[0].arguments), /private-task/)
+  } finally {
+    release.resolve()
+    await service.pending
+  }
+  assert.match(service.status.message, /已停止生成/)
+})
+
+test('a delivery acknowledgment revokes the ordinary stop control', async () => {
+  let owner, complete
+  const { service } = fixture({
+    prompt: (_text, _emit, _reply, current) => { owner = current; return new Promise(resolve => { complete = resolve }) },
+    stopTurn: () => assert.fail('delivery cannot be undone by a generation stop'),
+  })
+  service.sendText('follow up')
+  assert.equal(service.status.stopInput, true)
+  owner.requireDeliveryAcknowledgement()
+  assert.equal(service.status.stopInput, undefined)
+  assert.equal(service.stopTurn(owner.id), false)
+  complete('delivery tracked')
+  await service.pending
+  await service.close()
+})
+
 test('capture completion releases the same foreground watch as typed input', async () => {
   for (const failure of ['none', 'microphone', 'transcribe', 'prompt']) {
     let busy, fail

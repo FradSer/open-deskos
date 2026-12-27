@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAgentTasks } from '../src/agent-tasks/runtime.mjs'
 import { createAgentTaskTools } from '../src/agent-tasks/tools.mjs'
+import { mutationKey } from '../src/turn-tools.mjs'
 import { until } from './helpers/pi-fixture.mjs'
 
 const prefix = 'A new message for you, sent while you were working on this task (from the agent that started you, or the user). Take it into account from here on; it does not end the task:\n\n'
@@ -46,6 +47,55 @@ function records(directory) {
   try { return db.prepare('SELECT record FROM tasks').all().map(row => row.record) }
   finally { db.close() }
 }
+
+test('delegated budgets count the final fifth once per generation and reserve the report step', async () => {
+  const { budgetStep, DEFAULT_SUBAGENT_MAX_STEPS } = await import('../src/alma/subagent-budget.mjs')
+  assert.equal(DEFAULT_SUBAGENT_MAX_STEPS, 100)
+  for (const max of [10, 11, 100, 500]) {
+    const first = max - Math.ceil(max / 5)
+    const history = [{ role: 'user', content: 'Assignment' }]
+    assert.equal(budgetStep(first - 1, max, history), null)
+    for (const i of [first, max - 2]) {
+      const step = budgetStep(i, max, history)
+      assert.equal(step.messages.length, 2)
+      assert.ok(step.messages[1].content.includes('step ' + (i + 1) + ' of ' + max))
+      assert.equal(step.toolChoice, undefined)
+    }
+    assert.equal(budgetStep(max - 1, max, history).toolChoice, 'none')
+    assert.equal(history.length, 1)
+  }
+})
+
+test('a child keeps its step limit on resume and rejects budget changes while running', async t => {
+  const { runtime, call, running, directory } = await fixture(t)
+  for (const max_steps of [9, 10.5, 501, null]) {
+    await assert.rejects(call('agent_start', { request: 'Measure.', max_steps, run_in_background: true }))
+  }
+  assert.equal(runtime.list().total, 0)
+  const { taskId } = await call('agent_start', { request: 'Measure.', max_steps: 10, run_in_background: true })
+  const first = await running(0)
+  assert.equal(first.spec.maxSteps, 10)
+  await assert.rejects(call('agent_input', { taskId, request: 'Check.', mode: 'steer', turn: 1, max_steps: 50 }))
+  assert.deepEqual(first.spec.takeSteers(), [])
+  first.reply.resolve('First')
+  await runtime.wait(taskId)
+  assert.equal(JSON.parse(records(directory)[0]).maxSteps, 10)
+  for (const [index, limit] of [[1, undefined], [2, 500]]) {
+    await call('agent_input', { taskId, request: 'Continue.', run_in_background: true, ...(limit ? { max_steps: limit } : {}) })
+    const next = await running(index)
+    assert.equal(next.spec.maxSteps, limit ?? 10)
+    next.reply.resolve('Next')
+    await runtime.wait(taskId)
+  }
+  assert.equal(JSON.parse(records(directory)[0]).maxSteps, 500)
+})
+
+test('only changing the step budget cannot duplicate a delegation', () => {
+  for (const tool of ['agent_start', 'agent_input']) {
+    const args = { request: 'Measure.', ...(tool === 'agent_input' ? { taskId: 'abc' } : {}) }
+    assert.equal(mutationKey(tool, args), mutationKey(tool, { ...args, max_steps: 10 }))
+  }
+})
 
 test('agent_input queues for the next step once and leaves plain input and the child prompt unchanged', async t => {
   const { runtime, workers, updates, call, steer, running, directory } = await fixture(t)
@@ -119,6 +169,59 @@ test('a steer requires a running prompt, including before worker creation and du
   teardown.resolve()
   assert.equal((await runtime.wait(task.taskId)).state, 'finished')
   assert.equal(workers.length, 1)
+})
+
+for (const scope of ['task', 'parent', 'resident']) {
+  test(`a ${scope} stop cannot cancel a settled prompt during worker cleanup`, async t => {
+    const teardown = Promise.withResolvers()
+    const { runtime, running, updates } = await fixture(t, { teardown })
+    runtime.saveIdentity({ id: 'one', name: 'One', role: 'Reader', avatar: 'book' })
+    const { taskId } = runtime.start({ request: 'Finish', identityId: 'one' })
+    const run = await running(0)
+    run.reply.resolve('Completed before Stop')
+    await until(() => run.closing, 'Cleanup did not start')
+    assert.throws(() => runtime.start({ request: 'Overlap', identityId: 'one' }), /active/)
+    let shutdown
+    if (scope === 'task') assert.notEqual(runtime.cancel(taskId).state, 'cancelling')
+    if (scope === 'parent') assert.deepEqual(runtime.stopThreadSubagents(), [])
+    if (scope === 'resident') shutdown = runtime.close()
+    assert.equal(runtime.busy, true)
+    assert.equal(run.spec.signal.aborted, false)
+    teardown.resolve()
+    await shutdown
+    const result = await runtime.wait(taskId)
+    assert.equal(result.state, 'finished')
+    assert.equal(result.response, 'Completed before Stop')
+    assert.equal(run.aborts, 0)
+    assert.ok(!updates.flat().some(item => item.state === 'cancelling'))
+  })
+}
+
+test('a room Stop cancels only unfinished prompts and a completed direct reply rejects Stop during cleanup', async t => {
+  const teardown = Promise.withResolvers()
+  const { runtime, workers, running } = await fixture(t, { teardown })
+  const command = (action, args) => runtime.botCommand({ action, ...args })
+  for (const id of ['one', 'two', 'three']) runtime.saveIdentity({ id, name: id, role: id, avatar: 'book' })
+  const { revision, cursor } = command('read', { id: 'one' }).bot
+  const direct = command('send', { id: 'one', revision, cursor, text: 'First' })
+  const { id } = command('room_create', { name: 'Room', members: ['two', 'three'] })
+  const room = () => command('room_read', { id })
+  const turn = command('room_send', { id, cursor: room().room.cursor, text: 'Everyone' })
+  await running(2)
+  const worker = id => workers.find(item => item.spec.identity.id === id)
+  worker('one').reply.resolve('Direct answer')
+  worker('two').reply.resolve('Public answer')
+  await until(() => worker('one').closing && worker('two').closing, 'Cleanup did not start')
+  assert.equal(command('cancel', { id: 'one', taskId: direct.taskId, turn: direct.turn }).reason, 'stale')
+  assert.ok(command('room_cancel', { id, taskId: id, turn: turn.turn }).ok)
+  assert.equal(worker('one').spec.signal.aborted, false)
+  assert.equal(worker('two').spec.signal.aborted, false)
+  assert.equal(worker('three').spec.signal.aborted, true)
+  assert.equal(command('room_cancel', { id, taskId: id, turn: turn.turn }).reason, 'stale')
+  teardown.resolve()
+  await until(() => !runtime.busy, 'Workers did not close')
+  assert.equal(command('read', { id: 'one' }).turns[0].response, 'Direct answer')
+  assert.deepEqual(room().turns.map(item => [item.state, item.response]), [['finished', 'Public answer'], ['cancelled', '']])
 })
 
 test('the pending queue is bounded by count and UTF-8 bytes and failed sends cannot displace earlier inputs', async t => {
@@ -222,6 +325,70 @@ test('a stop is scoped to one task and resident shutdown drains the rest without
   } finally { await next.close() }
 })
 
+test('user Stop cancels only current delegations, including a background run and an undispatched turn', async t => {
+  const { runtime, workers, call, steer, running } = await fixture(t)
+  const background = await call('agent_start', { request: 'First', run_in_background: true })
+  const first = await running(0)
+  await steer(background, 'Queued change')
+  let next
+  const admit = () => { next = runtime.start({ request: 'After Stop' }) }
+  first.spec.signal.addEventListener('abort', admit, { once: true })
+  const pending = runtime.start({ request: 'Pending' })
+  const stopped = [background.taskId, pending.taskId].sort()
+  try { assert.deepEqual(runtime.stopThreadSubagents(), stopped) }
+  finally { first.spec.signal.removeEventListener('abort', admit) }
+  assert.deepEqual(first.spec.takeSteers(), [])
+  assert.equal(runtime.status(pending.taskId).state, 'cancelling')
+  for (const taskId of stopped) assert.equal((await runtime.wait(taskId)).state, 'cancelled')
+  assert.equal(first.aborts, 1)
+  const latest = await running(1)
+  assert.equal(latest.spec.taskId, next.taskId)
+  assert.equal(latest.spec.signal.aborted, false)
+  assert.equal(workers.length, 2)
+  latest.reply.resolve('New reply')
+  assert.equal((await runtime.wait(next.taskId)).response, 'New reply')
+  assert.deepEqual(runtime.stopThreadSubagents(), [])
+})
+
+test('a failed cancelling write cannot hide stopped IDs or skip the other child records', async t => {
+  const teardown = Promise.withResolvers()
+  const { runtime, running, workers, directory, updates } = await fixture(t, { teardown })
+  const ids = ['First', 'Second', 'Third'].map(request => runtime.start({ request }).taskId).sort()
+  await running(2)
+  const db = new DatabaseSync(join(directory, 'bots.sqlite'))
+  try {
+    db.exec(`CREATE TRIGGER fail_first_stop BEFORE UPDATE ON tasks
+      WHEN NEW.id = (SELECT MIN(id) FROM tasks) AND instr(NEW.record, '"state":"cancelling"')
+      BEGIN SELECT RAISE(FAIL, 'Private write failure'); END`)
+  } finally { db.close() }
+  assert.deepEqual(runtime.stopThreadSubagents(), ids)
+  assert.deepEqual(runtime.stopThreadSubagents(), [])
+  assert.ok(workers.every(run => run.spec.signal.aborted))
+  assert.deepEqual(updates.at(-1).filter(item => item.state === 'cancelling').map(item => item.taskId).sort(), ids)
+  const stored = () => records(directory).map(row => JSON.parse(row)).sort((a, b) => a.taskId.localeCompare(b.taskId))
+  assert.deepEqual(stored().map(item => item.state), ['running', 'cancelling', 'cancelling'])
+  teardown.resolve()
+  for (const taskId of ids) assert.equal((await runtime.wait(taskId)).state, 'cancelled')
+  assert.ok(workers.every(run => run.aborts === 1))
+  assert.deepEqual(stored().map(item => item.state), ['cancelled', 'cancelled', 'cancelled'])
+})
+
+test('a parent Stop leaves direct and room workers running', async t => {
+  const { runtime, workers, running } = await fixture(t)
+  const command = (action, args) => runtime.botCommand({ action, ...args })
+  for (const id of ['one', 'two', 'three']) runtime.saveIdentity({ id, name: id, role: id, avatar: 'book' })
+  const { revision, cursor } = command('read', { id: 'one' }).bot
+  assert.ok(command('send', { id: 'one', revision, cursor, text: 'Private' }).ok)
+  const { id } = command('room_create', { name: 'Room', members: ['two', 'three'] })
+  assert.ok(command('room_send', { id, cursor: command('room_read', { id }).room.cursor, text: 'Room' }).ok)
+  const task = runtime.start({ request: 'Assignment' })
+  await running(3)
+  assert.deepEqual(runtime.stopThreadSubagents(), [task.taskId])
+  assert.deepEqual(runtime.stopThreadSubagents(), [])
+  assert.equal((await runtime.wait(task.taskId)).state, 'cancelled')
+  for (const { spec } of workers) assert.equal(spec.signal.aborted, spec.taskId === task.taskId)
+})
+
 test('a compacted step leaves its steer before the first retained step and never restores discarded messages', async () => {
   const { subagentProjection } = await import('../src/alma/steer-fold.mjs')
   const pending = []
@@ -297,6 +464,44 @@ test('TaskOutput keeps the assignment and verification prose private across all 
     else assert.equal(task.response, `Child response ${task.turn}`)
   }
   assert.equal(runtime.status(taskId).request, 'Second private input')
+})
+
+test('foreground start and resume keep waiting after the status read expires', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const name of ['agent_start', 'agent_input']) {
+    const taskId = 'e9193093-a351-4407-a142-82632f9d8c97'
+    const running = { taskId, state: 'running', turn: 2, verification: { status: 'not_run' } }
+    const finished = { ...running, state: 'finished', verification: { status: 'passed' }, response: 'Final answer' }
+    const done = Promise.withResolvers()
+    let current = running, starts = 0
+    const start = () => { starts++; return current }
+    const tools = createAgentTaskTools({ start, input: start, wait: () => done.promise, status: () => current })
+    const call = (name, params) => tools.find(tool => tool.name === name).execute('fixture', params)
+    const result = call(name, { request: 'Read the result', ...(name === 'agent_input' ? { taskId } : {}) })
+    const status = call('agent_status', { taskId })
+    t.mock.timers.tick(30001)
+    assert.equal((await status).structuredContent.value.state, 'running')
+    current = finished
+    done.resolve(finished)
+    const receipt = (await result).structuredContent.value
+    assert.equal(receipt.response, 'Final answer', name)
+    assert.equal(receipt.verification.status, 'passed')
+    assert.equal(starts, 1)
+  }
+})
+
+test('ending only the foreground wait leaves the task available by its original ID', async t => {
+  const { call, running, workers } = await fixture(t)
+  const controller = new AbortController()
+  const pending = call('agent_start', { request: 'Keep working.' }, controller.signal)
+  const worker = await running(0)
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(worker.spec.signal.aborted, false)
+  worker.reply.resolve('Returned once.')
+  const delivered = await call('agent_status', { taskId: worker.spec.taskId })
+  assert.equal(delivered.response, 'Returned once.')
+  assert.equal(workers.length, 1)
 })
 
 test('a bounded TaskOutput wait never cancels the child or loses its result', async t => {

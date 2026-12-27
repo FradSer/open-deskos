@@ -23,12 +23,27 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     And the other rooms and direct conversations remain available
     And the resident does not replace the damaged records
 
+  Scenario: The room store fails during cancellation
+    Given a room has two running members and a completed reply
+    When the owner stops the room but the registry cannot save the change
+    Then the host stops both running members and reports the room as unavailable
+    And a direct conversation can still run
+    And after a restart the host retains the completed reply and marks unfinished replies interrupted
+
   Scenario: A room keeps a bounded recent history
     Given more than 32 completed rounds in a room
     When the owner reads the room after a restart
     Then the response reports all omitted rounds without splitting a round
     And the next request continues the original sequence
     And the model sees at most eight recent public rounds
+
+  Scenario: Long public replies fit each room member's next request
+    Given four members publish long answers with Unicode characters
+    When the owner speaks again
+    Then each member can read the latest question and an excerpt from every completed answer
+    And the history identifies that member's own speech by its stable identity
+    And each line has at most 2000 Unicode code points before the ellipsis
+    And the encoded room context fits in 32 KiB without shortening the display records
 
   Scenario: A private preview belongs to one active turn
     Given a streaming bot has an active direct or room turn
@@ -140,6 +155,19 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     And naming the saved identity does not request another identity change
     And a task request cannot change the saved identity
 
+  Scenario: The child can cite literal MCP text in a completion check
+    Given a public MCP call returns text and an equivalent structured result
+    When the host collects the completion receipt
+    Then it keeps the literal text once with the connector ID, revision and additional fields
+    And it keeps structured data that differs from the text
+    And the checker rejects an altered quote
+
+  Scenario: MCP receipts retain their evidence limits
+    Given a private, failed, truncated or malformed MCP result
+    When the host prepares the completion check
+    Then the host keeps private data out of the check
+    And it does not promote failed or truncated receipts or decode malformed wrappers
+
   Scenario: The host executes an admitted child with its own catalog
     Given the owner requested an isolated child and the parent called the selected tool
     When the child executes that exact assigned task
@@ -185,6 +213,21 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     Then the child receives cancellation
     And late answers cannot become successful task results
     And the runtime does not replay the task
+
+  Scenario: A completed prompt still owns its slot during cleanup
+    Given a worker returned its answer and has not closed yet
+    When the owner stops one task, a conversation, a direct bot, or a room
+    Then the host keeps that answer and cancels only pending or running prompts
+    And resident shutdown waits for cleanup without cancelling that answer
+    And the same identity remains busy until cleanup finishes
+
+  Scenario: The registry cannot record a cancellation in progress
+    Given the owner has several running delegations
+    And the registry rejects the first cancelling update
+    When the owner stops the parent conversation
+    Then the host returns the identifiers of all runs it stopped
+    And the host publishes each stop and saves the other updates
+    And a later terminal write can still record each cancellation
 
   Scenario: A restarted runtime preserves uncertainty
     Given a recorded task was running before the host stopped
@@ -252,6 +295,14 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     And each child stops once and loses its unconsumed messages
     And the next resident opens the records without starting a worker
 
+  Scenario: The owner stops the parent conversation
+    Given the parent has pending and running delegations including background work
+    And direct and room conversations have independent owners
+    When the owner stops the parent conversation
+    Then the resident stops each current delegation once and discards pending messages
+    And other conversations and subsequent delegations can continue
+    And a timeout or interruption of a tool wait alone leaves the delegation running
+
   Scenario: Steering preserves the latest model request across compaction
     Given a child receives an instruction after each of two completed tool steps
     And both steps can use the same tool call identifier
@@ -283,6 +334,20 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     And its receipt distinguishes the response from the completion check
     And switching the waiting mode cannot admit the same request twice
 
+  Scenario: A foreground task outlasts a status read
+    Given a child needs more than 30 seconds to produce a verified result
+    When a status wait expires
+    Then the foreground start or resume still waits for the assigned turn
+    And the parent receives the final result without another task or status call
+    And cancellation releases the wait without replaying the work
+
+  Scenario: A delegated answer and its verification travel separately
+    Given a child returns a single result in the requested format
+    And the independent check repeats that result in an unmet requirement
+    When the parent reads the task
+    Then the answer contains only the original result
+    And the task still reports the review requirement separately
+
   Scenario: A background delegation supports one bounded wait
     Given a child is still running in the background
     When the model requests its output
@@ -294,6 +359,8 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     Given the owner delegates a calculation from supplied data
     When the child receives its isolated instructions
     Then the child must run the requested method against the inputs
+    And the instructions name the JavaScript output function that Pi supplies
+    And they require the final result once in the requested format
     And the parent reports the actual child result without repeating the work
 
   Scenario: A new assignment starts a fresh thread for the same saved identity

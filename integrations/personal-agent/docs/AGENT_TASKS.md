@@ -25,15 +25,31 @@ Set `run_in_background` to `true` for immediate admission.
 A running state confirms admission only.
 A finished state includes the response and its separate verification state.
 The task tools keep the assignment, role and verification summary in the local record.
-The parent can cite the child response. Task identifiers and status fields cannot serve as evidence of that response.
-`agent_status` waits up to 30000 milliseconds unless the caller supplies `timeout`.
+Each foreground task needs a completion check that cites a verified `child_result` from its latest assigned turn.
+The verifier checks the task ID, turn number, and exact quotation.
+An independent parent operation cannot replace the child's result.
+An unverified status read supplies only task metadata to the verifier.
+Private results stay out of separate verification requests, including after a restart or continuation.
+The host treats interrupted tasks and older records without a privacy flag as private.
+The owner can still read the original answer and its recorded verification status.
+Only `agent_status` has a default wait of 30000 milliseconds.
+The caller can set `timeout` for that read.
 The permitted range is 0 to 600000 milliseconds.
 A timeout or cancellation of the wait leaves the child running.
+An explicit [owner stop](CONTRACT.md#durable-runtime) cancels the active delegations on that thread.
 `agent_stop` cancels the exact active task.
 Cancellation cannot undo effects that already occurred.
 The runtime never replays a task automatically.
 
 Use `agent_input` to continue an inactive task.
+Each assignment gets a [step budget](../src/alma/subagent-budget.mjs) of 100 by default.
+Set `max_steps` from 10 to 500 on `agent_start` or normal `agent_input`.
+A continuation keeps the previous limit unless you supply a new one.
+A steer cannot change the limit.
+One model response with multiple tool calls uses one step.
+The child receives reminders during the last fifth of its budget.
+The final step permits a report only.
+
 For a running assignment, read `taskId` and `turn` with `agent_status` and `block: false`.
 Send both values with `mode: "steer"` and the new `request` to `agent_input`.
 The `queued` receipt confirms only that the host received the message.
@@ -131,15 +147,16 @@ The display keeps completed answers.
 
 Each member has a separate Durable conversation for each room.
 The model receives its current role, the question, and recent public rounds with completed answers.
-It receives no direct messages, other roles, assignment records, notes, or tools.
+All selected members receive the same history.
+The host marks the recipient's own answers in each copy.
+The model receives no direct messages, other roles, assignment records, notes, or tools.
 The current round cannot supply context to another member of that round.
 The display identifies the author at admission.
 The resident sends drafts only in private reads and discards them at the end of the turn.
 
-The implementation adapts Alma 0.4.3098 under its [MIT license](../src/agent-tasks/ALMA-LICENSE).
-The [registry](https://github.com/yetone/alma/blob/45ee5e9600dd29d1c85a0ca3a645c7e33705a02b/server-go/internal/bots/registry.go) separates identities, direct threads, and room members.
-The [mention parser](https://github.com/yetone/alma/blob/45ee5e9600dd29d1c85a0ca3a645c7e33705a02b/server-go/internal/bots/mentions.go) uses Unicode boundaries and the longest applicable name.
-The [room scheduler](https://github.com/yetone/alma/blob/45ee5e9600dd29d1c85a0ca3a645c7e33705a02b/server-go/internal/bots/room_lanes.go) separates work by room and member.
+The [Alma port](CONTRACT.md#durable-runtime) separates identities, direct threads, and room members.
+The [mention parser](https://github.com/yetone/alma/blob/3bf6b2f674418c2fb5240bb81598e7f439d32ed7/server-go/internal/bots/mentions.go) uses Unicode boundaries and the longest applicable name.
+The [room scheduler](https://github.com/yetone/alma/blob/3bf6b2f674418c2fb5240bb81598e7f439d32ed7/server-go/internal/bots/room_lanes.go) separates work by room and member.
 DeskOS also applies its host capacity and authorization checks.
 
 ## Child capabilities

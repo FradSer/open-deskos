@@ -10,6 +10,22 @@ import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { callableNames, fixtureModel, offlineRuntime, assistant, visibleTools } from './helpers/pi-fixture.mjs'
 
+test('child procedure guidance follows only its current readable tools', async () => {
+  const names = ['experience_list', 'experience_read', 'agent_skill_read']
+  const allowed = new Set(names)
+  const turn = createToolTurn({ child: true, catalog: () => names.map(name => ({ name })),
+    canActivate: name => allowed.has(name), select: () => assert.fail('No parent selection') })
+  const { context } = await turn.prepare('Use the requested procedure.')
+  assert.match(context, /agent_skill_read.*Skill/)
+  assert.match(context, /experience_read.*ref/)
+  assert.match(context, /experience_list.*method/)
+  allowed.delete('experience_read')
+  allowed.delete('agent_skill_read')
+  assert.doesNotMatch((await turn.prepare('Continue.')).context, /experience_read|agent_skill_read|read the full procedure/)
+  allowed.clear()
+  assert.equal((await turn.prepare('Finish.')).context, 'Available tools for this turn: [].')
+})
+
 async function resident(t, plans, agentPlugins) {
   const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'odk-alma-selection-')))
   await isolateAgentDirectory(t, stateDir)
@@ -143,6 +159,30 @@ test('selection references exclude private records and tolerate a missing watch'
   await turn.prepare('next')
   assert.deepEqual(issued[1].references, {})
   assert.deepEqual(issued[1].history, [])
+})
+
+for (const stop of ['timeout', 'owner']) test('a pending history read observes the analysis ' + stop, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const history = Promise.withResolvers()
+  const caller = new AbortController()
+  let readSignal, calls = 0
+  const turn = createToolTurn({
+    timeoutMs: 50, getAnalysisContext: signal => { readSignal = signal; return history.promise },
+    catalog: () => [{ name: 'read', annotations: { readOnlyHint: true } }, { name: 'action' }],
+    select: async () => { calls++; return { tools: ['action'] } },
+  })
+  const result = turn.prepare('first', caller.signal)
+  const done = stop === 'timeout' ? result : assert.rejects(result, { name: 'AbortError' })
+  if (stop === 'timeout') t.mock.timers.tick(50)
+  else caller.abort()
+  const completed = await Promise.race([done.then(() => true), new Promise(resolve => setImmediate(() => resolve(false)))])
+  assert.equal(completed, true, 'the reply is still waiting for history')
+  assert.equal(readSignal.aborted, true)
+  history.resolve([{ role: 'user', text: 'late' }])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls, 0)
+  if (stop === 'timeout') assert.deepEqual([...turn.getSelected()], ['read'])
+  else assert.equal(turn.getSelected(), undefined)
 })
 
 test('analysis timeout keeps only installed read-only defaults even if selection finishes late', async () => {

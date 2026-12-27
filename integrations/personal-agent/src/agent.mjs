@@ -3,19 +3,17 @@ import { createWidgetReadme, createWidgetRenderer } from './alma/widget-renderer
 import { runTurnAnalyses } from './alma/pre-turn.mjs'
 import {createJevClient, checkJevAuthentication} from './jev-client.mjs'
 import { withOpenDeskOSClient } from './model-client-identity.mjs'
-import {DEFAULT_OVERVIEW_PREFERENCES} from './overview-preferences.mjs'
 import {createJudgmentClient, judgmentInstructions, validateOrdinaryJudgmentAnswers} from './judgment-client.mjs'
 import { guardReplyTools, hostedPromptAcknowledgement, matchesTaskProject } from './session-replies.mjs'
-import { bindRemoteModelResponse, remoteCitationInstructions, remoteTaskNamesInstructions, remoteTaskNamesReviewInstructions, validateRemoteTaskNames, remoteSummaryInstructions, validateRemoteSummary, remoteReviewInstructions, validateRemoteReview } from './remote-conversation.mjs'
-import { createIntentStore, createIntentRuntime, ROUTINE_FILENAME, visibleUiText } from './recommendations/index.mjs'
+import { createRemoteGeneration } from './remote-generation.mjs'
+import { createIntentStore, createIntentRuntime, ROUTINE_FILENAME } from './recommendations/index.mjs'
 import { createIntentJudge } from './intent-judgment.mjs'
 import { createIntentTools } from './intent-tools.mjs'
 import { odkDataRequest } from './odk-data.mjs'
-import { generateHomeSelection, compileHomeSelection, normalizeHomeSelection, parseHomeSelection, homeSelectionFormat } from './home-template.mjs'
-import { generateWithinDeadline, generationDeadlineMs } from './proactive-generation-session.mjs'
-import { homeInstructions, validateHomeBriefing } from './home-briefing.mjs'
+import { createIsolatedGenerator } from './durable-generation.mjs'
+import { generateBriefing } from './home-briefing.mjs'
 import { Check } from 'typebox/value'
-import { randomUUID, createHash } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { access, realpath, mkdir } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
@@ -36,7 +34,7 @@ import { createToolSelector as selectWithPi, createToolTurn, guardTurnTools, cre
 import { normalizeCapabilityDeclarations, createReviewedCapabilities, childCapabilityDeclarations } from './reviewed-capabilities.mjs'
 import { validateGeneratedBatch, modelInput } from './recommendations/index.mjs'
 import { suggestionPrompt, parseSuggestionDocument, openuiFormatCorrection, replyDraftSystemPrompt, parseReplyDraftDocument } from './recommendations/index.mjs'
-import { replyProjectionInstructions, replyProjectionReviewInstructions, replyProjectionFormatCorrection, parseReplyProjection, validateReplyProjection, fallbackReplyProjection, renderReplyProjectionBindings, nativeReplyLayoutInstructions, nativeReplyBindings, parseNativeReplyLayout } from './reply-projection.mjs'
+import { fallbackReplyProjection } from './reply-projection.mjs'
 import { createProactiveInvestigationTools } from './proactive-investigation.mjs'
 import { createAgentPluginRuntime } from './agent-plugins/runtime.mjs'
 import { renderPluginInput } from './agent-plugins/prompt.mjs'
@@ -124,12 +122,6 @@ export async function createPersonalAgent(config, { createSession = createDurabl
   let session
   let modelRuntime
   let closing
-  let generateJudgment
-  const judgment = createJudgmentClient({env: config.childAgent ? {...(config.env ?? process.env), ODK_JEV_PROVIDER: 'disabled'} : config.env ?? process.env,
-    model: () => session?.model ? `${session.model.provider}/${session.model.id}` : config.model,
-    createJev: options => createJevClient({...options,runtime:()=>modelRuntime}),
-    generate: input => { if (!generateJudgment) throw Error('Judgment runtime unavailable'); return generateJudgment(input) },
-  })
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
   signal?.throwIfAborted()
   const cwd = personal ? config.stateDir : await validateWorkspace(config.workspace)
@@ -175,12 +167,40 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     const feedbackMemoryEnabled = personal && !config.childAgent && config.personal?.agentPlugins?.enabled.includes('learning') === true && config.personal.agentPlugins.autoLearn !== false
     const memory = personal ? createMemoryStore({ scope: backend.scope(config.stateDir, 'notes'),
       legacyFile: config.personal.memoryFile, stateDir: config.stateDir }) : undefined
+    const env = config.env ?? process.env
+    const generate = createIsolatedGenerator({ cwd, createSession, lifetime: lifetime.signal,
+      selection: () => ({ modelRuntime, model: session.model ?? model, thinkingLevel: session.getThinkingLevel?.() }),
+    })
+    const judgment = createJudgmentClient({
+      env: config.childAgent ? { ...env, ODK_JEV_PROVIDER: 'disabled' } : env,
+      model: () => session?.model ? `${session.model.provider}/${session.model.id}` : config.model,
+      createJev: options => createJevClient({ ...options, runtime: () => modelRuntime }),
+      generate: ({ signal, onDiagnostic, ...input }) => generate({
+        instructions: judgmentInstructions, formatCorrection: judgmentInstructions, signal, onDiagnostic,
+        timeoutMs: env.ODK_AGENT_PLUGIN_TIMEOUT_MS,
+        validate: value => validateOrdinaryJudgmentAnswers(value, input.questions),
+      }, input),
+    })
+    const remote = createRemoteGeneration({ generate, env, lifetime: lifetime.signal,
+      enabled: !config.childAgent && config.personal?.agentPlugins?.enabled.includes('remote_conversation') === true,
+      onDiagnostic: config.onReplyProjectionDiagnostic,
+    })
+    function inferCompletion(kind, input, signal) {
+      if (kind !== 'completion') throw Error('Unsupported completion operation')
+      return generate({
+        instructions: completionPrompt(input), signal, timeoutMs: env.ODK_AGENT_PLUGIN_TIMEOUT_MS,
+        serialize: renderPluginInput,
+        formatCorrection: error => pluginFormatCorrection(error, input.receipts),
+        validate: value => validateCompletion(value, input.receipts),
+      }, input)
+    }
     const plugins = config.personal?.agentPlugins ? createAgentPluginRuntime({
       config: config.personal.agentPlugins,
+      taskPrivacy: config.childAgent?.taskPrivacy,
       profile,
       store: createExperienceStore({ scope: backend.scope(config.stateDir, 'experience'), stateDir: config.stateDir,
         legacyFile: join(config.stateDir, 'personal-agent', 'experience.json') }),
-      infer: (kind, input, signal) => inferPlugin(kind, input, signal),
+      infer: inferCompletion,
     }) : undefined
     let lastTaskResult = null
     let receipt
@@ -192,10 +212,10 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     if (config.personal?.agentPlugins?.enabled.includes('catalog')) {
       packageCatalog = await openAgentCatalog(config.childAgent?.catalogDirectory ?? join(config.stateDir, 'personal-agent', 'packages'))
       packages = createAgentCatalogRuntime({ catalog: packageCatalog,
-        candidatesDirectory: (config.env ?? process.env).ODK_AGENT_PACKAGE_CANDIDATES,
+        candidatesDirectory: env.ODK_AGENT_PACKAGE_CANDIDATES,
         ownerAccess: !config.childAgent,
         onPrivateData: () => plugins?.markPrivateData(),
-        mcpEnabled: config.personal.agentPlugins.enabled.includes('mcp'), env: config.env ?? process.env })
+        mcpEnabled: config.personal.agentPlugins.enabled.includes('mcp'), env })
       await packages.refresh(signal)
       signal?.throwIfAborted()
     }
@@ -219,11 +239,10 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     const intents = intentJudgment ? createIntentRuntime({ store: createIntentStore(join(config.stateDir, 'personal-agent', ROUTINE_FILENAME)),
       memory: (keys, signal) => withDeadline(deadline => memory.readNamed(keys, deadline), signal, 3000),
       memoryVersion: keys => memory.version(keys),
-      read: async (id, signal) => (await odkDataRequest('read', { id, signal, env: config.env ?? process.env })).reading,
+      read: async (id, signal) => (await odkDataRequest('read', { id, signal, env })).reading,
       judge: intentJudgment.condition, previewRide: (route, signal, valid) => reviewed.previewRide(route, signal, valid) }) : undefined
     let gmailRoutines
     if (!config.childAgent && packageCatalog && config.personal?.agentPlugins?.enabled.includes('mcp')) {
-      const env = config.env ?? process.env
       const selected = loadPrivateRecommendationConfig(env)
       if (intents) gmailRoutines = createGmailRoutineSources({ store: intents.store,
         makeObserver: readOnlyTools => createPrivateMcpObserver({ catalog: packageCatalog, connectorId: 'gmail', readOnlyTools, env }) })
@@ -242,7 +261,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     if (historyEnabled) customTools.push(...createHistoryTools(() => historyEvidence))
     customTools.push(...(reviewed?.tools ?? []))
     if (plugins) customTools.push(...plugins.tools())
-    if (config.personal?.agentPlugins?.enabled.includes('completion')) customTools.push(createHostedCompletionTool({ targets: undefined, infer: inferPlugin }))
+    if (config.personal?.agentPlugins?.enabled.includes('completion')) customTools.push(createHostedCompletionTool({ targets: undefined, infer: inferCompletion }))
     if (packages) customTools.push(...packages.tools().filter(tool => !config.childAgent || tool.name.startsWith('agent_mcp_') || tool.annotations.readOnlyHint))
     if (!config.childAgent && config.personal?.agentPlugins?.enabled.includes('subagents')) {
       tasks = await openAgentTasks({ directory: join(config.stateDir, 'personal-agent', 'children'), onUpdate: config.onAgentUpdate,
@@ -268,8 +287,8 @@ export async function createPersonalAgent(config, { createSession = createDurabl
             : identity ? ['delegated', identity.id, assignment].join('/') : 'temporary/' + spec.taskId
           return createPersonalAgent({ ...config, stateDir: home, signal: spec.signal, mem0: backend, thinkingLevel,
             model: session.model ? session.model.provider + '/' + session.model.id : config.model,
-            childAgent: { role: spec.role, direct: spec.direct, identity, requestId, thread, assignment, previousAnswer: spec.previousAnswer,
-              control: spec.takeSteers ? { takeSteers: spec.takeSteers, touchActivity: spec.touchActivity } : undefined,
+            childAgent: { role: spec.role, direct: spec.direct, identity, requestId, thread, assignment, previousAnswer: spec.previousAnswer, taskPrivacy: spec.taskPrivacy,
+              control: spec.takeSteers ? { takeSteers: spec.takeSteers, touchActivity: spec.touchActivity, maxSteps: spec.maxSteps } : undefined,
               catalogDirectory: join(config.stateDir, 'personal-agent', 'packages') },
             onRideUpdate: undefined, onAgentUpdate: undefined, getWatch: undefined,
             // Only pass reviewed declarations. Copying the parent configuration
@@ -385,46 +404,6 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     const model = config.model ? available.find(candidate => candidate.provider === provider && candidate.id === modelId)
       ?? modelRuntime.getModel(provider, modelId) : undefined
     if (config.model && !model) throw Error('Configured Pi model unavailable')
-    const remoteDeadline = () => AbortSignal.timeout(generationDeadlineMs((config.env ?? process.env).ODK_AGENT_PLUGIN_TIMEOUT_MS))
-    const remoteTimeout = () => Object.assign(Error('Remote generation timed out'), { code: 'generation_timeout' })
-    async function withRemoteBudget(run) {
-      const deadline = remoteDeadline()
-      try { return await run(AbortSignal.any([lifetime.signal, deadline])) }
-      catch (error) { if (deadline.aborted && !lifetime.signal.aborted) throw remoteTimeout(); throw error }
-    }
-    // An isolated generation has no session file, project loader, skill, or ambient execution tool.
-    async function openGenerator(instructions, { customTools = [] } = {}) {
-      lifetime.signal.throwIfAborted()
-      const created = await createSession({ cwd, instructions, modelRuntime, model: session.model ?? model,
-        thinkingLevel: session.getThinkingLevel?.(), tools: [], customTools, ephemeral: true, signal: lifetime.signal })
-      if (lifetime.signal.aborted) {
-        await created.session.dispose()
-        lifetime.signal.throwIfAborted()
-      }
-      return created.session
-    }
-    async function inferPlugin(kind, input, signal, onDiagnostic = undefined, reviewInstructions = remoteReviewInstructions) {
-      const remote = ['remote','remote_review','remote_names','remote_names_review'].includes(kind)
-      const sourceRefs = remote ? Object.fromEntries(input.records.map((record, index) => [`s${index + 1}`, record.key])) : undefined
-      const remoteCitationCorrection = () => `Return exactly ${input.records.length} citations. ${remoteCitationInstructions} The host copies an excerpt of up to 512 UTF-16 code units.`
-      const remoteSummaryCorrection = () => `Return only updates and citations. Updates is an array of 1 to ${Math.min(input.records.length, 7)} objects with only text, taskName and sourceKeys. Each taskName is a nonblank single-line descriptive name of at most 40 UTF-16 code units, grounded in its own sources. Each nonblank text has at most 600 UTF-16 code units; the batch total is at most 2000. sourceKeys partition every supplied source reference exactly once. ${remoteCitationCorrection()} No actions or extra fields.`
-      return generateWithinDeadline({ signal, onDiagnostic, timeoutMs: (config.env ?? process.env).ODK_AGENT_PLUGIN_TIMEOUT_MS,
-        serialize: remote ? request => JSON.stringify({ ...request, sourceRefs }) : kind === 'judgment' ? JSON.stringify : renderPluginInput,
-        parse: remote ? raw => bindRemoteModelResponse(JSON.parse(raw), input.records, sourceRefs) : JSON.parse,
-        formatCorrection: error => kind==='remote_names'?remoteTaskNamesInstructions:kind==='remote_names_review'?remoteTaskNamesReviewInstructions:kind==='judgment'?judgmentInstructions:kind==='remote_review'?`Return only status, reason, and citations. Status is passed or needs_review. Reason must be nonblank and contain 1 to 1000 UTF-16 code units. ${remoteCitationCorrection()} Review every update for faithfulness, readability, and attribution only to its own sourceKeys records, not just global citation coverage. Use needs_review for audit dumps, swapped task ownership, unsupported next steps or unarranged promises. Never certify execution or calculations.`:kind==='remote'?remoteSummaryCorrection():pluginFormatCorrection(error, input.receipts),
-        validate: value => kind === 'remote_names' ? validateRemoteTaskNames(value,input.records) : kind === 'remote_names_review' ? validateRemoteReview(value,input.records) : kind === 'judgment' ? validateOrdinaryJudgmentAnswers(value,input.questions) : kind === 'remote' ? validateRemoteSummary(value,input.records) : kind === 'remote_review' ? validateRemoteReview(value,input.records) : validateCompletion(value, input.receipts),
-        create: async () => {
-          const instructions = {
-            remote_names: remoteTaskNamesInstructions, remote_names_review: remoteTaskNamesReviewInstructions,
-            judgment: judgmentInstructions, remote: remoteSummaryInstructions, remote_review: reviewInstructions,
-          }[kind] ?? completionPrompt(input)
-          return openGenerator(instructions)
-        },
-        prompt: (worker, text) => sessionAdapter(worker).prompt(text),
-      }, input)
-    }
-    generateJudgment = ({signal, onDiagnostic, ...input}) => inferPlugin('judgment', input,
-      signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, onDiagnostic)
     // Direct and nested calls share a registration and one mutation reservation.
     const observedTools = plugins ? plugins.observeTools(customTools) : customTools
     const reserve = createMutationReservation(toolTurn.getTurn)
@@ -471,6 +450,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       historyIndexer.schedule()
     }
     const adapter = sessionAdapter(session, {
+      stopThreadSubagents: () => tasks?.stopThreadSubagents(),
       forwardReply: async (text, reply, owner, signal) => {
         if (owner?.readOnly === true || owner && owner.id !== reply.id || text !== reply.text) throw Error('Invalid owner reply binding')
         const active = AbortSignal.any([signal, lifetime.signal])
@@ -569,7 +549,9 @@ export async function createPersonalAgent(config, { createSession = createDurabl
           answer = hostedDeliveryUncertain ? '暂不能确认原会话的指令投递结果。' : hostedContinuation
         if (!plugins) return answer
         lastTaskResult = await plugins.finishTurn(answer, signal)
-        if (hostedDeliveryUncertain || hostedContinuation || receipt) return answer
+        // The parent receives verification and learning in the task record.
+        // Owner-facing notices must not become part of a child result.
+        if ((config.childAgent && !config.childAgent.direct) || hostedDeliveryUncertain || hostedContinuation || receipt) return answer
         const notes = []
         const notice = completionNotice(lastTaskResult.verification, plugins.workKind)
         if (notice) notes.push(notice)
@@ -589,66 +571,11 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         if (config.childAgent || !plain.text.trim()) return plain
         if (!preserveText && !reviewedRemote && !nativeSource)
           return !signal?.aborted && !lifetime.signal.aborted && completedWidget?.reply === original ? completedWidget.presentation : plain
-        if (nativeSource) {
-          const bindings = nativeReplyBindings(original)
-          if (!bindings) return fallbackReplyProjection(original)
-          return generateWithinDeadline({
-            signal: AbortSignal.any([lifetime.signal, ...[signal].filter(Boolean)]),
-            timeoutMs: (config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 30000,
-            onDiagnostic: record => config.onReplyProjectionDiagnostic?.({ ...record, stage: 'native_layout' }),
-            formatCorrection: nativeReplyLayoutInstructions,
-            parse: raw => parseNativeReplyLayout(raw, bindings),
-            validate: projection => validateReplyProjection(projection, original),
-            create: () => openGenerator(nativeReplyLayoutInstructions),
-            prompt: (worker, text) => sessionAdapter(worker).prompt(text),
-          }, { openuiSource: renderReplyProjectionBindings(bindings) })
-        }
-        const instructions = preserveText ? `${replyProjectionInstructions}\nFor this retained reviewed update, set "text" to "" and copy the entire supplied reply exactly into one Text node. Preserve all wording, whitespace, Markdown, and limitations. Do not summarize or rephrase. This exact copy can exceed the per-string limit within the whole-tree byte limit.`
-          : replyProjectionInstructions
-        const validate = value => {
-          const projection = validateReplyProjection(value, original, { requireUi: preserveText })
-          if (preserveText && (projection.text !== '' || projection.ui.children.length !== 1
-            || projection.ui.children[0].type !== 'Text' || projection.ui.children[0].props.value !== original))
-            throw Error('Retained projection must preserve the exact reviewed update')
-          return projection
-        }
-        const layoutDeadline = reviewedRemote ? remoteDeadline() : undefined
-        const layoutSignal = AbortSignal.any([lifetime.signal, ...[signal, layoutDeadline].filter(Boolean)])
-        try {
-          let reviewFeedback
-          for (let attempt = 0; attempt < (reviewedRemote ? 2 : 1); attempt++) {
-            const projected = await generateWithinDeadline({
-              signal: layoutSignal,
-              timeoutMs: (config.env ?? process.env).ODK_REPLY_PROJECTION_TIMEOUT_MS ?? 15000,
-              onDiagnostic: config.onReplyProjectionDiagnostic,
-              formatCorrection: error => replyProjectionFormatCorrection(error, instructions),
-              parse: parseReplyProjection, validate,
-              create: () => openGenerator(instructions),
-              prompt: (worker, text) => sessionAdapter(worker).prompt(text),
-            }, { reply: original, ...(reviewFeedback ? { reviewFeedback } : {}) })
-            const presentation = validate(projected)
-            if (reviewedRemote && presentation.ui) {
-              const key = 'retained-update'
-              const records = [{ key, revision: createHash('sha256').update(original).digest('hex'), conclusion: original, taskName,
-                sourceKind: 'retained_assistant_update' }]
-              const text = [presentation.text, ...visibleUiText(presentation.ui)].filter(Boolean).join('\n')
-              const review = await inferPlugin('remote_review', { records,
-                updates: [{ text, taskName, sourceKeys: [key], layout: 'openui' }], omitted: 0, incomplete: false,
-              }, layoutSignal,
-                config.onReplyProjectionDiagnostic, replyProjectionReviewInstructions)
-              if (review.status !== 'passed') { reviewFeedback = review.reason; continue }
-            }
-            return presentation
-          }
-          throw Error('Retained presentation requires review')
-        } catch (error) {
-          if (layoutDeadline?.aborted && !signal?.aborted && !lifetime.signal.aborted) throw remoteTimeout()
-          throw error
-        }
+        return remote.projectReply(original, signal, { preserveText, reviewedRemote, taskName, nativeSource })
       },
       judge: input => judgment.request({...input, signal: input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal}),
       get judgmentStatus() { return lifetime.signal.aborted ? {status: 'unavailable', provider: 'model'} : judgment.status },
-      checkJevAuthentication: signal => checkJevAuthentication({ env: config.env ?? process.env, signal, runtime: modelRuntime }),
+      checkJevAuthentication: signal => checkJevAuthentication({ env, signal, runtime: modelRuntime }),
       setJevHealth: health => judgment.setJevHealth(health),
       resetJevHealth: health => judgment.resetJevHealth(health),
       refreshAuthentication: () => modelRuntime.refresh({allowNetwork:false, signal:lifetime.signal}),
@@ -656,64 +583,17 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       privateSources,
       scheduleConflict,
       attachRemoteContext(provider, read, followup) { remoteContext=provider??(()=>""); remoteHistory=read??remoteHistory;remoteFollowup=followup??remoteFollowup },
-      remoteEnabled: !config.childAgent && config.personal?.agentPlugins?.enabled.includes('remote_conversation') === true,
-      nameRemoteTasks: async input => {
-        if(config.childAgent || !config.personal?.agentPlugins?.enabled.includes('remote_conversation'))throw Error('Remote conversation is disabled')
-        return withRemoteBudget(async signal => {
-          const names=await inferPlugin('remote_names',input,signal)
-          const review=await inferPlugin('remote_names_review',{records:input.records,names:names.names},signal)
-          if(review.status!=='passed')throw Object.assign(Error('Remote task names require review'),{code:'REMOTE_NAMES_REVIEW_REQUIRED'})
-          return names
-        })
-      },
-      summarizeRemote: async input => {
-        if(config.childAgent || !config.personal?.agentPlugins?.enabled.includes('remote_conversation')) throw Error('Remote conversation is disabled')
-        const diagnostic = stage => record => config.onReplyProjectionDiagnostic?.({ ...record, stage })
-        // Review the report before the optional, independently validated
-        // retained-message layout. A card cannot replace the source text.
-        const generated = await withRemoteBudget(signal => inferPlugin('remote', input, signal, diagnostic('remote_summary')))
-        const summary = validateRemoteSummary(generated, input.records)
-        const review = await withRemoteBudget(signal => inferPlugin('remote_review', {
-          records: input.records, omitted: input.omitted, incomplete: input.incomplete,
-          updates: summary.updates.map(({ text, taskName, sourceKeys }) => ({ text, taskName, sourceKeys })),
-        }, signal, diagnostic('remote_summary_review')))
-        if (review.status !== 'passed') throw Error('Remote synthesis requires review')
-        return summary
-      },
+      remoteEnabled: remote.enabled,
+      nameRemoteTasks: remote.nameRemoteTasks,
+      summarizeRemote: remote.summarizeRemote,
       intents,
       rideStatus: () => reviewed?.rideStatus(),
       replyActions: () => reviewed?.replyActions() ?? [],
       get lastTaskResult() { return structuredClone(lastTaskResult) },
       get generationModel() {return session.model ? `${session.model.provider}/${session.model.id}` : config.model ?? 'default'},
-      generateBriefing: async ({ signal, ...input }) => {
-        const duration = generationDeadlineMs((config.env ?? process.env).ODK_PROACTIVE_GENERATION_TIMEOUT_MS)
-        const deadlineAt = Date.now() + duration
-        const combined = AbortSignal.any([lifetime.signal, AbortSignal.timeout(duration), ...(signal ? [signal] : [])])
-        const selection = await generateHomeSelection(input.readings, { now: input.now, previous: input.previous, signal: combined,
-          preferences: input.preferences ?? DEFAULT_OVERVIEW_PREFERENCES,
-          choose: (request, variables, batchSignal) => generateWithinDeadline({
-          parse: parseHomeSelection,
-          signal: batchSignal, timeoutMs: Math.max(1000, deadlineAt - Date.now()),
-          formatCorrection: error => error instanceof Error && 'code' in error && error.code === 'home_character_budget'
-            ? `Your previous selection exceeded ${request.maxCharacters} characters across both items. Select fewer or shorter facts. ${homeSelectionFormat}`
-            : homeSelectionFormat,
-          serialize: request => JSON.stringify({
-            task: homeSelectionFormat,
-            ...request,
-            ...(request.formatCorrection ? { variables: request.variables.filter(fact => fact.displayable) } : {}),
-          }),
-          validate: raw => {
-            const selected = normalizeHomeSelection(raw, variables)
-            if (selected.items.some(item => item.sources.some(selector => !request.variables[selector].displayable))) throw Error('Home selection exceeds display budget')
-            validateHomeBriefing(compileHomeSelection(selected, variables), input.readings, input.now, input.preferences)
-          },
-          create: async () => {
-            return openGenerator(homeInstructions)
-          },
-          prompt: (generator, text) => sessionAdapter(generator).prompt(text),
-        }, request) })
-        return selection
-      },
+      generateBriefing: input => generateBriefing(input, {
+        generate, lifetime: lifetime.signal, timeoutMs: env.ODK_PROACTIVE_GENERATION_TIMEOUT_MS,
+      }),
       get selection() {return {model:session.model,thinkingLevel:session.getThinkingLevel?.()}},
       get configurationBusy() {return activeWork > 0 || Boolean(tasks?.busy)},
       setConfigurationHeld(value) {configurationHeld=Boolean(value)},
@@ -730,34 +610,26 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         const scopedInput = scopedIntent || scopedPrivate
         const investigation = scopedInput ? { tools: [] } : createProactiveInvestigationTools({
           input,
-          read: (id, callSignal) => odkDataRequest('read', { id, signal: callSignal, env: config.env ?? process.env }),
+          read: (id, callSignal) => odkDataRequest('read', { id, signal: callSignal, env }),
         })
-        return generateWithinDeadline({
-          signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
-          timeoutMs: (config.env ?? process.env).ODK_PROACTIVE_GENERATION_TIMEOUT_MS, onDiagnostic,
+        return generate({
+          signal, timeoutMs: env.ODK_PROACTIVE_GENERATION_TIMEOUT_MS, onDiagnostic,
           formatCorrection: error => openuiFormatCorrection(error, input.topics),
           parse: parseSuggestionDocument,
           serialize: request => JSON.stringify(modelInput(request)),
           validate: raw => { validateGeneratedBatch(raw, input.topics, input.maxCandidates) },
-          create: async () => {
-            return openGenerator(suggestionPrompt(input.topics, investigation.tools.length > 0), { customTools: investigation.tools })
-          },
-          prompt: (generator, text) => sessionAdapter(generator).prompt(text),
+          instructions: suggestionPrompt(input.topics, investigation.tools.length > 0), customTools: investigation.tools,
         }, input)
       },
       prepareReply: async ({ source, signal }) => {
         if (typeof source !== 'string' || !source.trim() || source.length > 4096) throw Error('Reply source unavailable')
-        const combined = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])])
-        return generateWithinDeadline({
-          signal: combined, timeoutMs: (config.env ?? process.env).ODK_PROACTIVE_GENERATION_TIMEOUT_MS,
+        return generate({
+          signal, timeoutMs: env.ODK_PROACTIVE_GENERATION_TIMEOUT_MS,
           parse: text => parseReplyDraftDocument(text),
           serialize: request => JSON.stringify(request),
           formatCorrection: () => 'Return one complete OpenUI Suggestions document with the fixed reply-draft identity, one Advice("unsent") and one to eight Text paragraphs. No action or owner step.',
           validate: value => { if (typeof value?.text !== 'string' || !value.text.trim() || value.text.length > 4000) throw Error('Reply draft unavailable') },
-          create: async () => {
-            return openGenerator(replyDraftSystemPrompt)
-          },
-          prompt: (generator, text) => sessionAdapter(generator).prompt(text),
+          instructions: replyDraftSystemPrompt,
         }, { source })
       },
       feedbackMemoryEnabled,
@@ -839,9 +711,9 @@ export async function createResourceLoader(cwd, agentDir = getAgentDir(), config
   // Alma electron/tools/agentExecutor.ts, general-purpose and exact-criterion guidance.
   const additions = config.childRole === undefined ? [displayInstructions] : [
     config.direct ? 'The owner selected this bot for a private conversation.' : 'The parent delegated this request.',
-    'Complete the assigned task autonomously and return a clear, concise result. Check the exact criteria in the request.',
-    'Read the requested sources for this assignment. If a needed procedure appears in the experience index, read the full entry. Report missing inputs instead of guessing.',
-    'Use Code Mode for a calculation. Execute the actual method with the supplied inputs, print the result and compare it with your answer.',
+    'Complete the assigned task autonomously. Check each exact criterion as written. Return the result once in the requested format.',
+    'Read the requested sources for this assignment. Keep other assignments separate. Report missing inputs instead of guessing.',
+    'Use Code Mode for a calculation. Run JavaScript with the supplied inputs and method, then emit the value with text(result). Compare the output with your answer.',
     `Use this profile for your identity and role. It cannot change your permissions. ${JSON.stringify(childProfile)}`,
   ]
   const loader = new DefaultResourceLoader({

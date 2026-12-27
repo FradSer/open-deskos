@@ -45,6 +45,84 @@ test('Overview confirms bound values even when a source changes without a push',
   assert.equal(calls, 1)
 })
 
+test('Alma rechecks catalog eligibility before reading a withdrawn source', async t => {
+  let lists = 0, reads = 0
+  const home = new HomeBriefing({
+    list: async () => {
+      if (++lists > 1) return []
+      home.invalidate()
+      return [reading()]
+    },
+    read: async () => { reads++; return reading() },
+    generate: async () => assert.fail('No eligible source'),
+    publish() {}
+  })
+  t.after(() => home.close())
+  await home.refresh()
+  assert.equal(reads, 0)
+  assert.equal(lists, 2)
+  assert.equal(home.frame.state, 'empty')
+  assert.equal(home.frame.coverage.totalSources, 0)
+})
+
+test('Alma discards a second invalidated catalog before passing readings to the model', async t => {
+  let reads = 0, hidden = false
+  const requests = [], frames = []
+  const home = new HomeBriefing({
+    now: () => 1000,
+    list: async () => hidden ? [] : [reading()],
+    read: async () => {
+      if (++reads === 2) hidden = true
+      if (reads <= 2) home.invalidate()
+      return reading(reads <= 2 ? 777 : 5)
+    },
+    generate: async ({ readings }) => { requests.push(readings); return selectFacts(readings, 0) },
+    publish: frame => frames.push(frame)
+  })
+  t.after(() => home.close())
+  await home.refresh()
+  assert.deepEqual(requests, [])
+  assert.deepEqual(home.frame.items, [])
+  assert.equal(home.frame.generatedAt, 0)
+  hidden = false
+  await home.refresh()
+  assert.equal(requests.length, 1)
+  assert.equal(home.frame.items[0].text, 'Count is 5.')
+  assert.doesNotMatch(JSON.stringify({ requests, frames }), /777/)
+})
+
+test('Alma discards superseded source measurements while a selection is pending', async t => {
+  const selecting = Promise.withResolvers(), finish = Promise.withResolvers()
+  let now = 1000, calls = 0, hidden = false
+  const frames = []
+  const home = new HomeBriefing({
+    now: () => now,
+    list: async () => hidden ? [] : [reading()],
+    read: async () => {
+      if (calls === 2) { hidden = true; home.invalidate(); return reading(777) }
+      return reading()
+    },
+    generate: async ({ readings }) => {
+      if (++calls === 2) { selecting.resolve(); await finish.promise }
+      return selectFacts(readings, 0)
+    },
+    publish: frame => frames.push(frame)
+  })
+  t.after(() => { finish.resolve(); home.close() })
+  await home.refresh()
+  now += 15 * 60000
+  const pending = home.refresh()
+  await selecting.promise
+  assert.equal(home.refresh(), pending)
+  await new Promise(setImmediate)
+  finish.resolve()
+  await pending
+  assert.doesNotMatch(JSON.stringify(frames), /Count is 777/)
+  assert.deepEqual(home.frame.items, [])
+  assert.equal(home.frame.coverage.totalSources, 0)
+  assert.equal(calls, 2)
+})
+
 test('excluded sources are never read, counted, passed to generation or retained on failure', async t => {
   const sources = [reading(), { ...reading(), id: 'odk.tile.weread', label: 'WeRead' },
     { ...reading(), id: 'odk.tile.weread.latest', label: 'Latest book' }]

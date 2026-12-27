@@ -1,9 +1,12 @@
-// Ported from yetone/alma 45ee5e9600dd29d1c85a0ca3a645c7e33705a02b
+// Ported from yetone/alma 3bf6b2f674418c2fb5240bb81598e7f439d32ed7
 // server-go/internal/afterturn/suggestions.go normalizeForComparison,
 // looksLikeCode and sanitizeSuggestions. See ../agent-tasks/ALMA-LICENSE.
 // OpenUI alternatives remain read-only. Reject a malformed set as a unit
 // rather than silently dropping one of the alternatives the owner should see.
 export const normalizeSuggestion = text => text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
+
+// Compare advice the same way in a batch, on refresh and in saved receipts.
+export const normalizeAdvice = text => normalizeSuggestion(text.normalize('NFKC'))
 
 function looksLikeCode(text) {
   if (/[{}()[\]<>]/.test(text) && !/^[（）【】「」]/.test(text)) return true

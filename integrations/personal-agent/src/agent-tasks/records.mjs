@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
+import { validSubagentMaxSteps } from '../alma/subagent-budget.mjs'
 import { checkProactivePath, createProactiveDirectory, readProactiveFile } from '../proactive-private.mjs'
 
 const LIMIT = 4 * 1024 * 1024
@@ -17,6 +18,9 @@ export const text = (value, limit, empty = false) => typeof value === 'string' &
   && Buffer.byteLength(value) <= limit && Buffer.from(value).toString('utf8') === value && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value)
 export const revision = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const pendingVerification = () => ({ status: 'needs_review', summary: 'Execution did not establish verified completion.' })
+// Legacy records have no source flag. The final verification status cannot
+// establish whether a transcript contains a private tool result.
+export const privateTaskHistory = task => task.privateData !== false || task.state === 'interrupted'
 // A saved bot has one worker. Preserve its turn order even if the clock repeats a millisecond.
 export const now = (after = undefined) => new Date(after ? Math.max(Date.now(), Date.parse(after) + 1) : Date.now()).toISOString()
 
@@ -42,7 +46,9 @@ export function validateState(state) {
   for (const identity of state.identities) validateIdentity(identity, true)
   if (new Set(state.identities.map(item => item.id)).size !== state.identities.length) throw Error('Duplicate saved agent identity')
   for (const task of state.tasks) {
-    if (!object(task, ['taskId', 'identity', 'role', 'request', 'state', 'response', 'verification', 'learning', 'createdAt', 'updatedAt', 'turn'])
+    if (!object(task, ['taskId', 'identity', 'role', 'request', 'state', 'response', 'verification', 'learning', 'createdAt', 'updatedAt', 'turn', 'privateData', 'maxSteps'])
+      || (task.maxSteps !== undefined && !validSubagentMaxSteps(task.maxSteps))
+      || (task.privateData !== undefined && typeof task.privateData !== 'boolean')
       || !TASK.test(task.taskId) || !STATES.includes(task.state) || !text(task.role, 4096, true) || !text(task.request, 8192)
       || !text(task.response, 16384, true) || !Number.isSafeInteger(task.turn) || task.turn < 1
       || !Number.isFinite(Date.parse(task.createdAt)) || !Number.isFinite(Date.parse(task.updatedAt))

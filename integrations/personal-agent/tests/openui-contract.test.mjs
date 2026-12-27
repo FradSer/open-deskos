@@ -3,7 +3,7 @@ import { OPENUI_EXAMPLE, OPENUI_EXAMPLES } from './fixtures/suggestion-examples.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  generationSystemPrompt, parseSuggestionDocument, openuiFormatCorrection,
+  generationSystemPrompt, suggestionPrompt, parseSuggestionDocument, openuiFormatCorrection,
   presentationRules, validateGeneratedBatch,
 } from '../src/recommendations/index.mjs'
 import { replyProjectionInstructions } from '../src/reply-projection.mjs'
@@ -33,6 +33,35 @@ test('the library generates the contract and carries host authority rules', () =
   assert.doesNotMatch(generationSystemPrompt, /preview\.items|boundedPreview|generationInstructions/)
   assert.doesNotMatch(generationSystemPrompt, /prefer the host prepare_reply action|requires a suggestion/)
   assert.doesNotMatch(generationSystemPrompt, /Do not add alternative workflows|OptionSet is only for choosing necessary parameters/)
+})
+
+test('batch syntax and missing Advice repairs show only the permitted control', () => {
+  for (const intentPreview of [true, false]) {
+    const topics = [{ id: 'private-topic', intentPreview, actions: [{ id: 'private-action' }] }]
+    const correction = openuiFormatCorrection(Object.assign(Error('private-draft'), { code: 'advice_required' }), topics)
+    assert.match(correction, /missing.*Advice/i)
+    for (const text of [suggestionPrompt(topics), correction]) {
+      assert.doesNotMatch(text, /private-(topic|action|draft)/)
+      const sample = text.split('\n').find(line => line.startsWith('root = Suggestions([Suggestion('))
+      assert.ok(sample, 'complete nonempty syntax example')
+      const [item] = parseSuggestionDocument(sample).suggestions
+      assert.ok(item.advice && item.evidenceIds.length)
+      assert.equal(Boolean(item.actionId), !intentPreview)
+      assert.equal(Boolean(item.nextStep), intentPreview)
+    }
+  }
+})
+
+test('an invalid argument count returns only a trusted component signature', () => {
+  const draft = 'root = Suggestions([Suggestion([Advice("private-draft"),Row([Badge("value")],"row"),ApprovedAction("test")],"topic","key",["e0"])])'
+  assert.throws(() => parseSuggestionDocument(draft), error => {
+    const correction = openuiFormatCorrection(error)
+    assert.match(correction, /Row\(children: any\[\]\)/)
+    assert.doesNotMatch(correction, /private-draft|Badge|test/)
+    return true
+  })
+  const forged = { code: 'component_arguments', component: 'private-draft' }
+  assert.doesNotMatch(openuiFormatCorrection(forged), /private-draft/)
 })
 
 test('the model sees the same list element types enforced on visible cards', () => {
@@ -203,6 +232,9 @@ test('reply draft documents reuse shared primitives and return only an unsent no
   assert.match(replyDraftSystemPrompt, /reply-draft/)
   assert.doesNotMatch(replyDraftSystemPrompt, /simplified Chinese|回复草稿/i)
   assert.match(replyDraftSystemPrompt, /Advice\("unsent"\)/)
+  const sample = replyDraftSystemPrompt.split('\n').find(line => line.startsWith('root = Suggestions([Suggestion('))
+  assert.ok(sample)
+  assert.match(parseReplyDraftDocument(sample, 'en').text, /^Unsent draft\./)
   assert.deepEqual(parseReplyDraftDocument(doc, 'zh-CN'), { text: '回复草稿，尚未发送。\n\n您好，感谢邀请。\n\n这个时间方便，期待交流。' })
   assert.match(parseReplyDraftDocument(doc, 'en-US').text, /^Unsent draft\.\n\n/)
   assert.throws(() => parseReplyDraftDocument(doc.replace('unsent', 'Draft not sent. Already sent.')))

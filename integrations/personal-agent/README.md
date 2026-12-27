@@ -98,6 +98,7 @@ LF-delimited JSON (not an HTTP endpoint):
 {"v":1,"type":"status"}
 {"v":1,"type":"toggle"}
 {"v":1,"type":"cancel_recording"}
+{"v":1,"type":"stop_turn","ownerTurnId":"cb15657d-1dfe-444d-9b06-4abf0a5f8b90"}
 ```
 
 Status queries receive an immediate snapshot.
@@ -130,6 +131,15 @@ Failure replaces partial output with safe recovery text and retains the transcri
 A new recording or shutdown clears both fields.
 Late callbacks and timers cannot change finished requests.
 The service ignores toggles while it processes a request.
+
+**Stop response** is available during `thinking` when the resident advertises `stopInput: true`.
+Send `stop_turn` with the exact `ownerTurnId` from that status.
+The resident ignores a repeated or obsolete ID.
+It withdraws the control immediately and clears the draft after it accepts the stop.
+The next turn must wait for cleanup.
+An operation that already started can still take effect.
+See [generation ownership](docs/CONTRACT.md#durable-runtime) for the effect on child tasks.
+
 Toggle begins recording and a second toggle submits manually.
 `cancelInput: true` advertises explicit recording cancellation.
 Clients send `cancel_recording` only when the resident advertises this capability and reports `recording`.

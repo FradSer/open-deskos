@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { isPtcDenylisted } from './alma/active-tools.mjs'
 import { subagentProjection } from './alma/steer-fold.mjs'
+import { budgetStep, DEFAULT_SUBAGENT_MAX_STEPS, validSubagentMaxSteps } from './alma/subagent-budget.mjs'
 import { applyTurnContext, dateReminder, placePackageContexts, withoutPreviousAdmission } from './alma/turn-context.mjs'
 import { minimatch } from 'minimatch'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { collapseSystemMessages, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
-import { CompactionTask, defineDoc, defineExtension, GenerationTask, hook, LiveDoc, ToolTask, wrapTool } from '@earendil-works/pi-durable'
+import { CompactionEntry, CompactionTask, defineDoc, defineExtension, GenerationTask, hook, LiveDoc, ToolTask, wrapTool } from '@earendil-works/pi-durable'
 import { createReadTool } from '@earendil-works/pi-durable/tools'
 import { createReadOnlyTools, createFindTool, generateSummary } from '@earendil-works/pi-coding-agent'
 import { openDurableRuntime, durableCapability, createPiExecutionTarget } from './durable-runtime.mjs'
@@ -92,7 +93,7 @@ function residentModels(source, admissions, current) {
       return source.streamSimple(model, context, options)
     }
     if (!approval || !current(approval.requestId)) throw Error('Missing current model admission')
-    const events = source.streamSimple(model, context, options)
+    const events = source.streamSimple(model, context, approval.toolChoice ? { ...options, toolChoice: approval.toolChoice } : options)
     return approval.privateRounds ? privateResponseStream(events, approval.privateRounds) : events
   }
   return projectModelMethods(source, key => key === 'streamSimple' ? stream : undefined)
@@ -237,7 +238,7 @@ function inspectionTools(cwd, target) {
  * customTools?: import('@earendil-works/pi-coding-agent').ToolDefinition[], tools?: string[],
  * thinkingLevel?: import('@earendil-works/pi-ai').ModelThinkingLevel, instructions?: string, legacyDirectory?: string,
  * thread?: string, requestId?: string, discussion?: boolean,
- * subagent?: {takeSteers: () => string[], touchActivity?: () => void},
+ * subagent?: {takeSteers: () => string[], touchActivity?: () => void, maxSteps?: number},
  * durableDirectory?: string, ephemeral?: boolean, available?: readonly import('@earendil-works/pi-ai').Model<import('@earendil-works/pi-ai').Api>[], signal?: AbortSignal,
  * observeInspectionTools?: (tools: import('@earendil-works/pi-durable').ToolRegistration[]) => import('@earendil-works/pi-durable').ToolRegistration[],
  * observeCodeModeExecution?: (start: ComputationStart) => ((outcome: ComputationOutcome) => void)
@@ -249,12 +250,15 @@ export async function createDurableAgentSession(options, { createTarget = create
   const { cwd, customTools = [], modelRuntime, resourceLoader, settingsManager, ephemeral = false, durableDirectory } = options
   let { model, thinkingLevel } = await selectDurableModel({ modelRuntime, settingsManager, model: options.model,
     thinkingLevel: options.thinkingLevel, available: options.available, signal: options.signal })
+  options.signal?.throwIfAborted()
   if (options.discussion && (customTools.length || options.tools?.length || resourceLoader || options.legacyDirectory)) {
     throw Error('A room cannot load private skills, history, or capabilities')
   }
   if (options.subagent && (options.discussion || !/^(temporary|delegated)\//.test(options.thread ?? '') || !options.requestId?.startsWith('delegated/'))) {
     throw Error('Only delegated tasks can accept steers')
   }
+  const maxSteps = options.subagent ? options.subagent.maxSteps ?? DEFAULT_SUBAGENT_MAX_STEPS : undefined
+  if (maxSteps !== undefined && !validSubagentMaxSteps(maxSteps)) throw Error('Invalid subagent step budget')
   const target = !ephemeral && options.tools?.includes('read') ? createTarget({ cwd }) : undefined
   const inspection = target ? inspectionTools(cwd, target) : []
   const observedInspection = options.observeInspectionTools ? options.observeInspectionTools(inspection) : inspection
@@ -295,16 +299,34 @@ export async function createDurableAgentSession(options, { createTarget = create
     return Boolean(requestId && activeRequestId === requestId && !disposed && !context.abortSignal?.aborted
       && (!connector || connector.active))
   }
-  async function ownsRun(requestId, api, context) {
-    if (!runtime || !isActive(requestId, context)) return false
+  async function ownedRun(requestId, api, context) {
+    if (!runtime || !isActive(requestId, context)) return undefined
     const live = await api.snapshot(LiveDoc, api.conversationId, context)
     for (const id of live?.run?.inputs ?? []) {
       const submission = await runtime.harness.submission(id)
       const record = await submission?.status(context)
-      if (record?.type === 'input' && record.requestId === requestId && isActive(requestId, context)) return true
+      if (record?.type === 'input' && record.status === 'placed' && record.requestId === requestId && isActive(requestId, context)) {
+        return { entry: record.entry, turns: live.run.turns }
+      }
     }
-    return false
+    return undefined
   }
+  // Pi can keep only the latest tool exchange after a mid-run compaction.
+  // Recover just this submission, never an earlier message with similar text.
+  async function inputPosition(projected, saved, run, api, context) {
+    const index = projected.findLastIndex(message => message.role === 'user')
+    if (index >= 0 && ownerMessageText(projected[index]) === saved) return index
+    const { head } = await api.context(api.conversationId, context)
+    if (!CompactionEntry.is(head) || !(head.head > run.entry) || index < 0 ||
+        index !== projected.findIndex(message => message.role !== 'system') ||
+        ownerMessageText(projected[index]) !== ownerMessageText(head.model[0])) throw Error('Current owner request is missing')
+    const submitted = await api.entry(run.entry, context)
+    const input = submitted?.model?.[0]
+    if (!input || ownerMessageText(input) !== saved) throw Error('Current owner request is missing')
+    projected.splice(index + 1, 0, input)
+    return index + 1
+  }
+
   // Durable commits the tool checkpoint after beforeTool. Recheck at dispatch,
   // including nested Code Mode calls, if the catalog changed during that write.
   const wraps = capabilities.filter(tool => connectorTools.has(tool.name))
@@ -317,7 +339,7 @@ export async function createDurableAgentSession(options, { createTarget = create
   const authority = defineExtension({ name: 'odk.owner-turn-authority', wraps, hooks: [privateCompaction(admissions), hook(GenerationTask, {
     afterTools: async (entryId, _results, api, context) => {
       const requestId = activeRequestId
-      if (connector || !await ownsRun(requestId, api, context)) return undefined
+      if (connector || !await ownedRun(requestId, api, context)) return undefined
       const entry = await api.entry(entryId, context)
       if (!isActive(requestId, context)) return undefined
       for (const message of entry?.model ?? []) {
@@ -327,15 +349,14 @@ export async function createDurableAgentSession(options, { createTarget = create
     },
     beforeRequest: async ({ messages }, api, context) => {
       const requestId = activeRequestId
-      if (!await ownsRun(requestId, api, context)) return undefined
+      const run = await ownedRun(requestId, api, context)
+      if (!run) return undefined
       const bound = ownerMemory
       const currentInput = activeInput
       let projected = [...messages]
-      if (currentInput) {
-        const index = messages.findLastIndex(message => ownerMessageText(message) === currentInput.saved)
-        if (index === -1) throw Error('Current owner request is missing')
-        projected[index] = { ...messages[index], content: currentInput.text }
-      }
+      const saved = currentInput?.saved ?? bound?.text
+      const index = saved === undefined ? -1 : await inputPosition(projected, saved, run, api, context)
+      if (currentInput) projected[index] = { ...projected[index], content: currentInput.text }
       if (options.discussion) {
         // The host provides the same room cutoff to all invited speakers.
         // Never add an earlier private draft or duplicate their public answers.
@@ -344,14 +365,12 @@ export async function createDurableAgentSession(options, { createTarget = create
         projected = [...projected.filter(item => item.role === 'system'), input]
       }
       if (bound) {
-        const index = messages.findLastIndex(message => ownerMessageText(message) === bound.text)
-        if (index === -1) throw Error('Current owner memory request has no matching input')
         const current = await bound.projection.read(context.abortSignal)
         if (ownerMemory !== bound || !isActive(requestId, context)) return undefined
         if (current.privateData) bound.projection.onPrivateData?.()
         const message = projected[index]
         if (message.role !== 'user') throw Error('Current owner memory request has no user input')
-        bound.privateResponse ||= current.privateData || bound.projection.currentOnly || messages.slice(index + 1).some(privateToolResult)
+        bound.privateResponse ||= current.privateData || bound.projection.currentOnly || projected.slice(index + 1).some(privateToolResult)
         if (current.content) {
           projected[index] = { ...message }
           applyTurnContext(projected[index], { memory: current.content })
@@ -376,18 +395,24 @@ export async function createDurableAgentSession(options, { createTarget = create
         projected = collapseSystemMessages(normalizeContext({ messages: projected })).messages
       }
       if (projectSteers) projected = projectSteers(projected)
+      const step = maxSteps === undefined ? null : budgetStep(run.turns, maxSteps, projected)
+      if (step) projected = step.messages
       if (connector) await connector.check()
       if (!isActive(requestId, context)) return undefined
       const last = { ...projected.at(-1) }
       projected[projected.length - 1] = last
-      admissions.set(last, { requestId, privateRounds: bound?.privateResponse ? bound.privateRounds : undefined })
+      admissions.set(last, { requestId, toolChoice: step?.toolChoice, privateRounds: bound?.privateResponse ? bound.privateRounds : undefined })
       return { messages: projected }
     },
   }), hook(ToolTask, {
     beforeTool: async (call, api, context) => {
       const requestId = activeRequestId
       if (!isActive(requestId, context)) return { block: 'No active owner request authorizes this tool call' }
-      if (!await ownsRun(requestId, api, context)) return { block: 'Recovered work cannot borrow another owner request authorization' }
+      const run = await ownedRun(requestId, api, context)
+      if (!run) return { block: 'Recovered work cannot borrow another owner request authorization' }
+      // Pi increments turns before executing tools. Enforce the report step
+      // even if a provider ignores the request's tool choice.
+      if (maxSteps !== undefined && run.turns >= maxSteps) return { block: 'The final subagent step only accepts a report' }
       if (connector) {
         await connector.check()
         if (!isActive(requestId, context)) return { block: 'Connector admission changed' }
@@ -431,23 +456,28 @@ export async function createDurableAgentSession(options, { createTarget = create
     },
   })] })
   try {
+    options.signal?.throwIfAborted()
     runtime = await openDurableRuntime({ directory: durableDirectory, ephemeral, models: modelRuntime,
       projectModels: guarded => residentModels(guarded, admissions, id => isActive(id, BACKGROUND_CONTEXT)),
       model: { provider: model.provider, modelId: model.id }, tools, instructions, cwd, codeMode, activeTools,
       modelTools,
       validateConversation: options.thread ? bindThread(options.thread) : undefined,
       env: target ? () => target.env : undefined, extensions: [authority],
-      thinkingLevel, maxTurns: options.discussion ? 1 : undefined,
+      thinkingLevel, maxTurns: options.discussion ? 1 : maxSteps,
       settings: { retry: settingsManager?.getRetrySettings() ?? { enabled: false },
         compaction: { enabled: codeMode }, stream: { timeoutMs: 90000 } },
     })
+    options.signal?.throwIfAborted()
     const context = BACKGROUND_CONTEXT
-    if (thinkingLevel === undefined) thinkingLevel = (await runtime.conversation.agent(context)).thinkingLevel
+    const startup = options.signal ? withAbortSignal(options.signal, context) : context
+    if (thinkingLevel === undefined) thinkingLevel = (await runtime.conversation.agent(startup)).thinkingLevel
     if (!ephemeral) {
-      const pending = await runtime.harness.inspect(context)
-      if (pending.tasks.length || pending.submissions.length) await runtime.conversation.abort(context, { background: true })
+      const pending = await runtime.harness.inspect(startup)
+      if (pending.tasks.length || pending.submissions.length) await runtime.conversation.abort(startup, { background: true })
+      options.signal?.throwIfAborted()
       if (options.legacyDirectory) await importLegacyContext(runtime.conversation, undefined, model, { cwd, directory: options.legacyDirectory })
     }
+    options.signal?.throwIfAborted()
     // The watch carries drafts only. Its transcript is a moving window, so it
     // cannot identify the final answer or establish which turn produced it.
     async function runInput(text, requestId, entry) {

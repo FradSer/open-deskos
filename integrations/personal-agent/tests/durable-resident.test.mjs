@@ -23,6 +23,28 @@ import { SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { AssistantEntry, CompactionEntry } from '@earendil-works/pi-durable'
 
+test('a stop after model selection prevents Durable target and storage initialization', async () => {
+  const controller = new AbortController()
+  let opened = false
+  const pending = createDurableAgentSession({
+    cwd: tmpdir(), model: fixtureModel, modelRuntime: runtime(() => assert.fail('No model call')),
+    signal: controller.signal, tools: ['read'],
+  }, { createTarget() { opened = true; throw Error('Unexpected target') } })
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(opened, false)
+})
+
+test('a temporary session cannot escape an abort during Durable startup', async () => {
+  const controller = new AbortController()
+  const pending = createDurableAgentSession({
+    cwd: tmpdir(), model: fixtureModel, modelRuntime: runtime(() => assert.fail('No model call')),
+    ephemeral: true, signal: controller.signal, tools: [],
+    observeInspectionTools(tools) { queueMicrotask(() => controller.abort()); return tools },
+  })
+  await assert.rejects(pending.then(async ({ session }) => session.dispose()), { name: 'AbortError' })
+})
+
 function runtime(reply) {
   const requests = []
   return { requests, getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel,
@@ -155,6 +177,115 @@ test('Alma once blocks retain public package changes across a Durable restart an
     assert.equal(occurrences(view, 'Authoritative Local DateTime:'), 1)
     assert.match(view.at(-1), transient)
   }
+})
+
+for (const obey of [true, false]) test(`delegated budget reserves the final step when the model ${obey ? 'reports' : 'still calls a tool'}`, async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'journal')
+  const choices = [], pending = [], calls = []
+  const models = runtime((_context, step, options) => {
+    choices.push(options?.toolChoice)
+    if (step === 8) pending.push('STEER_BEFORE_REPORT')
+    if (step > 10 || step === 10 && obey) return assistant('Report')
+    const read = key => ({ type: 'toolCall', id: 'call-' + key, name: 'read_value', arguments: { key } })
+    return assistant(step === 1 ? [read(0), read(1)] : [read(step)], 'toolUse')
+  })
+  const { session } = await createDurableAgentSession({
+    cwd: dir, durableDirectory: directory, modelRuntime: models, model: fixtureModel,
+    thread: 'temporary/test', requestId: 'delegated/test/1',
+    subagent: { maxSteps: 10, takeSteers: () => pending.splice(0) },
+    customTools: [{ name: 'read_value', description: 'Read a synthetic value.',
+      parameters: { type: 'object', properties: { key: { type: 'integer' } }, required: ['key'] },
+      execute: async (_id, { key }) => { calls.push(key); return { content: [{ type: 'text', text: String(key) }] } },
+    }],
+  })
+  t.after(() => session.dispose())
+  const answer = session.prompt('Read the sample.')
+  if (obey) await answer
+  else await assert.rejects(answer, /failed/)
+  assert.equal(models.requests.length, 10)
+  assert.deepEqual(calls.sort((a, b) => a - b), Array.from({ length: 10 }, (_, i) => i))
+  const [early, reminder, report] = models.requests.slice(7)
+  assert.doesNotMatch(JSON.stringify(early), /Step budget|reached the step limit/)
+  assert.match(reminder.messages.at(-2).content, /STEER_BEFORE_REPORT/)
+  assert.match(reminder.messages.at(-1).content, /Step budget: this is step 9 of 10/)
+  assert.doesNotMatch(JSON.stringify(report), /Step budget/)
+  assert.match(report.messages.at(-1).content, /reached the step limit/)
+  assert.ok(visibleTools(report).some(tool => tool.name === 'read_value'))
+  assert.deepEqual(choices.map((choice, i) => choice === 'none' ? i + 1 : 0).filter(Boolean), [10])
+  await session.prompt('Resume.', { requestId: 'delegated/test/2' })
+  assert.notEqual(choices.at(-1), 'none')
+  assert.doesNotMatch(JSON.stringify(models.requests.at(-1)), /Step budget|reached the step limit|STEER_BEFORE_REPORT/)
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /Step budget|reached the step limit/)
+})
+
+test('active delegated input survives a real Durable compaction before the report', async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'journal')
+  const model = { ...fixtureModel, contextWindow: 24000 }
+  const summaries = [], requests = [], pending = []
+  const summarize = context => {
+    summaries.push(JSON.stringify(context.messages))
+    return assistant('Compacted checkpoint.')
+  }
+  const models = runtime((context, _index, options) => {
+    if (JSON.stringify(context.messages).includes('<conversation>')) return summarize(context)
+    requests.push({ messages: context.messages, choice: options?.toolChoice })
+    const step = requests.length - 2
+    if (step === 0 || step >= 10) return assistant('Report')
+    if (step === 9) pending.push('STEER_DURING_COMPACTION')
+    return assistant([{ type: 'toolCall', id: 'read-' + step, name: step < 0 ? 'memory_read' : 'read_value',
+      arguments: {} }], 'toolUse')
+  })
+  models.getModel = () => model
+  models.completeSimple = async (_model, context) => summarize(context)
+  const { session } = await createDurableAgentSession({
+    cwd: dir, durableDirectory: directory, modelRuntime: models, model,
+    thread: 'temporary/test', requestId: 'delegated/test/1',
+    subagent: { maxSteps: 10, takeSteers: () => pending.splice(0) },
+    customTools: ['memory_read', 'read_value'].map(name => ({
+      name, description: 'Read a synthetic value.', parameters: { type: 'object', properties: {} },
+      execute: async () => ({ content: [{ type: 'text', text: name === 'memory_read' ? 'HIDDEN_PREVIOUS_NOTE'
+        : requests.length === 11 ? 'x'.repeat(35000) : 'small' }] }),
+    })),
+  })
+  t.after(() => session.dispose())
+  await session.runtime.conversation.configure({ compaction: { keepRecentTokens: 1000, backgroundTokens: 0 } }, BACKGROUND_CONTEXT)
+  await session.prompt('Previous assignment.')
+  await session.prompt('ACTIVE_TOOL_CONTEXT\nCurrent assignment.', {
+    requestId: 'delegated/test/2', journalInput: 'Current assignment.',
+    memory: { currentOnly: false, read: async () => ({ content: 'ACTIVE_MEMORY', privateData: true }) },
+  })
+  const { head } = await session.runtime.conversation.context(BACKGROUND_CONTEXT)
+  assert.ok(CompactionEntry.is(head))
+  assert.equal(summaries.length, 1)
+  assert.doesNotMatch(summaries[0], /HIDDEN_PREVIOUS_NOTE|ACTIVE_MEMORY|ACTIVE_TOOL_CONTEXT/)
+  const report = requests.at(-1)
+  assert.equal(requests.length, 12)
+  assert.equal(report.choice, 'none')
+  const input = JSON.stringify(report.messages)
+  for (const text of ['Compacted checkpoint.', 'ACTIVE_MEMORY', 'ACTIVE_TOOL_CONTEXT', 'STEER_DURING_COMPACTION', 'reached the step limit']) {
+    assert.equal(input.split(text).length, 2, text)
+  }
+  assert.doesNotMatch(input, /HIDDEN_PREVIOUS_NOTE|Step budget/)
+  await session.prompt('Next assignment.', { requestId: 'delegated/test/3' })
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /ACTIVE_MEMORY|ACTIVE_TOOL_CONTEXT|STEER_DURING_COMPACTION|reached the step limit/)
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /ACTIVE_MEMORY|ACTIVE_TOOL_CONTEXT|STEER_DURING_COMPACTION|reached the step limit/)
+})
+
+test('a previous request and summary text cannot replace a different compacted input', async t => {
+  const { dir } = await fixture(t)
+  const models = runtime(() => assistant('Prior answer'))
+  const { session } = await createDurableAgentSession({
+    cwd: dir, durableDirectory: join(dir, 'journal'), modelRuntime: models, model: fixtureModel,
+  })
+  t.after(() => session.dispose())
+  await session.prompt('Earlier request.')
+  const submit = session.runtime.submit
+  // Simulate a stale projection arriving with another Durable input.
+  session.runtime.submit = (_text, options) => submit('<summary>Earlier request.</summary>', options)
+  await assert.rejects(session.prompt('PRIVATE_ADMISSION', { journalInput: 'Earlier request.' }), /failed/)
+  assert.equal(models.requests.length, 1)
 })
 
 for (const reuse of [false, true]) test(`delegated Durable keeps steer order across steps with ${reuse ? 'reused' : 'distinct'} call IDs`, async t => {

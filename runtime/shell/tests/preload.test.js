@@ -135,6 +135,13 @@ test('session reply references cross the narrow preload bridge without adding ta
  assert.deepEqual(invokes.at(-1),['odk-personal-agent-text','Ordinary'])
 })
 
+test('the Stop bridge forwards only the displayed owner turn ID', async () => {
+  const { exposed, invokes } = loadPreload()
+  const id = '473ff80b-3f0a-44f7-a474-fe7526bb4f98'
+  await exposed.odkPersonalAgent.stopTurn(id, { other: 'ignored' })
+  assert.deepEqual(invokes, [['odk-personal-agent-stop-turn', id]])
+})
+
 test('consumer readiness has a dedicated narrow bridge', async () => {
   const { exposed, invokes } = loadPreload()
   await exposed.odkPersonalAgent.consumerReady('11111111-1111-4111-8111-111111111111')

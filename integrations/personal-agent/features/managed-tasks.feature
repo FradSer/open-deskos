@@ -6,6 +6,20 @@ Feature: Durable per-host Hosted Pi sessions
     And an identical session ID retry returns the existing session
     And a different payload with that ID is rejected
 
+  Scenario: A recovered launch keeps its original task identity
+    Given an accepted launch has no task record after restart
+    When another mutation requests the same task identity
+    Then the host refuses the new mutation without starting a worker
+    And the original launch stays pending
+    And a duplicate receipt cannot report another project's prompt
+
+  Scenario: The End receipt includes worker disposal
+    Given an idle worker is closing after an End request
+    When the client retries the same mutation during disposal
+    Then the receipt stays pending until disposal ends
+    And a failed disposal keeps the same failure across restart
+    And the host disposes the worker only once
+
   Scenario: Project and host concurrency are bounded
     Given four independent running projects
     When another session starts
@@ -22,6 +36,22 @@ Feature: Durable per-host Hosted Pi sessions
     When another session requests an overlapping project
     Then the request is admitted when the host-wide cap allows it
     And the idle session re-acquires the project overlap lock when it resumes
+    When another session owns that project
+    Then neither a prompt nor a Console attachment can take it back
+    And the refused prompt can use its original mutation identity after the owner releases the project
+
+  Scenario: The host validates a launch identity before it records a mutation
+    Given a client sends a mutation with an invalid task identity
+    When the host rejects the launch and restarts
+    Then recovery succeeds and the rejected mutation has no receipt
+    And a corrected launch with the same mutation identity can start once
+
+  Scenario: Idle disposal frees the control queue before the worker exits
+    Given an idle session expires or the host evicts it for a new launch
+    When its worker takes time to exit
+    Then the host answers unrelated requests while the worker still owns its project and slot
+    And duplicate launches share the pending eviction
+    And the host checks the project and capacity again before it admits a new worker
 
   Scenario: An abandoned session does not consume the host forever
     Given a session that stays idle and unattached beyond the idle bound
@@ -106,6 +136,16 @@ Feature: Durable per-host Hosted Pi sessions
     Then it is refused as starting rather than as ended
     And its lifecycle still reports launching
     And a session that then fails to build reports its own failure once
+
+  Scenario: Rejected Console catch-up does not grant control
+    Given a Console has attached to an active session
+    When a second Console requests a replay that is incomplete or exceeds the catch-up budget
+    Then the host rejects the new attachment without sending any replay
+    And the first Console keeps its control identity and receives future events
+    And the failed attempt cannot change the audit record or the idle timer
+    And the replay fits the socket write budget before transmission starts
+    When the new connection fails during replay
+    Then the original Console keeps its attachment and durable ownership
 
   Scenario: Repeating an end never rewrites a terminal receipt
     Given a Hosted Pi whose lifecycle is already ended or interrupted

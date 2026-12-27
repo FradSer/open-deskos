@@ -1,10 +1,13 @@
 import { randomInt } from 'node:crypto'
-import { TASK } from '../agent-tasks/records.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
+import { STATES, TASK, VERIFICATION } from '../agent-tasks/records.mjs'
+import { taskMetadata } from '../alma/task-output.mjs'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { experienceDigest } from './experience.mjs'
 import { verifiedHostedChecks } from './hosted-completion.mjs'
-import { AgentValidationError, validateCompletion } from './completion.mjs'
+import { AgentValidationError, foregroundResults, validateCompletion } from './completion.mjs'
 import { validateAgentPlugins } from './selection.mjs'
 
 export { validateAgentPlugins } from './selection.mjs'
@@ -15,18 +18,30 @@ const TURN_LIMIT = 131072
 function workKind(receipts) {
   const calls = receipts.filter(item => item.kind !== 'computation')
   if (!calls.length) return receipts.length ? 'derivation' : 'conversation'
-  if (calls.some(item => item.admissionOnly)) return 'admission'
+  if (calls.some(item => item.admissionOnly && !item.foreground) || foregroundResults(calls).some(ids => !ids.length)) return 'admission'
   return calls.every(item => item.readOnly) ? 'query' : 'execution'
 }
 
-// Task/TaskOutput can return the finished child in the same call. Only a
-// host-observed, independently verified result can substantiate the handoff.
-function verifiedChildResult(name, result) {
-  if (!['agent_start', 'agent_input', 'agent_status'].includes(name) || result.isError) return false
-  const child = result.structuredContent?.value
-  return child?.state === 'finished' && child.verification?.status === 'passed'
-    && TASK.test(child.taskId) && Number.isSafeInteger(child.turn) && child.turn > 0
-    && typeof child.response === 'string' && Boolean(child.response.trim())
+// Adapted from yetone/alma electron/tools/toolResultCleaner.ts, dropEchoedStructuredContent
+// at 3bf6b2f674418c2fb5240bb81598e7f439d32ed7. Keep the original spelling for citations.
+function mcpEvidence(value) {
+  if (typeof value?.id !== 'string' || value.id.length > 64 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value.id)
+    || typeof value.revision !== 'string' || !/^[a-f0-9]{64}$/.test(value.revision)
+    || value.result?.isError || !Array.isArray(value.result?.content) || !CallToolResultSchema.safeParse(value.result).success) return
+  const text = []
+  const content = value.result.content.map(part => {
+    if (part.type !== 'text') return part
+    const { text: literal, ...metadata } = part
+    text.push(literal)
+    return metadata
+  })
+  if (!text.length) return
+  const result = { ...value.result, content }
+  if (result.structuredContent && text.some(literal => {
+    try { return isDeepStrictEqual(JSON.parse(literal), result.structuredContent) }
+    catch { return false }
+  })) delete result.structuredContent
+  return `Tool output:\n${text.join('\n')}\nMCP metadata (JSON):\n${JSON.stringify({ ...value, result })}`
 }
 
 function resultEvidence(name, result, durable) {
@@ -37,16 +52,25 @@ function resultEvidence(name, result, durable) {
   const diagnostics = durable ? result.diagnostics ?? [] : []
   const truncated = (durable && result.output === undefined) || output.some(part => part.type !== 'text') || result.details?.truncation?.truncated === true || result.details?.linesTruncated === true
     || ['matchLimitReached', 'entryLimitReached', 'resultLimitReached'].some(key => Number(result.details?.[key]) > 0) || diagnostics.some(item => item.code === 'truncated')
-  // Task returns JSON for tool callers. Expose the answer itself to the
-  // checker only when the text and the structured task agree byte for byte.
-  if (wrappedText && !durable && verifiedChildResult(name, result)) {
-    const { taskId, turn, state, identity, response, verification } = structured.value
-    // Only the response enters the citable frame. Receipt metadata belongs
-    // to the header and cannot itself prove a result.
-    return { child: { taskId, turn, state, identity, verification: verification.status },
-      text: response, truncated }
+  // Alma Task and TaskOutput report the same run. A status observation can
+  // establish lifecycle facts without exposing an unchecked answer as evidence.
+  if (!durable && !result.isError && ['agent_start', 'agent_input', 'agent_status'].includes(name)) {
+    const task = structured?.value
+    if (wrappedText && typeof task?.taskId === 'string' && TASK.test(task.taskId) && Number.isSafeInteger(task.turn) && task.turn > 0
+      && STATES.includes(task.state) && VERIFICATION.includes(task.verification?.status)) {
+      const { taskId, turn, state, identity, response, verification } = task
+      const verified = state === 'finished' && verification.status === 'passed' && typeof response === 'string' && Boolean(response.trim())
+      return { child: { taskId, turn, state, identity, verification: verification.status }, verified,
+        text: verified ? response : JSON.stringify(taskMetadata(task)), truncated }
+    }
+    if (name === 'agent_status' || task?.response !== undefined) return { child: false, text: '', truncated: true }
   }
   const structuredJson = structured === undefined || wrappedText ? undefined : JSON.stringify(structured)
+  if (!durable && name === 'agent_mcp_call' && !result.isError && structuredJson === content
+    && structured?.value && Object.keys(structured).length === 1) {
+    const text = mcpEvidence(structured.value)
+    if (text) return { child: false, text, truncated }
+  }
   return {
     // Preserve literal tool text. Encoding it inside another JSON string makes
     // exact citations require quoting a serialized representation of the result.
@@ -58,9 +82,9 @@ function resultEvidence(name, result, durable) {
 
 /** Fixed host-owned implementations. A selection never resolves a package or imports a path.
  * @param {{store: ReturnType<typeof import('./experience.mjs').createExperienceStore>, config?: {enabled: string[], autoLearn?: boolean}, profile?: 'personal'|'coding',
- * infer: (kind: 'completion', input: object, signal?: AbortSignal) => Promise<unknown>}} options
+ * taskPrivacy?: {privateData: boolean}, infer: (kind: 'completion', input: object, signal?: AbortSignal) => Promise<unknown>}} options
  */
-export function createAgentPluginRuntime({ store, config, infer, profile: residentProfile = 'personal' }) {
+export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, profile: residentProfile = 'personal' }) {
   const selection = validateAgentPlugins(config)
   const enabled = id => selection.enabled.includes(id)
   let turn, nextReference = randomInt(100_000, 1_000_000)
@@ -84,7 +108,7 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
     signal?.throwIfAborted()
     if (!turn || turn !== expected) throw Error('Agent plugin task was cancelled or superseded')
   }
-  async function observe(name, execute, durable = false, readOnly = false) {
+  async function observe(name, execute, { durable = false, readOnly = false, foreground = false } = {}) {
     const owner = turn
     const receipt = { id: `tool-${(owner?.receipts.length ?? 0) + 1}`, tool: name, readOnly, status: 'running', text: '', truncated: false,
       admissionOnly: ['coding_task_start', 'coding_task_prompt', 'coding_task_resume', 'agent_start', 'agent_input', 'remote_pi_followup', 'desktop_task_start', 'desktop_task_resume'].includes(name),
@@ -96,17 +120,20 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
       const result = await execute()
       if (owner === turn && owner && !owner.finished) {
         receipt.privateData = result.details?.privateData === true
-        if (receipt.privateData) owner.privateData = true
-        const evidence = receipt.privateData ? { text: '', truncated: false, child: false } : resultEvidence(name, result, durable)
+        if (receipt.privateData) owner.privacy.privateData = true
+        const evidence = receipt.privateData && !foreground ? { text: '', truncated: false, child: false } : resultEvidence(name, result, durable)
         const budget = Math.max(0, Math.min(RECEIPT_LIMIT, TURN_LIMIT - owner.bytes))
-        receipt.text = Buffer.from(evidence.text).subarray(0, budget).toString('utf8')
+        receipt.text = receipt.privateData ? '' : Buffer.from(evidence.text).subarray(0, budget).toString('utf8')
         receipt.truncated = evidence.truncated || Buffer.byteLength(evidence.text) > budget
         receipt.status = result.isError ? 'failed' : 'succeeded'
         owner.bytes += Buffer.byteLength(receipt.text)
-        if (evidence.child && !receipt.truncated) {
-          receipt.kind = 'child_result'
+        if (evidence.child) {
           receipt.child = evidence.child
-          receipt.admissionOnly = false
+          if (foreground) receipt.foreground = true
+          if (evidence.verified && !receipt.truncated && !receipt.privateData) {
+            receipt.kind = 'child_result'
+            receipt.admissionOnly = false
+          }
         }
         const hosted = name === 'coding_task_verify' && receipt.status === 'succeeded' && !receipt.privateData ? verifiedHostedChecks(result) : undefined
         if (hosted) {
@@ -114,9 +141,9 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
           for (const source of hosted.receipts) {
             if (owner.receipts.length >= 64) { owner.overflow = true; break }
             const budget = Math.max(0, Math.min(RECEIPT_LIMIT, TURN_LIMIT - owner.bytes))
-            const text = owner.privateData ? '' : Buffer.from(source.text).subarray(0, budget).toString('utf8')
+            const text = owner.privacy.privateData ? '' : Buffer.from(source.text).subarray(0, budget).toString('utf8')
             owner.receipts.push({ id: `tool-${owner.receipts.length + 1}`, tool: 'coding_check', kind: 'host_check', status: source.status,
-              text, truncated: source.truncated || (!owner.privateData && Buffer.byteLength(source.text) > budget), learningEligible: false })
+              text, truncated: source.truncated || (!owner.privacy.privateData && Buffer.byteLength(source.text) > budget), learningEligible: false })
             owner.bytes += Buffer.byteLength(text)
           }
         }
@@ -130,12 +157,12 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
   }
   return {
     markPrivateData() {
-      if (turn && !turn.finished) turn.privateData = true
+      if (turn && !turn.finished) turn.privacy.privateData = true
     },
     get workKind() { return turn?.workKind },
     beginTurn(request, selected = new Set(), profile = residentProfile) {
       turn?.controller.abort()
-      turn = request ? { request, selected, profile, references: new Map(), workKind: 'conversation', receipts: [], learningFacts: [], bytes: 0, finished: false, overflow: false, controller: new AbortController() } : undefined
+      turn = request ? { request, selected, profile, privacy: taskPrivacy ?? { privateData: false }, references: new Map(), workKind: 'conversation', receipts: [], learningFacts: [], bytes: 0, finished: false, overflow: false, controller: new AbortController() } : undefined
     },
     async context(signal = undefined) {
       if (!enabled('experience')) return ''
@@ -185,11 +212,14 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
       })]
     },
     observeTools(tools) {
-      return tools.map(tool => ({ ...tool, execute: (...args) => observe(tool.name, () => tool.execute(...args), false, tool.annotations?.readOnlyHint === true) }))
+      return tools.map(tool => ({ ...tool, execute: (...args) => observe(tool.name, () => tool.execute(...args), {
+        readOnly: tool.annotations?.readOnlyHint === true,
+        foreground: ['agent_start', 'agent_input'].includes(tool.name) && args[1]?.run_in_background !== true && args[1]?.mode !== 'steer',
+      }) }))
     },
     /** @param {import('@earendil-works/pi-durable').ToolRegistration[]} tools */
     observeDurableTools(tools) {
-      return tools.map(tool => ({ ...tool, execute: (args, api, context) => observe(tool.name, () => tool.execute(args, api, context), true, true) }))
+      return tools.map(tool => ({ ...tool, execute: (args, api, context) => observe(tool.name, () => tool.execute(args, api, context), { durable: true, readOnly: true }) }))
     },
     /** Reserve before real Code Mode execution; its callback belongs only to this turn.
      * @param {{source: string, truncated?: boolean}} start
@@ -229,7 +259,11 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
       owner.workKind = workKind(owner.receipts)
       if (!enabled('completion')) return { verification, learning }
       current(owner, signal)
-      if (['memory_read', 'memory_update', 'memory_forget'].some(name => owner.selected.has(name))) return {
+      const notes = ['memory_read', 'memory_update', 'memory_forget'].some(name => owner.selected.has(name))
+      if ((notes || owner.privacy.privateData) && foregroundResults(owner.receipts).some(ids => !ids.length)) return {
+        verification: { status: 'needs_review', reason: 'unverified_handoff', summary: 'The delegated result still needs review.', checks: [] }, learning,
+      }
+      if (notes) return {
         verification: { status: 'not_run', summary: 'Saved notes use the current private store.', checks: [] }, learning,
       }
       if (owner.selected.has('history_search')) return {
@@ -239,7 +273,7 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
         verification: { status: 'not_run', summary: 'Conversation requested no execution verification.', checks: [] }, learning,
       }
       const incomplete = owner.overflow || owner.receipts.some(receipt => receipt.status === 'running')
-      if (owner.privateData) {
+      if (owner.privacy.privateData) {
         verification = { status: 'not_run', summary: 'Separate completion inference did not receive the private turn.', checks: [] }
       } else {
         const { workKind } = owner
@@ -255,7 +289,7 @@ export function createAgentPluginRuntime({ store, config, infer, profile: reside
       }
       current(owner, signal)
       if (!['execution', 'query'].includes(owner.workKind) || !enabled('learning') || incomplete
-        || (!owner.privateData && (verification.status !== 'passed' || verification.checks.some(check => check.scope === 'admission')))) return { verification, learning }
+        || (!owner.privacy.privateData && (verification.status !== 'passed' || verification.checks.some(check => check.scope === 'admission')))) return { verification, learning }
       if (!selection.autoLearn) return { verification, learning: { status: 'disabled', added: [] } }
       const facts = owner.learningFacts.slice(0, 16)
       if (!facts.length) return { verification, learning }

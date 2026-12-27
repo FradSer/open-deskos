@@ -1,4 +1,28 @@
 Feature: Personal Agent uses the current Pi Durable Harness
+  Scenario: Delegation keeps the agreed step budget for a continuation
+    Given the parent can assign 10 to 500 steps with a default of 100
+    When the parent resumes an inactive assignment
+    Then the new turn uses its saved step limit unless the parent supplies a new one
+    And a steer cannot change the step limit
+    And changing the limit alone cannot start the same assignment twice in one turn
+
+  Scenario: A delegated bot reserves its last step for the report
+    Given a child can use ten model steps for an assignment
+    When the child has completed eight tool rounds
+    Then the next request includes the new steering input and one budget reminder
+    And the last request retains the tool definitions but forbids tool calls
+    And a tool call on the last step has no effect
+    And the next assignment starts with a fresh budget and no previous reminders
+
+  Scenario: Durable compacts the active assignment before its report
+    Given the current request has separate saved and active context
+    And an earlier private tool result must stay outside the assignment
+    When Pi replaces the saved request with a compaction summary during a tool round
+    Then only the active submission can restore its request beside that summary
+    And pending steering and the remaining step budget still apply
+    And the journal and later requests exclude the temporary context
+    And a similar message or a different submission cannot authorize restoration
+
   Scenario: An unchanged package reference appears once in the current model history
     Given the host supplies the same package list across two turns or a restart
     When the resident prepares another model request
@@ -29,6 +53,26 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Then the host does not submit a corrective prompt
     And the original submission keeps its scheduler request ID
     And a completed attempt cannot publish a later draft
+
+  Scenario: Stop the current owner generation and its background work
+    Given the owner has a running delegation and a new text or voice request
+    When the owner stops the displayed turn during preparation or generation
+    Then the resident stops its current request and the thread's active delegations once
+    And late messages and partial replies cannot become a completed response
+    And the next turn cannot start until cleanup ends
+    And an old turn ID cannot stop the new turn
+
+  Scenario: A delegation error cannot reverse an owner stop
+    Given the owner can stop the current generation
+    When the resident accepts the stop and a delegation fails to record its cancellation
+    Then the stop stays accepted and the display withdraws the control
+    And the resident reports the cleanup failure without disclosing task data
+
+  Scenario: A completed generation has no stop authority
+    Given a request that has finished before its asynchronous cleanup
+    When a delayed stop arrives during cleanup
+    Then the resident keeps the completed answer and its delegations
+    And a service shutdown does not act as a user stop
 
   Scenario: Cancellation belongs to the adapter that holds the claim
     Given two adapters share one resident session
@@ -319,6 +363,17 @@ Feature: Personal Agent uses the current Pi Durable Harness
     When twenty consecutive executions differ only in the elapsed time
     Then the host stops the turn
     But changing text in the actual output still counts as progress
+
+  Scenario: Code Mode ignores unused arguments
+    Given Pi executes only the code field of a script call
+    When twenty consecutive calls change unused fields but execute the same code with the same result
+    Then the guard stops the turn before the next request
+
+  Scenario: A failed tool reports its error through Pi diagnostics
+    Given the same tool call fails without output
+    When the error message changes on each attempt
+    Then the guard allows the next request
+    But twenty identical errors stop the turn
 
   Scenario: Old entries cannot authorize tool analysis
     Given the latest owner entry lacks a recognized analysis scope

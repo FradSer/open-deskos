@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import { loadShellModule } from './plugin-composition.mjs'
-import { readFrames, writeFrame } from './channel-frames.mjs'
+import { readFrames, validStopTurn, writeFrame } from './channel-frames.mjs'
 import { connectMain, mainAlias } from './hub-transport.mjs'
 import { APPS_FRAME_BYTES, validDisplayHost } from './display-apps.mjs'
 const { listenChannel } = loadShellModule('local-channel.js', import.meta.url)
@@ -149,6 +149,13 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
     void writeFrame(client, registered ? status : unavailable()).catch(() => client.destroy())
     if (registered) for (const frame of cache.values()) void writeFrame(client, frame).catch(() => client.destroy())
     readFrames(client, async frame => {
+      if (frame.type === 'stop_turn') {
+        if (!validStopTurn(frame)) return client.destroy()
+        if (ready && registered && status.state === 'thinking' && status.stopInput === true && frame.ownerTurnId === status.ownerTurnId)
+          await send(frame)
+        else await writeFrame(client, registered ? status : unavailable())
+        return
+      }
       if (frame.type === 'cancel_recording') {
         if (Object.keys(frame).some(key => !['v','type'].includes(key))) { client.destroy(); return }
         if (ready && registered && voice) await voice.cancel()

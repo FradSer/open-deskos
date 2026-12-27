@@ -28,6 +28,14 @@ function parseVoiceFailure(status) {
   return status.state === 'error' && VOICE_FAILURES.has(status.voiceFailure) ? status.voiceFailure : undefined
 }
 
+// Only a direct owner conversation can offer Stop. Test the original frame
+// before removing malformed reply references or private fields.
+function canStopTurn(status) {
+  return status?.state === 'thinking' && status.stopInput === true && status.replyTo === undefined
+    && (status.ownerOnly === undefined || status.ownerOnly === false)
+    && typeof status.ownerTurnId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(status.ownerTurnId)
+}
+
 function personalAgentUnavailable(message) {
   return { state: 'unavailable', message }
 }
@@ -232,6 +240,7 @@ function projectConversationFrame(status) {
 }
 
 module.exports = {
+  canStopTurn,
   projectConversationFrame,
   projectPersonalAgentFrame,
   parseProposalSources,

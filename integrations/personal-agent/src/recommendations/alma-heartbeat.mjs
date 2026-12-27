@@ -1,6 +1,6 @@
-// Ported from yetone/alma 45ee5e9600dd29d1c85a0ca3a645c7e33705a02b
+// Ported from yetone/alma 3bf6b2f674418c2fb5240bb81598e7f439d32ed7
 // server-go/internal/heartbeat/{heartbeat.go startTimer/tick, g36_tick.go goTick/isHeartbeatOK}
-// and threadbriefs/pipeline.go schedule, enqueue, drain and runBriefJob.
+// and threadbriefs/pipeline.go Wait, schedule, enqueue, drain and runBriefJob.
 // See ../agent-tasks/ALMA-LICENSE. Each resident service owns one queue.
 const MAX_QUEUE = 64
 const MAX_TIMER_DELAY = 2 ** 31 - 1
@@ -15,6 +15,12 @@ export class AlmaBriefPipeline {
   #closed = false
 
   get current() { return this.#active?.promise }
+
+  // Capture work already admitted. A future timer or a push deferred until
+  // the caller's turn ends must not block that turn's read.
+  async wait() {
+    await Promise.all([this.current, ...Array.from(this.#queue.values(), job => job.promise)])
+  }
 
   startTimer(interval, tick) {
     if (this.#closed || this.#timer) return

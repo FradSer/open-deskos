@@ -90,13 +90,18 @@ const ownerControl = 'Include exactly one OwnerStep with a concrete read-only ne
 const actionControl = 'Include exactly one ApprovedAction using an actionId from that topic.actions. Omit OwnerStep.'
 const readOnlyRule = `When topic.intentPreview is true, the card is read-only. ${ownerControl}`
 const ordinaryRule = `For an ordinary topic, use the supplied action. ${actionControl}`
+const valueRule = 'Every number the owner can see must match a cited value with its original sign and unit. This applies to Advice, labels, badges and the next step. Never round, negate or calculate a value. Express direction in words.'
 
 function batchControls(topics) {
-  if (topics.length && topics.every(topic => topic.intentPreview === true))
-    return `Each Suggestion in this batch requires both Advice and OwnerStep. ${ownerControl}`
-  if (topics.length && topics.every(topic => topic.intentPreview !== true))
-    return `Each Suggestion in this batch requires both Advice and ApprovedAction. ${actionControl}`
-  return ''
+  const preview = topics[0]?.intentPreview === true
+  if (!topics.length || !topics.every(topic => (topic.intentPreview === true) === preview)) return ''
+  const control = preview ? 'OwnerStep' : 'ApprovedAction'
+  const argument = preview ? 'next step' : 'actionId'
+  return [
+    `Each Suggestion in this batch requires both Advice and ${control}. ${preview ? ownerControl : actionControl}`,
+    'Syntax only. Replace every placeholder. Choose the content and layout from the supplied observations.',
+    `root = Suggestions([Suggestion([Advice("advice"), ${control}("${argument}")], "topicId", "key", ["evidenceId"])])`,
+  ].join('\n')
 }
 
 const HOST_RULES = [
@@ -106,7 +111,7 @@ const HOST_RULES = [
   readOnlyRule, ordinaryRule,
   'When topic.intentConditionMet is true, the host has verified the owner condition. You can still omit the suggestion. Use only the cited observations for factual claims.',
   'Do not repeat a condition threshold as a measured value unless an approved observation supplies that value.',
-  'Every number the owner can see must come from a cited observation with its original sign. This includes labels and the next step. Express direction in words. Never negate a supplied difference or compute a new number.',
+  valueRule,
   'Every Suggestion requires exactly one Advice.',
   'For requiredEvidenceIds, cite each listed ID and show its exact value once. Choose the components and layout.',
   'Use warnings only for risks supported by the cited evidence.',
@@ -128,19 +133,18 @@ export const generationSystemPrompt = library.prompt({
   examples: ['root = Suggestions([])'],
 })
 
-// Project the permitted control pair without supplying a card or selecting a topic.
+// Only show syntax for the control the current batch permits.
 export function suggestionPrompt(topics, canRead = false) {
   const controls = batchControls(topics)
   const context = canRead
-    ? 'If the owner goal depends on context missing from the evidence, call proactive_read with the cited readingId before deciding. Omit the suggestion if the meaning remains unclear. Use the result only to interpret approved observations. It grants no permission or new evidence IDs.'
+    ? 'If the owner goal explicitly requests a read or depends on context missing from the evidence, call proactive_read with the cited readingId before deciding. Wait for the result. Omit the suggestion if the meaning remains unclear. Use the result only to interpret approved observations. It grants no permission or new evidence IDs.'
     : ''
   return [generationSystemPrompt, controls, context].filter(Boolean).join('\n\n')
 }
 
 const parser = createParser(library.toJSONSchema(), library.root)
-const fail = (message, code) => {
-  const error = Object.assign(Error(`Invalid OpenUI document: ${message}`), code ? { code } : {})
-  throw error
+const fail = (message, code = undefined, component = undefined) => {
+  throw Object.assign(Error(`Invalid OpenUI document: ${message}`), code ? { code, component } : {})
 }
 const adviceRequired = () => fail('advice is required', 'advice_required')
 const isElementNode = value => value && typeof value === 'object' && value.type === 'element'
@@ -343,7 +347,12 @@ export function parseSuggestionDocument(text) {
   let ast
   try { ast = parser.parse(text.trim()) } catch (error) { fail(`parser rejected the document: ${error?.message ?? 'unknown error'}`) }
   const meta = ast?.meta ?? {}
-  if (Array.isArray(meta.errors) && meta.errors.length) fail(`parser errors: ${meta.errors.map(error => error.code ?? error.message).join(', ')}`)
+  if (Array.isArray(meta.errors) && meta.errors.length) {
+    const invalid = meta.errors.find(error => ['excess-args', 'missing-required'].includes(error.code) && COMPONENT_NAMES.has(error.component))
+    const reason = `parser errors: ${meta.errors.map(error => error.code ?? error.message).join(', ')}`
+    if (invalid) fail(reason, 'component_arguments', invalid.component)
+    fail(reason)
+  }
   if (meta.incomplete) fail('incomplete document')
   if (Array.isArray(meta.unresolved) && meta.unresolved.length) fail('unresolved reference')
   if (Array.isArray(meta.orphaned) && meta.orphaned.length) fail('orphaned statement')
@@ -358,6 +367,7 @@ export function parseSuggestionDocument(text) {
 }
 
 export const replyDraftSystemPrompt = library.prompt({
+  examples: ['root = Suggestions([Suggestion([Advice("unsent"), Text("draft paragraph")], "reply-draft", "reply-draft", ["source"])])'],
   additionalRules: [
     'Prepare a private reply draft. You have no tools or action authority. Never send, schedule, publish or execute anything.',
     'Return only OpenUI Lang using the shared Suggestions root and exactly one Suggestion.',
@@ -396,8 +406,12 @@ export function parseReplyDraftDocument(document, locale = Intl.DateTimeFormat()
 /** A retry points back to the library contract. It never echoes model output. */
 export function openuiFormatCorrection(error, topics = []) {
   const control = batchControls(topics) || `${readOnlyRule} ${ordinaryRule}`
-  const reason = error?.code === 'unsupported_number'
-    ? 'The previous card contained an unsupported number. Copy each measured value with its original sign and unit. Express direction in words. Remove computed values and numeric labels.'
-    : 'Invalid OpenUI Lang.'
-  return `${reason} Return a complete OpenUI Lang document. Each Suggestion needs one Advice and its own evidenceIds. ${control} ${keyRule} Copy topicId and evidenceIds exactly. Preserve signed values and units. Readings contains only Reading nodes. Use Stack to group different component types. Use root = Suggestions([]) for an empty selection.`
+  let reason = 'Invalid OpenUI Lang. Finish every component call and close each array.'
+  if (error?.code === 'component_arguments' && COMPONENT_NAMES.has(error.component)) {
+    const signature = generationSystemPrompt.split('\n').find(line => line.startsWith(error.component + '('))
+    if (signature) reason = `Incorrect argument count. Use the registered signature exactly. ${signature}`
+  }
+  if (error?.code === 'advice_required') reason = 'The previous suggestion was missing Advice. Include it inside the Suggestion children.'
+  if (error?.code === 'unsupported_number') reason = 'The previous card contained an unsupported number. Remove computed values and numeric labels.'
+  return `${reason} Return a complete OpenUI Lang document. Each Suggestion needs one Advice and its own evidenceIds. ${keyRule} Copy topicId and evidenceIds exactly. ${valueRule} Readings contains only Reading nodes. Use Stack to group different component types. Use root = Suggestions([]) for an empty selection.\n${control}`
 }

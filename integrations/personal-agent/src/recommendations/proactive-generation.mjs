@@ -1,5 +1,5 @@
 import { feedbackFor, feedbackPending } from './proactive-feedback-memory.mjs'
-import { checkAlternatives, normalizeSuggestion } from './alma-suggestions.mjs'
+import { checkAlternatives, normalizeAdvice } from './alma-suggestions.mjs'
 import { visibleUiText, validateSuggestionUI, walkUi } from './openui-contract.mjs'
 import { scheduledRideDetails } from './intents.mjs'
 import { randomUUID } from 'node:crypto'
@@ -25,7 +25,7 @@ class MissingAdviceError extends Error {
  * input for validation and the scoped investigation tool.
  */
 export function modelInput(input) {
-  const { topics, ...rest } = input ?? {}
+  const { topics, formatCorrection, ...rest } = input ?? {}
   if (!Array.isArray(topics)) return input
   const projected = topics.map(topic => {
     const { cacheKey, observationKey, episodeSequence, urgent, delivery, at, intentCondition, scheduledRide, evidence, ...keep } = topic
@@ -42,7 +42,7 @@ export function modelInput(input) {
         return uniform ? (({ state: _s, measuredAt: _m, ...bare }) => bare)(rowKeep) : rowKeep
       }) }
   })
-  return { ...rest, topics: projected }
+  return { ...rest, topics: projected, ...(formatCorrection ? { formatCorrection } : {}) }
 }
 
 const normalize = value => value.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '').toLowerCase()
@@ -288,7 +288,7 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
       observationKey: observed, episodeSequence, cacheKey, evidence: rows })
   }
   if (!current()) return
-  // Adapted from yetone/alma 45ee5e9600dd29d1c85a0ca3a645c7e33705a02b,
+  // Adapted from yetone/alma 3bf6b2f674418c2fb5240bb81598e7f439d32ed7,
   // server-go/internal/threadbriefs/pipeline.go enqueue/drain. See ../agent-tasks/ALMA-LICENSE.
   // Queue identities only. A heartbeat revisits every topic with current evidence.
   const ready = new Map(topics.map(topic => [topic.id, topic]))
@@ -449,7 +449,7 @@ export async function pollGenerated(watch, trigger, context, rules = watch.rules
         if (occurrence) { if (intentTopics.has(s.topicId)) continue; intentTopics.add(s.topicId); s.key = occurrence }
         const evidence = localEvidence.get(s.topicId)
         const candidate = identifyCandidate(watch, evidence ? { ...s, evidence } : s, selected.find(t => t.id === s.topicId))
-        const key = JSON.stringify([candidate.ruleId, observationKey(candidate.evidence), normalizeSuggestion(candidate.advice.normalize('NFKC'))])
+        const key = JSON.stringify([candidate.ruleId, observationKey(candidate.evidence), normalizeAdvice(candidate.advice)])
         if (seen.has(key) || !topicCurrent(s.topicId)) continue
         seen.add(key)
         unique.set(candidate.occurrenceKey, candidate)

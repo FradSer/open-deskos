@@ -130,6 +130,50 @@ test('identical advice and evidence cannot duplicate delivery when the model cha
   assert.equal(f.watch.list().length, 1); assert.equal(f.watch.list()[0].id, p.id); assert.equal(f.frames.at(-1).popup, false)
 })
 
+test('Alma comparison preserves presented advice when only its key and decoration change', async t => {
+  const f = fixture()
+  t.after(() => f.watch.close())
+  f.raw({ suggestions: [suggestion('first', 'Check parcels.')] })
+  await f.watch.tick()
+  const [first] = f.watch.list()
+  await f.watch.presented([first.id])
+  f.raw({ suggestions: [suggestion('next', 'CHECK ✦ parcels!')] })
+  await f.watch.tick()
+  const pending = f.watch.list().filter(p => p.status === 'pending')
+  assert.deepEqual(pending.map(p => p.id), [first.id])
+  assert.equal(pending[0].advice, 'CHECK ✦ parcels!')
+  assert.equal(pending[0].presented, true)
+  assert.equal(f.frames.at(-1).popup, false)
+})
+
+test('Alma comparison suppresses decorated repeats from a compact receipt after restart', async t => {
+  let saved
+  const f = fixture({ saveState: state => { saved = structuredClone(state) } })
+  t.after(() => f.watch.close())
+  f.raw({ suggestions: [suggestion('first', 'Check ✦ parcels.')] })
+  await f.watch.tick()
+  const [first] = f.watch.list()
+  await f.watch.presented([first.id])
+  await f.watch.respond(first.id, 'ignore')
+  assert.equal(Object.keys(saved.handledOccurrences).length, 1)
+  saved.proposals = []
+  const next = fixture({ loadState: () => saved })
+  t.after(() => next.watch.close())
+  next.raw({ suggestions: [suggestion('other', 'CHECK parcels!')] })
+  await next.watch.tick()
+  assert.equal(next.requests.length, 1)
+  assert.deepEqual(next.watch.list(), [])
+
+  // Receipts from earlier releases can still contain a symbol in the digest.
+  const [receipt] = Object.values(saved.handledOccurrences)
+  receipt.fingerprint = generationKey(JSON.stringify(['deliveries', 'check✦parcels', ['thirdparty.parcels:count', 'thirdparty.parcels:ready']]))
+  const legacy = fixture({ loadState: () => saved })
+  t.after(() => legacy.watch.close())
+  legacy.raw({ suggestions: [suggestion('renamed', 'Check ✦ parcels!')] })
+  await legacy.watch.tick()
+  assert.deepEqual(legacy.watch.list(), [])
+})
+
 test('a repeated generation and restart cannot erase acknowledgment of unchanged advice', async () => {
   let saved
   const f = fixture({ saveState: state => { saved = structuredClone(state) } })
@@ -398,6 +442,18 @@ test('OpenUI correction identifies missing advice without disclosing private mod
   }
 })
 
+test('structural corrections keep the signed value requirements after all untrusted input', () => {
+  const topics = [{ id: 'test', intentPreview: true, evidence: [{ id: 'e0', field: 'difference', value: 19 }] }]
+  for (const issue of [new SyntaxError(), {code: 'advice_required'}, {code: 'component_arguments', component: 'Row'}]) {
+    const formatCorrection = openuiFormatCorrection(issue, topics)
+    const request = modelInput({ topics, formatCorrection })
+    assert.match(request.formatCorrection, /original sign/)
+    assert.match(request.formatCorrection, /round.*negate/i)
+    assert.equal(Object.keys(request).at(-1), 'formatCorrection')
+    assert.doesNotMatch(request.formatCorrection, /19/)
+  }
+})
+
 test('a reversed sign gets a numeric correction without returning the draft or diagnostics', () => {
   const topic = { id: 'difference', intentPreview: true, evidence: [{ id: 'e0', field: 'change', value: 19 }] }
   const draft = advice => ({ suggestions: [openuiSuggestion({ topicId: topic.id, key: 'compare',
@@ -592,6 +648,30 @@ test('Alma heartbeat coalesces identical jobs and drains distinct eligible check
   first.resolve()
   await Promise.all([beat, queued, due])
   assert.deepEqual(starts, ['heartbeat', 'service_push', 'intent_due'])
+})
+
+test('Alma queue waits for an already queued source check before answering an explicit read', async t => {
+  const beat = Promise.withResolvers(), source = Promise.withResolvers(), calls = []
+  const { watch } = fixture({ generate: async ({ trigger }) => {
+    calls.push(trigger.kind)
+    const first = trigger.kind === 'heartbeat'
+    await (first ? beat : source).promise
+    return { suggestions: [suggestion('check', first ? 'First advice.' : 'Current advice.')] }
+  } })
+  t.after(() => { beat.resolve(); source.resolve(); return watch.close() })
+  const first = watch.tick()
+  const queued = watch.tick({ kind: 'service_push', readingIds: ['thirdparty.parcels'] })
+  let answered = false
+  const answer = watch.readProposals().then(result => { answered = true; return result })
+  beat.resolve()
+  await first
+  await new Promise(setImmediate)
+  assert.deepEqual(calls, ['heartbeat', 'service_push'])
+  assert.equal(answered, false)
+  source.resolve()
+  await queued
+  assert.deepEqual((await answer).map(p => p.advice), ['Current advice.'])
+  assert.equal(calls.length, 2)
 })
 
 test('Alma heartbeat rechecks eligibility when queued work starts and clears it on close', async () => {

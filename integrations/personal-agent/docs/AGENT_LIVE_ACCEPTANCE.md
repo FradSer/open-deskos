@@ -14,6 +14,7 @@ They do not activate the Shell or capture microphone or camera data.
 | --- | --- |
 | `pnpm test:resident:live --plan` | List the available resident cases without a provider request |
 | `pnpm test:resident:live --live` | Check owner turns, speech recognition, application placement, widgets, Intent, packages, file reads, browser reads, and completion |
+| `pnpm test:resident:live --live stop` | Stop a partial reply, verify the provider cancellation, and reject the old ID during a new turn |
 | `pnpm test:resident:live --live memory history` | Check explicit notes and history with a new local Mem0 store |
 | `pnpm test:delegation:live --live` | Check a child, a direct conversation, a room, Hosted Pi, and the native gateway |
 | `pnpm test:proactive:live --run` | Check suggestions and private source handling with test data |

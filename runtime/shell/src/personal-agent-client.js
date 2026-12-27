@@ -1,5 +1,5 @@
 const net = require('node:net')
-const { parseReplyPresentation, parseVoiceFailure } = require('./personal-agent-frame')
+const { canStopTurn, parseReplyPresentation, parseVoiceFailure } = require('./personal-agent-frame')
 const { parseReplyActions } = require('./openui-frame')
 const { parseConversation } = require('./conversation-frame')
 const { parseReplyTo } = require('./personal-agent-reply-reference')
@@ -50,6 +50,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
   let tokenPromise = null
   let socket = null
   let connected = false
+  let stoppedTurn
   let proposalConsumerReady
   let completionPending = false
   let completionEnabled = false
@@ -241,11 +242,12 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
           ...(parseVoiceFailure(record) ? {voiceFailure:parseVoiceFailure(record)} : {}),
           textInput: record.textInput === true,
           cancelInput: record.cancelInput === true,
+          ...(canStopTurn(record) && record.ownerTurnId !== stoppedTurn ? { stopInput: true } : {}),
           replyInput: record.replyInput === true,
           message: typeof record.message === 'string' ? record.message.slice(0, MAX_MESSAGE_CHARACTERS) : '',
           ...(record.ownerOnly === true ? { ownerOnly: true } : {}),
           transcript,
-          ...(typeof record.ownerTurnId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(record.ownerTurnId) ? { ownerTurnId: record.ownerTurnId } : {}),
+          ...(typeof record.ownerTurnId === 'string' && UUID.test(record.ownerTurnId) ? { ownerTurnId: record.ownerTurnId } : {}),
           ...(parseReplyTo(record.replyTo) && typeof record.threadId==='string' && /^[a-f0-9]{64}$/.test(record.threadId) ? {replyTo:parseReplyTo(record.replyTo),threadId:record.threadId} : {}),
           level,
           agents: parseAgentTasks(record.agents),
@@ -289,6 +291,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     },
     stop() {
       running = false
+      if (status.stopInput) status = { ...status, stopInput: false }
       clearTimeout(timer)
       connected = false
       diagnosisReady = false
@@ -350,6 +353,13 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     },
     toggle: () => write('toggle'),
     cancelRecording: () => status.state === 'recording' && status.cancelInput === true && write('cancel_recording'),
+    stopTurn(ownerTurnId) {
+      if (!diagnosisReady || !canStopTurn(status) || ownerTurnId !== status.ownerTurnId || ownerTurnId === stoppedTurn) return false
+      if (!write('stop_turn', { ownerTurnId })) return false
+      // The service owns the next status. Never queue or replay a Stop.
+      stoppedTurn = ownerTurnId
+      return true
+    },
     sendText: async (text, replyTo) => (await requestText(text, replyTo)).accepted,
     sendTextReceipt: requestText,
     replyActionReceipt: id => requestText('',undefined,id),

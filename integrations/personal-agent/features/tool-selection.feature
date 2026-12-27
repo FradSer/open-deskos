@@ -1,4 +1,17 @@
 Feature: Alma selects tools from the installed catalog for one owner turn
+  Scenario: A child finds the procedure for its assignment
+    Given a child can read Skills and learned experience
+    When a source omits its method
+    Then the child sees how to read the applicable Skill and full procedure for this assignment
+    And unavailable tools and unrelated assignments supply no instructions
+
+  Scenario: Read recent messages within the analysis deadline
+    Given a conversation that does not return recent messages
+    When the analysis deadline expires or the owner stops the turn
+    Then the host cancels the read and releases the wait
+    And a late read cannot start another model request
+    And only a current turn can receive the read-only defaults after a timeout
+
   Scenario: Combine independent tools without a workflow label
     Given a resident with installed desk and task tools
     When the owner sends text or a voice transcript

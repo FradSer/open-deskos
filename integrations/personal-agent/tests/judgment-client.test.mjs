@@ -185,7 +185,7 @@ test('explicit verified reauthentication restores Jev while ordinary health upda
 })
 
 
-import {generateWithinDeadline} from '../src/proactive-generation-session.mjs'
+import {generateWithinDeadline} from '../src/alma/isolated-generation.mjs'
 
 function diagnosticRequest(generate, onDiagnostic, model = () => 'fixture/ordinary') {
   const client = createJudgmentClient({env:{ODK_JEV_PROVIDER:'disabled'}, model, generate})

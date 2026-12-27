@@ -1,4 +1,12 @@
 Feature: Voice feedback status transport
+  Scenario: Stop requests target one active owner turn
+    Given the resident advertises stopInput for the current thinking turn
+    When a trusted display requests Stop with that ownerTurnId
+    Then the client sends one stop_turn command with only its version and the original turn identifier
+    And the client rejects a previous turn, an invalid identifier, a reply, and a private owner turn
+    And an unavailable or older resident receives no command
+    And transmission does not complete a turn or queue a command for reconnection
+
   Scenario: Read-only OpenUI alternatives survive reply transport
     Given the resident generated a bounded OptionSet with Option children
     When the completed reply crosses the shared frame and conversation history

@@ -32,6 +32,41 @@ async function fixture(t) {
     agentPlugins: { enabled: ['experience', 'completion', 'learning'] } }, env: {} } }
 }
 
+test('the resident passes each isolated operation its own stop signal and keeps the owner available', async t => {
+  const { config } = await fixture(t)
+  const { createDurableAgentSession } = await import('../src/durable-agent-session.mjs')
+  const opening = Promise.withResolvers()
+  const ready = Promise.withResolvers()
+  const signals = []
+  let disposed = 0
+  const agent = await createPersonalAgent(config, {
+    createRuntime: async () => offline(() => assistant('Ready.')),
+    createToolSelector: () => async () => ({ tools: [] }),
+    createSession: async options => {
+      if (!options.ephemeral) return createDurableAgentSession(options)
+      signals.push(options.signal)
+      if (signals.length === 2) ready.resolve()
+      await opening.promise
+      return { session: { dispose() { disposed++ } } }
+    },
+  })
+  t.after(() => agent.close())
+  const first = new AbortController()
+  const second = new AbortController()
+  const requests = [first, second].map(({ signal }) =>
+    assert.rejects(agent.prepareReply({ source: 'Fixture', signal }), { code: 'generation_cancelled' }))
+  await ready.promise
+  first.abort()
+  const afterFirst = signals.map(signal => signal.aborted)
+  second.abort()
+  await Promise.all(requests)
+  opening.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(afterFirst, [true, false])
+  assert.equal(disposed, 2)
+  assert.equal(await agent.prompt('Status?'), 'Ready.')
+})
+
 test('completion receives literal Durable tool receipts without promoting them to learning', async t => {
   const { directory, config } = await fixture(t)
   const workspace = join(directory, 'workspace')

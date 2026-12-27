@@ -5,8 +5,9 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
-import { generationDeadlineMs } from '../../src/proactive-generation-session.mjs'
+import { generationDeadlineMs } from '../../src/alma/isolated-generation.mjs'
 import { createPersonalAgent } from '../../src/agent.mjs'
+import { withOpenDeskOSClient } from '../../src/model-client-identity.mjs'
 import { createToolSelector } from '../../src/turn-tools.mjs'
 import { openAgentCatalog } from '../../src/agent-catalog/catalog.mjs'
 import { createExperienceStore } from '../../src/agent-plugins/experience.mjs'
@@ -74,7 +75,7 @@ function recordReceipts(context) {
 async function createRuntime() {
   const runtime = offline ? fixture.createOfflineAcceptanceRuntime(() => phase) : await ModelRuntime.create({ authPath: join(base, 'agent-settings', 'auth.json'), modelsPath: null, refreshOnCreate: false })
   runtime.registerProvider(credentials.provider, { ...credentials.providerConfig, models: [credentials.model] })
-  return new Proxy(runtime, { get(target, key) {
+  return new Proxy(offline ? runtime : withOpenDeskOSClient(runtime), { get(target, key) {
     if (key === 'streamSimple') return (model, context, options) => {
       controller.signal.throwIfAborted()
       const calls = []

@@ -1,4 +1,4 @@
-import { readFrames, writeFrame } from './channel-frames.mjs'
+import { readFrames, validStopTurn, writeFrame } from './channel-frames.mjs'
 import { SendDedupe } from './alma/send-dedupe.mjs'
 import { APPS_FRAME_BYTES, createDisplayAppsBroker } from './display-apps.mjs'
 import { validReplyTo } from './session-replies.mjs'
@@ -186,6 +186,13 @@ export async function listen(path, service, options = {}) {
         if(command.type==='voice_start')await writeFrame(client,{v:1,type:'voice_started',requestId:command.requestId,accepted:false})
         if(command.type==='proposal_respond')sendStatus(client,{...service.status,proposalError:'Pi configuration is active. Retry when it closes.'})
         if(command.type==='text') await writeFrame(client,{v:1,type:'text_receipt',requestId:command.requestId,accepted:false})
+        return
+      }
+      if (command.type === 'stop_turn') {
+        if (!validStopTurn(command)) return client.destroy()
+        const { state, stopInput, ownerTurnId } = service.status
+        if (state === 'thinking' && stopInput === true && command.ownerTurnId === ownerTurnId) service.stopTurn?.(ownerTurnId)
+        sendStatus(client, service.status)
         return
       }
       if (command.type.startsWith('voice_')) {

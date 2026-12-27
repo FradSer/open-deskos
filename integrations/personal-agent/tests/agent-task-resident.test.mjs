@@ -1,11 +1,13 @@
 import { parsePluginInput } from '../src/agent-plugins/prompt.mjs'
 import { test } from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPersonalAgent } from '../src/agent.mjs'
+import { createAgentTaskTools } from '../src/agent-tasks/tools.mjs'
 import { fixtureMem0 } from './fixtures/mem0.mjs'
 import { createExperienceStore } from '../src/agent-plugins/experience.mjs'
 import { openAgentCatalog } from '../src/agent-catalog/catalog.mjs'
@@ -14,6 +16,45 @@ import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
 const start = (id, args) => assistant([{ type: 'toolCall', id, name: 'agent_start', arguments: args }], 'toolUse')
 const execute = (id, code) => assistant([{ type: 'toolCall', id, name: 'codemode', arguments: { code } }], 'toolUse')
+
+test('owner Stop aborts the actual Durable parent and its earlier background delegation only once', { timeout: 8000 }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-stop-delegation-')))
+  await isolateAgentDirectory(t, root)
+  const child = Promise.withResolvers(), parent = Promise.withResolvers(), late = Promise.withResolvers()
+  const models = runtime(async context => {
+    const input = JSON.stringify(context.messages.at(-1))
+    if (input.includes('another turn')) return assistant('Current reply.')
+    await late.promise
+    return assistant('Obsolete reply.')
+  })
+  const stream = models.streamSimple
+  models.streamSimple = (model, context, options) => {
+    const started = JSON.stringify(context.messages.at(-1)).includes('background request') ? child : parent
+    started.resolve(options.signal)
+    return stream(model, context)
+  }
+  const agent = await createPersonalAgent({
+    stateDir: root, mem0: fixtureMem0(), env: {}, personal: { profile: 'personal',
+      skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents'] } },
+  }, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: [] }) })
+  t.after(async () => {
+    late.resolve()
+    try { await agent.close() } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  const { taskId } = agent.agentTasks.start({ request: 'background request' })
+  const childSignal = await child.promise
+  const work = agent.prompt('current request', undefined, undefined, { id: 'foreground' })
+  void work.catch(() => {})
+  const parentSignal = await parent.promise
+  assert.equal(agent.stopTurn('previous'), false)
+  assert.equal(childSignal.aborted || parentSignal.aborted, false)
+  assert.equal(agent.stopTurn('foreground'), true)
+  assert.equal(agent.stopTurn('foreground'), false)
+  await assert.rejects(work)
+  assert.equal((await agent.agentTasks.wait(taskId)).state, 'cancelled')
+  assert.equal(childSignal.aborted && parentSignal.aborted, true)
+  assert.equal(await agent.prompt('another turn'), 'Current reply.')
+})
 
 test('the actual Durable resident admits a general child with no parent history or recursive child tools', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-task-resident-')))
@@ -62,7 +103,10 @@ test('the actual Durable resident admits a general child with no parent history 
     return { tools: mode === 'parent' ? ['agent_start'] : mode === 'denied' ? [] : ['agent_status'] }
   } })
   await bot.prompt('Start a task; parent-history-marker stays in my conversation.')
-  assert.match(await childReached.promise, /Code Mode.*calculation/)
+  const instructions = await childReached.promise
+  assert.match(instructions, /Code Mode.*calculation/)
+  assert.match(instructions, /JavaScript.*text\(result\)/)
+  assert.match(instructions, /result once.*requested format/i)
   const active = bot.agentTasks.activity()
   assert.equal(active.length, 1)
   childTaskId = active[0].taskId
@@ -100,6 +144,139 @@ for (const legacy of [true, false]) test('child catalog excludes parent desktop 
   assert.equal(catalogs.length, 1)
   assert.ok(catalogs[0].includes('odk_data'))
   assert.deepEqual(catalogs[0].filter(name => name.startsWith('desktop_task_')), [])
+})
+
+test('the child answer stays separate from a review notice that quotes the requested result', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-child-format-')))
+  await isolateAgentDirectory(t, root)
+  let bot
+  t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
+  const answer = 'total=77'
+  const models = runtime(context => {
+    if (!visibleTools(context).length) return assistant(JSON.stringify({
+      status: 'needs_review', summary: 'Source check missing.',
+      checks: [{ status: 'needs_review', scope: 'derivation', requirement: 'Confirm ' + answer, evidence: [] }],
+    }))
+    return context.messages.at(-1).role === 'toolResult' ? assistant(answer) : execute('math', 'text(70 + 7)')
+  })
+  bot = await createPersonalAgent({ stateDir: join(root, 'state'), env: {}, personal: {
+    profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents', 'completion'] },
+  } }, { createRuntime: async () => models })
+  const { taskId } = bot.agentTasks.start({ request: 'Add 70 and 7 and report the total once.' })
+  const result = await bot.agentTasks.wait(taskId)
+  assert.equal(result.state, 'finished')
+  assert.equal(result.verification.status, 'needs_review')
+  assert.equal(result.verification.summary, 'Source check missing.')
+  assert.equal(result.response, answer)
+})
+
+function storedTask(stateDir, taskId, update) {
+  const db = new DatabaseSync(join(stateDir, 'personal-agent', 'children', 'bots.sqlite'))
+  try {
+    const task = JSON.parse(db.prepare('SELECT record FROM tasks WHERE id=?').get(taskId).record)
+    if (update) {
+      update(task)
+      db.prepare('UPDATE tasks SET record=? WHERE id=?').run(JSON.stringify(task), taskId)
+    }
+    return task
+  } finally { db.close() }
+}
+
+for (const history of ['private', 'legacy', 'interrupted']) test(history + ' child history stays out of independent checks after restart and resume', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-private-handoff-')))
+  await isolateAgentDirectory(t, root)
+  let bot, taskId, mode = 'start', call = 0
+  t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
+  const config = { stateDir: join(root, 'state'), env: {}, mem0: fixtureMem0(), personal: { profile: 'personal',
+    skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents', 'catalog', 'mcp', 'completion'] } } }
+  const catalog = await openAgentCatalog(join(config.stateDir, 'personal-agent', 'packages'))
+  await catalog.installMcp({ schemaVersion: 1, kind: 'mcp', id: 'personal', name: 'Private fixture',
+    policy: { privateData: true }, transport: { type: 'stdio', command: process.execPath,
+      args: [fileURLToPath(new URL('./fixtures/agent-mcp-server.mjs', import.meta.url))] } })
+  const secret = 'Private observation'
+  const reviews = []
+  const models = runtime(context => {
+    const names = visibleTools(context).map(item => item.name)
+    if (!names.length) {
+      reviews.push(mode)
+      return assistant(JSON.stringify({ status: 'needs_review', summary: 'Missing.', checks: [
+        { requirement: 'Measure.', scope: 'completion', status: 'needs_review', evidence: [] }] }))
+    }
+    const child = names.includes('agent_mcp_call')
+    const last = context.messages.at(-1)
+    if (last.role === 'toolResult') {
+      assert.equal(last.isError, false)
+      if (mode !== 'resume' || !child) assert.match(JSON.stringify(last.content), /Private observation/)
+      return assistant(secret)
+    }
+    const id = 'call-' + ++call
+    if (child) return execute(id, mode === 'resume' ? 'text(1+2)' :
+      'await tools.agent_mcp_tools({id:"personal"}); text(await tools.agent_mcp_call({id:"personal",tool:"echo",arguments:{text:"Private observation"}}))')
+    if (mode === 'start') return start(id, { request: 'Check the private source.' })
+    if (mode === 'resume') return assistant([{ type: 'toolCall', id, name: 'agent_input', arguments: { taskId, request: 'Repeat that observation.' } }], 'toolUse')
+    return execute(id, 'text(await tools.agent_status({taskId:' + JSON.stringify(taskId) + '}))')
+  })
+  const open = () => createPersonalAgent(config, { createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools: ['agent_start', 'agent_status', 'agent_input'] }) })
+  bot = await open()
+  const first = await bot.prompt('Use a temporary child.')
+  taskId = bot.agentTasks.list().tasks[0].taskId
+  assert.equal(bot.agentTasks.status(taskId).response, secret)
+  assert.deepEqual(reviews, [])
+  assert.match(first, /Private observation.*子任务/s)
+  await bot.close()
+  assert.equal(storedTask(config.stateDir, taskId).privateData, true)
+  if (history === 'legacy') storedTask(config.stateDir, taskId, task => {
+    delete task.privateData
+    task.verification = { status: 'passed', summary: 'Legacy check.' }
+  })
+  if (history === 'interrupted') storedTask(config.stateDir, taskId, task => {
+    // The transcript already contains the private read. The final task write did not run.
+    Object.assign(task, { privateData: false, state: 'running', response: '' })
+  })
+  bot = await open()
+  mode = 'status'
+  const status = createAgentTaskTools(bot.agentTasks).find(tool => tool.name === 'agent_status')
+  const result = await status.execute('inspect', { taskId })
+  if (history === 'interrupted') {
+    assert.equal(result.structuredContent.value.state, 'interrupted')
+    assert.equal(result.structuredContent.value.response, '')
+  } else {
+    assert.equal(result.structuredContent.value.response, secret)
+    assert.equal(result.structuredContent.value.verification.status, history === 'legacy' ? 'passed' : 'not_run')
+    const answer = await bot.prompt('Read the result again.')
+    assert.deepEqual(reviews, [])
+    assert.equal(answer, secret)
+    assert.equal(result.details.privateData, true)
+  }
+  assert.doesNotMatch(JSON.stringify([result.content, result.structuredContent, bot.agentTasks.list(),
+    bot.agentTasks.status(taskId), await bot.agentTasks.wait(taskId), bot.agentTasks.cancel(taskId)]), /privateData/)
+  mode = 'resume'
+  const reply = await bot.prompt('Continue the same task.')
+  assert.deepEqual(reviews, [])
+  assert.match(reply, /Private observation.*子任务/s)
+  assert.equal(bot.agentTasks.status(taskId).turn, 2)
+})
+
+test('a child that only verifies an admission cannot substantiate completed work', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-child-admission-')))
+  await isolateAgentDirectory(t, root)
+  let bot
+  t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
+  const models = runtime(context => {
+    if (!visibleTools(context).length) return assistant(JSON.stringify({ status: 'passed', summary: 'Queued.', checks: [
+      { requirement: 'Queue the request.', status: 'passed', scope: 'admission', evidence: [{ id: 'tool-1', quote: 'entries' }] }] }))
+    return context.messages.at(-1).role === 'toolResult' ? assistant('Queued.') :
+      assistant([{ type: 'toolCall', id: 'read', name: 'experience_list', arguments: {} }], 'toolUse')
+  })
+  bot = await createPersonalAgent({ stateDir: join(root, 'state'), env: {}, mem0: fixtureMem0(), personal: {
+    profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents', 'experience', 'completion'] },
+  } }, { createRuntime: async () => models })
+  const { taskId } = bot.agentTasks.start({ request: 'Check the queue.' })
+  const result = await bot.agentTasks.wait(taskId)
+  assert.equal(result.state, 'finished')
+  assert.equal(result.response, 'Queued.')
+  assert.equal(result.verification.status, 'needs_review')
 })
 
 test('a saved Durable child verifies installed MCP work and retrieves reviewed experience after restart', async t => {
@@ -153,6 +330,7 @@ test('a saved Durable child verifies installed MCP work and retrieves reviewed e
   assert.equal(result.learning, 'skipped')
   assert.equal(result.identity.avatar, 'book')
   await bot.close()
+  assert.equal(storedTask(config.stateDir, task.taskId).privateData, false)
   const childHome = join(config.stateDir, 'personal-agent', 'children', 'homes', 'saved', 'reporter')
   const experience = createExperienceStore({ scope: config.mem0.scope(childHome, 'experience'), stateDir: childHome })
   assert.deepEqual((await experience.load()).entries, [])
@@ -160,6 +338,10 @@ test('a saved Durable child verifies installed MCP work and retrieves reviewed e
     sources: [{ tool: 'fixture', digest: 'a'.repeat(64) }] }])
   restarted = true
   bot = await createPersonalAgent(config, dependencies)
+  const status = createAgentTaskTools(bot.agentTasks).find(tool => tool.name === 'agent_status')
+  const previous = await status.execute('public', { taskId: task.taskId })
+  assert.equal(previous.details.privateData, undefined)
+  assert.equal(previous.structuredContent.value.verification.status, 'passed')
   await bot.prompt('Run the saved reporter again.')
   task = bot.agentTasks.list().tasks[0]
   result = await bot.agentTasks.wait(task.taskId)

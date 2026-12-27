@@ -485,7 +485,9 @@ The assistant receives the full original request.
 A previous clarification cannot extend the current request or authorize an operation.
 
 An empty `tools` list selects no capabilities.
-The provider has 25 seconds within the 30-second pre-turn budget.
+The 30-second analysis budget includes the history read and tool selection.
+The provider has up to 25 seconds within that budget.
+If the deadline expires during the history read, the host skips the selection request.
 After an analysis error or a timeout, the fallback selects only installed read-only `read`, `skill_read`, and `agent_skill_read` tools.
 Cancellation withdraws the selection immediately.
 The assistant can ask the owner for clarification or use `personal_agent_proposals` to inspect suggestions.
@@ -588,30 +590,33 @@ It checks the conversation identity before it updates the model, instructions, a
 The resident adds the local date, weekday, time and UTC offset to the current request.
 The journal retains the original request without the clock reminder.
 
-The host uses code from [Alma 0.4.3098](https://github.com/yetone/alma/tree/45ee5e9600dd29d1c85a0ca3a645c7e33705a02b) under the [MIT license](../src/agent-tasks/ALMA-LICENSE).
-The [subsequent port](https://github.com/yetone/alma/tree/64c99d641741b7a63a8d87e7e6c600e29f51a1fa) uses Alma 0.4.3127.
-[Alma 0.4.3128](https://github.com/yetone/alma/tree/2485bc6a2bc094ae3319a59f6db0b7f4d41b3663) keeps the same Electron and Go server sources as 0.4.3127.
-The [steering update](https://github.com/yetone/alma/blob/317dd03b467c112d66499c24e06861829b10306d/electron/steerFold.ts) also uses the latest request after compaction.
-Each port identifies its upstream files and revision.
+The implementation follows [Alma 0.4.3136](https://github.com/yetone/alma/tree/3bf6b2f674418c2fb5240bb81598e7f439d32ed7) under the [MIT license](../src/agent-tasks/ALMA-LICENSE).
+Each port identifies the files and revision that supplied its code.
 Pi Durable owns submissions, generation, tool execution, and storage.
-The resident implements the following Alma operations in the host process.
+The host controls access to data, tools, devices, and credentials.
 
 | Operation | Source in Alma | Host implementation |
 | --- | --- | --- |
 | Claim and release a generation | `server-go/internal/genreg`, `electron/server.ts` | [Registry](../src/alma/generation-registry.mjs) and [turn runner](../src/alma/turn-runner.mjs) |
+| Stop an owner turn | `server-go/internal/threads/genctl.go`, `threads/localstop.go`, `turns/finwindow.go` | [Owner stop](../src/alma/turn-runner.mjs) and [resident status](../src/service.mjs) |
+| Limit a temporary model request | `electron/network.ts`, `electron/pre-turn-analysis.ts` | [Deadline](../src/alma/isolated-generation.mjs) and [Durable session](../src/durable-generation.mjs) |
 | Accept speech and text | `electron/speech`, `electron/send-dedupe.ts`, `server-go/internal/threads/idleturn.go` | [Speech](../src/alma/speech.mjs), [request IDs](../src/alma/send-dedupe.mjs), and [resident input](../src/service.mjs) |
 | Analyze a request and restrict tools | `electron/tool-analysis.ts`, `pre-turn-analysis.ts`, `analysis-input.ts`, `turn-tool-gate.ts`, `server-go/internal/toolanalysis` | [Analysis](../src/alma/tool-analysis.mjs), [deadline](../src/alma/pre-turn.mjs), and [admission](../src/turn-tools.mjs) |
 | Retrieve private memory | `electron/pre-turn-analysis.ts` and `server-go/internal/memories/retrieve.go` | [Deadline](../src/alma/pre-turn.mjs) and [Mem0 worker](../mem0/worker.py) |
 | Place context and filter output | `electron/turnContext.ts`, `turn-prompt.ts`, `server.ts`, `assistantOutput.ts` | [Turn context](../src/alma/turn-context.mjs) and [assistant output](../src/alma/assistant-output.mjs) |
 | Set direct and script access | `electron/tools/activeToolSet.ts`, `ptcExecutorTool.ts` | [Active tools](../src/alma/active-tools.mjs) |
-| Wait for a child | `electron/tools/task.ts`, `taskOutput.ts`, `agentExecutor.ts` | [Task output](../src/alma/task-output.mjs) |
+| Wait for a child | `electron/tools/task.ts`, `taskOutput.ts`, `foregroundTaskPromotion.ts`, `agentExecutor.ts` | [Task output](../src/alma/task-output.mjs) |
+| Reserve the last child step for a report | `electron/tools/managedAgents.ts`, `emptySubagentResult.ts`, `agentExecutor.ts` | [Step budget](../src/alma/subagent-budget.mjs) and [provider requests](../src/durable-agent-session.mjs) |
+| Keep original MCP text for verification | `electron/tools/toolResultCleaner.ts` | [Receipt capture](../src/agent-plugins/runtime.mjs) |
 | Read a browser page | `electron/tools/browser.ts` | [Browser](../src/browser/index.mjs) |
 | Display a completed widget | `electron/tools/generativeUI.ts`, `assistantOutput.ts` | [Read-only renderer](../src/alma/widget-renderer.mjs) |
 | Stop repeated reasoning, arguments, and calls | `electron/reasoningLoop.ts`, `runaway-tool-input.ts`, `repeatedToolCall.ts` | [Checks](../src/alma/turn-guards.mjs) and [Durable hooks](../src/alma/durable-turn.mjs) |
-| Schedule suggestions and Home updates | `server-go/internal/heartbeat`, `threadbriefs`, `afterturn` | [Heartbeat](../src/recommendations/alma-heartbeat.mjs), [alternatives](../src/recommendations/alma-suggestions.mjs), and [Home selections](../src/home-template.mjs) |
+| Schedule suggestions and Home updates | `server-go/internal/heartbeat`, `threadbriefs/pipeline.go`, `afterturn/suggestions.go` | [Heartbeat](../src/recommendations/alma-heartbeat.mjs), [alternatives](../src/recommendations/alma-suggestions.mjs), and [Home updates](../src/home-briefing.mjs) |
+| Select public room history | `server-go/internal/bots/room_lanes.go`, `room_quotes.go` | [Discussion rooms](../src/agent-tasks/rooms.mjs) |
 | Send a message to a running child | `electron/tools/subagentControl.ts`, `server-go/internal/turns/subagent_control.go`, `electron/steerFold.ts`, `electron/liveTurnTail.ts` | [Child controls](../src/alma/subagent-control.mjs) and [continuation](../src/alma/steer-fold.mjs) |
 | Ask the owner to select an option | `electron/tools/askUserQuestion.ts`, `electron/acp-ask-user-question.ts` | [Shell questions](../../../runtime/shell/src/personal-agent-frame.js) |
 | Control Hosted Pi sessions | `server-go/internal/acpsession`, `threads/localsteer.go`, `turns/settle.go` | [Session lifetime](../src/alma/hosted-sessions.mjs) and [input delivery](../src/alma/hosted-steering.mjs) |
+| Read native transcripts and ACP events | `electron/herdr/transcript.ts`, `server-go/ai/acp/stream.go` | [Transcript reader](../../agent-gateway/src/alma-transcript.cjs) and [ACP session](../../agent-gateway/src/acp-session.cjs) |
 | Read a public frame and send input | `electron/mcp-servers/computer-use.ts`, `server-go/internal/computeruse`, `screenlive` | [XFCE worker](../../xfce-agent/README.md#component-boundary) |
 
 The [model adapter](../src/durable-model.mjs) uses Pi to resolve the enabled scope and initial model from the authenticated catalog.
@@ -626,6 +631,16 @@ The [turn runner](../src/alma/turn-runner.mjs) reserves the thread before tool s
 The host submits each owner request once.
 An older completion cannot clear a newer generation.
 The host releases the thread after cleanup.
+An explicit owner stop also cancels active delegations on that thread.
+It leaves direct messages, room discussions, and completed results intact.
+The stop control expires before the host releases a completed turn.
+
+Each [temporary generation](../src/durable-generation.mjs) uses the selected model and only the tools for that operation.
+One deadline covers startup, generation, an optional format correction, and cleanup.
+A session that opens after cancellation closes without a prompt.
+[Remote updates](../src/remote-generation.mjs) use separate conversations for generation and review.
+The host checks source citations and preserves the text of a retained update when the caller requests an exact copy.
+
 Private selection JSON cannot enter a public reply or tool continuation.
 A tool call can proceed without its private selection text.
 Twenty consecutive calls with the same tool, arguments, and result stop the generation.

@@ -586,11 +586,32 @@ test('accepted launch receipt without a task record reconciles as pending after 
   await writeFile(join(mutationDir, `${name}.json`), JSON.stringify(receipt))
   const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
   t.after(() => restarted.close())
+  for (const mutationId of [randomUUID(), undefined]) {
+    const reused = await restarted.handle(start(f.root, { taskId, mutationId, prompt: 'Another job' }))
+    assert.equal(reused.ok, false, 'a recovered launch owns its task ID before its task record exists')
+  }
   const result = await restarted.handle(requestValue)
   assert.equal(result.ok, true)
   assert.equal(result.pending, true)
   assert.equal(result.task.taskId, taskId)
   assert.equal(result.task.lifecycle, 'launching')
+})
+
+for (const field of ['requestedProject', 'prompt']) test('a duplicate launch refuses a mismatched recovered ' + field, async t => {
+  const f = await fixture(t)
+  const original = start(f.root, { mutationId: randomUUID() })
+  assert.equal((await f.service.handle(original)).ok, true)
+  await settled(f.service, original.taskId)
+  await f.service.close()
+  const file = join(f.config.stateDir, original.taskId + '.json')
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  record[field] = field === 'requestedProject' ? join(f.root, 'alias') : 'Different prompt'
+  await writeFile(file, JSON.stringify(record))
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
+  t.after(() => restarted.close())
+  const duplicate = await restarted.handle({ ...original, requestId: randomUUID() })
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.task, undefined)
 })
 
 test('launch mutation identity reconciles independently from Hosted Pi identity', async t => {
@@ -673,6 +694,39 @@ test('mutation receipts remain durable beyond thirty-two operations', async t =>
   assert.equal(duplicate.duplicate, true)
 })
 
+test('a failed End stays failed after restart and pending while the worker closes', async t => {
+  const { adapter, service, launched, f } = await streamingFixture(t)
+  const worker = adapter.sessions[0]
+  worker.release()
+  await waitState(service, launched.taskId, 'settled')
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let disposals = 0
+  worker.dispose = async () => { disposals++; entered.resolve(); await release.promise; throw Error('disposal failed') }
+  const end = request('end', { taskId: launched.taskId, mutationId: 'failed-end' })
+  const result = service.handle(end)
+  await entered.promise
+  const file = createHash('sha256').update('end\0failed-end').digest('hex') + '.json'
+  const readReceipt = async () => JSON.parse(await readFile(join(f.config.stateDir, 'mutations', launched.taskId, file), 'utf8'))
+  await service.handle(request('status', { taskId: launched.taskId }))
+  const inflight = await readReceipt()
+  const retry = await service.handle({ ...end, requestId: randomUUID() })
+  release.resolve()
+  const failed = await result
+  assert.equal(failed.ok, false)
+  await service.close()
+  const restarted = await createTaskService(f.config, hostedSession(async () => { assert.fail('must not replay') }))
+  t.after(() => restarted.close())
+  const duplicate = await restarted.handle({ ...end, requestId: randomUUID() })
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.error, failed.error)
+  assert.equal(inflight.status, 'accepted')
+  assert.equal(retry.pending, true)
+  assert.equal(retry.duplicate, true)
+  assert.equal(retry.task.lifecycle, 'ended')
+  assert.equal((await readReceipt()).status, 'failed')
+  assert.equal(disposals, 1)
+})
+
 test('mutation receipts survive host restart for terminal end reconciliation', async t => {
   const adapter = persistentAdapter()
   const f = await fixture(t)
@@ -732,24 +786,48 @@ test('attach catch-up pages to its boundary before reporting caught up', async t
   assert.deepEqual(sent.map(event => event.position), [1, 2])
 })
 
-test('an unbounded attach catch-up is refused instead of overflowing the Console buffer', async t => {
-  const { adapter, service, launched } = await streamingFixture(t)
-  const total = 30_000
+for (const failure of ['overflow', 'a stalled page', 'a full socket', 'a failed send']) test('a rejected Console catch-up preserves the current owner after ' + failure, async t => {
+  const { adapter, service, launched, f } = await streamingFixture(t)
+  const first = [], owner = { machineName: 'Mac', sessionId: 'console-1' }
+  adapter.sessions[0].boundary = () => 0
+  const accepted = await service.handle(request('attach', { taskId: launched.taskId, console: owner }),
+    { connectionId: 'c1', send: event => first.push(event) })
+  assert.equal(accepted.ok, true)
+  const total = failure === 'a full socket' ? 5 : failure === 'a failed send' ? 1 : 30_000
   adapter.sessions[0].boundary = () => total
   adapter.sessions[0].history = (position = 0, limit = 100) => {
+    if (failure === 'a stalled page' && position) return { events: [], boundary: total, continuation: position }
     const end = Math.min(total, position + Math.min(limit, 100))
     const events = []
-    for (let point = position + 1; point <= end; point += 1) events.push({ position: point, events: [{ kind: 'assistant', text: `event ${point}` }] })
+    for (let point = position + 1; point <= end; point += 1) {
+      const text = failure === 'a full socket' ? 'x'.repeat(60 * 1024) : `event ${point}`
+      events.push({ position: point, events: [{ kind: 'assistant', text }] })
+    }
     return { events, boundary: total, continuation: end < total ? end : null }
   }
   const sent = []
   const response = await service.handle(
-    request('attach', { taskId: launched.taskId, after: 0, attachmentId: 'huge', console: { machineName: 'Mac', sessionId: 'console-1' } }),
-    { connectionId: 'c1', send: (event) => sent.push(event) },
+    request('attach', { taskId: launched.taskId, after: 0, attachmentId: 'huge', console: { machineName: 'Mac', sessionId: 'console-2' } }),
+    { connectionId: 'c2', send: event => {
+      if (failure === 'a failed send' && event.position) throw Error('Disconnected')
+      sent.push(event)
+    } },
   )
   assert.equal(response.ok, false)
-  assert.match(response.error, /有界预算/)
-  assert.equal(sent.length <= 1024, true, 'the host never streams past its bounded catch-up budget')
+  assert.match(response.error, failure === 'a stalled page' ? /incomplete/ : failure === 'a failed send' ? /Disconnected/ : /有界预算/)
+  const current = (await service.handle(request('status', { taskId: launched.taskId }))).task
+  assert.deepEqual(current.controlledBy, owner)
+  assert.deepEqual(current.controlAudit, accepted.task.controlAudit)
+  assert.equal(current.revision, accepted.task.revision)
+  const stored = JSON.parse(await readFile(join(f.config.stateDir, launched.taskId + '.json'), 'utf8'))
+  assert.deepEqual(stored.controlledBy, owner)
+  assert.deepEqual(stored.controlAudit, accepted.task.controlAudit)
+  adapter.sessions[0].release()
+  await waitState(service, launched.taskId, 'settled')
+  assert.equal(first.some(event => event.type === 'replaced'), false)
+  assert.ok(first.some(event => event.type === 'event' && event.position === 1))
+  assert.ok(first.some(event => event.type === 'state' && event.state === 'settled'))
+  assert.deepEqual(sent, [])
 })
 
 test('attach catch-up advances across a page containing only non-message entries', async t => {

@@ -25,7 +25,7 @@ function boundedText(text, limit, label) {
 /** @typedef {{text: string, ui?: object}} ReplyPresentation */
 /** @typedef {(reply: {transcript: string, message: string}) => boolean} ReplyMatcher */
 /** @typedef {{id: string, label: string, text: string, context?: string, rideRoute?: string, expiresAt?: number, matchesReply?: ReplyMatcher, perform?: () => Promise<{message: string, presentation: ReplyPresentation}>}} ReplyAction */
-/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getAgentTasks?: () => { botCommand: (command: object) => object } | undefined, getReplyActions?: () => ReplyAction[], findReplyId?: (matches: ReplyMatcher) => string | undefined, failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
+/** @typedef {{record: (onLevel: (level: number) => void) => Promise<Recording>, transcribe: (path: string, signal: AbortSignal) => Promise<string>, stopTurn?: (ownerTurnId: string) => boolean, prompt: (text: string, onResponseSnapshot: (snapshot: string) => void, reply?: import('./session-replies.mjs').BoundSessionReply, owner?: import('./session-replies.mjs').OwnerTurn) => Promise<string | void>, projectReply?: (answer: string, signal: AbortSignal) => Promise<ReplyPresentation>, getAgentTasks?: () => { botCommand: (command: object) => object } | undefined, getReplyActions?: () => ReplyAction[], findReplyId?: (matches: ReplyMatcher) => string | undefined, failureMessage?: string, getJudgmentStatus?: () => {status: string, provider: string, model?: string} | undefined, checkJev?: (signal: AbortSignal) => Promise<{status: string, reason?: string}>}} Dependencies */
 
 export class PersonalAgentService {
   /** @param {Dependencies} dependencies */
@@ -44,6 +44,8 @@ export class PersonalAgentService {
     this.closing = undefined
     this.pending = Promise.resolve()
     this.cancelStreaming = () => {}
+    /** @type {{id: string, stopped: boolean} | undefined} */
+    this.generation = undefined
     /** @type {{ proposals: any[], proposalPopup: boolean, proposalHiddenCount?: number, proposalError?: string, proposalPartialFailure?: true }} */
     this.proposalFrame = { proposals: [], proposalPopup: false }
     this.replyRideRoutes = new Set()
@@ -336,6 +338,7 @@ export class PersonalAgentService {
     const judgment = this.dependencies.getJudgmentStatus?.()
     this.status = {
       ...(judgment ? {judgment} : {}), proposalCapabilities: { read: Boolean(this.watch), respond: Boolean(this.watch), acknowledge: Boolean(this.watch) }, ...this.proposalFrame, ...this.replyFrame, ...(this.jev ? { jev: this.jev } : {}), agents: this.agentFrame, ...(this.remoteFrame ? { remote: this.remoteFrame } : {}), ...(this.home || this.status.briefing ? { briefing: this.briefing } : {}), replyInput: true, textInput: true, v: 1, type: 'status', state, level: 0, ...(state === 'recording' ? {cancelInput:true} : {}),
+      ...(state === 'thinking' && this.generation && this.generation.id === this.replyFrame.ownerTurnId ? { stopInput: true } : {}),
       message: reply, ...(state === 'error' && ['microphone','timeout','unavailable','protocol','invalid_audio','cleanup'].includes(voiceFailure) ? {voiceFailure} : {}), ...(notifications.length ? { notifications } : {}),
       ...(state === 'idle' && replyPresentation ? { replyPresentation } : {}),
       transcript: boundedText(transcript, 4096, 'Transcript'),
@@ -489,6 +492,19 @@ export class PersonalAgentService {
     return true
   }
 
+  stopTurn(ownerTurnId) {
+    const current = this.generation
+    if (this.closed || !current || current.id !== ownerTurnId || !this.status.stopInput) return false
+    this.generation = undefined
+    // A child cancellation can publish its own status synchronously.
+    this.setState('thinking', this.status.message)
+    if (!this.dependencies.stopTurn(ownerTurnId)) return false
+    current.stopped = true
+    this.cancelStreaming()
+    this.setState('thinking', '')
+    return true
+  }
+
   ownerContext(id,onBound,applications = undefined) {
     return Object.freeze({id,...(applications ? { applications } : {}),bind:reply=>{
       if(this.replyFrame.ownerOnly===true)throw Error('Private owner turns cannot bind to remote sessions')
@@ -502,6 +518,7 @@ export class PersonalAgentService {
   async submitTurn({ text = undefined, recording = undefined, reply = undefined, applications = undefined }) {
     const selectedReply = Boolean(reply)
     const ownerTurnId = reply?.id ?? randomUUID()
+    const generation = { id: ownerTurnId, stopped: false }
     let response = ''
     let failure = ''
     try {
@@ -512,6 +529,7 @@ export class PersonalAgentService {
         if (this.closed) return
       }
       this.replyFrame = { ownerTurnId, ...(reply ? { replyTo: reply.replyTo, threadId: reply.threadId } : {}) }
+      if (!reply && this.dependencies.stopTurn) this.generation = generation
       this.setState('thinking', '', text)
       const owner = this.ownerContext(ownerTurnId, bound => { reply = bound }, applications)
       response = await this.promptResponse(text, reply, owner)
@@ -529,10 +547,14 @@ export class PersonalAgentService {
         catch { failure = replyPersistenceFailure }
       }
     } finally {
+      this.generation = undefined
       if (recording) await this.releaseCapture()
     }
     if (this.closed || this.starting) return
-    if (failure) this.setState('error', failure)
+    if (generation.stopped) {
+      this.setState('idle', '已停止生成。已发出的操作可能仍会生效。')
+      this.watch?.interact()
+    } else if (failure) this.setState('error', failure)
     else await this.publishReply(response, reply)
   }
 
@@ -558,15 +580,18 @@ export class PersonalAgentService {
     let acknowledge=Boolean(reply)
     const clearDraft=()=>{
       clearTimeout(timer);timer=undefined;latest=''
-      if(this.status.message)this.setState('thinking','')
+      this.generation = undefined
+      if(this.status.message || this.status.stopInput)this.setState('thinking','')
     }
     const currentOwner=owner?Object.freeze({...owner,requireDeliveryAcknowledgement:()=>{
       if(!active || this.closed || this.status.state!=='thinking' || this.replyFrame.ownerTurnId!==owner.id)throw Error('Owner reply binding is no longer active')
       acknowledge=true;clearDraft()
     },bind:value=>{
+      if (owner.readOnly) throw Error('Private owner turns cannot bind to remote sessions')
+      if (!active) throw Error('Owner reply binding is no longer active')
       owner.bind(value)
       bound=value
-      if(acknowledge)clearDraft()
+      if(acknowledge || this.generation)clearDraft()
     }}):undefined
     try {
       const response=await this.dependencies.prompt(text, snapshot => {
@@ -584,6 +609,10 @@ export class PersonalAgentService {
     } finally {
       stop()
       this.cancelStreaming = () => {}
+      if (this.generation) {
+        this.generation = undefined
+        if (!this.closed && this.status.stopInput) this.setState('thinking', this.status.message)
+      }
     }
   }
 

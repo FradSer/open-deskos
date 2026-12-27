@@ -8,7 +8,7 @@ const options = { encoding: 'utf8', timeout: 5000, env: { PI_CODING_AGENT_DIR: '
 
 test('resident plans require no provider and keep Mem0 opt-in', () => {
   const plan = JSON.parse(execFileSync(process.execPath, [cli, '--plan'], options))
-  assert.deepEqual(plan.cases, ['text', 'voice', 'applications', 'widget', 'intent', 'fallback', 'catalog', 'coding', 'browser', 'completion', 'disabled'])
+  assert.deepEqual(plan.cases, ['text', 'stop', 'voice', 'applications', 'widget', 'intent', 'fallback', 'catalog', 'coding', 'browser', 'completion', 'disabled'])
   assert.deepEqual(plan.optionalMem0, ['memory', 'history'])
   assert.equal(plan.physicalCapture, false)
   assert.equal(plan.syntheticData, true)

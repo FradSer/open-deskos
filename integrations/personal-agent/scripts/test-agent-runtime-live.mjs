@@ -1,5 +1,5 @@
 import { parseLiveOptions, normalizeLiveModel, finalizeAgentAcceptanceFile } from '../tests/helpers/agent-live-contract.mjs'
-import { generationDeadlineMs } from '../src/proactive-generation-session.mjs'
+import { generationDeadlineMs } from '../src/alma/isolated-generation.mjs'
 import { openLiveHostRelay } from '../tests/helpers/agent-live-relay.mjs'
 
 let options

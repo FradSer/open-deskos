@@ -30,22 +30,40 @@ function checkRound(room, round) {
   }
 }
 
-// The room sees only completed public speech, never the bot's private inputs,
-// tools, internal deliberation, or a sibling's in-flight answer to this round.
+// Adapted from roomDelta, roomLineFull and roomLineLabelFor in yetone/alma
+// server-go/internal/bots/{room_lanes,room_quotes}.go at
+// 3bf6b2f674418c2fb5240bb81598e7f439d32ed7. See ALMA-LICENSE.
+function roomLine(value, width = 2000) {
+  const runes = [...value]
+  return runes.length > width ? runes.slice(0, width).join('') + '…' : value
+}
+
+// All speakers see the same cutoff. Reserve one self marker per round before
+// labeling each member's copy, even when that member did not speak.
 function publicHistory(rounds) {
   const history = []
-  let bytes = 0
+  let budget = 32768 - Buffer.byteLength(JSON.stringify({ room: [] }))
   for (const { request, replies } of rounds.slice(-8).reverse()) {
-    const answers = replies.filter(item => item.state === 'finished').map(({ identity, response }) => ({
-      id: identity.id, name: identity.name, response,
-    }))
-    if (!answers.length) continue
-    const turn = { request, answers }
-    bytes += Buffer.byteLength(JSON.stringify(turn))
-    if (bytes > 32768) break
+    const completed = replies.filter(item => item.state === 'finished')
+    if (!completed.length) continue
+    const turn = { request: roomLine(request), answers: completed.map(({ identity }) => ({
+      id: identity.id, name: identity.name, response: '',
+    })) }
+    budget -= Buffer.byteLength(JSON.stringify(turn)) + Buffer.byteLength(',"you":true') + (history.length ? 1 : 0)
+    // Four long Unicode answers can exceed the host's context limit. Keep
+    // every speaker in the latest round, at up to four bytes per code point.
+    const width = history.length ? 2000 : Math.min(2000, Math.floor(budget / completed.length / 4) - 1)
+    for (const [index, reply] of completed.entries()) {
+      const response = roomLine(reply.response, width)
+      turn.answers[index].response = response
+      budget -= Buffer.byteLength(JSON.stringify(response)) - 2
+    }
+    if (budget < 0) break
     history.unshift(turn)
   }
-  return history
+  return botId => history.map(({ request, answers }) => ({
+    request, answers: answers.map(answer => answer.id === botId ? { ...answer, you: true } : { ...answer }),
+  }))
 }
 
 function displayText(response) {
@@ -66,7 +84,9 @@ export function createBotRooms({ store, registry, admissionError, launch, publis
     return profiles
   }
   function history(room) {
-    if (histories.has(room.id)) return histories.get(room.id)
+    const cached = histories.get(room.id)
+    if (cached === null) throw Error('Room history is unavailable')
+    if (cached) return cached
     const rounds = store.rounds(room.id)
     for (const [index, round] of rounds.entries()) {
       checkRound(room, round)
@@ -83,11 +103,23 @@ export function createBotRooms({ store, registry, admissionError, launch, publis
     histories.set(room.id, rounds)
     return rounds
   }
+  function stopMembers(room, round) {
+    return round.replies.filter(reply => ACTIVE.has(reply.state) && stop(lane(room, reply.identity), round.turn))
+  }
   function save(room, round) {
     checkRound(room, round)
     const prior = history(room)
     const rounds = [...prior.filter(item => item.turn !== round.turn), round].slice(-32)
-    store.saveRound(round, rounds[0].turn)
+    try { store.saveRound(round, rounds[0].turn) }
+    catch (error) {
+      // Once a write fails, no cached state can certify a member's result.
+      // Stop the entire live round. Restart reconciles it from the registry.
+      histories.set(room.id, null)
+      const current = prior.at(-1)
+      if (current) stopMembers(room, current)
+      publish()
+      throw error
+    }
     histories.set(room.id, rounds)
   }
   function describe(room) {
@@ -138,10 +170,10 @@ export function createBotRooms({ store, registry, admissionError, launch, publis
     const turn = (last?.turn ?? 0) + 1, updatedAt = now(last?.updatedAt)
     const replies = selected.map(authorOf).map(identity => ({ identity, state: 'starting', updatedAt, response: '', verification: 'needs_review' }))
     save(room, { taskId: room.id, turn, request: command.text, updatedAt, replies })
-    const transcript = publicHistory(previous)
+    const historyFor = publicHistory(previous)
     for (const bot of selected) {
       launch({ taskId: room.id, turn, identity: authorOf(bot), role: bot.role, request: command.text },
-        changes => update(room, turn, bot.id, changes), { id: room.id, history: structuredClone(transcript) })
+        changes => update(room, turn, bot.id, changes), { id: room.id, history: historyFor(bot.id) })
     }
     publish()
     return { ok: true, taskId: room.id, turn }
@@ -150,12 +182,11 @@ export function createBotRooms({ store, registry, admissionError, launch, publis
     if (!object(command, ['action', 'id', 'taskId', 'turn'])) return no('invalid')
     const current = history(room).at(-1)
     if (!current || room.id !== command.taskId || current.turn !== command.turn) return no('stale')
-    const pending = current.replies.filter(item => ['starting', 'running'].includes(item.state))
+    const pending = stopMembers(room, current)
     if (!pending.length) return no('stale')
     const updatedAt = now(current.updatedAt)
     const replies = current.replies.map(item => pending.includes(item) ? { ...item, state: 'cancelling', updatedAt } : item)
     save(room, { ...current, updatedAt, replies })
-    for (const reply of pending) stop(lane(room, reply.identity))
     publish()
     return { ok: true, taskId: room.id, turn: current.turn }
   }

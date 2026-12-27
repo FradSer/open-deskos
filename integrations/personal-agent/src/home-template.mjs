@@ -38,7 +38,7 @@ const serviceIdentity = source => source.serviceId ?? (source.id.startsWith('odk
 import { DEFAULT_OVERVIEW_PREFERENCES, isPrivateOverviewSource, isExcludedOverviewSource, matchesOverviewSource } from './overview-preferences.mjs'
 
 export const HOME_MAX_CHARACTERS = 240
-export const homeSelectionFormat = 'Choose only displayable integer selectors. Each selector can occur once. Use up to two items with up to eight facts each. Both items share one character budget. Add the characters of every selected fact. The total must fit maxCharacters.'
+export const homeSelectionFormat = 'Choose only displayable integer selectors. Each selector can occur once. A single useful fact is sufficient. Both items share one character budget. Add the characters of every selected fact. The total must fit maxCharacters. The upper limits are two items with up to eight facts each.'
 export const homeSelectionInstructions = `Choose which current facts to show in Open DeskOS Overview, in your preferred order and grouping.
 Return only JSON with integer selectors from variables, for example {"items":[{"sources":[0,1]}]}. Return {"items":[]} if nothing is useful.
 ${homeSelectionFormat}

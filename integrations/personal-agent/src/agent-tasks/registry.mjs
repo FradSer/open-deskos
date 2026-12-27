@@ -85,7 +85,8 @@ export function openBotRegistry(directory) {
     transaction(db, () => {
       for (const task of state.tasks) {
         if (!ACTIVE.has(task.state)) continue
-        Object.assign(task, { state: 'interrupted', response: '', verification: pendingVerification(), learning: 'skipped', updatedAt: now(task.updatedAt) })
+        // Durable may have committed a private read before the final task write.
+        Object.assign(task, { state: 'interrupted', privateData: true, response: '', verification: pendingVerification(), learning: 'skipped', updatedAt: now(task.updatedAt) })
         storeTask.run(task.taskId, JSON.stringify(task))
       }
     })

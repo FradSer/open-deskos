@@ -80,7 +80,7 @@ test('a refused or failed microphone toggle is recoverable without opening feedb
 
 // This DOM surface only mounts the real plugin and dispatches public events.
 // Production code owns the requests, revision checks and cleanup behavior.
-function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
+function nativeConfigPageHarness(configure, openAuthUrl = async () => true, controls = {}) {
   const elements = new Map(), cleanups = [], shellListeners = new Map(), sent = []
   const record = (name, handler) => { if (!shellListeners.has(name)) shellListeners.set(name, []); shellListeners.get(name).push(handler) }
   const forget = (name, handler) => { const list = shellListeners.get(name) || []; const index = list.indexOf(handler); if (index >= 0) list.splice(index, 1) }
@@ -120,15 +120,15 @@ function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
     return node
   }
   document.createElement = tag => { const node = element(`created-${tag}-${elements.size}`); node.tagName = tag.toUpperCase(); return node }
-  let plugin
+  let plugin, render
   const window = {
     document, addEventListener: record, removeEventListener: forget,
     odkPlugins: { register(value) { plugin = value } },
     odkPersonalAgentAvatar: { mount: () => ({ engage() {}, destroy() {}, update() {}, intent: () => 'fixture-intent', fail() {} }), phaseFor: () => 'idle' },
     odkPersonalAgentReply: { render(target, message) { target.textContent = message } },
-    odkPersonalAgent: { supportsVoiceInput: false, configure, openAuthUrl,
+    odkPersonalAgent: { supportsVoiceInput: false, configure, openAuthUrl, ...controls,
       sendText: async text => { sent.push(text); return { accepted: true } },
-      subscribe: () => () => {}, getStatus: () => new Promise(() => {}) },
+      subscribe: listener => { render = listener; return () => {} }, getStatus: () => new Promise(() => {}) },
   }
   vm.runInNewContext(fs.readFileSync('src/renderer/plugins/personal-agent.js', 'utf8'), {
     window, document, localStorage: { getItem: () => null }, setTimeout, clearTimeout, TextEncoder,
@@ -138,7 +138,8 @@ function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
   page.querySelector = selector => element(selector)
   plugin.mount(page, { trackCleanup: fn => cleanups.push(fn) })
   return {
-    element, sent,
+    element, sent, render,
+    stopControl() { return element('.agent-composer').children.find(node => node.className?.split(' ').includes('agent-stop')) },
     type(value) { const input = element('textarea'); input.value = value; return input.fire('input') },
     press(key, extra = {}) {
       const event = { key, target: document.activeElement || element('textarea'), preventDefault() { this.defaultPrevented = true },
@@ -154,6 +155,87 @@ function nativeConfigPageHarness(configure, openAuthUrl = async () => true) {
 }
 const configSnapshot = id => ({ providers: [], models: [{ provider: 'fixture', id, name: id }], selected: { provider: 'fixture', id }, thinkingLevels: ['off'], thinkingLevel: 'off', busy: false })
 const flushConfigPage = async () => { for (let n = 0; n < 6; n++) await Promise.resolve() }
+
+test('the composer binds Stop to the displayed response and ignores old controls and late receipts', async t => {
+  const calls = []
+  const { promise, resolve } = Promise.withResolvers()
+  const f = nativeConfigPageHarness(undefined, undefined, {
+    stopTurn(id) { calls.push(id); return calls.length === 1 ? promise : { sent: true } },
+  })
+  t.after(() => f.release())
+  const id = '473ff80b-3f0a-44f7-a474-fe7526bb4f98'
+  const next = 'ed951197-7200-4cab-8828-9f4f33a48556'
+  const active = { state: 'thinking', ownerTurnId: id, stopInput: true }
+  f.type('Draft stays here')
+  for (const invalid of [{ state: 'idle' }, { state: 'unavailable' }, { state: 'recording' },
+    { stopInput: false }, { ownerOnly: true }, { replyTo: {} }, { ownerTurnId: id.toUpperCase() }]) {
+    f.render({ ...active, ...invalid })
+    assert.equal(f.stopControl(), undefined)
+  }
+  f.render(active)
+  const old = f.stopControl()
+  assert.equal(old?.['aria-label'], 'Stop response')
+  assert.equal(old.type, 'button')
+  assert.match(old.innerHTML, /data-tabler="player-stop"/)
+  assert.equal(f.element('.agent-send').hidden, true)
+  const pending = old.fire('click')
+  assert.equal(old.disabled, true)
+  f.render(active)
+  assert.equal(f.stopControl(), old)
+  old.fire('click')
+  assert.deepEqual(calls, [id])
+  f.render({ ...active, ownerTurnId: next })
+  const current = f.stopControl()
+  assert.notEqual(current, old)
+  resolve({ sent: false })
+  await pending
+  assert.equal(current.disabled, false)
+  assert.equal(f.element('.agent-input-notice').hidden, true)
+  old.fire('click')
+  await current.fire('click')
+  assert.deepEqual(calls, [id, next])
+  assert.equal(current.disabled, true)
+  assert.equal(f.element('.agent-state').textContent, 'Thinking...')
+  f.render({ state: 'idle', ownerTurnId: next })
+  assert.equal(f.stopControl(), undefined)
+  assert.equal(f.element('.agent-send').hidden, false)
+  assert.equal(f.element('textarea').value, 'Draft stays here')
+  assert.deepEqual(f.sent, [])
+})
+
+test('completion returns keyboard focus and retires a Stop button before a delayed click', async t => {
+  const calls = []
+  const f = nativeConfigPageHarness(undefined, undefined, { stopTurn(id) { calls.push(id); return { sent: true } } })
+  t.after(() => f.release())
+  const active = { state: 'thinking', ownerTurnId: '473ff80b-3f0a-44f7-a474-fe7526bb4f98', stopInput: true }
+  f.render(active)
+  const old = f.stopControl()
+  old.focus()
+  f.render({ state: 'idle', ownerTurnId: active.ownerTurnId })
+  assert.equal(f.focused() === f.element('textarea'), true)
+  f.render({ ...active, ownerTurnId: 'ed951197-7200-4cab-8828-9f4f33a48556' })
+  await old.fire('click')
+  assert.deepEqual(calls, [])
+  assert.equal(f.stopControl().disabled, false)
+})
+
+test('dismissed Stop controls and older preload versions cannot send a pending turn', async () => {
+  const active = { state: 'thinking', ownerTurnId: '473ff80b-3f0a-44f7-a474-fe7526bb4f98', stopInput: true }
+  const legacy = nativeConfigPageHarness()
+  legacy.render(active)
+  assert.equal(legacy.stopControl(), undefined)
+  legacy.release()
+  const calls = []
+  const f = nativeConfigPageHarness(undefined, undefined, { stopTurn(id) { calls.push(id); return { sent: false } } })
+  f.render(active)
+  const button = f.stopControl()
+  await button.fire('click')
+  assert.equal(button.disabled, false)
+  assert.equal(f.element('.agent-input-notice').hidden, false)
+  f.release()
+  button.fire('click')
+  assert.deepEqual(calls, [active.ownerTurnId])
+})
 
 test('native configuration reloads a reopened mode after an older list settles', async () => {
   let resolveOld, resolveNew, lists = 0

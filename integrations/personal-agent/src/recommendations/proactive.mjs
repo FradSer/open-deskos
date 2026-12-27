@@ -624,7 +624,7 @@ export class ProactiveWatch {
     if (!this.failedGeneration.size) this.generationError = ''
   }
   async readProposals() {
-    await this.inflight
+    await this.pipeline.wait()
     const error = this.generationError || this.scheduleConflict?.error
     if (this.closed || this.storageFailure || (error && !this.presentableProposals().some(pending))) throw Error('Suggestions unavailable')
     this.interact(true)
