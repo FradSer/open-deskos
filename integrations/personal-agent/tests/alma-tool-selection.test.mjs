@@ -227,6 +227,34 @@ test('tool selection uses one presentable snapshot and excludes stale confirmati
   turn.clear()
 })
 
+test('the parent receives one result instruction only on turns that can return a child answer', async () => {
+  const tools = ['agent_start', 'agent_input', 'agent_status', 'agent_list']
+  const catalog = () => tools.map(name => ({ name, annotations: { readOnlyHint: name === 'agent_status' } }))
+  let selected
+  const turn = createToolTurn({ catalog, select: async () => ({ tools: [selected] }) })
+  for (selected of tools) {
+    const { context } = await turn.prepare('Check my assignment.')
+    if (selected === 'agent_list') assert.doesNotMatch(context, /requested format|template/i)
+    else {
+      assert.equal(context.match(/requested format/gi)?.length, 1)
+      assert.match(context, /once.*template/i)
+      assert.match(context, /verification/i)
+    }
+  }
+})
+
+test('a staged installation needs candidate inspection, while installed inventory remains independently selectable', async () => {
+  const install = 'agent_package_install', inspect = 'agent_package_candidate', list = 'agent_packages_list'
+  const catalog = () => [install, inspect, list].map(name => ({ name, annotations: { readOnlyHint: name !== install } }))
+  let tools = [inspect, install]
+  const turn = createToolTurn({ catalog, select: async () => ({ tools }) })
+  await turn.prepare('Install the staged package.')
+  assert.deepEqual([...turn.getSelected()], [inspect, install])
+  tools = [list]
+  await turn.prepare('Which packages are installed?')
+  assert.deepEqual([...turn.getSelected()], [list])
+})
+
 test('Alma pairs an operation only with installed read-only discovery or result tools', async () => {
   for (const [start, status] of [['agent_start', 'agent_status'], ['coding_task_start', 'coding_task_status'], ['desktop_task_start', 'desktop_task_result'], ['intent_save', 'odk_data']]) {
     const reader = { name: status, annotations: { readOnlyHint: true } }

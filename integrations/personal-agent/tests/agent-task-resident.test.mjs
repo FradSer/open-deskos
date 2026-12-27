@@ -279,6 +279,55 @@ test('a child that only verifies an admission cannot substantiate completed work
   assert.equal(result.verification.status, 'needs_review')
 })
 
+test('a saved child can report a supported calculation without repeating discovery or searching experience', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-child-report-')))
+  await isolateAgentDirectory(t, root)
+  let bot, evidence
+  t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
+  const catalog = await openAgentCatalog(join(root, 'personal-agent', 'packages'))
+  await catalog.installMcp({ schemaVersion: 1, kind: 'mcp', id: 'reports', name: 'Offline reports', transport: {
+    type: 'stdio', command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent-learning-server.mjs', import.meta.url))],
+  } })
+  const steps = []
+  const models = runtime(context => {
+    const user = context.messages.findLast(message => message.role === 'user').content
+    if (!visibleTools(context).length) {
+      evidence = parsePluginInput(user.slice('Personal Agent request:\n'.length)).receipts
+      const source = evidence.find(item => item.tool === 'agent_mcp_call')
+      const computation = evidence.findLast(item => item.kind === 'computation')
+      return assistant(JSON.stringify({ status: 'passed', summary: 'Checked both receipts.', checks: [{
+        requirement: 'Calculate the value.', status: 'passed', scope: 'derivation',
+        evidence: [{ id: source.id, quote: 'subtract 7' }, { id: computation.id, quote: 'checked-value=6' }],
+      }] }))
+    }
+    const last = context.messages.at(-1)
+    steps.push({ user, last, tools: visibleTools(context).map(item => item.name) })
+    if (steps.length === 1) return execute('read', 'await tools.agent_mcp_tools({id:"reports"}); text(await tools.agent_mcp_call({id:"reports",tool:"read_report",arguments:{id:"training"}}));')
+    if (steps.length === 2) return execute('calculate', 'text("checked-value="+[27,37,47].reduce((sum,x)=>sum+x-7,0)/3/5)')
+    return assistant('6')
+  })
+  bot = await createPersonalAgent({ stateDir: root, env: {}, mem0: fixtureMem0(), personal: {
+    profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'),
+    agentPlugins: { enabled: ['subagents', 'catalog', 'mcp', 'experience', 'completion'] },
+  } }, { createRuntime: async () => models })
+  bot.agentTasks.saveIdentity({ id: 'reader', name: 'Reader', role: 'Apply the supplied method.', avatar: 'book' })
+  const task = bot.agentTasks.start({ identityId: 'reader', request: 'Calculate the training value. Return the number.' })
+  const result = await bot.agentTasks.wait(task.taskId)
+  assert.equal(result.state, 'finished')
+  assert.equal(result.response, '6')
+  assert.equal(result.verification.status, 'passed')
+  assert.deepEqual(evidence.map(item => item.tool), ['codemode', 'agent_mcp_tools', 'agent_mcp_call', 'codemode'])
+  assert.ok(evidence.every(item => item.status === 'succeeded' && !item.truncated))
+  assert.match(evidence[2].text, /"samples":\[27,37,null,47\]/)
+  assert.match(evidence[3].text, /Observed output:[\s\S]*checked-value=6/)
+  assert.equal(steps.length, 3)
+  assert.match(JSON.stringify(steps[1].last.content), /subtract 7/)
+  assert.match(JSON.stringify(steps[2].last.content), /checked-value=6/)
+  assert.ok(steps[2].tools.includes('experience_read'), 'a missing method can still be read')
+  assert.match(steps[2].user, /(?:answer|return|report).*(?:without|no more|stop).*tool/i)
+  assert.match(steps[2].user, /experience_list.*only.*missing/i)
+})
+
 test('a saved Durable child verifies installed MCP work and retrieves reviewed experience after restart', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-saved-child-')))
   let bot

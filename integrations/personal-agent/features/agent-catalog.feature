@@ -1,4 +1,12 @@
 Feature: Personal Agent installs declarative Skills and MCP packages
+  Scenario: Inspect a staged package independently of the installed inventory
+    Given the owner names a staged package that is absent from the installed inventory
+    When the model selects installation without selecting an inventory search
+    Then the host supplies candidate inspection and installation for that turn
+    And the package context does not direct the model to the installed inventory
+    And the model can still select inventory search on a later turn
+    And the retained package metadata contains no instructions for earlier operations
+
   Scenario: A Skill installation uses an immutable source snapshot
     Given a local Skill directory with valid metadata and bounded text resources
     When the owner installs that directory

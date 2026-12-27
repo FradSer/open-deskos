@@ -207,6 +207,14 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     Then the child reads the relevant full experience before concluding that the procedure is unavailable
     And an absent or unsupported method still requires review
 
+  Scenario: A delegated child has enough evidence to report a result
+    Given the assigned source supplies the inputs and method
+    And the child has run the calculation in Code Mode
+    When the child checks the output against all requested criteria
+    Then it returns the supported result once without repeating discovery or searching experience
+    And it can still use an admitted tool for a missing input
+    And the completion check receives the original source and calculation receipts
+
   Scenario: A cancelled child cannot report successful completion
     Given a child is starting or working
     When the owner cancels its exact task handle
@@ -347,6 +355,13 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     When the parent reads the task
     Then the answer contains only the original result
     And the task still reports the review requirement separately
+
+  Scenario: A parent relays a requested format once
+    Given a child can return an answer in the format that the owner specified
+    When the parent starts, continues, or reads that task
+    Then the current turn directs the parent to send the result once without repeating the template
+    And the parent must keep any verification limitation
+    And an unrelated turn receives no delegation guidance
 
   Scenario: A background delegation supports one bounded wait
     Given a child is still running in the background
