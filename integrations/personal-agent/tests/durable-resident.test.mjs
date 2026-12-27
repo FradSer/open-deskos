@@ -404,6 +404,38 @@ test('private memory reasoning never enters the Durable journal', async t => {
   assert.match(journal, /Visible reply/)
 })
 
+test('private reasoning follows its tool round even when IDs and timestamps repeat', async t => {
+  const { dir } = await fixture(t)
+  const directory = join(dir, 'journal')
+  const rounds = [1, 2, 3, 4].map(key => [
+    ...(key % 2 ? [] : [{ type: 'thinking', thinking: 'PRIVATE_THOUGHT_' + key, thinkingSignature: 'PRIVATE_SIGNATURE_' + key }]),
+    { type: 'toolCall', id: 'call_1', name: 'read_value', arguments: { key } },
+  ])
+  const models = runtime((_context, index) => index <= rounds.length
+    ? { ...assistant(rounds[index - 1], 'toolUse'), timestamp: 12345 }
+    : assistant('Visible reply.'))
+  const { session } = await createDurableAgentSession({ cwd: dir, durableDirectory: directory, modelRuntime: models,
+    model: fixtureModel, customTools: [{
+      name: 'read_value', description: 'Read a synthetic value.',
+      parameters: { type: 'object', properties: { key: { type: 'integer' } }, required: ['key'] },
+      execute: async (_id, { key }) => ({ content: [{ type: 'text', text: 'receipt-' + key }], details: { privateData: true } }),
+    }] })
+  t.after(() => session.dispose())
+  // The first result makes later requests private. The third round has no reasoning.
+  const adapter = sessionAdapter(session, { beginTurn() {}, memory: () => ({
+    currentOnly: false, read: async () => ({ content: '', privateData: false }),
+  }) })
+  const drafts = []
+  assert.equal(await adapter.prompt('Read the values.', text => drafts.push(text)), 'Visible reply.')
+  const exchange = models.requests.at(-1).messages.filter(m => ['assistant', 'toolResult'].includes(m.role))
+  assert.deepEqual(exchange.map(m => m.content), rounds.flatMap((content, index) =>
+    [content, [{ type: 'text', text: 'receipt-' + (index + 1) }]]))
+  assert.equal(await adapter.prompt('A new turn.'), 'Visible reply.')
+  assert.doesNotMatch(JSON.stringify(models.requests.at(-1)), /PRIVATE_|receipt-/)
+  assert.doesNotMatch(JSON.stringify(drafts), /PRIVATE_|receipt-/)
+  assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /PRIVATE_/)
+})
+
 test('Mem0 history projection keeps dated facts and bounds follow-up searches', async () => {
   const mem0 = fixtureMem0(), scope = mem0.scope('fixture', 'history')
   await scope.put('launch', 'Atlas launch review at the north site used 17 credits.', { created_at: '2026-11-01' })

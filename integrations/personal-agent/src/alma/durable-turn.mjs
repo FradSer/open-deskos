@@ -67,8 +67,8 @@ export function guardDurableTurn(models) {
   const extension = defineExtension({ name: 'odk.alma-turn', hooks: [
     hook(ToolTask, {
       beforeTool() { return failure ? { block: failure } : undefined },
-      afterTool(call, result) {
-        failure ??= repeated(call, result)
+      afterTool(call, result, api) {
+        failure ??= repeated(call, result, api.taskId)
         return undefined
       },
     }),

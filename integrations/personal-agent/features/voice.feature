@@ -20,6 +20,13 @@ Feature: Resident push-to-talk coding agent
     And the resident preserves Chinese word boundaries and spaces between English sentences
     And a malformed or cancelled result cannot start a turn
 
+  Scenario: A speech provider returns only part of a command
+    Given a transcript contains valid text and a fragment with missing or null text
+    When the resident reads the fragments
+    Then it reports a transcription failure without sending the remaining words to the assistant
+    And a provider that reports a truncated or failed choice cannot start a turn
+    But a complete transcript can contain empty text fragments or omit the finish reason
+
   Scenario: A speech provider stops responding
     Given a standalone client has no other active event source
     When the transport never responds or the response body stops sending data

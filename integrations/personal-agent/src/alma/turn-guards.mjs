@@ -85,9 +85,10 @@ function keyOf(call, result) {
 export function createRepeatedToolCallGuard() {
   const seen = new Set()
   let last = '', run = 0
-  return (call, result) => {
-    if (!call.id || call.parent || seen.has(call.id)) return
-    seen.add(call.id)
+  return (call, result, taskId = undefined) => {
+    // Pi assigns each execution a task. A provider can reuse its call ID in the next round.
+    if (call.parent || seen.has(taskId)) return
+    if (taskId !== undefined) seen.add(taskId)
     const key = keyOf(call, result)
     if (key === last) run++
     else { last = key; run = 1 }

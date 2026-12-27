@@ -148,6 +148,12 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     And task text cannot grant recursive delegation, identity, package or application mutations
     And cancellation prevents activation while each admitted turn receives fresh mutation reservations
 
+  Scenario: The child catalog uses the same reviewed permissions for both configuration formats
+    Given the owner configured desktop control for the parent with a legacy or current declaration
+    When a child receives its own tool catalog
+    Then the child has no desktop control tools
+    And it retains permitted read-only tools
+
   Scenario: A temporary child runs an independent task
     Given an explicit task request within configured capabilities
     When the Personal Agent starts a temporary child

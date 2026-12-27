@@ -52,6 +52,19 @@ Feature: Personal Agent uses the current Pi Durable Harness
     When a tool input repeats one short unit over the Alma input window
     Then the runtime stops the stream before that tool can run
 
+  Scenario: A provider reuses a tool call ID
+    Given the provider uses the same call ID for separate tool executions
+    When twenty consecutive executions have the same name, arguments and result
+    Then the guard stops the turn before the next request
+    And the guard counts each Pi Durable tool task only once
+
+  Scenario: Private reasoning stays with its original tool call
+    Given the provider reuses a call ID in several private tool rounds
+    When Pi sends the next request
+    Then each tool result follows its original arguments and reasoning
+    And a round without reasoning cannot inherit reasoning from another round
+    And the journal, public reply and later turns exclude the private reasoning
+
   Scenario: Production construction uses the Durable Harness
     Given either resident profile and an operator-configured model
     When a user request enters the default Personal Agent runtime

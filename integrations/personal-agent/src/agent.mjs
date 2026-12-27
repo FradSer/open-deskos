@@ -272,8 +272,10 @@ export async function createPersonalAgent(config, { createSession = createDurabl
               control: spec.takeSteers ? { takeSteers: spec.takeSteers, touchActivity: spec.touchActivity } : undefined,
               catalogDirectory: join(config.stateDir, 'personal-agent', 'packages') },
             onRideUpdate: undefined, onAgentUpdate: undefined, getWatch: undefined,
-            personal: { ...config.personal, memoryFile: personal ? join(home, 'notes.json') : undefined, pinnedMemoryCategories: undefined,
-              didi: undefined, browser: undefined, ...(personal ? { capabilities: childCapabilityDeclarations(declarations) } : {}),
+            // Only pass reviewed declarations. Copying the parent configuration
+            // would reintroduce its legacy top-level capability keys.
+            personal: { profile, skillPaths: config.personal.skillPaths ?? [],
+              ...(personal ? { memoryFile: join(home, 'notes.json'), capabilities: childCapabilityDeclarations(declarations) } : {}),
               agentPlugins: { ...config.personal.agentPlugins, enabled: config.personal.agentPlugins.enabled.filter(id =>
                 !['subagents', 'intent', 'remote_conversation'].includes(id)) } },
           }, { createSession, createRuntime: async () => modelRuntime })

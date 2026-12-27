@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { transcribe, transcriptionProvider } from '../src/transcribe.mjs'
+import { PersonalAgentService } from '../src/service.mjs'
 import { AudioLimitError } from '../src/errors.mjs'
 import { Harness, MemoryStorage } from '@earendil-works/pi-durable'
 
@@ -221,6 +222,7 @@ test('Alma speech preserves complete message fragments and mixed-language senten
   const { path, config, environment } = await fixture(t)
   for (const [output, expected] of [
     [{ choices: [{ message: { content: [{ text: '請查' }, { text: '看 Pi ' }, { text: '日誌' }] } }] }, '請查看 Pi 日誌'],
+    [{ choices: [{ finish_reason: 'stop', message: { content: [{ text: '不要' }, { text: '' }, { text: '继续' }] } }] }, '不要继续'],
     [{ text: ' 結果 ' }, '結果'],
     [{ sentence: { text: ' 測試 ' } }, '測試'],
     [{ sentence: ['查看', '日誌', '', 'Pi', ' Agent ', '運行'].map(text => ({ text })) }, '查看日誌Pi Agent運行'],
@@ -230,6 +232,35 @@ test('Alma speech preserves complete message fragments and mixed-language senten
   const malformed = { choices: [{ message: { content: [{ text: 'partial' }, { text: 42 }] } }] }
   await assert.rejects(transcribe(path, config, undefined, async () => Response.json({ output: malformed }), environment),
     { message: 'Transcription failed' })
+})
+
+test('a partial speech command cannot reach the assistant', async t => {
+  const { path, config, environment } = await fixture(t)
+  const command = { text: '继续' }
+  const submitted = []
+  let output, cleaned = 0
+  const service = new PersonalAgentService({
+    record: async () => ({ stop: async () => path, done: new Promise(() => {}), cleanup: async () => { cleaned++ } }),
+    transcribe: (file, signal) => transcribe(file, config, signal, async () => Response.json({ output }), environment),
+    prompt: async text => { submitted.push(text); return 'unexpected' },
+  })
+  t.after(() => service.close())
+  const incomplete = [
+    { sentence: [{}, command] },
+    { sentence: [command, { text: null }] },
+    { choices: [{ message: { content: [{ text: null }, command] } }] },
+    { choices: [{ message: { content: [command, {}] } }] },
+    ...['length', 'error', null].map(finish_reason => ({ choices: [{ finish_reason, message: { content: [command] } }] })),
+  ]
+  const states = []
+  for (output of incomplete) {
+    await service.toggle()
+    await service.toggle()
+    states.push([service.status.state, service.status.transcript])
+  }
+  assert.deepEqual(submitted, [])
+  assert.deepEqual(states, incomplete.map(() => ['error', '']))
+  assert.equal(cleaned, incomplete.length)
 })
 
 test('a cancelled speech response cannot supply the next turn', async t => {

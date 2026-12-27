@@ -93,13 +93,13 @@ function residentModels(source, admissions, current) {
     }
     if (!approval || !current(approval.requestId)) throw Error('Missing current model admission')
     const events = source.streamSimple(model, context, options)
-    return approval.responses ? privateResponseStream(events, approval.responses) : events
+    return approval.privateRounds ? privateResponseStream(events, approval.privateRounds) : events
   }
   return projectModelMethods(source, key => key === 'streamSimple' ? stream : undefined)
 }
 
-function responseToolId(message) {
-  return message.role === 'assistant' ? message.content.find(part => part.type === 'toolCall')?.id : undefined
+function hasToolCall(message) {
+  return message.role === 'assistant' && message.content.some(part => part.type === 'toolCall')
 }
 
 // Code Mode keeps nested call names and arguments even on partial failure.
@@ -126,7 +126,7 @@ function priorTurns(messages, end) {
     }
     for (let j = start; j < i; j++) {
       const item = messages[j]
-      if (sensitive && (item.role === 'toolResult' || responseToolId(item))) continue
+      if (sensitive && (item.role === 'toolResult' || hasToolCall(item))) continue
       if (sensitive && item.role === 'assistant') out.push({ ...item, content: item.content.filter(part => part.type === 'text') })
       else out.push(priorInput(item))
     }
@@ -161,16 +161,36 @@ function privateCompaction(admissions) {
   })
 }
 
-/** @param {ReturnType<import('@earendil-works/pi-ai').Models['streamSimple']>} events */
-function privateResponseStream(events, toolResponses) {
+/** @typedef {{index: number, part: import('@earendil-works/pi-ai').ThinkingContent}[][]} PrivateRounds */
+
+// Once a result makes this request private, all remaining rounds are private.
+// Match that suffix from the end. IDs and timestamps can repeat. Keep Pi's
+// original calls and arguments, including every call in a parallel round.
+function restorePrivateThinking(messages, start, privateRounds) {
+  let round = privateRounds.length
+  for (let i = messages.length - 1; i >= start && round > 0; i--) {
+    const message = messages[i]
+    if (message.stopReason !== 'toolUse' || !hasToolCall(message)) continue
+    const blocks = privateRounds[--round]
+    if (!blocks.length) continue
+    const content = [...message.content]
+    for (const { index, part } of blocks) content.splice(index, 0, { ...part })
+    messages[i] = { ...message, content }
+  }
+}
+
+/** @param {ReturnType<import('@earendil-works/pi-ai').Models['streamSimple']>} events
+ * @param {PrivateRounds} privateRounds */
+function privateResponseStream(events, privateRounds) {
   const withoutThinking = message => ({ ...message, content: message.content.filter(part => part.type !== 'thinking') })
   return new Proxy(events, { get(target, key) {
     if (key === 'result') return async () => {
       const response = await target.result()
-      const toolId = responseToolId(response)
       // Some providers need their own reasoning on tool continuation. Retain
       // it only in the active request, never in the journal or recovery state.
-      if (toolId && response.content.some(part => part.type === 'thinking')) toolResponses.set(toolId, response)
+      if (response.stopReason === 'toolUse' && hasToolCall(response)) {
+        privateRounds.push(response.content.flatMap((part, index) => part.type === 'thinking' ? [{ index, part: { ...part } }] : []))
+      }
       return withoutThinking(response)
     }
     if (key === Symbol.asyncIterator) return async function* () {
@@ -248,7 +268,7 @@ export async function createDurableAgentSession(options, { createTarget = create
     ...(resourceLoader?.getSkills().skills ?? []).map(skill => `Available Skill: ${skill.name}. ${skill.description}\nRead ${skill.filePath} when this Skill applies.`),
   ].filter(Boolean).join('\n\n')
   let runtime, activeRequestId, activeInput, clock, projectSteers, streaming = false, disposed = false, closing
-  /** @type {{requestId: string, text: string, projection: OwnerMemoryProjection, privateResponse: boolean, toolResponses: Map<string, import('@earendil-works/pi-ai').AssistantMessage>} | undefined} */
+  /** @type {{requestId: string, text: string, projection: OwnerMemoryProjection, privateResponse: boolean, privateRounds: PrivateRounds} | undefined} */
   let ownerMemory
   const admissions = new WeakMap()
   /** @type {ReturnType<typeof bindConnectorAdmission> | undefined} */
@@ -336,11 +356,7 @@ export async function createDurableAgentSession(options, { createTarget = create
           projected[index] = { ...message }
           applyTurnContext(projected[index], { memory: current.content })
         }
-        if (bound.privateResponse) {
-          for (let i = index + 1; i < projected.length; i++) {
-            projected[i] = bound.toolResponses.get(responseToolId(projected[i])) ?? projected[i]
-          }
-        }
+        if (bound.privateResponse) restorePrivateThinking(projected, index + 1, bound.privateRounds)
         if (bound.projection.currentOnly) projected = [...projected.slice(0, index).filter(item => item.role === 'system'), ...projected.slice(index)]
       }
       if (codeMode && !bound?.projection.currentOnly) {
@@ -364,7 +380,7 @@ export async function createDurableAgentSession(options, { createTarget = create
       if (!isActive(requestId, context)) return undefined
       const last = { ...projected.at(-1) }
       projected[projected.length - 1] = last
-      admissions.set(last, { requestId, responses: bound?.privateResponse ? bound.toolResponses : undefined })
+      admissions.set(last, { requestId, privateRounds: bound?.privateResponse ? bound.privateRounds : undefined })
       return { messages: projected }
     },
   }), hook(ToolTask, {
@@ -493,7 +509,7 @@ export async function createDurableAgentSession(options, { createTarget = create
         const saved = codeMode ? turnOptions?.journalInput ?? text : text
         activeInput = saved === text ? undefined : { saved, text }
         clock = resourceLoader || options.discussion ? dateReminder(new Date()) : undefined
-        ownerMemory = turnOptions?.memory ? { requestId: activeRequestId, text: saved, projection: turnOptions.memory, privateResponse: false, toolResponses: new Map() } : undefined
+        ownerMemory = turnOptions?.memory ? { requestId: activeRequestId, text: saved, projection: turnOptions.memory, privateResponse: false, privateRounds: [] } : undefined
         try {
           await configureTools()
           if (options.connectorAdmission) {

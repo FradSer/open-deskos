@@ -33,9 +33,9 @@ test('the provider cannot publish its internal tool selection as an answer or ca
   assert.doesNotMatch(messages[1], /PRIVATE_SELECTION/)
 })
 
-test('Durable stops after twenty identical completed calls and resets the guard for a new owner', async t => {
+for (const reuse of [false, true]) test(`Durable stops after twenty identical executions with ${reuse ? 'reused' : 'distinct'} call IDs and resets for a new owner`, async t => {
   let requests = 0, calls = 0
-  const runtime = await open(t, () => offlineRuntime(() => ++requests <= 21 ? call(requests) : assistant('ok')), () => {
+  const runtime = await open(t, () => offlineRuntime(() => ++requests <= 21 ? call(reuse ? 'call_1' : requests) : assistant('ok')), () => {
     calls++
     return 'unchanged'
   })
@@ -44,6 +44,17 @@ test('Durable stops after twenty identical completed calls and resets the guard 
   assert.equal(calls, 20)
   assert.equal(await runtime.prompt('second'), 'ok')
   assert.equal(calls, 21)
+})
+
+test('only one result per Durable task counts toward the repeated call limit', async () => {
+  const { createRepeatedToolCallGuard } = await import('../src/alma/turn-guards.mjs')
+  const guard = createRepeatedToolCallGuard()
+  const finish = taskId => guard({ name: 'read_status', id: 'call_1', arguments: {} }, { output: [] }, taskId)
+  for (let taskId = 1; taskId < 20; taskId++) {
+    assert.equal(finish(taskId), undefined)
+    assert.equal(finish(taskId), undefined)
+  }
+  assert.equal(finish(20), 'RepeatedToolCallError')
 })
 
 test('a tool that observes changing values can continue past the limit', async t => {

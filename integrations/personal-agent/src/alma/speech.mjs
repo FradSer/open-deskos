@@ -35,17 +35,16 @@ export function joinSentences(parts) {
 
 // Reject missing or malformed transcripts before they can become a command.
 function fragments(parts) {
-  if (!parts.some(p => typeof p?.text === 'string')
-    || parts.some(p => !p || typeof p !== 'object' || (p.text != null && typeof p.text !== 'string'))) {
-    throw Error('Transcription failed')
-  }
-  return parts.map(p => p.text ?? '')
+  if (!parts.length || parts.some(p => typeof p?.text !== 'string')) throw Error('Transcription failed')
+  return parts.map(p => p.text)
 }
 
 export function outputText(json) {
   const o = json.output
-  const choice = o?.choices?.[0]?.message?.content
-  if (Array.isArray(choice) && choice.length) return fragments(choice).join('')
+  const choice = o?.choices?.[0]
+  if (choice?.finish_reason !== undefined && choice.finish_reason !== 'stop') throw Error('Transcription failed')
+  const content = choice?.message?.content
+  if (Array.isArray(content)) return fragments(content).join('')
   if (typeof o?.text === 'string') return o.text
   const s = o?.sentence
   if (Array.isArray(s)) return joinSentences(fragments(s))

@@ -81,6 +81,27 @@ test('the actual Durable resident admits a general child with no parent history 
   assert.equal(routed, 3)
 })
 
+for (const legacy of [true, false]) test('child catalog excludes parent desktop control with ' + (legacy ? 'legacy' : 'current') + ' declarations', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-child-catalog-')))
+  let bot
+  t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
+  await isolateAgentDirectory(t, root)
+  const desktop = { socketPath: join(root, 'unused.sock') }
+  const catalogs = []
+  bot = await createPersonalAgent({ stateDir: join(root, 'state'), env: {}, personal: {
+    profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents'] },
+    ...(legacy ? { desktop } : { capabilities: { desktop } }),
+  } }, { createRuntime: async () => runtime(context => {
+    catalogs.push(visibleTools(context).map(tool => tool.name))
+    return assistant('Ready.')
+  }) })
+  const { taskId } = bot.agentTasks.start({ request: 'Review the supplied measurements.' })
+  assert.equal((await bot.agentTasks.wait(taskId)).state, 'finished')
+  assert.equal(catalogs.length, 1)
+  assert.ok(catalogs[0].includes('odk_data'))
+  assert.deepEqual(catalogs[0].filter(name => name.startsWith('desktop_task_')), [])
+})
+
 test('a saved Durable child verifies installed MCP work and retrieves reviewed experience after restart', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-saved-child-')))
   let bot
