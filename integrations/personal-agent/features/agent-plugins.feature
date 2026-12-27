@@ -464,6 +464,14 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the correction identifies the check and citation by position
     And it contains no receipt text or model output
 
+  Scenario: A passed check has no valid evidence array
+    Given the verifier marks an answer as passed without one to four citations
+    When the host requests its single correction
+    Then it identifies the check and each incorrect citation in other passed checks
+    And formatting and returning one calculated result belong to the same derivation
+    And the correction can identify eligible computations without quoting private text
+    And a check without supporting evidence still requires review
+
   Scenario: A calculation uses one derivation check
     Given a child retrieves a method and computes the requested answer
     When the verifier treats the calculation as an external effect
