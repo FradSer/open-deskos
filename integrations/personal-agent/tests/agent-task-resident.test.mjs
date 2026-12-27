@@ -386,6 +386,7 @@ test('a saved Durable child verifies installed MCP work and retrieves reviewed e
   await catalog.installMcp({ schemaVersion: 1, kind: 'mcp', id: 'reports', name: 'Offline report connector', transport: { type: 'stdio', command: process.execPath,
     args: [fileURLToPath(new URL('./fixtures/agent-mcp-server.mjs', import.meta.url))] } })
   let sequence = 0, restarted = false, retrieved = false
+  const prompts = []
   const models = runtime(context => {
     const content = context.messages.findLast(message => message.role === 'user').content
     const raw = typeof content === 'string' ? content : content.filter(part => part.type === 'text').map(part => part.text).join('\n')
@@ -400,6 +401,7 @@ test('a saved Durable child verifies installed MCP work and retrieves reviewed e
       }] }))
     }
     const child = raw.includes('Personal Agent request:\nChild report fixture')
+    if (!child) prompts.push({ current: raw, history: JSON.stringify(context.messages.slice(0, -1)) })
     if (child && restarted) {
       assert(raw.includes('Report region checks'))
       assert(!raw.includes('Check the reported region count'))
@@ -445,6 +447,16 @@ test('a saved Durable child verifies installed MCP work and retrieves reviewed e
   assert.equal(result.verification.status, 'passed')
   assert.equal(result.learning, 'skipped')
   assert.equal(retrieved, true)
+  assert.equal(prompts.length, 4)
+  assert.match(prompts[2].history, /Child task admitted/)
+  for (const i of [0, 2]) {
+    assert.doesNotMatch(prompts[i].current, /Relay the finished child result/)
+    assert.match(prompts[i].current, /new assignment.*agent_start/i)
+    assert.match(prompts[i].current, /earlier.*history/i)
+    assert.match(prompts[i + 1].current, /Relay the finished child result.*once.*requested format/i)
+    assert.doesNotMatch(prompts[i + 1].current, /new assignment.*agent_start/i)
+  }
+  assert.doesNotMatch(prompts[2].history, /Relay the finished child result/)
   await bot.close()
   const state = join(childHome, 'durable', 'personal', task.taskId)
   const sessions = (await readdir(state)).filter(name => name.endsWith('.jsonl'))

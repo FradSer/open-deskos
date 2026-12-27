@@ -343,6 +343,14 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     Then the plan lists the selected paths and their call limits
     And the check opens no account, conversation or gateway
 
+  Scenario: A saved identity receives a new assignment after a restart
+    Given the parent and a saved child finished an earlier assignment
+    When the owner requests new work from that child after a restart
+    Then the parent sees the previous answer as history only
+    And the current request identifies how to start the new assignment
+    And the parent gets the reporting instruction only after the current tool returns a verified result
+    And a running, failed, or incomplete assignment cannot activate that instruction
+
   Scenario: A foreground delegation returns the actual child result
     Given an owner selects an installed child tool
     When the model starts or resumes a child without requesting background work

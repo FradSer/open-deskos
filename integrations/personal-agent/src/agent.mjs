@@ -428,6 +428,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     const acquired = await createSession({ ...options, resourceLoader, modelRuntime, model, available, signal,
       thread: config.childAgent?.thread ?? 'owner/' + profile, requestId: config.childAgent?.requestId,
       subagent: config.childAgent?.control,
+      taskContext: tasks ? () => plugins.taskContext : undefined,
       thinkingLevel: config.thinkingLevel, observeInspectionTools: plugins?.observeDurableTools,
       observeCodeModeExecution: plugins?.beginComputation,
       connectorAdmission: async () => {

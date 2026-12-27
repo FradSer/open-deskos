@@ -232,19 +232,14 @@ test('tool selection uses one presentable snapshot and excludes stale confirmati
   turn.clear()
 })
 
-test('the parent receives one result instruction only on turns that can return a child answer', async () => {
+test('selecting a delegation tool alone never tells the parent to relay an old result', async () => {
   const tools = ['agent_start', 'agent_input', 'agent_status', 'agent_list']
   const catalog = () => tools.map(name => ({ name, annotations: { readOnlyHint: name === 'agent_status' } }))
   let selected
   const turn = createToolTurn({ catalog, select: async () => ({ tools: [selected] }) })
   for (selected of tools) {
     const { context } = await turn.prepare('Check my assignment.')
-    if (selected === 'agent_list') assert.doesNotMatch(context, /requested format|template/i)
-    else {
-      assert.equal(context.match(/requested format/gi)?.length, 1)
-      assert.match(context, /once.*template/i)
-      assert.match(context, /verification/i)
-    }
+    assert.doesNotMatch(context, /Relay the finished child result|requested format|template/i)
   }
 })
 

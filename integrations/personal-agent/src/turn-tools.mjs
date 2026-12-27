@@ -180,11 +180,6 @@ export function createToolTurn({ select, catalog, child = false, baseTools = [],
       if (selected.has('agent_package_install') && selected.has('agent_package_candidate')) {
         context.push('For an authorized installation, inspect the staged id with agent_package_candidate, then call agent_package_install with that id. The installed inventory excludes staged candidates.')
       }
-      // Alma Task returns one message to the parent. The same handoff applies
-      // when the parent waits for an earlier task or continues its work.
-      if (!child && (selected.has('agent_start') || selected.has('agent_input') || selected.has('agent_status'))) {
-        context.push('Relay the finished child result once in the requested format. Omit the template, preamble and repeated summary. Keep any verification limitation.')
-      }
       // Alma electron/tools/agentExecutor.ts at 3bf6b2f674418c2fb5240bb81598e7f439d32ed7
       // supplies Skill guidance only to workers with that capability.
       if (child && selected.size) {

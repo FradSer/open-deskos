@@ -241,6 +241,7 @@ function inspectionTools(cwd, target) {
  * customTools?: import('@earendil-works/pi-coding-agent').ToolDefinition[], tools?: string[],
  * thinkingLevel?: import('@earendil-works/pi-ai').ModelThinkingLevel, instructions?: string, legacyDirectory?: string,
  * thread?: string, requestId?: string, discussion?: boolean,
+ * taskContext?: () => string,
  * subagent?: {takeSteers: () => string[], touchActivity?: () => void, maxSteps?: number},
  * durableDirectory?: string, ephemeral?: boolean, available?: readonly import('@earendil-works/pi-ai').Model<import('@earendil-works/pi-ai').Api>[], signal?: AbortSignal,
  * observeInspectionTools?: (tools: import('@earendil-works/pi-durable').ToolRegistration[]) => import('@earendil-works/pi-durable').ToolRegistration[],
@@ -388,11 +389,15 @@ export async function createDurableAgentSession(options, { createTarget = create
         if (end < 0) throw Error('Current owner request is missing')
         projected = placePackageContexts(priorTurns(projected, end))
       }
-      if (clock) {
+      // Add current task guidance to the provider view only. Old receipts
+      // in the journal cannot trigger a handoff on the next owner request.
+      const taskContext = currentInput && options.taskContext?.()
+      if (clock || taskContext) {
         const index = projected.findLastIndex(item => item.role === 'user')
         if (index < 0) throw Error('Current owner request is missing')
         const message = projected[index] = { ...projected[index] }
-        applyTurnContext(message, { dynamic: clock })
+        if (taskContext) applyTurnContext(message, { dynamic: taskContext })
+        if (clock) applyTurnContext(message, { dynamic: clock })
       }
       // Pi stores system sections as patches. A bot can change its name or
       // instructions while old messages keep their original public author.

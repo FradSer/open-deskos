@@ -24,6 +24,9 @@ Learning requires passed completion checks and excludes admission-only checks.
 Set `run_in_background` to `true` for immediate admission.
 A running state confirms admission only.
 A finished state includes the response and its separate verification state.
+Earlier answers remain in the conversation as history.
+For a new assignment, the parent sends the current request to the child.
+The parent receives reporting instructions only after a verified child result arrives in this turn.
 The task tools keep the assignment, role and verification summary in the local record.
 Each foreground task needs a completion check that cites a verified `child_result` from its latest assigned turn.
 The verifier checks the task ID, turn number, and exact quotation.
