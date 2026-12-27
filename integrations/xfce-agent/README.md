@@ -25,7 +25,10 @@ The model can use only `computer_action` to propose one action.
 The worker stops the conversation before [the runtime](src/runtime.mjs) checks the proposal.
 The runtime checks the execution epoch, privacy status, and action limits before it sends input to QMP.
 
-The worker uses code from [Alma](https://github.com/yetone/alma/tree/64c99d641741b7a63a8d87e7e6c600e29f51a1fa) under the [MIT license](src/ALMA-LICENSE).
+The worker uses code from [Alma](https://github.com/yetone/alma/tree/3bf6b2f674418c2fb5240bb81598e7f439d32ed7) under the [MIT license](src/ALMA-LICENSE).
+The worker reserves one frame per task until Durable closes the conversation.
+It rejects a second submission of the same frame in that execution epoch.
+Only the current execution can publish a request for private intervention after it releases input.
 The [visual adapter](src/alma-computer-use.mjs) uses the action parameters and input summaries from `electron/mcp-servers/computer-use.ts`.
 The model selects each action from the screenshot and the goal.
 

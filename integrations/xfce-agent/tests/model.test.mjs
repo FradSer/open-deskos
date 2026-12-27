@@ -52,9 +52,9 @@ async function offlineWorker(t, responseFor, { catalog, settings, selection } = 
   await writeFile(modelsFile, config, { mode: 0o600 });
   if (settings) await writeFile(join(directory, 'settings.json'), JSON.stringify(settings), { mode: 0o600 });
   const decide = await createVisualDecision({ modelsFile, ...selection, onRequest: record => records.push(record) });
-  const send = (id, signal) => decide({
+  const send = (id, signal, epoch = 1) => decide({
     task: { taskId: 'fixture', goal: 'Inspect the cart.' },
-    frame: { id, epoch: 1, width: 1, height: 1, png: Buffer.from('test-pixels-' + id) },
+    frame: { id, epoch, width: 1, height: 1, png: Buffer.from('test-pixels-' + id) },
     history: [], signal,
   });
   return { requests, records, send, decide, modelsFile, config };
@@ -195,6 +195,50 @@ test('the same frame cannot open two model requests for one task and epoch', asy
   const attempts = await Promise.allSettled([send('first'), send('first')]);
   assert.deepEqual(attempts.map(attempt => attempt.status), ['fulfilled', 'rejected']);
   assert.equal(requests.length, 1);
+});
+
+test('Alma admits one visual generation per task before opening a Durable harness', async t => {
+  const opened = t.mock.method(Harness, 'open');
+  const { send, requests } = await offlineWorker(t, () => [propose()]);
+  const attempts = await Promise.allSettled([send('first'), send('second')]);
+  assert.deepEqual(attempts.map(attempt => attempt.status), ['fulfilled', 'rejected']);
+  assert.equal(opened.mock.callCount(), 1);
+  assert.equal(requests.length, 1);
+  assert.equal((await send('second')).frameId, 'second');
+  assert.equal(requests.length, 2);
+});
+
+test('Alma refuses unowned frames before a screenshot can enter Durable', async t => {
+  const opened = t.mock.method(Harness, 'open');
+  const { decide, requests } = await offlineWorker(t, () => [propose()]);
+  const task = { taskId: 'fixture', epoch: 1, goal: 'Inspect the cart.' };
+  const frame = { id: 'first', epoch: 1, width: 1, height: 1, png: Buffer.from('synthetic') };
+  for (const [taskId, id] of [[undefined, 'first'], ['fixture', undefined], ['fixture', '']]) {
+    await assert.rejects(decide({ task: { ...task, taskId }, frame: { ...frame, id }, history: [] }));
+  }
+  assert.equal(opened.mock.callCount(), 0);
+  assert.equal(requests.length, 0);
+});
+
+test('Alma refuses a revoked or superseded visual epoch even with a new signal', async t => {
+  const { send, requests } = await offlineWorker(t, () => [propose()]);
+  const original = new AbortController(), resumed = new AbortController();
+  await send('first', original.signal);
+  original.abort();
+  await assert.rejects(send('late', resumed.signal));
+  assert.equal((await send('current', resumed.signal, 3)).frameId, 'current');
+  await assert.rejects(send('older', resumed.signal, 2));
+  assert.equal(requests.length, 2);
+});
+
+test('Alma retains cancellation when the task supplies its signal after the initial frame', async t => {
+  const { send, requests } = await offlineWorker(t, () => [propose()]);
+  const controller = new AbortController();
+  await send('first');
+  await send('second', controller.signal);
+  controller.abort();
+  await assert.rejects(send('revoked', new AbortController().signal));
+  assert.equal(requests.length, 2);
 });
 
 test('the host guards private input and checks completion after actual Durable proposals', { timeout: 5000 }, async t => {

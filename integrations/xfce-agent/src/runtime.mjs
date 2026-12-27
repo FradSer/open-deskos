@@ -126,12 +126,9 @@ export async function openDesktopRuntime({ directory, driver, decide, verify, ma
   }
   async function privateFromRun(run) {
     requireCurrent(run);
-    run.task.epoch++; run.controller.abort(); run.task.status = 'pausing';
+    run.privateEpoch = ++run.task.epoch;
+    run.controller.abort(); run.task.status = 'pausing';
     await persist(run.task, 'private_pause_requested');
-    await release(run);
-    run.task.status = 'waiting_for_user'; run.task.interventionId = randomUUID();
-    run.task.summary = 'Waiting for private operator input.';
-    await persist(run.task, 'private_wait_ready');
   }
   async function execute(run) {
     const task = run.task, signal = run.controller.signal;
@@ -160,22 +157,26 @@ export async function openDesktopRuntime({ directory, driver, decide, verify, ma
           await persist(task, result.passed ? 'verified_completion' : 'verification_requires_review');
           return;
         }
-        // Write intent before dispatch. Unconfirmed effects survive process loss.
-        const previous = { journal: task.journal, mutationOutcome: task.mutationOutcome };
-        task.journal = { actionId: randomUUID(), type: action.type, frameId: frame.id, epoch: run.epoch, status: 'dispatching' };
-        task.mutationOutcome = 'unknown';
-        await persist(task, 'action_dispatch_reserved'); requireCurrent(run);
-        if (await driver.act(action, context) === PRIVATE) {
+        // Reserve actual input before dispatch. A wait cannot change the desktop.
+        const previous = action.type === 'wait' ? undefined : { journal: task.journal, mutationOutcome: task.mutationOutcome };
+        if (previous) {
+          task.journal = { actionId: randomUUID(), type: action.type, frameId: frame.id, epoch: run.epoch, status: 'dispatching' };
+          task.mutationOutcome = 'unknown';
+          await persist(task, 'action_dispatch_reserved'); requireCurrent(run);
+        }
+        const outcome = await driver.act(action, context);
+        requireCurrent(run);
+        if (outcome === PRIVATE) {
           // Only a confirmed pre-dispatch refusal can undo this reservation.
-          task.journal = previous.journal;
-          task.mutationOutcome = previous.mutationOutcome;
+          if (previous) Object.assign(task, previous);
           await privateFromRun(run);
           return;
         }
         // Settlement confirms dispatch only; the verifier establishes task effects.
-        task.journal.status = 'known'; task.mutationOutcome = 'known';
-        await persist(task);
-        requireCurrent(run);
+        if (previous) {
+          task.journal.status = 'known'; task.mutationOutcome = 'known';
+          await persist(task); requireCurrent(run);
+        }
         history.push({ action });
       }
       await release(run); requireCurrent(run);
@@ -194,6 +195,14 @@ export async function openDesktopRuntime({ directory, driver, decide, verify, ma
         run.controller.abort(); task.status = 'reconciling'; task.mutationOutcome = 'unknown';
         task.summary = 'Input release requires operator recovery.';
         if (!storageFailed) await persist(task, 'release_unconfirmed');
+      }
+      // yetone/alma 3bf6b2f674418c2fb5240bb81598e7f439d32ed7 (ALMA-LICENSE).
+      // screenlive/life.go endLocked stops input before cleanup. As in
+      // genreg/end.go EndGoTurn, only the owning generation may publish.
+      if (!closed && !storageFailed && owner === run && run.released && run.privateEpoch === task.epoch && task.status === 'pausing') {
+        task.status = 'waiting_for_user'; task.interventionId = randomUUID();
+        task.summary = 'Waiting for private operator input.';
+        await persist(task, 'private_wait_ready');
       }
     }
   }

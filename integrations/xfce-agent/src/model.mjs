@@ -156,19 +156,40 @@ async function proposeAction({ models, model, tool, thinkingLevel, task, frame, 
 /** Pin one operator-selected model for the worker's lifetime. */
 export async function createVisualDecision({ onRequest, ...selection } = {}) {
   const { model, apiKey, endpoint, thinkingLevel, costRatesConfigured } = await selectVisualModel(selection);
-  const budgets = new Map();
-  return async ({ task, frame, history, signal }) => {
+  // Adapted from yetone/alma 3bf6b2f674418c2fb5240bb81598e7f439d32ed7 (ALMA-LICENSE).
+  // server-go/internal/genreg/{genreg.go ClaimIdle, end.go EndGoTurn}.
+  // A task owns one frame until Durable closes. The runtime owns its epoch.
+  const generations = new Map();
+  return async input => {
+    const { task, frame, signal } = input;
     signal?.throwIfAborted();
-    const key = task.taskId + ':' + frame.epoch;
-    if (!budgets.has(key)) budgets.set(key, { started: Date.now(), frames: new Set() });
-    const budget = budgets.get(key);
-    if (budget.frames.has(frame.id)) throw Error('Frame already submitted');
-    if (budget.frames.size >= 25 || Date.now() - budget.started > 180000) throw Error('Visual decision budget exhausted');
-    budget.frames.add(frame.id);
+    const taskId = task.taskId, frameId = frame.id;
+    if (typeof taskId !== 'string' || !taskId.trim() || typeof frameId !== 'string' || !frameId.trim()) throw Error('Missing visual frame owner');
+    const previous = generations.get(taskId);
+    if (!Number.isSafeInteger(frame.epoch) || frame.epoch < 1 || (task.epoch !== undefined && task.epoch !== frame.epoch)
+      || (previous && frame.epoch < previous.epoch)) throw Error('Stale visual epoch');
+    if (previous?.active !== undefined) throw Error('Visual decision in progress');
+    const generation = previous?.epoch === frame.epoch ? previous
+      : { epoch: frame.epoch, started: Date.now(), frames: new Set(), signal };
+    generation.signal?.throwIfAborted();
+    if (generation.frames.has(frameId)) throw Error('Frame already submitted');
+    if (generation.frames.size >= 25 || Date.now() - generation.started > 180000) throw Error('Visual decision budget exhausted');
+    if (signal && signal !== generation.signal) {
+      generation.signal = generation.signal ? AbortSignal.any([generation.signal, signal]) : signal;
+    }
+    generation.frames.add(frameId);
+    generation.active = frameId;
+    generations.set(taskId, generation);
+    try { return await requestFrame(input, generation.signal); }
+    finally {
+      if (generations.get(taskId) === generation && generation.active === frameId) generation.active = undefined;
+    }
+  };
+  async function requestFrame({ task, frame, history }, epochSignal) {
     const request = { taskId: task.taskId, epoch: frame.epoch, provider: model.provider, model: model.id, frameId: frame.id };
     onRequest?.({ ...request, event: 'request_started' });
     let payloadImages = 0, result, decision, upstreamModel;
-    const deadline = AbortSignal.any([AbortSignal.timeout(58000), ...(signal ? [signal] : [])]);
+    const deadline = AbortSignal.any([AbortSignal.timeout(58000), epochSignal].filter(Boolean));
     try {
       const tool = computerAction(frame);
       const models = desktopModels({
@@ -205,6 +226,7 @@ export async function createVisualDecision({ onRequest, ...selection } = {}) {
       throw error;
     }
     if (!decision) throw Error('Visual provider did not return one desktop action');
+    deadline.throwIfAborted();
     return decision;
-  };
+  }
 }

@@ -107,6 +107,23 @@ Feature: Isolated desktop task runtime
     Then the worker aborts the pending request and closes its Pi Durable session
     And a cancelled frame cannot start another model request or return an action
 
+  Scenario: Only the current generation can submit a frame
+    Given a task has one active Pi Durable request
+    When a different frame arrives before that request ends
+    Then the worker rejects the frame before it opens another session
+    And the next observation can start after the current request finishes
+
+  Scenario: A frame must identify its task and generation
+    Given the worker receives a frame without a task identifier or frame identifier
+    When it checks ownership
+    Then no image can reach the provider
+
+  Scenario: A replacement signal cannot reopen a cancelled generation
+    Given the runtime ended a visual generation
+    When the worker receives another frame for that epoch with a fresh signal
+    Then the worker refuses the frame before it contacts the provider
+    And only a newer epoch can resume the task
+
   Scenario: The host checks the desktop after a Pi Durable decision
     Given the visual model proposes a click as the desktop enters private mode
     When the worker checks the desktop before the click
@@ -175,6 +192,28 @@ Feature: Isolated desktop task runtime
     Then the runtime aborts and drains owned work
     And the runtime releases keyboard and pointer input
     And no later task action can start
+
+  Scenario: A late dispatch receipt cannot resolve a cancelled action
+    Given the driver has not confirmed a desktop input
+    When the runtime cancels the task before the driver returns
+    Then a late result cannot change the recorded outcome
+    And independent verification must resolve the uncertain action before a new task starts
+
+  Scenario: Cancellation stops a pending private handover
+    Given the worker has requested private input and started to release held keys
+    When the runtime cancels the task before release finishes
+    Then the old generation cannot publish a private ticket or a waiting state
+
+  Scenario: A private handover requires confirmed input release
+    Given the worker has requested private input
+    When the driver cannot confirm release
+    Then the runtime requires reconciliation and withholds the private ticket
+
+  Scenario: A cancelled wait cannot create an uncertain input
+    Given the worker is waiting for another frame without sending input
+    When the runtime cancels the task
+    Then the previous dispatch outcome stays unchanged
+    And the journal contains no reservation for a wait
 
   Scenario: Cancel a running task through the server
     Given the active task owns the desktop input queue

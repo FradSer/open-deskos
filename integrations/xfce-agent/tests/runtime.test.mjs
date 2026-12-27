@@ -113,6 +113,82 @@ test('cancel drains an action and releases input before completion', async t => 
   assert.equal(counts().releases, 1);
 });
 
+test('Alma drops late input settlement after cancellation until independent reconciliation', async t => {
+  const started = deferred(), aborted = deferred();
+  const { runtime, directory } = await fixture(t, {
+    decide: async ({ frame }) => ({ frameId: frame.id, action: { type: 'click', x: 2, y: 2 } }),
+    driver: { act: async (_action, { signal }) => {
+      signal.addEventListener('abort', aborted.resolve, { once: true });
+      started.resolve();
+      await aborted.promise;
+    } },
+  });
+  const task = await runtime.submit(request());
+  await started.promise;
+  const cancelled = await runtime.cancel(task.taskId);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.mutationOutcome, 'unknown');
+  const saved = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')).tasks[0];
+  assert.equal(saved.journal.status, 'dispatching');
+  await assert.rejects(runtime.submit(request()), /reserved/);
+  assert.equal((await runtime.reconcile(task.taskId)).mutationOutcome, 'known');
+});
+
+test('Alma stops the pending private handover when cancellation owns the task', async t => {
+  const releasing = deferred(), drain = deferred(), cancelling = deferred(), states = [];
+  const { runtime } = await fixture(t, {
+    decide: async ({ frame }) => ({ frameId: frame.id, action: { type: 'private' } }),
+    driver: { release: async () => { releasing.resolve(); await drain.promise; } },
+    onUpdate(task) {
+      states.push(task.status);
+      if (task.status === 'cancelling') cancelling.resolve();
+    },
+  });
+  const task = await runtime.submit(request());
+  await releasing.promise;
+  const cancelled = runtime.cancel(task.taskId);
+  await cancelling.promise;
+  drain.resolve();
+  assert.equal((await cancelled).status, 'cancelled');
+  assert.equal(states.includes('waiting_for_user'), false);
+  await assert.rejects(runtime.getPrivateTicket(task.taskId));
+});
+
+test('Alma requires reconciliation if input release fails during a private handover', async t => {
+  let attempts = 0;
+  const { runtime } = await fixture(t, {
+    decide: async ({ frame }) => ({ frameId: frame.id, action: { type: 'private' } }),
+    driver: { release: async () => { if (++attempts === 1) throw Error('Release not confirmed'); } },
+  });
+  const task = await runtime.submit(request());
+  const state = await settled(runtime, task.taskId);
+  assert.equal(state.status, 'reconciling');
+  assert.equal(state.mutationOutcome, 'unknown');
+  await assert.rejects(runtime.getPrivateTicket(task.taskId));
+  assert.equal((await runtime.reconcile(task.taskId)).status, 'interrupted');
+  assert.equal(attempts, 2);
+});
+
+test('Alma cancels a wait without creating an uncertain input reservation', async t => {
+  const started = deferred(), aborted = deferred();
+  const { runtime, directory } = await fixture(t, {
+    decide: async ({ frame }) => ({ frameId: frame.id, action: { type: 'wait', ms: 200 } }),
+    driver: { act: async (_action, { signal }) => {
+      signal.addEventListener('abort', aborted.resolve, { once: true });
+      started.resolve();
+      await aborted.promise;
+      signal.throwIfAborted();
+    } },
+  });
+  const task = await runtime.submit(request());
+  await started.promise;
+  const cancelled = await runtime.cancel(task.taskId);
+  assert.equal(cancelled.mutationOutcome, 'none');
+  const saved = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')).tasks[0];
+  assert.equal(saved.journal, undefined);
+  assert.ok(saved.audit.every(entry => entry.event !== 'action_dispatch_reserved'));
+});
+
 test('failed action remains unknown and cannot resume without reconciliation', async t => {
   const { runtime } = await fixture(t, { decide: async ({ frame }) => ({ frameId: frame.id, action: { type: 'click', x: 2, y: 2 } }), driver: { act: async () => { throw Error('credential: DO-NOT-LOG'); } } });
   const task = await runtime.submit(request());
