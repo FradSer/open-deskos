@@ -162,7 +162,7 @@ test('a refused delivery during a running turn does not take its goal or complet
   assert.equal(f.gateway.snapshot(sessionId).lastTurnId, mutationId)
 })
 
-for (const disposition of ['started', 'queued', 'refused', 'active']) test('Pi follow-up across settlement: ' + disposition, async t => {
+for (const disposition of ['started', 'queued', 'queued-settled', 'refused', 'active']) test('Pi follow-up across settlement: ' + disposition, async t => {
   const f = fixture(t, { piRpc: true })
   const { session } = await f.request({ command: 'start', project: f.root, agent: 'pi', mutationId: randomUUID() })
   const { sessionId } = session
@@ -181,6 +181,16 @@ for (const disposition of ['started', 'queued', 'refused', 'active']) test('Pi f
   }
   assert.equal((await submit(first, { disposition: 'started', events: [start] })).accepted, true)
   assert.equal(current().nativeTurnId, first)
+  if (disposition === 'queued-settled') {
+    assert.equal((await submit(second, { disposition: 'queued', events: finish('Combined') })).delivery, 'queued')
+    await until(() => outcomes.length === 1)
+    assert.deepEqual(outcomes, [[first, 'finished']])
+    const { events } = await f.request({ command: 'history', sessionId })
+    assert.deepEqual(events.filter(e => e.kind === 'user').map(e => [e.eventId, e.queuedFor]),
+      [[first, undefined], [second, first]])
+    assert.equal(events.at(-1).text, 'Combined')
+    return
+  }
   if (disposition === 'queued') {
     assert.equal((await submit(second, { disposition })).delivery, 'queued')
     assert.equal(current().nativeTurnId, first)
@@ -252,7 +262,14 @@ test('a project alias selects only the same native session and its completion', 
   assert.equal(f.gateway.snapshot(sessionId).cwd, fs.realpathSync(project))
   const list = await f.request({ command: 'list', project: alias })
   assert.deepEqual(list.sessions.map(session => session.sessionId), [sessionId])
-  assert.equal((await f.request({ command: 'history', sessionId, project: alias })).ok, true)
+  assert.equal(list.resolvedProject, fs.realpathSync(project))
+  const status = await f.request({ command: 'status', sessionId, project: alias })
+  assert.equal(status.resolvedProject, list.resolvedProject)
+  assert.equal(status.session.cwd, list.resolvedProject)
+  assert.equal((await f.request({ command: 'status', sessionId, project: sibling })).errorCode, 'native_project_not_allowed')
+  const history = await f.request({ command: 'history', sessionId, project: alias })
+  assert.equal(history.ok, true)
+  assert.equal(history.resolvedProject, list.resolvedProject)
   const send = (id, project) => f.request({ command: 'prompt', sessionId: id, project, text: 'Follow up',
     mutationId: randomUUID(), expectedRevision: f.gateway.snapshot(id).revision })
   assert.equal((await send(sessionId, sibling)).errorCode, 'native_project_not_allowed')
@@ -265,7 +282,9 @@ test('a project alias selects only the same native session and its completion', 
     await until(() => records.some(frame => frame.subscription === 'completions'))
     assert.equal((await send(otherId, sibling)).accepted, true)
     f.runtimes[1].complete('Other desk')
-    assert.equal((await send(sessionId, alias)).accepted, true)
+    const receipt = await send(sessionId, alias)
+    assert.equal(receipt.accepted, true)
+    assert.equal(receipt.resolvedProject, list.resolvedProject)
     f.runtimes[0].complete('Selected desk')
     await until(() => records.some(frame => frame.taskId === sessionId))
     assert.deepEqual(records.filter(frame => frame.type === 'completion').map(frame => frame.taskId), [sessionId])

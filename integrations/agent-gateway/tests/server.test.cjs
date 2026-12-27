@@ -116,6 +116,32 @@ test('one gateway publishes authoritative provider histories only after the desk
   assert.equal(frames.some(frame => ['prompt', 'cancel', 'end'].includes(frame.type)), false)
 })
 
+test('the gateway helper reads a file on standard input and returns one correlated frame', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-file-'))
+  const request = { version: 1, requestId: randomUUID(), command: 'list', project: root }
+  const calls = []
+  const server = await startGatewayServer({ stateDirectory: root, gateway: {
+    async close() {},
+    async handle(frame) {
+      calls.push(frame)
+      return { version: 1, requestId: frame.requestId, ok: true, sessions: [] }
+    },
+  } })
+  t.after(async () => { await server.close(); fs.rmSync(root, { recursive: true, force: true }) })
+  const file = path.join(root, 'request.json')
+  fs.writeFileSync(file, JSON.stringify(request) + '\n', { mode: 0o600 })
+  const fd = fs.openSync(file, 'r')
+  const child = spawn(process.execPath, [path.join(__dirname, '../src/cli.cjs'), '--allow-root', root],
+    { env: { ...process.env, ODK_AGENT_GATEWAY_STATE: root }, stdio: [fd, 'pipe', 'pipe'], timeout: 5000 })
+  fs.closeSync(fd)
+  let output = '', stderr = ''
+  child.stdout.on('data', bytes => { output += bytes })
+  child.stderr.on('data', bytes => { stderr += bytes })
+  assert.equal(await new Promise(resolve => child.once('close', resolve)), 0, stderr)
+  assert.deepEqual(calls, [request])
+  assert.deepEqual(JSON.parse(output), { version: 1, requestId: request.requestId, ok: true, sessions: [] })
+})
+
 test('the SSH helper preserves a split Chinese message and enforces its fixed project boundary', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-cli-'))
   fs.mkdirSync(path.join(root, 'allowed'))

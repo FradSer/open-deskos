@@ -165,7 +165,8 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
       .filter(s => !root || containsProject(root, s.cwd))
       .sort((a, b) => Number(b.isAlive) - Number(a.isAlive) || (b.updatedAt || 0) - (a.updatedAt || 0))
     const sessions = combined.slice(0, 64)
-    return { sessions, scannedAt: now(), providers: observed.providers, observation: observed.observation,
+    return { sessions, ...(root !== project ? { resolvedProject: root } : {}),
+      scannedAt: now(), providers: observed.providers, observation: observed.observation,
       omittedSessions: (observed.omittedSessions || 0) + combined.length - sessions.length }
   }
   async function existing(id) {
@@ -209,6 +210,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
     const previousGoal = record.latestGoal
     record.latestGoal = text.slice(0, 8192)
     const idle = ['idle', 'error'].includes(runtime.snapshot().state)
+    const activeTurn = !idle && record.currentTurnId
     if (!record.currentTurnId || idle) record.currentTurnId = messageId
     if (idle) {
       drafts.delete(record.sessionId)
@@ -218,7 +220,8 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
     append(record, { type: 'message', event })
     try {
       const receipt = await runtime.prompt(text, { messageId, behavior })
-      append(record, { type: 'message', event: { ...event, delivery: receipt.delivery } })
+      const queued = receipt.delivery === 'queued' && activeTurn && receipt.queuedFor === activeTurn
+      append(record, { type: 'message', event: { ...event, delivery: receipt.delivery, ...(queued ? { queuedFor: activeTurn } : {}) } })
       return { ...receipt, session: snapshot(record.sessionId) }
     } catch (error) {
       const refused = ['native_request_refused', 'native_turn_busy', 'native_queued_delivery_unavailable'].includes(error.code)
@@ -313,6 +316,7 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
     store.write('mutations', request.mutationId, { digest, state: 'started', at: now() })
     try {
       const result = await perform(request)
+      if (request.project && result.session && request.project !== result.session.cwd) result.resolvedProject = result.session.cwd
       store.write('mutations', request.mutationId, { digest, state: 'finished', result, at: now() })
       return result
     } catch (error) {
@@ -336,12 +340,15 @@ function createSessionGateway({ stateDirectory, inventory = createSessionInvento
           if (request.command === 'health') result = { gateway: 'agent-sessions', protocol: 1, providers: Object.keys(providers), processId: process.pid,
             ...( /^[a-f0-9]{64}$/.test(path.basename(path.resolve(__dirname, '..'))) ? { releaseDigest: path.basename(path.resolve(__dirname, '..')) } : {}) }
           else if (request.command === 'list') result = await list(request.project, request.refresh !== false)
-          else if (request.command === 'status') { const session = await existing(request.sessionId); if (!session) throw failure('unknown_session_identity'); result = { session } }
-          else if (request.command === 'history') {
-            if (request.project !== undefined) { const session = await existing(request.sessionId); if (!session || session.cwd !== projectPath(request.project)) throw failure('native_project_not_allowed') }
-            result = await history(request.sessionId)
-          }
-          else {
+          else if (request.command === 'status' || request.command === 'history') {
+            const status = request.command === 'status'
+            const scoped = request.project !== undefined
+            const session = status || scoped ? await existing(request.sessionId) : undefined
+            if (scoped && (!session || projectPath(request.project) !== session.cwd)) throw failure('native_project_not_allowed')
+            if (status && !session) throw failure('unknown_session_identity')
+            result = status ? { session } : await history(request.sessionId)
+            if (scoped && request.project !== session.cwd) result.resolvedProject = session.cwd
+          } else {
             const limit = request.limit ?? 100
             if (!Number.isSafeInteger(request.after) || request.after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 300 || !records.has(request.sessionId)) throw failure('invalid_event_position')
             const rows = readJournal(store, records.get(request.sessionId)), remaining = rows.filter(row => row.position > request.after)

@@ -245,8 +245,11 @@ async function openNativeSession(agent, options = {}) {
       if (!busy) beginTurn(messageId)
       try {
       if (agent === 'pi') {
+        let queuedFor
         const result = await peer.request({ type: 'prompt', message: text, ...(behavior ? { streamingBehavior: behavior } : {}) }, {
           onResponse({ data }) {
+            // Capture this before a settlement in the same chunk clears the ID.
+            if (busy && data?.disposition === 'queued' && nativeTurnId === previous.nativeTurnId) queuedFor = nativeTurnId
             // Pi can settle the earlier turn during prompt preflight. Bind
             // the new run before parsing any following message or settlement.
             if (busy && data?.disposition === 'started' && !nativeTurnId && !closed) {
@@ -259,6 +262,7 @@ async function openNativeSession(agent, options = {}) {
         if (!busy && disposition === 'handled' && nativeTurnId === messageId) finishTurn('interrupted')
         const queued = disposition === 'queued' || (!disposition && busy)
         return { accepted: true, delivery: queued ? 'queued' : 'accepted', nativeSessionId,
+          ...(queuedFor ? { queuedFor } : {}),
           nativeTurnId: disposition === 'started' ? messageId : nativeTurnId }
       }
       if (agent === 'codex') {

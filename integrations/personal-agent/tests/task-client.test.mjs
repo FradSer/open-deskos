@@ -112,6 +112,40 @@ test('all native providers share a gateway envelope and current revision before 
   assert.equal((await taskRequest(configured, { command: 'prompt', project: local('/work'), taskId: TASK_ID, prompt: 'continue', expectedRevision: 'a'.repeat(64) })).task.taskId, TASK_ID)
 })
 
+test('a gateway history receipt preserves task identity and only completes the read', async t => {
+  const { proposalExecutionResult } = await import('../src/agent.mjs')
+  const alias = local('/work/alias'), canonical = local('/work/actual')
+  const params = { target: 'mac', project: alias, taskId: TASK_ID }
+  const read = async page => {
+    const helper = await fixture(t, `const r = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+      console.log(JSON.stringify({version:1, requestId:r.requestId, ok:true, sessionId:r.sessionId,
+        resolvedProject:${JSON.stringify(canonical)}, events:[], position:0, ...${JSON.stringify(page)} }))`)
+    return taskRequest({ ...helper, endpointKind: 'agent_gateway' }, { ...params, command: 'history' })
+  }
+  const reply = await read({})
+  assert.deepEqual(reply.task, { taskId: TASK_ID, project: canonical, requestedProject: alias })
+  const result = proposalExecutionResult('coding_task_history', params, { structuredContent: reply })
+  assert.equal(result.outcome, 'completed')
+  assert.deepEqual(result.receipt, { ...params, tool: 'coding_task_history' })
+  for (const page of [{ sessionId: '00000000-0000-4000-8000-0123456789ab' }, { events: null }, { position: -1 }]) {
+    await assert.rejects(read(page), /history/i)
+  }
+})
+
+test('a host-confirmed project alias acknowledges only its own admission', async () => {
+  const { proposalExecutionResult } = await import('../src/agent.mjs')
+  const { hostedPromptAcknowledgement } = await import('../src/session-replies.mjs')
+  const params = { target: 'mac', project: local('/work/alias'), taskId: TASK_ID }
+  const task = { taskId: TASK_ID, project: local('/work/actual'), requestedProject: params.project }
+  const payload = { ok: true, endpointKind: 'agent_gateway', accepted: true, delivery: 'ran', task }
+  assert.ok(hostedPromptAcknowledgement(payload, params))
+  assert.equal(proposalExecutionResult('coding_task_start', params, { structuredContent: payload }).outcome, 'accepted')
+  for (const wrong of [{ ...payload, endpointKind: 'hosted' }, { ...payload, task: { ...task, requestedProject: undefined, requestedRoot: params.project } }]) {
+    assert.equal(hostedPromptAcknowledgement(wrong, params), undefined)
+    assert.equal(proposalExecutionResult('coding_task_start', params, { structuredContent: wrong }).outcome, 'unknown')
+  }
+})
+
 test('local control helpers retain their application environment', async t => {
   const previous = process.env.ODK_FIXTURE_CLIENT_ONLY
   process.env.ODK_FIXTURE_CLIENT_ONLY = 'local-helper-fixture'

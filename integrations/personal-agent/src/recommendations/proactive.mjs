@@ -24,6 +24,9 @@ const storageError = error => error?.message === 'Handled recommendation receipt
   ? '建议历史容量已满。请修改或移除旧的建议主题配置，再重启服务。已有私有记录和未知执行状态均已保留。'
   : 'Suggestions unavailable: private proposal state could not be saved. No proposal action will run.'
 const codingReadingId = (target, taskId, turn) => `pi-tasks:${target}:${taskId}:${turn.lastTurnId ?? turn.updatedAt}`
+const sameProject = (task, project) => task.project === project || task.requestedProject === project
+const inProjectScope = (task, scope) => typeof task.project === 'string' && (sameProject(task, scope.project)
+  || (!scope.taskId && (task.requestedRoot === scope.project || task.project.startsWith(scope.project.replace(/\/$/, '') + '/'))))
 const codingFinished = task => task.turnOutcome === 'finished' && (task.activity === 'idle'
   || (task.lifecycle === 'ended' && task.state === 'finished') || task.lifecycle === 'interrupted')
 function codingFacts(rule, task) {
@@ -540,8 +543,7 @@ export class ProactiveWatch {
     if (!task) return
     for (const rule of this.config.rules) {
       const scope = rule.coding
-      if (!scope || scope.target !== target || (scope.taskId && scope.taskId !== task.taskId) ||
-          typeof task.project !== 'string' || !(task.project === scope.project || (!scope.taskId && task.project.startsWith(scope.project.replace(/\/$/, '') + '/')))) continue
+      if (!scope || scope.target !== target || (scope.taskId && scope.taskId !== task.taskId) || !inProjectScope(task, scope)) continue
       const key = `${rule.id}:${task.taskId}`
       const previous = this.seenTurns.get(key)
       if (codingWorking(task) || task.lifecycle === 'launching') this.seenTurns.set(key, {
@@ -555,7 +557,7 @@ export class ProactiveWatch {
     const scope = rule.coding
     if (scope.taskId) return [scope]
     const tasks = await this.codingList?.(scope, signal) ?? []
-    return tasks.filter(t => typeof t.project === 'string' && (t.project === scope.project || t.project.startsWith(scope.project.replace(/\/$/, '') + '/'))
+    return tasks.filter(t => inProjectScope(t, scope)
       && /^([0-9a-f]{8}-)([0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(t.taskId))
       .slice(0, 16).map(t => ({ target: scope.target, project: t.project, taskId: t.taskId }))
   }
@@ -568,7 +570,7 @@ export class ProactiveWatch {
         if (!proposal.evidence.some(e => e.readingId.startsWith(`pi-tasks:${identity.target}:${identity.taskId}:`))) continue
         signal.throwIfAborted()
         const task = await this.codingStatus?.(identity, signal)
-        if (task?.taskId !== identity.taskId || task.project !== identity.project || !codingFinished(task)) return null
+        if (task?.taskId !== identity.taskId || !sameProject(task, identity.project) || !codingFinished(task)) return null
         evidence.push(...codingFacts(rule, task))
       }
     } catch { return null }
@@ -579,7 +581,7 @@ export class ProactiveWatch {
     let task
     try { task = await this.codingStatus(identity, this.controller.signal) } catch { return null }
     const key = `${rule.id}:${identity.taskId}`
-    if (task?.taskId !== identity.taskId || task.project !== identity.project) return null
+    if (task?.taskId !== identity.taskId || !sameProject(task, identity.project)) return null
     const previous = this.seenTurns.get(key)
     const working = codingWorking(task)
     const finished = codingFinished(task)

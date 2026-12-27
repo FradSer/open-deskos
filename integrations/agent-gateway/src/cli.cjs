@@ -15,7 +15,9 @@ async function main() {
   }
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let input = ''
-  for await (const bytes of process.stdin) {
+  // The task client can supply a regular file. Breaking the default iterator
+  // destroys the stream and tries to close the inherited descriptor.
+  for await (const bytes of process.stdin.iterator({ destroyOnReturn: false })) {
     input += decoder.decode(bytes, { stream: true })
     if (Buffer.byteLength(input) > 65536) throw Error('Gateway request too large')
     if (input.includes('\n')) break

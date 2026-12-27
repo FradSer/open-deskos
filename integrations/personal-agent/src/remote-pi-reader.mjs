@@ -13,8 +13,12 @@ const decisionIdentity = value => typeof value === 'string' && value.length > 0 
 // A single native turn can contain failed attempts, tool steps and a retry.
 // Only the last event can supply the answer to the matching admission.
 function gatewayTurnAnswer(events, turnId, outcome) {
-  const user = events?.findLast(event => event?.kind === 'user')
-  if (!user || user.eventId !== turnId || !['accepted', 'queued'].includes(user.delivery)) return
+  if (!events?.length) return
+  const index = events.findLastIndex(event => event?.kind === 'user' && event.eventId === turnId)
+  const admission = events[index]
+  if (!admission || admission.queuedFor || !['accepted', 'queued'].includes(admission.delivery)) return
+  // Only the gateway can bind additional input to this same native turn.
+  if (events.slice(index + 1).some(event => event?.kind === 'user' && (event.delivery !== 'queued' || event.queuedFor !== turnId))) return
   const answer = events.at(-1)
   if (answer?.kind !== 'assistant' || answer.partial || typeof answer.text !== 'string' || !answer.text.trim()) return
   if (outcome === 'finished' && answer.stopReason !== 'stop') return
@@ -44,7 +48,8 @@ export async function createRemoteAgentReader({env=process.env,link,targets,requ
       if (page.endpointKind !== 'agent_gateway' || !Array.isArray(page.tasks)) continue
       for (const task of page.tasks.slice(0, 64)) {
         if (!uuid(task?.taskId) || !carriedProject(task.project, Boolean(target.host))
-          || !(task.project === root || task.project.startsWith(root.replace(/\/$/, '') + '/'))) continue
+          || !(task.requestedProject === root || task.requestedRoot === root || task.project === root
+            || task.project.startsWith(root.replace(/\/$/, '') + '/'))) continue
         const threadId = sessionThread({ control: 'configured', target: target.id, project: task.project, sessionId: task.taskId })
         if (validSessionName(task.sessionName)) {
           sessionNames.set(threadId, task.sessionName)

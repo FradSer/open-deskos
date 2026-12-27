@@ -184,6 +184,13 @@ Scenario: Native acceptance uses the configured endpoint directory
     And a concurrent summary cannot publish a duplicate answer
     And an unknown receipt remains unknown and does not suppress an independent completion
 
+  Scenario: A queued Pi message belongs to the active turn
+    Given Pi accepts one turn and queues more input for that turn
+    When the gateway reports its final answer
+    Then the reader accepts the answer for the original turn only
+    And it requires the original admission and all later input to match that turn
+    And an unknown delivery or a different turn blocks the answer
+
   Scenario: A short native answer does not require another model generation
     Given a configured gateway confirms the latest completed native answer
     When its complete original text fits the conversation limit

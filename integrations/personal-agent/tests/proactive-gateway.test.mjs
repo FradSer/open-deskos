@@ -6,8 +6,52 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { ProactiveWatch, defaultProactiveConfig } from '../src/recommendations/index.mjs'
 import { taskRequest } from '../src/task-client.mjs'
+import { createRemoteAgentReader } from '../src/remote-pi-reader.mjs'
 import { nodeExecutable } from './helpers/node-executable.mjs'
 import { suggestForOwner } from './helpers/owner-generation.mjs'
+
+test('a host-resolved project alias preserves canonical watch and decision identities', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'odk-scope-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const project = join(dir, 'alias'), resolved = join(dir, 'actual')
+  const program = join(dir, 'gateway')
+  const session = cwd => ({ sessionId: randomUUID(), cwd, agent: 'pi', state: 'waiting', isAlive: true,
+    nativeTurnId: randomUUID(), capabilities: { respond: true }, requests: [{ kind: 'confirm', requestId: randomUUID() }] })
+  const sessions = [session(resolved), session(join(resolved, 'desk')), session(resolved + '-other')]
+  const lastTurnId = randomUUID()
+  await writeFile(program, `#!/usr/bin/env node
+const request = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+const sessions = ${JSON.stringify(sessions)}
+const session = sessions.find(row => row.sessionId === request.sessionId)
+const resolvedProject = request.project === ${JSON.stringify(project)} ? ${JSON.stringify(resolved)} : request.project
+console.log(JSON.stringify({ version: 1, requestId: request.requestId, ok: true, resolvedProject,
+  ...(request.command === 'list' ? { sessions } : { session: { ...session, nativeTurnId: null, state: 'idle',
+    lastTurnId: '${lastTurnId}', lastTurnOutcome: 'finished', updatedAt: Date.now() } }) }))
+`, { mode: 0o700 })
+  const target = { id: 'mac', endpointKind: 'agent_gateway', executable: await nodeExecutable(t, program), roots: [project] }
+  const scope = { target: target.id, project }
+  const rule = { id: 'build', delivery: 'immediate', urgent: false, goal: 'Review completed work.', coding: scope }
+  const watch = new ProactiveWatch({
+    config: { ...defaultProactiveConfig(), rules: [rule] },
+    codingList: async () => (await taskRequest(target, { command: 'list', project })).tasks,
+    codingStatus: async identity => (await taskRequest(target, { ...identity, command: 'status' })).task,
+    publish() {},
+  })
+  t.after(() => watch.close())
+  const identities = await watch.codingIdentities(rule)
+  assert.deepEqual(identities.map(row => row.project), [resolved, join(resolved, 'desk')])
+  const reader = await createRemoteAgentReader({ env: {}, link: {}, targets: [target], backfill: async () => null })
+  t.after(() => reader.close())
+  const decisions = await reader.readDecisions()
+  assert.deepEqual(decisions.map(row => row.sessionId), sessions.slice(0, 2).map(row => row.sessionId))
+  for (const { sessionId: taskId, cwd } of sessions) {
+    const identity = { ...scope, taskId }
+    const single = { ...rule, coding: identity }
+    watch.seenTurns.set(rule.id + ':' + taskId, { working: true })
+    const result = await watch.codingEvidence(single, identity)
+    assert.equal(Boolean(result), cwd === resolved)
+  }
+})
 
 test('gateway observations announce only a newly finished turn of the subscribed session', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'odk-proactive-gateway-'))

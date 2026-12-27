@@ -97,6 +97,14 @@ Feature: Managed independent coding tasks
     Then the coordinator receives the safe known reason
     And unknown error text is replaced with a generic rejection
 
+  Scenario: A gateway receipt identifies the requested operation
+    Given the gateway binds a configured alias to the session project
+    When a confirmed suggestion reads that session history
+    Then its receipt completes the read without claiming task success
+    And the client rejects a different session or an invalid history page
+    When the host admits a prompt or a launch for the alias
+    Then the receipt confirms only admission to the canonical project
+
   Scenario: A shared Mac gateway uses native agent identities
     Given one configured Mac gateway for Pi, Codex, Claude, and additional native providers
     When the owner starts a task or replies to a displayed session

@@ -49,6 +49,19 @@ Feature: One resident gateway for remote coding agents
     When the owner starts a distinct turn after interrupted work
     Then its completion identifies the new mutation without completing or replaying the earlier one
 
+  Scenario: The local task client passes a file to the gateway helper
+    Given the client writes one request to a private file
+    When the helper reads the file on standard input
+    Then it forwards the request once and returns the matching response
+    And it exits normally without closing the inherited file descriptor
+
+  Scenario: The gateway resolves a requested project on the host
+    Given a project alias and a separate sibling directory
+    When the client lists sessions or checks the session through the alias
+    Then the gateway returns the resolved project without changing the session path
+    And history and accepted prompt receipts preserve the same binding
+    And the gateway refuses status through the sibling directory
+
   Scenario: A pending first receipt occupies one native session slot
     Given the gateway has two slots and one connected session awaits its first prompt receipt
     When the owner starts two more sessions
@@ -76,6 +89,7 @@ Feature: One resident gateway for remote coding agents
     And both turns retain their own answers and completion events in arrival order
     And a refused follow-up cannot restore a turn that already settled
     But a queued follow-up keeps the active turn identity
+    And the history binds the queued message to that turn after settlement
 
   Scenario: A fresh owner turn does not inherit stale execution data
     Given an earlier native prompt was refused or cancelled

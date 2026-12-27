@@ -5,7 +5,7 @@ import {createJevClient, checkJevAuthentication} from './jev-client.mjs'
 import { withOpenDeskOSClient } from './model-client-identity.mjs'
 import {DEFAULT_OVERVIEW_PREFERENCES} from './overview-preferences.mjs'
 import {createJudgmentClient, judgmentInstructions, validateOrdinaryJudgmentAnswers} from './judgment-client.mjs'
-import { guardReplyTools, hostedPromptAcknowledgement } from './session-replies.mjs'
+import { guardReplyTools, hostedPromptAcknowledgement, matchesTaskProject } from './session-replies.mjs'
 import { bindRemoteModelResponse, remoteCitationInstructions, remoteTaskNamesInstructions, remoteTaskNamesReviewInstructions, validateRemoteTaskNames, remoteSummaryInstructions, validateRemoteSummary, remoteReviewInstructions, validateRemoteReview } from './remote-conversation.mjs'
 import { createIntentStore, createIntentRuntime, ROUTINE_FILENAME, visibleUiText } from './recommendations/index.mjs'
 import { createIntentJudge } from './intent-judgment.mjs'
@@ -66,7 +66,7 @@ export function proposalExecutionResult(name, params, result, memoryReadback = u
     return { outcome: 'completed', text: '应用已安装并通过 Shell 校验。', receipt: { tool: name, appId: params.id, revision: payload.app.revision } }
   }
   const task = payload?.task
-  if (payload?.ok === true && PROPOSAL_TASK_ID.test(task?.taskId ?? '') && task.project === params.project) {
+  if (payload?.ok === true && PROPOSAL_TASK_ID.test(task?.taskId ?? '') && matchesTaskProject(payload, params.project)) {
     const receipt = { tool: name, target: params.target, project: params.project, taskId: task.taskId }
     if (name === 'coding_task_start') {
       return payload.delivery === 'unknown'

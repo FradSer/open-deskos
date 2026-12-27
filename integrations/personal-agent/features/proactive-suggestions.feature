@@ -198,6 +198,14 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the host checks the signed value and its unit without changing the text
     And the positive value cannot support that negative claim
 
+  Scenario: The owner watches a project through its configured alias
+    Given the gateway resolves the alias on the remote host
+    When the resident checks for completed work and pending decisions
+    Then the project scope includes its sessions and descendants
+    And each task keeps its canonical project for future requests
+    And a sibling directory does not match the scope
+    And a single-task watch requires an exact match on the host
+
   Scenario: A generator has no correction contract
     Given a caller supplies no format correction
     When the model returns a malformed response

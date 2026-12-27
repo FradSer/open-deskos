@@ -353,6 +353,29 @@ test('an exact completion at capacity is published once without evicting current
  assert.equal(restored.snapshot(65).messages[0].id,messages[0].id)
  for(const [index,record] of prior.entries())assert.equal(restored.reference(record.key).messageId,messages[index].id)
 })
+test('a queued Pi message can finish its original turn without claiming a separate answer', async t => {
+  const source = { ...nativeLiteral(), agent: 'pi' }
+  const { taskId, lastTurnId, project, target } = source
+  const hint = { target, taskId, project, lastTurnId, outcome: 'finished' }
+  const task = { taskId, project, agent: 'pi', lastTurnId, state: 'settled', currentTurnId: null, turnOutcome: 'finished' }
+  const owner = { kind: 'user', eventId: lastTurnId, delivery: 'accepted' }
+  const input = { kind: 'user', eventId: 'abcdefab-1234-4123-8123-123456789abd', delivery: 'queued', queuedFor: lastTurnId }
+  const answer = { kind: 'assistant', eventId: 'combined', text: 'Combined result', stopReason: 'stop' }
+  let events = [owner, input, answer]
+  const reader = await createRemoteAgentReader({ env: {}, link: {}, backfill: async () => null,
+    targets: [{ id: target, endpointKind: 'agent_gateway', roots: ['/synthetic'] }],
+    request: async (_, request) => ({ endpointKind: 'agent_gateway', ...(request.command === 'status'
+      ? { task } : { history: { events: [{ events }] } }) }) })
+  t.after(() => reader.close())
+  assert.equal((await reader.readCompletion(hint)).conclusion, answer.text)
+  assert.equal(await reader.readCompletion({ ...hint, lastTurnId: input.eventId }), undefined)
+  for (const invalid of [[input], [owner, { ...input, queuedFor: taskId }], [owner, { ...input, queuedFor: undefined }],
+    [owner, { ...input, delivery: 'unconfirmed' }], [owner, { ...input, delivery: 'accepted' }, input]]) {
+    events = [...invalid, answer]
+    assert.equal((await reader.readCompletion(hint)).conclusion, '')
+  }
+})
+
 test('a known gateway reply reads only its exact completed native turn', async t=>{
  const {createRemoteAgentReader}=await import('../src/remote-pi-reader.mjs')
  const id='12345678-1234-4123-8123-123456789abc',mutationId='abcdefab-1234-4123-8123-123456789abc'

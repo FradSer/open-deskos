@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { sep } from 'node:path'
 import { taskCommand, taskTransportExchange, carriedProject, taskMutationFailure, taskNotSentError } from './task-client.mjs'
 import { validSessionName } from './session-replies.mjs'
 
@@ -56,10 +57,27 @@ export async function agentSessionTaskRequest(target, request, signal, timeout =
   }
   const base = { version: 1, requestId: response.requestId, ok: true, endpointKind: 'agent_gateway',
     ...(response.accepted !== undefined ? { accepted: response.accepted, delivery: response.delivery === 'accepted' ? 'ran' : response.delivery === 'starting' ? 'queued' : response.delivery, mutationId } : {}) }
-  if (command === 'list') return { ...base, tasks: response.sessions.map(task), incomplete: Boolean(response.omittedSessions), truncated: false, omittedSessions: response.omittedSessions || 0 }
-  if (command === 'history') {
-    const position = response.position || 0, after = request.position || 0
-    return { ...base, history: { events: position > after ? [{ position, events: response.events }] : [], entries: [], boundary: position, continuation: null, truncated: response.truncated === true } }
+  // Only the gateway can resolve a configured alias on its own filesystem.
+  // Keep canonical task identities for history, subscriptions and later control.
+  const scopedTask = session => {
+    const value = task(session)
+    const root = response.resolvedProject
+    if (!carriedProject(root, Boolean(target.host)) || root === request.project) return value
+    if (session.cwd === root) return { ...value, requestedProject: request.project }
+    const delimiter = target.host ? '/' : sep
+    if (command === 'list' && session.cwd?.startsWith(root.endsWith(delimiter) ? root : root + delimiter)) {
+      return { ...value, requestedRoot: request.project }
+    }
+    return value
   }
-  return { ...base, ...(response.session ? { task: task(response.session) } : {}), ...(response.delivery === 'starting' ? { pending: true } : {}) }
+  if (command === 'list') return { ...base, tasks: response.sessions.map(scopedTask), incomplete: Boolean(response.omittedSessions), truncated: false, omittedSessions: response.omittedSessions || 0 }
+  if (command === 'history') {
+    const position = response.position, after = request.position ?? 0
+    const project = response.resolvedProject ?? request.project
+    if (response.sessionId !== sessionId || !carriedProject(project, Boolean(target.host)) || !Array.isArray(response.events)
+      || !Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(after) || after < 0) throw failure('Invalid agent history receipt')
+    const identity = { taskId: sessionId, project, ...(project === request.project ? {} : { requestedProject: request.project }) }
+    return { ...base, task: identity, history: { events: position > after ? [{ position, events: response.events }] : [], entries: [], boundary: position, continuation: null, truncated: response.truncated === true } }
+  }
+  return { ...base, ...(response.session ? { task: scopedTask(response.session) } : {}), ...(response.delivery === 'starting' ? { pending: true } : {}) }
 }

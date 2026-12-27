@@ -41,6 +41,11 @@ export function guardReplyTools(tools,getReply,getOwner=()=>undefined) {
  }}))
 }
 
+export function matchesTaskProject(receipt, project) {
+  return typeof project === 'string' && project.length > 0 && (receipt?.task?.project === project
+    || (receipt?.endpointKind === 'agent_gateway' && receipt.task?.requestedProject === project))
+}
+
 /** A correlated transport receipt proves session admission, never completion.
  * @param {unknown} payload
  * @param {unknown} params
@@ -55,7 +60,7 @@ export function hostedPromptAcknowledgement(payload, params, command = 'prompt')
     && receipt.pending === true && receipt.delivery === 'queued'
   if (!receipt || !request || !task || receipt.ok !== true || receipt.accepted !== true
     || receipt.delivery === 'unknown' || receipt.pending === true && !recovering || !uuid(request.taskId)
-    || typeof request.project !== 'string' || !request.project || task.taskId !== request.taskId || task.project !== request.project) return undefined
+    || task.taskId !== request.taskId || !matchesTaskProject(receipt, request.project)) return undefined
   if (command === 'resume') return recovering
     ? typeof request.prompt === 'string' && request.prompt.trim()
       ? '原会话正在恢复，新指令已受理，执行结果仍需确认。' : '原会话正在恢复。'
