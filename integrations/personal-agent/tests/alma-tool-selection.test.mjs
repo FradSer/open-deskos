@@ -69,6 +69,11 @@ test('the installed catalog can combine tools without a label and keep analysis 
   assert.deepEqual(callable[0], ['coding_task_status', 'odk_data'])
   assert.deepEqual(callable[1], [])
   assert.deepEqual(visibleTools(generations[1]).map(t => t.name).sort(), ['codemode', 'widgetReadme', 'widgetRenderer'])
+  for (const generation of generations) {
+    const user = generation.messages.findLast(message => message.role === 'user').content
+    const advertised = JSON.parse(/Available tools for this turn: (\[.*\])\./.exec(user)[1])
+    assert.deepEqual(advertised.sort(), visibleTools(generation).map(tool => tool.name).sort())
+  }
   assert.doesNotMatch(JSON.stringify(generations), /private-selection-marker|generation quality brief/)
 })
 

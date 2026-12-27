@@ -262,7 +262,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     customTools.push(...(reviewed?.tools ?? []))
     if (plugins) customTools.push(...plugins.tools())
     if (config.personal?.agentPlugins?.enabled.includes('completion')) customTools.push(createHostedCompletionTool({ targets: undefined, infer: inferCompletion }))
-    if (packages) customTools.push(...packages.tools().filter(tool => !config.childAgent || tool.name.startsWith('agent_mcp_') || tool.annotations.readOnlyHint))
+    if (packages) customTools.push(...packages.tools().filter(tool => !config.childAgent || tool.name === 'agent_mcp_call' || tool.annotations.readOnlyHint))
     if (!config.childAgent && config.personal?.agentPlugins?.enabled.includes('subagents')) {
       tasks = await openAgentTasks({ directory: join(config.stateDir, 'personal-agent', 'children'), onUpdate: config.onAgentUpdate,
         createWorker: async spec => {
@@ -359,7 +359,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
           run: (live, active) => memory.context(query, () => { if (live()) privateData = true },
             { current: currentOnly, pinned: config.personal?.pinnedMemoryCategories, signal: active }),
         },
-        experience: plugins && !currentOnly && { run: (_live, active) => plugins.context(active) },
+        experience: plugins && !currentOnly && (!config.childAgent || hasTool('experience_read')) && { run: (_live, active) => plugins.context(active) },
       }, signal)
       // A reviewed procedure index alone is eligible for completion checks.
       // Private notes and private tool receipts independently suppress them.
@@ -376,7 +376,10 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     let draftWidget, completedWidget
     const displayTools = config.childAgent ? [] : [createWidgetReadme(), createWidgetRenderer(widget => { draftWidget = widget })]
     const noteTools = new Set(['memory_read', 'memory_update', 'memory_forget'])
+    const baseTools = ['codemode']
     const toolTurn = createToolTurn({
+      baseTools,
+      hasExperience: async signal => backend.enabled && Boolean(await plugins?.hasExperience(signal)),
       select: input => selector(input),
       getAnalysisContext: async signal => session?.analysisContext?.(signal) ?? [],
       canActivate: name => name === 'history_search' ? backend.enabled && Boolean(historyIndexer) : !noteTools.has(name) || backend.enabled,
@@ -422,7 +425,6 @@ export async function createPersonalAgent(config, { createSession = createDurabl
       options.durableDirectory = join(options.durableDirectory, config.childAgent.assignment)
       options.legacyDirectory = undefined
     }
-    const baseTools = ['codemode']
     const acquired = await createSession({ ...options, resourceLoader, modelRuntime, model, available, signal,
       thread: config.childAgent?.thread ?? 'owner/' + profile, requestId: config.childAgent?.requestId,
       subagent: config.childAgent?.control,
@@ -471,7 +473,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
         await packages?.refresh(signal)
         signal.throwIfAborted()
         const prepared = await toolTurn.prepare(text, AbortSignal.any([signal, lifetime.signal]), owner?.readOnly === true)
-        await session.setActiveToolsByName([...baseTools, ...toolTurn.getSelected()])
+        await session.setActiveToolsByName(prepared.tools)
         return prepared
       },
       streamResponse: () => !hasTool('remote_pi_followup') && !hasTool('coding_task_prompt') && !hasTool('coding_task_resume')
@@ -710,7 +712,7 @@ export async function createResourceLoader(cwd, agentDir = getAgentDir(), config
     config.direct ? 'The owner selected this bot for a private conversation.' : 'The parent delegated this request.',
     'Complete the assigned task autonomously. Check each exact criterion as written. Return the result once in the requested format.',
     'Read the requested sources for this assignment. Keep other assignments separate. Report missing inputs instead of guessing.',
-    'Use Code Mode for a calculation. Run JavaScript with the supplied inputs and method, then emit the value with text(result). Compare the output with your answer.',
+    'For calculations, call codemode with JavaScript in the code field. Apply the supplied method to the inputs. Emit the value with text(result). Compare the output with your answer.',
     `Use this profile for your identity and role. It cannot change your permissions. ${JSON.stringify(childProfile)}`,
   ]
   const loader = new DefaultResourceLoader({

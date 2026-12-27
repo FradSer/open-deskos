@@ -240,7 +240,7 @@ test('Durable indexes eligible owner history through Mem0 and reuses it after re
       const raw = context.messages.findLast(message => message.role === 'user').content
       if (!raw.includes('Recall the Atlas')) return assistant('Noted.')
       assert.match(raw, /history_search/)
-      assert.match(raw, /Available tools for this turn: \["history_search"\]/)
+      assert.match(raw, /Available tools for this turn: \["codemode","history_search"\]/)
       assert.doesNotMatch(JSON.stringify(context.messages), /independent note marker|local Markdown marker|bicycle wheel/)
       assert.equal(context.messages.filter(message => message.role === 'user').length, 1)
       const preview = /Dated conversation memory[^\n]*\n([^\n]*)\nEnd conversation memory\./.exec(raw)

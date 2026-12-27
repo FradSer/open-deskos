@@ -164,6 +164,10 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
       turn?.controller.abort()
       turn = request ? { request, selected, profile, privacy: taskPrivacy ?? { privateData: false }, references: new Map(), workKind: 'conversation', receipts: [], learningFacts: [], bytes: 0, finished: false, overflow: false, controller: new AbortController() } : undefined
     },
+    async hasExperience(signal) {
+      // Only an unfiltered inventory can establish absence. A query can miss a valid procedure.
+      return enabled('experience') && (await visibleEntries('', signal)).length > 0
+    },
     async context(signal = undefined) {
       if (!enabled('experience')) return ''
       const owner = turn

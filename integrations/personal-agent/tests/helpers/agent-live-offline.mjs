@@ -44,7 +44,10 @@ export function createOfflineAcceptanceRuntime(phase) {
             }
             code = `const list=await tools.agent_list({});const task=list.value.tasks.find(task=>task.identity?.id==="reporter"&&!['starting','running','cancelling'].includes(task.state));if(!task)throw Error("Saved fixture task unavailable");text(await tools.agent_input({taskId:task.taskId,request:${JSON.stringify(request)}}));`
           } else {
-            code = `const e=await tools.experience_list({});if(e.entries.length)text(await tools.experience_read({id:e.entries[0].id}));text(await tools.agent_skill_read({id:"report-helper"}));const d=await tools.agent_mcp_tools({id:"learning-reports"});text(await tools.agent_mcp_call({id:"learning-reports",revision:d.value.revision,tool:"read_report",arguments:{id:${JSON.stringify(id)}}}));`
+            const active = new Set(visibleTools(context).map(tool => tool.name))
+            const experience = active.has('experience_list') && active.has('experience_read')
+              ? 'const e=await tools.experience_list({});if(e.entries.length)text(await tools.experience_read({id:e.entries[0].id}));' : ''
+            code = `${experience}text(await tools.agent_skill_read({id:"report-helper"}));const d=await tools.agent_mcp_tools({id:"learning-reports"});text(await tools.agent_mcp_call({id:"learning-reports",revision:d.value.revision,tool:"read_report",arguments:{id:${JSON.stringify(id)}}}));`
           }
           if (!visibleTools(context).length) {
             // Use the scripted call itself as the provider fixture for private tool analysis.

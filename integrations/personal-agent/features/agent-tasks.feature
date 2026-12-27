@@ -207,6 +207,14 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     Then the child reads the relevant full experience before concluding that the procedure is unavailable
     And an absent or unsupported method still requires review
 
+  Scenario: A delegated child receives the tools that it can use
+    Given the child has an installed connector and no visible learned experience
+    When Pi prepares the assignment
+    Then the tool list includes the same Code Mode executor that Pi activates
+    And the child can discover and call the connector but cannot disconnect it
+    And neither direct calls nor Code Mode can access an empty experience store
+    And a search with no matches cannot hide a nonempty experience store
+
   Scenario: A delegated child has enough evidence to report a result
     Given the assigned source supplies the inputs and method
     And the child has run the calculation in Code Mode

@@ -171,7 +171,7 @@ test('Alma once blocks retain public package changes across a Durable restart an
   assert.ok(views[2][2].includes('lily'))
   const transient = /^\[Context: <reminder>Authoritative Local DateTime: [^\n]+<\/reminder>\]\n\n/
   assert.deepEqual(views[3].slice(0, 3), views[2].map(text => text.replace(transient, '')
-    .replace('Available tools for this turn: ["widgetReadme","widgetRenderer"].\n', '')))
+    .replace('Available tools for this turn: ["codemode","widgetReadme","widgetRenderer"].\n', '')))
   for (const view of views) {
     assert.equal(occurrences(view, 'Available tools for this turn:'), 1)
     assert.equal(occurrences(view, 'Authoritative Local DateTime:'), 1)
@@ -1236,7 +1236,10 @@ for (const tool of ['memory_read', 'memory_update', 'memory_forget', 'history_se
     assert.match(prompt, /PRIVATE_NOTE_QUESTION/)
     assert.match(prompt, /Mem0 [^\n]*unavailable/)
     assert.doesNotMatch(prompt, /Previously visible context|A previous unrelated question/)
-    assert.match(prompt, /Available tools for this turn: \[\]/)
+    const active = tool === 'history_search' ? [] : ['codemode']
+    assert.deepEqual(visibleTools(models.requests[1]).map(tool => tool.name), active)
+    const current = models.requests[1].messages.findLast(message => message.role === 'user')
+    assert.ok(current.content.includes('Available tools for this turn: ' + JSON.stringify(active)))
     assert.equal(bot.canExecuteProposal({ tool: 'memory_update', params: { category: 'key', value: 'item' } }), false)
     await bot.prompt('Next question.')
     assert.equal(JSON.stringify(selections[2].history).includes('PRIVATE_NOTE_QUESTION'), false)

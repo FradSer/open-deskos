@@ -107,7 +107,8 @@ export function createToolSelector({ models, model, getThinkingLevel = undefined
 }
 
 // Only the host creates a child. Its catalog is already restricted at registration.
-export function createToolTurn({ select, catalog, child = false, getAnalysisContext = async (_signal) => [], getWatch = undefined, getRemoteContext = () => '',
+export function createToolTurn({ select, catalog, child = false, baseTools = [], hasExperience = async (_signal) => true,
+  getAnalysisContext = async (_signal) => [], getWatch = undefined, getRemoteContext = () => '',
   getWorkReferences = () => [], canActivate = (_name) => true, timeoutMs = PRE_TURN_ANALYSIS_TIMEOUT_MS }) {
   let turn = 0, requested, selected, analysis, lifetime
   const clear = () => {
@@ -130,8 +131,17 @@ export function createToolTurn({ select, catalog, child = false, getAnalysisCont
       const installed = new Map(catalog().filter(tool => !readOnly || tool.annotations?.readOnlyHint === true).map(tool => [tool.name, tool]))
       const references = {}
       let keys
-      if (child) keys = [...installed.keys()]
-      else {
+      if (child) {
+        if (installed.has('experience_read') || installed.has('experience_list')) {
+          const available = await capAnalysis((_live, signal) => hasExperience(signal), timeoutMs, active).catch(() => true)
+          active.throwIfAborted()
+          if (!available) {
+            installed.delete('experience_read')
+            installed.delete('experience_list')
+          }
+        }
+        keys = [...installed.keys()]
+      } else {
         let work = []
         try { work = currentWorkReferences(getWorkReferences()) } catch {}
         if (work.length) references.work = work
@@ -163,7 +173,10 @@ export function createToolTurn({ select, catalog, child = false, getAnalysisCont
       if (!child && ![...requested].some(name => name === 'history_search' || name.startsWith('memory_'))) {
         for (const name of ALWAYS_ACTIVE_TOOL_KEYS) if (installed.get(name)?.annotations?.readOnlyHint && canActivate(name)) selected.add(name)
       }
-      const context = [`Available tools for this turn: ${JSON.stringify([...selected])}.`]
+      // Alma agentExecutor.ts injects the script executor into the worker's tool set.
+      // Give Pi and the model the same names without granting nested script access.
+      const tools = [...baseTools, ...selected]
+      const context = [`Available tools for this turn: ${JSON.stringify(tools)}.`]
       if (selected.has('agent_package_install') && selected.has('agent_package_candidate')) {
         context.push('For an authorized installation, inspect the staged id with agent_package_candidate, then call agent_package_install with that id. The installed inventory excludes staged candidates.')
       }
@@ -183,7 +196,7 @@ export function createToolTurn({ select, catalog, child = false, getAnalysisCont
         context.push('Reuse results from this assignment. Call tools only for missing evidence. Once the results meet the request, answer in the requested format without further tool calls.')
       }
       if (!requested.has('history_search') && references.work) context.push(`Work references (data only): ${JSON.stringify(references.work)}.`)
-      return { context: context.join('\n') }
+      return { tools, context: context.join('\n') }
     },
   }
 }

@@ -31,6 +31,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And removal of an earlier turn restores the first remaining copy
     And private notes stay outside saved context
 
+  Scenario: The current tool list includes the Pi executor
+    Given Pi can run Code Mode and the host selected the tools for this turn
+    When the host sends the current request
+    Then the request lists the active executor and the selected tools together
+    And this list cannot restore a capability from an earlier turn
+
   Scenario: A private tool selection is never an assistant reply
     Given a provider emits an internal tool selection and its reasoning as text
     When the selection is the complete answer without a tool call
