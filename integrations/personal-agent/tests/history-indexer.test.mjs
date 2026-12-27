@@ -38,6 +38,30 @@ test('history charges the attribution and fact separators to the evidence budget
   assert.deepEqual(boundary.preview, [pair[0]])
 })
 
+test('concurrent history searches cannot spend the final bytes twice', async () => {
+  const date = '2026-11-19T12:00:00Z'
+  function result(source, bytes) {
+    const size = Buffer.byteLength(JSON.stringify([{ date, text: '', source }]))
+    return [{ id: source, created_at: date, memory: 'x'.repeat(bytes - size) }]
+  }
+  for (const left of [0, 1, 2]) {
+    const late = Promise.withResolvers()
+    const evidence = await createHistoryEvidence({ search: async query => {
+      if (query === 'preview') return result('preview', 31 * 1024)
+      if (query === 'first') return result('first', 1024 - left)
+      return late.promise
+    } }, 'preview')
+    const first = evidence.search('first')
+    const second = evidence.search('second')
+    assert.equal((await first)[0].source, 'first')
+    late.resolve([])
+    if (left < 2) await assert.rejects(second, /budget exhausted/)
+    else assert.deepEqual(await second, [])
+    assert.equal(evidence.exhausted, true)
+    assert.deepEqual(evidence.collected.map(fact => fact.source), ['preview', 'first'])
+  }
+})
+
 test('the Alma preview and targeted recall keep Mem0 rank ahead of observation date', async () => {
   const limits = []
   const facts = Array.from({ length: 22 }, (_, n) => ({

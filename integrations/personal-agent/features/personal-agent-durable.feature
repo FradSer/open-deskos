@@ -456,6 +456,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And a provider that requests another tool cannot start a new search or generation
     And the next owner question has a separate search budget
 
+  Scenario: Concurrent history searches share the same evidence limit
+    Given the preview and the first result leave less than two bytes in the 32 KiB budget
+    When a second search that started concurrently finishes
+    Then the reader rejects that search because even an empty array exceeds the budget
+    And the final answer can still use the preview and the first result
+
   Scenario: Both history readers retain the same checks in the final request
     Given the resident and the evaluation need several dated facts for a total
     When each reader uses its last permitted search

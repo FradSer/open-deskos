@@ -237,7 +237,10 @@ export async function createHistoryEvidence(scope, query, signal) {
       if (typeof query !== 'string' || !query.trim() || query.length > 512 || !Number.isInteger(limit)
         || limit < 1 || limit > MAX_RECALL_LIMIT || exhausted()) throw Error('Invalid history search or search budget exhausted')
       searches++
-      const results = projection(await scope.search(query, { limit, signal }), Math.min(4096, remaining))
+      const items = await scope.search(query, { limit, signal })
+      // A concurrent search can consume the space for even an empty array.
+      if (remaining < 2) throw Error('History search budget exhausted')
+      const results = projection(items, Math.min(4096, remaining))
       remaining -= Buffer.byteLength(serializeFacts(results))
       for (const fact of results) gathered.set(JSON.stringify(fact), fact)
       return results
