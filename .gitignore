@@ -597,9 +597,6 @@ research/esp32-p4-c6-deskos/apple/OpenDeskOS/Resources/plugins/wispr/bun
 !integrations/remote-bridge/bin/
 !integrations/remote-bridge/bin/odk-remote-bridge.js
 
-/runtime/shell/src/renderer/themes/liquid-glass-sdk.js
-/runtime/shell/src/renderer/avatars/onee-sdk.js
-
 # Android host tool state (runtime/android/). Build trees are covered by the
 # blanket build/ rule above.
 runtime/android/.gradle/
@@ -609,8 +606,13 @@ runtime/android/local.properties
 # Local package-manager cache.
 /.pnpm-store/
 
-# Capture evidence is disposable; regenerate it with runtime/shell/scripts/capture-agent-states.cjs.
+# Capture evidence is disposable; regenerate it with pnpm --dir runtime/shell run preview:home.
 /screenshots/
 
 # Local SDLC coordination lock.
 /.sdlc/lock
+
+# The Shell tracks Go dependencies, not generated binaries.
+!/runtime/shell/go.mod
+/runtime/shell/bin/
+/runtime/shell/dist/

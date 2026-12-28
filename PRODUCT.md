@@ -4,7 +4,11 @@
 
 ## Platform
 
-One Electron Display Shell runs on Linux, 64-bit Windows, and macOS.
+The MyGo Display Shell runs on Linux, Windows x64, macOS and Android.
+The default appearance follows the host.
+Users can select Pixel, Instrument, Border Beam or Liquid Glass.
+The [Android host](runtime/shell/docs/ANDROID_HOST.md) shares the desk and Personal Agent views.
+It receives Agent state from CM5 and supports local timer and calendar views.
 CM5/RK3588S Linux is the reference Shell Host. Windows on ARM is unsupported.
 Each host has separate capability and device acceptance results. Report missing capabilities as unavailable.
 
@@ -24,13 +28,13 @@ The Shell remains useful when peripherals, providers, or experimental services f
 
 | Component | Responsibility |
 | --- | --- |
-| Shared Display Shell | Display, direct input, local data, services, and application orchestration |
-| Personal Agent | CM5 resident agent; Windows displays state and relays input; its runtime role and vocabulary are defined in [Shell context](runtime/shell/CONTEXT.md) |
+| Shared Display Shell | MyGo interface, direct input, local readings and application control |
+| Personal Agent | CM5 resident agent. Windows and Android display state and relay input. See [Shell context](runtime/shell/CONTEXT.md) |
 | Hosted Pi / Open DeskOS Link | Host sessions and attribute Console control; local input keeps authority |
 | ESP32-S3 Remote / Remote Bridge | Touch Remote Control and its transport |
 | ESP32-P4 SC2336 Camera | Generic UVC webcam and UAC microphone; no recognition, expression analysis, or identity storage |
 | Pluggable peripherals / C6 Gateway | Accepted development direction: host-owned device access, firmware development, and Widget/App interaction; NanoC6 provides the first USB-to-ESP-NOW gateway target |
-| Local user Widgets/Apps | Self-contained HTML packages with independent draft, verify, install, update, rollback, and removal |
+| Local user Widgets/Apps | Isolated desktop HTML packages with independent verification, installation, update, rollback and removal |
 | Generated plugins | Target design: one user-facing composition of verified HTML, independent Services, and declared data; see [ADR-0041](runtime/shell/docs/ARCHITECTURE.md#adr-0041) |
 
 The S3 Remote and P4 Camera are CM5 components with separate hardware gates. Neither blocks base-shell operation.

@@ -1,5 +1,5 @@
 const net = require('node:net')
-const { canStopTurn, parseReplyPresentation, parseVoiceFailure } = require('./personal-agent-frame')
+const { canStopTurn, parseNotifications, parseReplyPresentation, parseVoiceFailure } = require('./personal-agent-frame')
 const { parseReplyActions } = require('./openui-frame')
 const { parseConversation } = require('./conversation-frame')
 const { parseReplyTo } = require('./personal-agent-reply-reference')
@@ -63,7 +63,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
   let status = { state: 'unavailable', message: 'Personal Agent service unavailable' }
   const listeners = new Set()
   const diagnoses = new Map()
-  const textRequests = new Map()
+  const receipts = new Map()
   const configRequests = new Map()
   const botRequests = new Map()
   function finishBot(id, result) {
@@ -82,10 +82,10 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     configRequests.delete(id);clearTimeout(pending.timer)
     error?pending.reject(Error(error)):pending.resolve(value)
   }
-  function finishText(id, accepted, delivery = accepted ? 'accepted' : 'unknown') {
-    const request = textRequests.get(id)
+  function finishReceipt(id, accepted, delivery = accepted ? 'accepted' : 'unknown') {
+    const request = receipts.get(id)
     if (!request) return
-    textRequests.delete(id)
+    receipts.delete(id)
     clearTimeout(request.timer)
     request.resolve({ accepted, delivery })
   }
@@ -127,10 +127,15 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     hydra = normalizeHydraSnapshot(candidate)
   }
 
-  function publish(next) {
+  function publish(next, refusal) {
     const { hydra: carried, ...rest } = next
     status = { ...rest, ...(hydra ? { hydra } : {}) }
-    for (const listener of listeners) listener({ ...status })
+    // A refusal belongs to one transition. Never replay it with snapshots
+    // or subsequent briefing and conversation updates.
+    const toggleRefusal = typeof refusal?.requestId === 'string' && UUID.test(refusal.requestId)
+      && ['configuration', 'busy', 'unavailable'].includes(refusal.reason)
+      ? { requestId: refusal.requestId, reason: refusal.reason } : undefined
+    for (const listener of listeners) listener({ ...status, ...(toggleRefusal ? { toggleRefusal } : {}) })
   }
 
   function write(type, payload = {}) {
@@ -154,17 +159,23 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     const context = actionId === undefined ? (reference ? { replyTo: reference } : {}) : { actionId }
     if ((actionId === undefined ? typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 3000
         : typeof actionId !== 'string' || !/^[a-f0-9]{64}$/.test(actionId) || reference !== undefined)
-      || status.textInput !== true || textRequests.size || !['idle', 'error'].includes(status.state)) return Promise.resolve({accepted:false,delivery:'refused'})
-    const requestId = randomUUID()
-    if (Buffer.byteLength(JSON.stringify({ v: 1, type: 'text', text, requestId, ...context })) > 4095) return Promise.resolve({accepted:false,delivery:'refused'})
-    return new Promise(resolve => {
-      const timer = setTimeout(() => finishText(requestId, false), 5000)
-      textRequests.set(requestId, { resolve, timer })
-      try { if (!write('text', { text, requestId, ...context })) finishText(requestId, false, 'refused') }
-      catch { finishText(requestId, false) }
-    })
+      || status.textInput !== true || receipts.size || !['idle', 'error'].includes(status.state)) return Promise.resolve({accepted:false,delivery:'refused'})
+    return requestReceipt('text', { text, ...context })
   }
 
+  function requestReceipt(type, payload) {
+    const requestId = randomUUID()
+    const frame = { ...payload, requestId }
+    if (receipts.size >= 32 || Buffer.byteLength(JSON.stringify({ v: 1, type, ...frame })) > 4095) {
+      return Promise.resolve({ accepted: false, delivery: 'refused' })
+    }
+    return new Promise(resolve => {
+      const timer = setTimeout(() => finishReceipt(requestId, false), 5000)
+      receipts.set(requestId, { resolve, timer, expected: type === 'text' ? 'text_receipt' : 'proposal_receipt' })
+      try { if (!write(type, frame)) finishReceipt(requestId, false, 'refused') }
+      catch { finishReceipt(requestId, false) }
+    })
+  }
 
   function connect() {
     if (!running) return
@@ -198,7 +209,12 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
         if (record?.v === 1 && record.type === 'bot_result') { finishBot(record.requestId, record.result); continue }
         receiveHydra(record)
         if(record?.v===1 && record.type==='pi_config_result'){finishConfig(record.requestId,record.result,record.error);continue}
-        if (record?.v === 1 && record.type === 'text_receipt') { finishText(record.requestId, record.accepted === true, record.accepted === true ? 'accepted' : record.accepted === false ? 'refused' : 'unknown'); continue }
+        if (record?.v === 1 && (record.type === 'text_receipt' || record.type === 'proposal_receipt')) {
+          if (receipts.get(record.requestId)?.expected === record.type) {
+            finishReceipt(record.requestId, record.accepted === true, record.accepted === true ? 'accepted' : record.accepted === false ? 'refused' : 'unknown')
+          }
+          continue
+        }
         if (record?.v === 1 && record.type === 'runtime_diagnosis') {
           if (!diagnoses.has(record.requestId)) continue
           const runtime = record.runtime
@@ -236,6 +252,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
         const replyPresentation = parseReplyPresentation(record, { allowOwnerOnly: Boolean(proposalReply) })
         publish({
           state: record.state,
+          ...(Array.isArray(record.notifications) ? { notifications: parseNotifications(record.notifications) } : {}),
           ...(record.replyActions === undefined ? {} : {replyActions: parseReplyActions(record,{allowOwnerOnly:Boolean(proposalReply)})}),
           ...(replyPresentation ? { replyPresentation } : {}),
           ...(proposalReply ? { proposalReply } : {}),
@@ -260,7 +277,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
           ...(record.proposalCapabilities !== undefined ? { proposalCapabilities: { read: record.proposalCapabilities?.read === true, respond: record.proposalCapabilities?.respond === true, acknowledge: record.proposalCapabilities?.acknowledge === true } } : {}),
           ...(typeof record.proposalError === 'string' ? { proposalError: record.proposalError.slice(0, 256) } : {}),
           ...(record.proposalPartialFailure === true && typeof record.proposalError === 'string' ? { proposalPartialFailure: true } : {}),
-        })
+        }, record.toggleRefusal)
       }
     })
     active.on('error', () => {})
@@ -274,7 +291,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
       disconnectBots()
       for(const id of configRequests.keys())finishConfig(id,null,'Pi disconnected')
       cancelDiagnoses('disconnected')
-      for (const id of textRequests.keys()) finishText(id, false)
+      for (const id of receipts.keys()) finishReceipt(id, false)
       publish({ ...(status.conversation ? { conversation: status.conversation } : {}), state: 'unavailable', message: 'Personal Agent service unavailable', jev: { status: 'unavailable' }, judgment: {status:'unavailable',provider:'model'},
         agents: { state: 'unavailable', tasks: [] },
         ...(status.remote ? { remote: {...status.remote, state:'stale'} } : {}),
@@ -301,7 +318,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
       disconnectBots()
       for(const id of configRequests.keys())finishConfig(id,null,'Pi disconnected')
       cancelDiagnoses('stopped')
-      for (const id of textRequests.keys()) finishText(id, false)
+      for (const id of receipts.keys()) finishReceipt(id, false)
       active?.destroy()
     },
     diagnose({ signal } = {}) {
@@ -351,7 +368,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
       proposalConsumerReady = id
       return diagnosisReady && write('status', { proposalConsumerReady: id })
     },
-    toggle: () => write('toggle'),
+    toggle: requestId => write('toggle', { requestId }),
     cancelRecording: () => status.state === 'recording' && status.cancelInput === true && write('cancel_recording'),
     stopTurn(ownerTurnId) {
       if (!diagnosisReady || !canStopTurn(status) || ownerTurnId !== status.ownerTurnId || ownerTurnId === stoppedTurn) return false
@@ -364,6 +381,7 @@ function createPersonalAgentClient({ socketPath, env = process.env, platform = p
     sendTextReceipt: requestText,
     replyActionReceipt: id => requestText('',undefined,id),
     servicePush,
+    proposalResponseReceipt: ({ id, decision, confirmation }) => requestReceipt('proposal_respond', { id, decision, confirmation }),
     proposalCommand: ({ type, ...payload }) => ['proposal_respond', 'proposal_list', 'proposal_presented'].includes(type) && write(type, payload),
     snapshot: () => ({ ...status }),
     subscribe(listener) {

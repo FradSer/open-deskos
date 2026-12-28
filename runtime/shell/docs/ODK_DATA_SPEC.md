@@ -87,7 +87,7 @@ The `odk_data` tool is available to both bot profiles. Every question reads the 
 
 [USER_APPLICATIONS](USER_APPLICATIONS.md#declared-data-answerable-by-voice) owns the manifest fields and `odkPackageData.publish` interface. The Shell validates declarations and publications. A package without `data` cannot publish.
 
-Publishing uses the existing readiness/frame-token bridge. It grants no network, Shell DOM, preload or action authority. Reject undeclared fields, invalid types and sizes without replacing the previous value. Mark package content untrusted. Replacing/removing a revision removes its previous reading.
+Publishing uses the existing readiness/frame-token bridge. It grants no network access, native view access or action authority. Reject undeclared fields, invalid types and sizes without replacing the previous value. Mark package content untrusted. Replacing/removing a revision removes its previous reading.
 
 Open DeskOS Data and the installed runtime use the selected package catalog.
 Open DeskOS Data uses the catalog's existing `list` operation.
@@ -110,7 +110,7 @@ The registry adds no binary readings, provider credentials, history, scheduling 
 [ADR-0041](ARCHITECTURE.md#one-data-path) defines the accepted composition boundary and remaining implementation gates.
 The host now supplies a generic external producer adapter and a scoped frame read bridge.
 These interfaces preserve the existing registry and read-only `odk_data` channel.
-They do not load package JavaScript into Main or expand legacy `data.fields` into a Service schema.
+They do not load package JavaScript into the Shell service or expand legacy `data.fields` into a Service schema.
 
 The private file selected by `ODK_GENERATED_PLUGIN_CONFIG` declares admitted Services and exact UI reading grants.
 Missing, unsafe, malformed, or unapproved configuration grants no access.

@@ -21,10 +21,10 @@ async function fixture(t) {
   const keyring = path.join(root, 'keyring.json')
   const keys = crypto.generateKeyPairSync('ed25519')
   await fs.writeFile(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: ['odk.test.native'], hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: ['odk.test.native'], hosts: ['shell-service'],
   } } }))
   const manifest = { schemaVersion: 1, id: 'odk.test.native', name: 'Native CLI fixture', version: '1.0.0', kind: 'service',
-    host: 'electron-main', entry: 'entry.cjs', permissions: ['fixture'], provides: [], requires: [] }
+    host: 'shell-service', entry: 'entry.cjs', permissions: ['fixture'], provides: [], requires: [] }
   const marker = path.join(root, 'executed')
   async function write(version, id = manifest.id) {
     await fs.writeFile(path.join(source, 'manifest.json'), JSON.stringify({ ...manifest, version, id }))
@@ -80,7 +80,7 @@ test('native CLI refuses missing authorization malformed flags and unsigned upda
 test('native CLI rejects malformed publisher policy and reports no verified selection', async t => {
   const f = await fixture(t)
   for (const value of [{ schemaVersion: 2, publishers: {} }, { schemaVersion: 1, publishers: {} },
-    { schemaVersion: 1, publishers: { fixture: { publicKey: 'invalid', identities: ['odk.test.native'], hosts: ['electron-main'] } } }]) {
+    { schemaVersion: 1, publishers: { fixture: { publicKey: 'invalid', identities: ['odk.test.native'], hosts: ['shell-service'] } } }]) {
     await fs.writeFile(f.keyring, JSON.stringify(value))
     await assert.rejects(f.run(['install', f.source, ...f.authorization]))
     assert.equal(f.selected(), undefined)

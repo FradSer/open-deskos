@@ -1,7 +1,7 @@
 'use strict'
 
 const { DATA_PORTS } = require('./data-sources')
-const { createFutuServiceReadings, getFutuHealth, projectFutuPresentation, projectFutuDisplay } = require('./readings/futu')
+const { createFutuServiceReadings, getFutuHealth, projectFutuDisplay } = require('./readings/futu')
 const { healthPort } = require('./health')
 
 const DESK_PORTS = Object.freeze({
@@ -14,7 +14,7 @@ const DESK_PORTS = Object.freeze({
 
 function define(id, name, port, requires, permissions, create) {
   return {
-    manifest: { schemaVersion: 1, id, name, version: '1.0.0', kind: 'service', host: 'electron-main',
+    manifest: { schemaVersion: 1, id, name, version: '1.0.0', kind: 'service', host: 'shell-service',
       provides: (Array.isArray(port) ? port : port ? [port] : []).map(interfaceName => ({ interface: interfaceName })), requires, permissions },
     create,
   }

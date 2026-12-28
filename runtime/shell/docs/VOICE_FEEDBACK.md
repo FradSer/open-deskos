@@ -12,7 +12,10 @@ The Personal Agent owns recording, transcription, execution and response. [PERSO
 | Pending control receipt | No operation |
 
 The resident panel displays voice state, input, replies, and recovery. Personal Agent has no popup, modal, command menu, or floating configuration form.
-The renderer routes MIC through preload. Main rejects busy states and duplicate pending toggles.
+The native desk sends MIC requests through the private desktop service channel.
+The service rejects busy states and duplicate pending toggles.
+Only the matching rejection can release a pending input.
+A linked Android display accepts text and has no microphone permission.
 Status changes do not capture focus, make Apps inert, or block navigation. Back and Escape retain normal App behavior.
 The inline composer provides Send and Cancel during recording. Escape cancels recording only when no foreground App owns that key.
 
@@ -37,7 +40,7 @@ Show actual public assistant text as it arrives. Exclude thinking, tool argument
 
 Completion retains the input and reply in the conversation. A new request uses a separate conversation turn. Failure keeps input and explicit recovery text. Aborted, failed or exhausted overflow recovery is failure even if the SDK prompt promise resolves. A final `length` outcome without successful recovery cannot claim completion.
 
-Follow new text only when the reader is already at the bottom. Preserve a manual reading position. Identical snapshots retain reply DOM and scroll state. Background updates preserve focus and the current App.
+Follow new text only when the reader is already at the bottom. Preserve a manual reading position. Identical snapshots retain the reply view and scroll state. Background updates preserve focus and the current App.
 
 Replies use safe Markdown headings, lists, quotes, code and tables. Disable raw HTML and executable URLs. Links show labels/addresses as inert text. Images show alt text without loading assets. Preserve theme/type/geometry contracts.
 
@@ -71,8 +74,18 @@ Declare the provider; never infer it from a URL. A wrong credential, missing aud
 
 ## Verification and limits
 
-Use service/recorder tests for startup/shutdown, capture cleanup, fragmented PCM, backpressure, disk failure, VAD, bounds and manual/automatic submission races. Use the real socket for transcript-before-reply ordering, streaming-before-completion and maximum escaped frames. Use the Electron fixtures for MIC guards, inline controls, safe Markdown, focus, scroll, and theme geometry.
+Use the service and recorder tests for shutdown, backpressure, disk failure, voice detection and manual submission.
+Check transcript ordering, streaming and frame limits on the private socket.
+Use MyGo tests for input guards, inline controls, Markdown, focus and scrolling.
 
-Run `node --test tests/personal-agent-client.test.js tests/voice-stream-integration.test.js` from the runtime. Run `pnpm exec electron tests/voice-input-ui.cjs` in the graphical test session. Run the affected `tests/agent-home.cjs` cases for inline controls. Run the affected bot suite/typecheck from `integrations/personal-agent`. The full E2E result requires all required subprocesses to pass.
+Run these checks from `runtime/shell/`.
 
-Fixtures do not prove acoustic accuracy, quiet speech/noise performance, Chinese/English recognition, CM5 CPU/GPU cost, physical MIC/Remote/touch or screen-reader announcements. Live capture, provider/model calls and deployment require authorization and separate host/device evidence. This contract adds no wake-word or speech-synthesis feature.
+```sh
+node --test tests/personal-agent-client.test.js tests/voice-stream-integration.test.js tests/system-channel-plugins.test.js
+go test ./internal/agentui ./internal/desk ./internal/mobile
+```
+
+The [Personal Agent](../../../integrations/personal-agent/README.md) owns the resident and relay tests.
+Fixtures cannot establish acoustic accuracy, recognition quality or hardware performance.
+Get separate authorization for live capture, provider calls and deployment.
+Check physical MIC, Remote, touch and accessibility announcements on the target host.

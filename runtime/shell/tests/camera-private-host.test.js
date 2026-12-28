@@ -45,12 +45,3 @@ for (const platform of ['darwin', 'linux']) {
     assert.equal(load(platform), resolveShellHost)
   })
 }
-
-test('Camera Main source bootstrap uses the private host without a Windows skip', () => {
-  const sourceParent = fs.readFileSync(path.join(__dirname, 'camera-main-bootstrap.test.js'), 'utf8')
-  const child = fs.readFileSync(path.join(__dirname, 'camera-main-bootstrap.cjs'), 'utf8')
-  assert.match(sourceParent, /ODK_CAMERA_PRIVATE_PIPE_PREFIX/)
-  assert.match(child, /require\('\.\/helpers\/camera-private-host\.cjs'\)/)
-  assert.ok(child.indexOf('camera-private-host.cjs') < child.indexOf("require('../src/main')"))
-  assert.doesNotMatch(sourceParent, /camera-main-surface|CAMERA_SURFACE/)
-})

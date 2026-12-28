@@ -38,11 +38,11 @@ async function signedSelection(root) {
   await fs.writeFile(path.join(bundle, 'bundle.json'), JSON.stringify({ ...payload, signature }))
   const keyring = path.join(root, 'publishers.json')
   await fs.writeFile(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['shell-service'],
   } } }))
   const env = { ...process.env, ODK_CONFIG_DIR: path.join(root, 'config'), XDG_STATE_HOME: path.join(root, 'state'),
     LOCALAPPDATA: path.join(root, 'state'), ODK_NATIVE_KEYRING: keyring }
-  const invoke = args => execFile(process.execPath, [cli, 'native', ...args], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+  const invoke = args => execFile(process.execPath, [cli, 'native', ...args], { env })
   const installed = JSON.parse((await invoke(['install', bundle, '--keyring', keyring, '--trust', '--grant', 'desk.futu', '--grant', 'ipc'])).stdout)
   assert.equal(installed.effect, 'selection-only')
   const config = () => readConfig(path.join(env.ODK_CONFIG_DIR, 'plugins.json'))

@@ -34,7 +34,8 @@ function readersByFile() {
   const found = new Map()
   const visit = file => {
     const source = fs.readFileSync(file, 'utf8')
-    for (const reader of READERS) {
+    const readers = file.endsWith('.go') ? [/(?:os\.(?:LookupEnv|Getenv)|dimension)\("([A-Z][A-Z0-9_]{2,})"/g] : READERS
+    for (const reader of readers) {
       reader.lastIndex = 0
       let match
       while ((match = reader.exec(source))) {
@@ -45,6 +46,7 @@ function readersByFile() {
       }
     }
   }
+  for (const directory of ['cmd', 'internal']) tree(path.join(RUNTIME, directory), /^(?!.*_test\.go$).*\.go$/, visit)
   tree(path.join(RUNTIME, 'src'), CODE, visit)
   tree(path.join(RUNTIME, 'scripts'), CODE, visit)
   tree(path.join(REPO_ROOT, 'integrations'), CODE, visit)

@@ -47,7 +47,7 @@ for (const implementation of [
     assert.match(FEATURE, /its copy says the location is not set in the desk's own voice/)
     assert.match(FEATURE, /the snapshot carries the setting name for the Agent to act on/)
     assert.match(FEATURE, /it does not claim the source is unavailable/)
-    assert.match(FEATURE, /the place is bounded and whitespace collapsed before it reaches the renderer/)
+    assert.match(FEATURE, /the place is bounded and whitespace collapsed before it reaches the desk/)
     assert.match(FEATURE, /concurrent refreshes share one in-flight request/)
     assert.match(FEATURE, /no state renders a temperature it cannot substantiate/)
     assert.match(FEATURE, /the device-location provider is never called/)
@@ -543,11 +543,8 @@ for (const implementation of [
     assert.ok(placeColumns(snapshot.place) <= PLACE_COLUMNS, `cached place must be bounded, got ${snapshot.place}`)
   })
 
-  test('the tile never shows Live without a reading', () => {
-    const tile = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'plugins', 'weather.js'), 'utf8')
-    assert.match(tile, /reported === 'live' && !reading \? 'unavailable' : reported/,
-      'a live snapshot without a current reading must fall back to unavailable')
-    assert.match(tile, /const reading = snapshot\?\.current \|\| null/)
+  test('a ten-character Han place fits the public display limit', () => {
+    assert.ok(placeColumns('深圳市南山区粤海街道') <= PLACE_COLUMNS)
   })
 
   test('a missing reading still names the instrument unit', async (t) => {

@@ -3,7 +3,7 @@ Feature: CM5 acceptance reports the active release and the configured session
   Scenario: The report starts from another checkout
     Given current links to an installed release with matching metadata
     When the CM5 acceptance report runs from a different checkout
-    Then the GPU verifier, Electron version and smoke test use that release
+    Then the GPU verifier, native Shell version and smoke test use that release
     And a missing release verifier cannot pass with the checkout verifier
 
   Scenario: An old kiosk continues to run after activation
@@ -18,10 +18,10 @@ Feature: CM5 acceptance reports the active release and the configured session
     Then the report rejects the kiosk from the previous release
 
   Scenario: An installed command prints partial results before it fails
-    Given the active release has an Electron launcher and a smoke command
+    Given the active release has a native launcher and a smoke command
     When the version, smoke or shared library command fails
     Then the report rejects its output even if the command printed a result
-    And only a successful smoke command with a top-level JSON success flag passes
+    And only a successful smoke command with the exact ODK_SHELL_SMOKE_OK marker passes
 
   Scenario: Diagnostic text contains control characters
     Given the release keeps a runtime state file with tab indentation
@@ -82,9 +82,19 @@ Feature: CM5 acceptance reports the active release and the configured session
     Then each visible name remains distinct in the JSON report
     And an empty directory adds no file names
 
-  Scenario: CM5 isolated graphics checks retain Mali rendering
-    Given the CM5 graphical session uses the Mali backend
-    When a hidden offscreen acceptance window reads a WebGL frame
-    Then its renderer identifies Mali and reads the expected pixel
-    And no GPU process crashes or falls back to software WebGL
-    And the desktop keeps its foreground window
+  Scenario: A pure Go binary loads GTK at runtime
+    Given the Shell has a valid linux/arm64 version
+    When GTK 4.14 or an essential graphics library is unavailable
+    Then the report identifies the missing library or version
+    And it cannot infer runtime support from a static executable
+
+  Scenario: A release binary is outside the active tree
+    Given the current release links its executable to a different tree
+    When acceptance checks the candidate
+    Then the version and smoke checks reject the external executable
+    And kiosk process evidence cannot confirm that release
+
+  Scenario: Fail early when installed packages cannot open
+    Given a host with a compatible GTK runtime but no WebKitGTK 6
+    When I check the release libraries
+    Then the report identifies the missing WebKitGTK shared object

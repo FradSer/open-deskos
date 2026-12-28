@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import { loadShellModule } from './plugin-composition.mjs'
-import { readFrames, validStopTurn, writeFrame } from './channel-frames.mjs'
+import { readFrames, validStopTurn, validToggle, writeFrame } from './channel-frames.mjs'
 import { connectMain, mainAlias } from './hub-transport.mjs'
 import { APPS_FRAME_BYTES, validDisplayHost } from './display-apps.mjs'
 const { listenChannel } = loadShellModule('local-channel.js', import.meta.url)
@@ -125,7 +125,7 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
       } else if (!ready) throw Error('Main status required')
       else if (voice?.onFrame(frame)) return
       if (['briefing', 'remote_conversation', 'conversation'].includes(frame.type)) cache.set(frame.type, frame)
-      if (registered && ['status', 'briefing', 'remote_conversation', 'conversation', 'text_receipt', 'runtime_diagnosis'].includes(frame.type)) broadcast(frame)
+      if (registered && ['status', 'briefing', 'remote_conversation', 'conversation', 'text_receipt', 'proposal_receipt', 'runtime_diagnosis'].includes(frame.type)) broadcast(frame)
     }, { maxFrame: APPS_FRAME_BYTES, maxBatch: APPS_FRAME_BYTES * 4 })
     // Reconnect only subscribes. Owner mutations and audio are never replayed.
     void (async () => {
@@ -163,8 +163,16 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
         return
       }
       if (frame.type === 'toggle') {
-        if (ready && registered && voice) await voice.toggle()
-        else await writeFrame(client, registered ? status : unavailable())
+        if (!validToggle(frame)) return client.destroy()
+        const refused = reason => {
+          if (client.destroyed) return
+          const toggleRefusal = { requestId: frame.requestId, reason }
+          void writeFrame(client, { ...status, toggleRefusal }).catch(() => client.destroy())
+        }
+        if (ready && registered && voice) {
+          if (await voice.toggle(refused) === false) refused('unavailable')
+        } else if (registered && ready) refused('unavailable')
+        else await writeFrame(client, unavailable())
         return
       }
       if (frame.type === 'bot_command') {
@@ -185,6 +193,7 @@ export async function createDisplayRelay({ endpoint, stateDir, alias, token = un
       if (!FORWARD.has(frame.type)) { client.destroy(); return }
       if (!ready || !registered) {
         if (frame.type === 'text') await writeFrame(client, { v: 1, type: 'text_receipt', requestId: frame.requestId, accepted: false })
+        else if (frame.type === 'proposal_respond' && frame.requestId) await writeFrame(client, { v: 1, type: 'proposal_receipt', requestId: frame.requestId, accepted: false })
         else await writeFrame(client, registered ? status : unavailable())
         return
       }

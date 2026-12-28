@@ -43,15 +43,76 @@ test('Given no optional manager, sealing retains the other integration', () => {
 test('Both release paths use the same manager allowlist before transfer or copy', () => {
  const stage=fs.readFileSync(path.join(scriptsDir,'cm5-stage-release.sh'),'utf8'); const install=fs.readFileSync(path.join(scriptsDir,'cm5-install.sh'),'utf8'); assert(stage.includes('"${SERVICE_RUNTIME_RELEASE_FILTERS[@]}"')); assert(stage.indexOf('validate_service_runtime_source "${ROOT}/integrations"') < stage.indexOf('ssh "${TARGET}"')); assert(install.includes('copy_integrations_release_input "${REPOSITORY_ROOT}/${tree}/"')); assert(!/\b(?:uv|docker) (?:install|run|pull)/.test(stage));
 })
-test('Given source staging, fake SSH and local rsync seal the same whitelist without running the installer', () => {
- const f=fixture();try {
- const repo=path.join(f.dir,'repo'); const scripts=path.join(repo,'runtime/shell/scripts');fs.mkdirSync(scripts,{recursive:true});for(const n of ['cm5-stage-release.sh','cm5-personal-agent.sh']) fs.copyFileSync(path.join(scriptsDir,n),path.join(scripts,n));fs.cpSync(f.source,path.join(repo,'integrations'),{recursive:true});for(const n of ['runtime/android/app/src/main','experiments','peripherals','.agents'])fs.mkdirSync(path.join(repo,n),{recursive:true});fs.writeFileSync(path.join(repo,'DESIGN.md'),'fixture');
- const bin=path.join(f.dir,'bin');fs.mkdirSync(bin);const log=path.join(f.dir,'commands');
- fs.writeFileSync(path.join(bin,'ssh'),'#!/bin/bash\nprintf "%s\\n" "$*" >> "$FIXTURE_LOG"\ncase "$*" in *"df -Pk"*) echo 9999999;; esac\n');
- fs.writeFileSync(path.join(bin,'rsync'),'#!/bin/bash\nargs=("$@"); last=$(($# - 1)); dest="${args[$last]}"; dest="${dest#*:}"; args[$last]="$dest"; mkdir -p "$dest"; exec /usr/bin/rsync "${args[@]}"\n');
- for(const n of ['uv','docker','systemctl','apt-get','sudo'])fs.writeFileSync(path.join(bin,n),'#!/bin/bash\necho forbidden >> "$FIXTURE_LOG"; exit 91\n');for(const n of fs.readdirSync(bin))fs.chmodSync(path.join(bin,n),0o700);
- const remote=path.join(f.dir,'remote');const r=spawnSync('bash',[path.join(scripts,'cm5-stage-release.sh')],{encoding:'utf8',env:{...process.env,PATH:`${bin}:${process.env.PATH}`,FIXTURE_LOG:log,ODK_CM5_TARGET:'fixture-never-connected',ODK_RUNTIME_ROOT:remote,ODK_STAGING_ID:'fixture',ODK_SKIP_HOST_PREFLIGHT:'1'}});assert.equal(r.status,0,r.stderr);assert.deepEqual(files(path.join(remote,'staging/fixture/repo/integrations/service-runtime')),allowed.sort());assert(fs.readFileSync(log,'utf8').includes('bash scripts/cm5-install.sh'));assert(!fs.readFileSync(log,'utf8').includes('forbidden'));assert.equal(fs.readFileSync(path.join(remote,'staging/fixture/repo/integrations/other/src/main.js'),'utf8'),'fixture');
- } finally {fs.rmSync(f.dir,{recursive:true,force:true})}
+test('staging builds only the target Shell and copies the same manager allowlist', t => {
+  const f = fixture()
+  t.after(() => fs.rmSync(f.dir, { recursive: true, force: true }))
+  const repo = path.join(f.dir, 'repo')
+  const scripts = path.join(repo, 'runtime/shell/scripts')
+  for (const name of ['runtime/shell/scripts', 'runtime/shell/bin', 'runtime/shell/assets/fonts', 'runtime/android/app/src/main', 'experiments', 'peripherals', '.agents', 'tmp']) {
+    fs.mkdirSync(path.join(repo, name), { recursive: true })
+  }
+  for (const name of ['cm5-stage-release.sh', 'cm5-personal-agent.sh', 'build-shell.mjs']) {
+    fs.copyFileSync(path.join(scriptsDir, name), path.join(scripts, name))
+  }
+  fs.cpSync(f.source, path.join(repo, 'integrations'), { recursive: true })
+  fs.writeFileSync(path.join(repo, 'DESIGN.md'), 'fixture')
+  fs.writeFileSync(path.join(repo, 'runtime/shell/package.json'), JSON.stringify({ version: '9.4.7' }))
+  const generated = ['dist/previews/pixel.png', 'coverage/index.html', '.nyc_output/raw.json', '.artifacts/previews/phone.png',
+    'build/old', 'native/odk-process/build/old', 'test-results/desktop.xml', 'debug.log', 'odk-shell', 'odk-shell.test', 'odk-shell.test.exe']
+  for (const name of generated) {
+    const file = path.join(repo, 'runtime/shell', name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, 'development artifact')
+  }
+  fs.writeFileSync(path.join(repo, 'runtime/shell/bin/odk-shell'), 'unrelated local build')
+  fs.writeFileSync(path.join(repo, 'runtime/shell/bin/local-only'), 'do not ship')
+  const assets = ['fonts/NotoSansSC-Regular.ttf', 'icons.json', 'layout.json', 'onee.json']
+  for (const name of assets) fs.writeFileSync(path.join(repo, 'runtime/shell/assets', name), name)
+  const bin = path.join(f.dir, 'bin')
+  fs.mkdirSync(bin)
+  const log = path.join(f.dir, 'commands')
+  const stub = (name, body) => fs.writeFileSync(path.join(bin, name), '#!/bin/bash\n' + body + '\n', { mode: 0o700 })
+  stub('ssh', 'input="$(cat)"\nprintf "%s\\n" "$input" >> "$FIXTURE_LOG"\ncase "$input" in *"df -Pk"*) echo 9999999;; *"mkdir "*) [ "$BUSY" != 1 ];; esac')
+  stub('rsync', 'args=("$@"); last=$(($# - 1)); dest="${args[$last]}"; dest="${dest#*:}"; args[$last]="$dest"; mkdir -p "$dest"; exec /usr/bin/rsync "${args[@]}"')
+  stub('go', [
+    'echo "$PWD $GOOS/$GOARCH $CGO_ENABLED $GOWORK $*" >> "$FIXTURE_LOG"',
+    '[ "$FAIL_BUILD" != 1 ] || exit 73',
+    '[ "$1" = build ] || exit 74',
+    'while [ "$#" -gt 1 ] && [ "$1" != "-o" ]; do shift; done',
+    'test "$1" = "-o" || exit 75',
+    'mkdir -p "$(dirname "$2")" && echo target > "$2" && chmod 755 "$2"',
+  ].join('\n'))
+  for (const name of ['uv', 'docker', 'systemctl', 'apt-get', 'sudo']) stub(name, 'echo forbidden >> "$FIXTURE_LOG"; exit 91')
+  const remote = path.join(f.dir, 'remote')
+  const tmp = path.join(repo, 'tmp')
+  const stage = (fail, busy = false) => spawnSync('bash', [path.join(scripts, 'cm5-stage-release.sh')], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: tmp, FIXTURE_LOG: log, ODK_CM5_TARGET: 'fixture-never-connected',
+      ODK_RUNTIME_ROOT: remote, ODK_STAGING_ID: 'fixture', ODK_SKIP_HOST_PREFLIGHT: '1', FAIL_BUILD: fail ? '1' : '0', BUSY: busy ? '1' : '0' },
+  })
+  assert.notEqual(stage(true).status, 0)
+  assert.deepEqual(fs.readdirSync(tmp), [])
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /bash scripts\/cm5-install\.sh/)
+  assert.notEqual(stage(false, true).status, 0)
+  assert.deepEqual(fs.readdirSync(tmp), [])
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /rm -rf/)
+  const result = stage(false)
+  assert.equal(result.status, 0, result.stderr)
+  const staged = path.join(remote, 'staging/fixture/repo')
+  assert.deepEqual(files(path.join(staged, 'integrations/service-runtime')), allowed.sort())
+  assert.deepEqual(files(path.join(staged, 'runtime/shell/bin')), ['odk-shell'])
+  assert.deepEqual(files(path.join(staged, 'runtime/shell/assets')), assets)
+  assert.match(fs.readFileSync(path.join(scriptsDir, 'cm5-install.sh'), 'utf8'), /assets\/fonts\/NotoSansSC-Regular\.ttf/)
+  assert.equal(fs.readFileSync(path.join(staged, 'runtime/shell/bin/odk-shell'), 'utf8'), 'target\n')
+  assert.equal(fs.readFileSync(path.join(repo, 'runtime/shell/bin/odk-shell'), 'utf8'), 'unrelated local build')
+  const commands = fs.readFileSync(log, 'utf8')
+  assert.match(commands, /runtime\/shell linux\/arm64 0 off build .*\.\/cmd\/odk-shell/)
+  assert.match(commands, /-ldflags -X main\.version=9\.4\.7 -o /)
+  for (const name of generated) assert.equal(fs.existsSync(path.join(staged, 'runtime/shell', name)), false, name)
+  assert.match(commands, /bash scripts\/cm5-install\.sh/)
+  assert.doesNotMatch(commands, /forbidden/)
+  assert.deepEqual(fs.readdirSync(tmp), [])
+  assert.equal(fs.readFileSync(path.join(staged, 'integrations/other/src/main.js'), 'utf8'), 'fixture')
 })
 test('The installer integration branch seals the same sources and retains private-file exclusions', () => {
  const f=fixture();try {fs.writeFileSync(path.join(f.source,'other/.env'),'fixture-secret'); const text=fs.readFileSync(path.join(scriptsDir,'cm5-install.sh'),'utf8'); const start=text.indexOf('  for tree in peripherals integrations experiments .agents; do');const end=text.indexOf('\n  done',start)+7;assert(start>=0 && end>start); const body=text.slice(start,end);const script='source "$1"; run_as_target_user() { "$@"; }; REPOSITORY_ROOT="$2"; RELEASE_DIR="$3"; '+body; const repo=path.join(f.dir,'repo');fs.mkdirSync(repo);fs.mkdirSync(f.destination,{recursive:true});fs.renameSync(f.source,path.join(repo,'integrations')); const r=spawnSync('bash',['-c',script,'fixture',path.join(scriptsDir,'cm5-personal-agent.sh'),repo,f.destination],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(files(path.join(f.destination,'integrations/service-runtime')),allowed.sort());assert(!fs.existsSync(path.join(f.destination,'integrations/other/.env')));assert(fs.existsSync(path.join(f.destination,'integrations/other/src/main.js')))

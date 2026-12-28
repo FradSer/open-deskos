@@ -18,7 +18,7 @@ async function select(root, mode, env, signal) {
   if (mode === 'default') return []
   const cli = path.resolve(__dirname, '../../scripts/odk-plugin-cli.js')
   const fixture = path.resolve(__dirname, '../fixtures/odk-link-replacement')
-  const run = args => runCommand(process.execPath, [cli, ...args], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, signal })
+  const run = args => runCommand(process.execPath, [cli, ...args], { env, signal })
   if (mode === 'linked') {
     await run(['link', fixture, '--replace', '--trust', '--grant', 'source.odk-link'])
     return loadDevelopmentPlugins(readConfig(resolveConfigPath(env)))
@@ -35,7 +35,7 @@ async function install(root, env, signal) {
   assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative), 'Open DeskOS Link fixture requires isolated state')
   const cli = path.resolve(__dirname, '../../scripts/odk-plugin-cli.js')
   const fixture = path.resolve(__dirname, '../fixtures/odk-link-replacement')
-  const command = args => runCommand(process.execPath, [cli, 'native', ...args], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, signal })
+  const command = args => runCommand(process.execPath, [cli, 'native', ...args], { env, signal })
   const keys = crypto.generateKeyPairSync('ed25519')
   const bundle = version => {
     const directory = path.join(root, `signed-odk-link-${version}`)
@@ -55,7 +55,7 @@ async function install(root, env, signal) {
   const keyring = path.join(root, 'publishers.json')
   fs.writeFileSync(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
     publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }),
-    identities: ['odk.source.odk-link'], hosts: ['electron-main'],
+    identities: ['odk.source.odk-link'], hosts: ['shell-service'],
   } } }))
   env.ODK_NATIVE_KEYRING = keyring
   assert.equal(JSON.parse((await command(['install', directory, '--keyring', keyring, '--trust', '--grant', 'source.odk-link'])).stdout).effect, 'selection-only')

@@ -405,7 +405,7 @@ function createOdkLinkService({
   /**
    * One frame per change reaches every attached phone. The desk assembles that
    * frame from the resident Personal Agent client it already runs, so Android and
-   * the Electron renderer read the same fields.
+   * the native Shell read the same fields.
    */
   function publishPersonalAgent() {
     if (personalAgentSockets.size === 0) return

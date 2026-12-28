@@ -1087,7 +1087,7 @@ The host displays the delivery state in the local interface language.
 The local Personal Agent conversation shows the unsent draft. Public conversation history and remote projections omit it.
 The private proposal checkpoint retains the result. A repeated confirmation does not run preparation again.
 Preparation does not send a message, create a Gmail draft, accept an invitation, or change a calendar.
-The isolated Shell check uses `electron runtime/shell/tests/proactive-panel.cjs --mail-reply-only` from the repository root.
+The isolated Shell check uses `node runtime/shell/tests/proactive-panel.cjs --mail-reply-only` from the repository root.
 Set `ODK_PERSONAL_AGENT_MODEL` and the isolated Pi profile to the selected test model.
 This check uses a synthetic invitation through the Gmail adapter. Record real Gmail acceptance separately.
 
@@ -1178,9 +1178,9 @@ Use event times within the calendar adapter's coverage range.
 
 Record the provider and Shell observations with test case IDs and timestamps.
 Keep credentials, message contents, and calendar details out of shared evidence.
-Run the joined regression with `electron runtime/shell/tests/proactive-panel.cjs --schedule-conflict-only`.
-Use the project's Electron and Node installations.
-The test uses synthetic provider data and runs the actual Gmail parser, Watch, checkpoint, socket, and Shell.
+Run the joined regression with `node runtime/shell/tests/proactive-panel.cjs --schedule-conflict-only`.
+Run `go test ./internal/agentui` from `runtime/shell` for the corresponding native display checks.
+The Node test uses synthetic provider data with the Gmail parser, Watch, checkpoint, socket and Shell service.
 A fixture run on CM5 verifies the device runtime with synthetic inputs.
 Record live provider and physical suspend results separately.
 
@@ -1284,20 +1284,20 @@ Unacknowledged offers can retry presentation when the display consumer reconnect
 Recovery retains freshness, quiet hours, suppression, snooze deadlines, and acknowledged routine days.
 Recovery does not consume another offer reservation or repeat generation, judgment, or actions.
 
-The trusted Shell renderer identifies each subscription episode with a UUID.
+The native conversation identifies each subscription episode with a UUID.
 The client sends this UUID through the optional `proposalConsumerReady` field in its v1 status request.
 The connection ignores duplicate requests for its current UUID.
 Ordinary status requests and runtime diagnosis do not request recovery.
 The service delegates recovery to the selected Watch through optional `consumerReady()`.
 Older Watch and client replacements retain their existing contracts without this method.
-Hidden views and withdrawn read access clear the renderer episode.
-Recovery frames set optional `proposalRecovery: true` and preserve the renderer's Close dismissal.
-Readiness requests recovery; only actual viewport visibility establishes presentation.
+Hidden views and withdrawn read access clear the subscription episode.
+Recovery frames set optional `proposalRecovery: true` and preserve the owner's Close dismissal.
+Readiness requests recovery. Only actual viewport visibility establishes presentation.
 
 The panel is nonmodal and preserves focus and direct Shell input.
 Provider withdrawal or loss of read access clears suggestion content, controls, and visibility observers.
 A late failure from a withdrawn view cannot change replacement feedback.
-Use one scrollable surface and `textContent` for untrusted strings.
+Use one scrollable view. Show untrusted strings with native text controls.
 The card puts advice and the next step before its operation controls.
 The private checkpoint retains source fields and measurement times for validation.
 Generic Intent cards show advice and their next step without a technical evidence section.
@@ -1524,7 +1524,7 @@ References use `{{sourceId|field.path|format}}`.
 The `text` format uses the source value.
 The host shows `number`, `celsius`, `percent`, and `signedPercent` measurements with two decimal places.
 The `integer` and `count` formats use whole numbers.
-`signedPercent` keeps its plus or minus sign so the renderer can color the change.
+`signedPercent` keeps its plus or minus sign so the Shell can color the change.
 A value that rounds to zero carries no sign.
 `@label`, `@state`, and `@availability` bind source metadata.
 The host accepts only supplied references and their formats.
@@ -1560,7 +1560,7 @@ Overview grants no action authority and cannot execute owner proposals.
 Touch and keyboard navigation remain independent of generation.
 
 Run `node --test tests/home-briefing.test.mjs tests/home-template.test.mjs tests/agent.test.mjs` for source and generator contracts.
-Run the Shell's `tests/agent-home.cjs` for isolated renderer fixtures.
+Run `go test ./internal/desk ./internal/agentui` from `runtime/shell` for the isolated native views.
 Fixture results do not establish live-model quality or CM5 and Windows device acceptance.
 
 ## Remote Pi conversation
@@ -1729,7 +1729,7 @@ The host binds that source to the original owner text.
 One owner turn can create only one such reply operation.
 Status frames carry a host-generated `ownerTurnId` from the first thinking frame.
 An AI-bound reply uses that UUID as its durable reply ID.
-The renderer uses this exact identity to retain one owner message and its answer.
+The native conversation uses this exact identity to retain one owner message and its answer.
 The binding callback runs synchronously after persistence and before reply publication.
 A failed binding retains a failed record and sends no instruction.
 Report-only sources refuse control without that host-bound owner operation.

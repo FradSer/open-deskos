@@ -14,7 +14,7 @@ test('Devices uses the existing Bridge client without acquiring a device transpo
     ipc: { handle: (id, fn) => handlers.set(id, fn), removeHandler: id => handlers.delete(id) },
     'source.device-gateway': { create: options => { captured = options; return source } },
   } })
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.test.remote-owner', name: 'Remote owner', version: '1.0.0', kind: 'transport', host: 'electron-main',
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.test.remote-owner', name: 'Remote owner', version: '1.0.0', kind: 'transport', host: 'shell-service',
     provides: [{ interface: 'odk:transport/remote-link/v1' }] }, create: () => ({ ports: { 'odk:transport/remote-link/v1': { client } } }) })
   host.register(createDataSourcePlugins().find(p => p.manifest.id === 'odk.source.device-gateway'))
   await host.start()
@@ -32,7 +32,7 @@ test('default Hydra uses the shared device facade even when old MQTT options rem
     'source.hydra': { create: () => assert.fail('legacy MQTT constructed'), connect: () => assert.fail('network opened'), createDefault: createHydraEspNowSource,
       options: { url: 'mqtts://old.invalid:8883', peerStore: { load: () => null, save: async () => {} }, authorize: event => event === 'trusted', setIntervalFn: () => null, clearIntervalFn() {} } },
   } })
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.test.gateway-owner', name: 'Gateway', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: DATA_PORTS.deviceGateway }] }, create: () => ({ ports: { [DATA_PORTS.deviceGateway]: gateway } }) })
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.test.gateway-owner', name: 'Gateway', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: DATA_PORTS.deviceGateway }] }, create: () => ({ ports: { [DATA_PORTS.deviceGateway]: gateway } }) })
   host.register(createDataSourcePlugins().find(p => p.manifest.id === 'odk.source.hydra'))
   await host.start()
   assert.equal((await handlers.get('odk-hydra-device')('trusted', { type: 'status' })).status, 'unconfigured')

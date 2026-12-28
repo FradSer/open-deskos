@@ -9,10 +9,10 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 for (const platform of ['darwin', 'linux', 'win32']) {
-  test(`verifier launch policy delays only macOS best-effort work: ${platform}`, async () => {
+  test(`verifier uses private input and output files on: ${platform}`, async () => {
     const isolated = { exports: {} }
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/user-app-verifier.js'), 'utf8'), {
-      module: isolated, require, __dirname: path.join(__dirname, '../src'),
+      module: isolated, require: require('node:module').createRequire(path.resolve(__dirname, '../src/user-app-verifier.js')), __dirname: path.join(__dirname, '../src'),
       process: { ...process, platform }, Buffer, setTimeout, clearTimeout,
     })
     let argumentsSeen
@@ -29,9 +29,10 @@ for (const platform of ['darwin', 'linux', 'win32']) {
     } })
     assert.equal((await verifier.verify({ html: '<body>Fixture</body>' })).ok, true)
     await verifier.close()
-    assert.equal(argumentsSeen.filter(value => value === '--disable-best-effort-tasks').length, platform === 'darwin' ? 1 : 0)
-    assert.equal(argumentsSeen.some(value => value === '--no-sandbox' || value === '--single-process'), false)
-    assert.equal(argumentsSeen.length, platform === 'darwin' ? 6 : 5)
+    assert.equal(argumentsSeen[0], '--verify-package')
+    assert.equal(argumentsSeen[2], '--result')
+    assert.equal(path.dirname(argumentsSeen[1]), path.dirname(argumentsSeen[3]))
+    assert.equal(argumentsSeen.length, 4)
   })
 }
 

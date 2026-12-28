@@ -8,7 +8,7 @@ const SOURCE = 'odk:data/source/v1'
 const VIEW = 'odk:surface/view/v1'
 const providerId = 'odk.test.source'
 const definition = (id, options = {}) => ({
-  manifest: { schemaVersion: 1, id, name: id, version: options.version || '1.0.0', kind: 'service', host: 'electron-main',
+  manifest: { schemaVersion: 1, id, name: id, version: options.version || '1.0.0', kind: 'service', host: 'shell-service',
     provides: options.provides || [], requires: options.requires || [], permissions: options.permissions || [] },
   create: options.create || (() => ({})),
 })
@@ -71,7 +71,7 @@ test('runtime replacement refuses changed contracts before releasing live resour
   const f = fixture()
   await f.host.start()
   const baseline = [...f.events]
-  for (const changed of [{ host: 'electron-renderer' }, { kind: 'system' }, { permissions: ['ipc'] },
+  for (const changed of [{ host: 'shell-ui' }, { kind: 'system' }, { permissions: ['ipc'] },
     { provides: [{ interface: VIEW }] }, { requires: [{ interface: VIEW, optional: true }] }]) {
     const next = f.provider('2.0.0')
     Object.assign(next.manifest, changed)

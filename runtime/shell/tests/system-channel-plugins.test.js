@@ -6,7 +6,7 @@ const { createPluginHost } = require('../src/plugin-host')
 const { selectIndependentCoordinators } = require('./fixtures/service-coordinator-replacements')
 const { createSystemChannelPlugins, SYSTEM_PORTS } = require('../src/plugins/system-channels')
 
-function fixture({ smokeMode = false, independent = false, isConsumerFrame, openExternal } = {}) {
+function fixture({ smokeMode = false, independent = false, isClient, openExternal } = {}) {
   const handlers = new Map()
   const broadcasts = []
   const callbacks = new Map()
@@ -38,7 +38,7 @@ function fixture({ smokeMode = false, independent = false, isConsumerFrame, open
     ipc: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) },
     'shell.frames': { subscribe: callback => { frames.add(callback); return () => frames.delete(callback) } },
     broadcast: (name, value) => broadcasts.push([name, value]),
-    'system.personal-agent': { isConsumerFrame, openExternal, create: () => { instances.bot.push(currentBot); return currentBot }, options: { socketPath: null }, smokeMode },
+    'system.personal-agent': { isClient, openExternal, create: () => { instances.bot.push(currentBot); return currentBot }, options: { socketPath: null }, smokeMode },
     'system.remote-link': { create: options => { callbacks.set('mic', options.onRemoteMic); instances.remote.push(currentRemote); return currentRemote }, options: { socketPath: null }, smokeMode },
     'system.app-manager': { create: () => apps },
   } })
@@ -223,7 +223,7 @@ test(`${independent ? 'independent' : 'default'} frame status revokes an atomica
   assert.deepEqual(f.broadcasts.filter(([channel]) => channel === 'odk-personal-agent-status').map(([, status]) => status.state), ['idle'])
 })
 
-test(`${independent ? 'independent' : 'default'} frame status updates existing renderers after provider withdrawal and replacement`, async t => {
+test(`${independent ? 'independent' : 'default'} frame status updates the current UI after provider withdrawal and replacement`, async t => {
   const f = fixture({ independent })
   t.after(() => f.host.stop())
   const pending = { state: 'idle', proposals: [{ id: '00000000-0000-0000-0000-000000000001', status: 'pending', offered: true }] }
@@ -324,8 +324,8 @@ test('session replies retain exact references across the system channel and refu
  } finally {await f.host.stop()}
 })
 
-test('consumer recovery requires the configured Shell main frame and optional client method', async t => {
-  const trusted = {}, f = fixture({ isConsumerFrame: event => event === trusted })
+test('consumer recovery requires the configured Shell client and optional client method', async t => {
+  const trusted = {}, f = fixture({ isClient: event => event === trusted })
   t.after(() => f.host.stop())
   f.bot.consumerReady = id => { f.calls.push(id); return true }
   await f.host.start()
@@ -338,7 +338,7 @@ test('consumer recovery requires the configured Shell main frame and optional cl
   await f.host.setEnabled('odk.system.personal-agent', false)
   assert.equal(f.handlers.has('odk-personal-agent-consumer-ready'), false)
 })
-test('legacy composition cannot admit a consumer readiness request without a frame check', async t => {
+test('legacy composition cannot admit a consumer readiness request without a client check', async t => {
   const f = fixture(); t.after(() => f.host.stop()); f.bot.consumerReady = () => { throw Error('Must not dispatch') }
   await f.host.start()
   assert.deepEqual(f.handlers.get('odk-personal-agent-consumer-ready')({}, '11111111-1111-4111-8111-111111111111'), { accepted: false })
@@ -346,7 +346,7 @@ test('legacy composition cannot admit a consumer readiness request without a fra
 
 
 test('Stop can only send for a trusted consumer and an exact active owner turn', async t => {
-  const trusted = {}, f = fixture({ isConsumerFrame: event => event === trusted })
+  const trusted = {}, f = fixture({ isClient: event => event === trusted })
   t.after(() => f.host.stop())
   const id = '473ff80b-3f0a-44f7-a474-fe7526bb4f98'
   const calls = []
@@ -374,13 +374,13 @@ test('Stop can only send for a trusted consumer and an exact active owner turn',
 })
 
 test('recording cancellation blocks duplicate input until cleanup acknowledgement', async () => {
-  const trusted = {}, f = fixture({ isConsumerFrame: event => event === trusted })
+  const trusted = {}, f = fixture({ isClient: event => event === trusted })
   f.bot.cancelRecording = () => { f.calls.push('cancel'); return true }
   f.bot.snapshot = () => ({state:'recording',cancelInput:true})
   await f.host.start()
   const cancel = f.handlers.get('odk-personal-agent-cancel')
   assert.equal(typeof cancel, 'function')
-  assert.deepEqual(cancel({}), {accepted:false}, 'foreign frames cannot cancel recording')
+  assert.deepEqual(cancel({}), {accepted:false}, 'foreign clients cannot cancel recording')
   assert.deepEqual(cancel(trusted), {accepted:true})
   assert.deepEqual(cancel(trusted), {accepted:false})
   assert.deepEqual(f.handlers.get('odk-personal-agent-toggle')(), {accepted:false})
@@ -396,16 +396,16 @@ test('recording cancellation blocks duplicate input until cleanup acknowledgemen
 })
 
 
-test('native Pi configuration and auth links remain scoped to the trusted Shell frame', async t => {
-  const sender = { id: 7 }, trusted = { sender }, foreign = { sender: { id: 8 } }
+test('native Pi configuration and auth links remain scoped to the trusted Shell client', async t => {
+  const trusted = {}, foreign = {}
   const opened = [], commands = []
-  const f = fixture({ isConsumerFrame: event => event === trusted, openExternal: async url => opened.push(url) })
+  const f = fixture({ isClient: event => event === trusted, openExternal: async url => opened.push(url) })
   t.after(() => f.host.stop())
   let result = { login: { event: { url: 'https://provider.example/login' } } }
   f.bot.configure = async command => { commands.push(command); return result }
   await f.host.start()
   const configure = f.handlers.get('odk-personal-agent-config'), open = f.handlers.get('odk-personal-agent-auth-open')
-  await assert.rejects(configure(foreign, { action: 'status' }), /frame/)
+  await assert.rejects(configure(foreign, { action: 'status' }), /client/)
   assert.equal(commands.length, 0)
   assert.deepEqual(await configure(trusted, { action: 'status' }), result)
   assert.equal(await open(foreign, result.login.event.url), false)
@@ -431,7 +431,7 @@ test('native Pi configuration and auth links remain scoped to the trusted Shell 
 
 test('native Gmail source navigation only opens a currently offered message from the trusted Shell', async t => {
   const trusted = {}, opened = []
-  const f = fixture({ isConsumerFrame: event => event === trusted, openExternal: async url => opened.push(url) })
+  const f = fixture({ isClient: event => event === trusted, openExternal: async url => opened.push(url) })
   t.after(() => f.host.stop())
   const p = { id: 'e311a280-c0b9-4411-96cd-4e1e92385349', status: 'pending', offered: true, action: null,
     sources: [{ kind: 'gmail', label: 'Gmail', messageId: '18b123abcd' },
@@ -450,10 +450,10 @@ test('native Gmail source navigation only opens a currently offered message from
   assert.deepEqual(opened, ['https://mail.google.com/mail/#all/18b123abcd'])
 })
 
-test('only the current trusted Shell frame can request and receive a private bot conversation', async t => {
+test('only the current trusted Shell client can request and receive a private bot conversation', async t => {
   const trusted = {}
   let current = trusted, calls = 0
-  const f = fixture({ isConsumerFrame: event => event === current })
+  const f = fixture({ isClient: event => event === current })
   t.after(() => f.host.stop())
   const privateRead = Promise.withResolvers()
   f.bot.botCommand = () => { calls++; return privateRead.promise }
@@ -468,4 +468,89 @@ test('only the current trusted Shell frame can request and receive a private bot
   assert.equal((await reply).ok, false)
   assert.equal(calls, 1)
   assert.doesNotMatch(JSON.stringify(f.broadcasts), /PRIVATE_ROLE/)
+})
+
+test('Pi configuration cannot leave a pending microphone transition across cancellation or reconnect', async t => {
+  const trusted = {}
+  const f = fixture({ isClient: event => event === trusted })
+  t.after(() => f.host.stop())
+  await f.host.start()
+  const configure = f.handlers.get('odk-personal-agent-config')
+  const toggle = f.handlers.get('odk-personal-agent-toggle')
+  const text = f.handlers.get('odk-personal-agent-text')
+  const login = Promise.withResolvers()
+  f.bot.configure = () => login.promise
+  const request = configure(trusted, { action: 'login' })
+  assert.deepEqual(toggle(), { accepted: false })
+  login.resolve({ login: { state: 'prompt' } })
+  await request
+  assert.deepEqual(toggle(), { accepted: false })
+  assert.deepEqual(await text(trusted, 'Keep my draft'), { accepted: false, delivery: 'refused' })
+  assert.equal(f.calls.includes('toggle'), false)
+  f.bot.configure = async () => ({})
+  await configure(trusted, { action: 'cancel' })
+  assert.deepEqual(toggle(), { accepted: true })
+  f.callbacks.get('bot')({ state: 'error' })
+  f.bot.configure = async () => ({ login: { state: 'working' } })
+  await configure(trusted, { action: 'login' })
+  assert.deepEqual(toggle(), { accepted: false })
+  f.callbacks.get('bot')({ state: 'unavailable' })
+  f.callbacks.get('bot')({ state: 'idle' })
+  assert.deepEqual(toggle(), { accepted: true })
+})
+
+test('a late toggle refusal cannot release a later request', async t => {
+  const f = fixture()
+  t.after(() => f.host.stop())
+  await f.host.start()
+  const toggle = f.handlers.get('odk-personal-agent-toggle')
+  const commands = []
+  f.bot.toggle = id => { commands.push(id); return true }
+  assert.equal(toggle().accepted, true)
+  f.callbacks.get('bot')({ state: 'error' })
+  assert.equal(toggle().accepted, true)
+  assert.notEqual(commands[0], commands[1])
+  f.callbacks.get('bot')({ state: 'idle', toggleRefusal: { requestId: commands[0], reason: 'configuration' } })
+  assert.equal(toggle().accepted, false)
+  f.callbacks.get('bot')({ state: 'idle', toggleRefusal: { requestId: commands[1], reason: 'configuration' } })
+  assert.deepEqual(f.broadcasts.at(-1)[1], { state: 'idle', voiceFailure: 'configuration' })
+  assert.equal(toggle().accepted, true)
+})
+
+test('pending microphone transitions refuse only competing input and keep status consistent', async t => {
+  const trusted = {}, f = fixture({ isClient: event => event === trusted })
+  t.after(() => f.host.stop())
+  const sent = [], delivery = Promise.withResolvers()
+  f.bot.sendTextReceipt = text => { sent.push(text); return delivery.promise }
+  f.bot.replyActionReceipt = id => { sent.push(id); return { accepted: true, delivery: 'accepted' } }
+  f.bot.cancelRecording = () => true
+  f.bot.snapshot = () => ({ state: 'idle' })
+  await f.host.start()
+  const command = type => f.handlers.get('odk-personal-agent-' + type)
+  const id = 'e'.repeat(64)
+  const inFlight = command('text')(trusted, 'Already sent')
+  const check = async (operation, state) => {
+    assert.equal(command(operation)(trusted).accepted, true)
+    const refused = { accepted: false, delivery: 'refused' }
+    assert.deepEqual([
+      command('status')(trusted).state,
+      await command('text')(trusted, 'Keep my draft'),
+      await command('reply-action')(trusted, id),
+    ], [state, refused, refused])
+    assert.deepEqual(sent, ['Already sent'])
+  }
+  await check('toggle', 'starting')
+  delivery.resolve({ accepted: false, delivery: 'unknown' })
+  assert.deepEqual(await inFlight, { accepted: false, delivery: 'unknown' })
+  f.bot.snapshot = () => ({ state: 'recording', cancelInput: true })
+  f.callbacks.get('bot')(f.bot.snapshot())
+  await check('toggle', 'sending')
+  f.callbacks.get('bot')({ state: 'idle' })
+  f.callbacks.get('bot')(f.bot.snapshot())
+  await check('cancel', 'sending')
+  f.bot.snapshot = () => ({ state: 'idle' })
+  f.callbacks.get('bot')(f.bot.snapshot())
+  assert.equal(command('status')(trusted).state, 'idle')
+  assert.deepEqual(await command('reply-action')(trusted, id), { accepted: true, delivery: 'accepted' })
+  assert.deepEqual(sent, ['Already sent', id])
 })

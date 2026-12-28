@@ -3,38 +3,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { PassThrough } = require('node:stream')
-const { createHash } = require('node:crypto')
-const fs = require('node:fs')
-const path = require('node:path')
-const vm = require('node:vm')
 const { createDeviceGatewaySource, createLineDecoder, validateAction } = require('../src/device-gateway-source')
-
-test('the Devices fixture pins the current renderer skeleton and SDK', () => {
-  const fixture = fs.readFileSync(path.join(__dirname, 'device-gateway-electron.cjs'), 'utf8')
-  const pins = [...fixture.matchAll(/digest\('hex'\), '([a-f0-9]{64})'/g)].map(match => match[1])
-  assert.equal(pins.length, 2)
-  const digest = file => createHash('sha256').update(fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', file))).digest('hex')
-  assert.deepEqual(pins, [digest(path.join('themes', 'liquid-glass-sdk.js')), digest('index.html')])
-})
-
-test('each State Bar identity step belongs to its own feature scenario', () => {
-  const feature = fs.readFileSync(path.join(__dirname, 'features', 'device-gateway.feature'), 'utf8')
-  const scenarios = new Map()
-  let current = null
-  for (const line of feature.split('\n')) {
-    const heading = line.match(/^\s*Scenario: (.+)$/)
-    if (heading) current = heading[1].trim()
-    else if (current !== null && /^\s*(Given|When|Then|And|But)\b/.test(line)) {
-      scenarios.set(current, [...(scenarios.get(current) || []), line.trim()])
-    }
-  }
-  const identity = scenarios.get('The peripheral button keeps a distinct Remote Control identity') || []
-  assert.ok(identity.includes('And no gamepad glyph appears in the State Bar'),
-    'the Remote Control scenario must keep its gamepad glyph assertion')
-  const baselines = scenarios.get('The Devices fixture freezes its renderer baselines') || []
-  assert.ok(!baselines.includes('And no gamepad glyph appears in the State Bar'),
-    'the renderer baseline scenario must not absorb a State Bar step')
-})
 
 function worker({ firmware = '0.1.0' } = {}) {
   const child = new EventEmitter()
@@ -204,57 +173,4 @@ test('failed handshake retains its worker until close before another exclusive o
   w.child.emit('close', 0)
   await source.refresh()
   assert.equal(spawned, 2)
-})
-
-
-test('Devices clears the previous gateway check when status IPC rejects', async t => {
-  const element = () => {
-    const selectors = new Map()
-    const listeners = new Map()
-    return {
-      value: '', textContent: '', children: [],
-      querySelector(selector) {
-        if (!selectors.has(selector)) selectors.set(selector, element())
-        return selectors.get(selector)
-      },
-      addEventListener(type, listener) { listeners.set(type, listener) },
-      removeEventListener(type) { listeners.delete(type) },
-      click() { return listeners.get('click')?.() },
-      replaceChildren() { this.children.length = 0 },
-      append(...children) { this.children.push(...children) },
-    }
-  }
-  const root = element()
-  let plugin, rejectStatus = false
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/plugins/devices.js'), 'utf8'), {
-    window: {
-      odkPlugins: { register: registered => { plugin = registered } },
-      odkPlatform: {
-        async getDeviceGateway() {
-          if (rejectStatus) throw Error('Fixture gateway status unavailable')
-          return { status: 'live', gateway: { status: 'live' }, peers: [] }
-        },
-        async deviceGatewayAction() { return { ok: true } },
-      },
-    },
-    document: { ...element(), visibilityState: 'visible', createElement: element },
-    setInterval: () => 1, clearInterval() {},
-  })
-  plugin.mount(root, { onTick() {}, trackCleanup: cleanup => t.after(cleanup) })
-  await new Promise(setImmediate)
-  const ping = root.querySelector('[data-ping]')
-  const result = root.querySelector('[data-result]')
-  assert.equal(ping.disabled, false)
-  await ping.click()
-  assert.equal(result.textContent, 'Gateway reply received.')
-  rejectStatus = true
-  root.querySelector('[data-refresh]').click()
-  await new Promise(setImmediate)
-  assert.match(root.querySelector('.reading-status').textContent, /Gateway unavailable/)
-  assert.equal(result.textContent, '')
-  assert.equal(ping.disabled, true)
-  rejectStatus = false
-  root.querySelector('[data-refresh]').click()
-  await new Promise(setImmediate)
-  assert.equal(ping.disabled, false)
 })

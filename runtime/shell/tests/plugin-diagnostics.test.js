@@ -55,7 +55,7 @@ for (const selected of [false, true]) {
       endpoint: channel.endpoint, stateDir: shell.stateDir, platform: shell.platform, snapshot: () => host.list(),
     } } })
     host.register(createDiagnosticsPlugin())
-    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.failure', name: 'Failure fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [], requires: [], permissions: [] }, create() { throw Error('fixture failure') } })
+    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.failure', name: 'Failure fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [], requires: [], permissions: [] }, create() { throw Error('fixture failure') } })
     await host.start()
     t.after(() => host.stop())
     const cli = path.join(__dirname, '../scripts/odk-plugin-cli.js')
@@ -199,7 +199,7 @@ for (const selected of [false, true]) {
     const ids = ['fault', 'valid', 'invalid', 'async']
     const ports = ids.map(id => `odk:plugin-health/odk.test.${id}/v1`)
     const host = createPluginHost({ capabilities: { 'plugin.diagnostics': { ...channel, endpoint, snapshot: () => host.list() } } })
-    for (const [index, id] of ids.entries()) host.register({ manifest: { schemaVersion: 1, id: `odk.test.${id}`, name: id, version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: ports[index] }] }, create() {
+    for (const [index, id] of ids.entries()) host.register({ manifest: { schemaVersion: 1, id: `odk.test.${id}`, name: id, version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: ports[index] }] }, create() {
       return { ports: { [ports[index]]: { snapshot() {
         if (id === 'fault') throw Error('private fixture details')
         if (id === 'invalid') return { state: 'invented' }
@@ -226,7 +226,7 @@ for (const selected of [false, true]) {
     const port = 'odk:plugin-health/odk.test.target/v1'
     let called = 0
     const host = createPluginHost({ capabilities: { 'plugin.diagnostics': { ...channel, endpoint, snapshot: () => host.list() } } })
-    const manifest = id => ({ schemaVersion: 1, id, name: id, version: '1.0.0', kind: 'service', host: 'electron-main' })
+    const manifest = id => ({ schemaVersion: 1, id, name: id, version: '1.0.0', kind: 'service', host: 'shell-service' })
     host.register({ manifest: { ...manifest('odk.test.owner'), provides: [{ interface: port }] }, create: () => ({ ports: { [port]: { snapshot() { called++; return { state: 'healthy' } } } } }) })
     host.register({ manifest: manifest('odk.test.target'), create: () => ({}) })
     host.register(createDiagnosticsPlugin({ healthPorts: [port] }))
@@ -246,7 +246,7 @@ for (const selected of [false, true]) {
     const port = 'odk:plugin-health/odk.test.components/v1'
     let value = { state: 'degraded', components: [{ id: 'one', state: 'failed', reason: 'unavailable', updatedAt: 1000, holdings: 'private-fixture' }] }
     const host = createPluginHost({ capabilities: { 'plugin.diagnostics': { ...channel, endpoint, snapshot: () => host.list() } } })
-    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.components', name: 'Components', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: { snapshot: () => typeof value === 'function' ? value() : value } } }) })
+    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.components', name: 'Components', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: { snapshot: () => typeof value === 'function' ? value() : value } } }) })
     host.register(createDiagnosticsPlugin({ healthPorts: [port] }))
     await host.start()
     t.after(() => host.stop())
@@ -283,15 +283,15 @@ for (const selected of [false, true]) {
     const channel = diagnosticChannel(root)
     t.after(() => fs.rmSync(root, { recursive: true, force: true }))
     const endpoint = channel.endpoint
-    const port = 'odk:plugin-runtime/electron-renderer/v1'
+    const port = 'odk:plugin-runtime/shell-ui/v1'
     let reason
     const host = createPluginHost({ capabilities: { 'plugin.diagnostics': { ...channel,
       endpoint,  platform: process.platform, snapshot: () => host.list(),
     } } })
     t.after(() => host.stop())
     host.register(createDiagnosticsPlugin({ runtimePorts: [port] }))
-    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.runtime', name: 'Runtime fixture', version: '1.0.0', kind: 'system', host: 'electron-main', provides: [{ interface: port }] },
-      create: () => ({ ports: { [port]: { snapshot: () => [{ host: 'electron-renderer', instance: 'test', state: 'unavailable', reason, plugins: [] }] } } }) })
+    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.runtime', name: 'Runtime fixture', version: '1.0.0', kind: 'system', host: 'shell-service', provides: [{ interface: port }] },
+      create: () => ({ ports: { [port]: { snapshot: () => [{ host: 'shell-ui', instance: 'test', state: 'unavailable', reason, plugins: [] }] } } }) })
     await host.start()
     for (const invalid of [undefined, null, true, false, 123]) {
       reason = invalid
@@ -315,7 +315,7 @@ for (const selected of [false, true]) {
     const host = createPluginHost({ capabilities: { 'plugin.diagnostics': { ...channel, endpoint,  snapshot: () => host.list() } } })
     t.after(() => host.stop())
     host.register(createDiagnosticsPlugin({ runtimePorts: [residentPort, hostedPort] }))
-    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.instances', name: 'Instances', version: '1.0.0', kind: 'system', host: 'electron-main', provides: [residentPort, hostedPort].map(interfaceName => ({ interface: interfaceName })) },
+    host.register({ manifest: { schemaVersion: 1, id: 'odk.test.instances', name: 'Instances', version: '1.0.0', kind: 'system', host: 'shell-service', provides: [residentPort, hostedPort].map(interfaceName => ({ interface: interfaceName })) },
       create: () => ({ ports: {
         [residentPort]: { snapshot: () => [{ host: 'personal-agent', instance: 'resident', state: 'unavailable', reason: 'disconnected', plugins: [] }] },
         [hostedPort]: { snapshot: () => [{ host: 'personal-agent', instance: hostedInstance, state: 'unavailable', reason: 'disconnected', plugins: [] }] },
@@ -333,22 +333,22 @@ for (const selected of [false, true]) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-diag-restart-'))
     const channel = diagnosticChannel(root)
     const endpoint = channel.endpoint
-    const port = 'odk:plugin-runtime/electron-renderer/v1'
+    const port = 'odk:plugin-runtime/shell-ui/v1'
     const manifest = { schemaVersion: 1, id: 'odk.tile.clock', name: 'Clock', version: '2.0.0', kind: 'surface',
-      host: 'electron-renderer', provides: [], requires: [], permissions: [] }
-    let runtime = { host: 'electron-renderer', instance: 'frame-1', state: 'available', privateError: 'private-fixture',
+      host: 'shell-ui', provides: [], requires: [], permissions: [] }
+    let runtime = { host: 'shell-ui', instance: 'frame-1', state: 'available', privateError: 'private-fixture',
       plugins: [{ manifest: { ...manifest, privateField: 'private-fixture' }, state: 'running', enabled: true, privateError: 'private-fixture' }] }
     const provider = { snapshot: () => [runtime] }
     const host = createPluginHost({ capabilities: { 'plugin.diagnostics': { ...channel, endpoint, snapshot: () => host.list() } } })
     t.after(async () => { await host.stop(); fs.rmSync(root, { recursive: true, force: true }) })
     host.register(createDiagnosticsPlugin({ runtimePorts: [port] }))
     host.register({ manifest: { schemaVersion: 1, id: 'odk.test.runtime', name: 'Runtime', version: '1.0.0', kind: 'system',
-      host: 'electron-main', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: provider } }) })
+      host: 'shell-service', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: provider } }) })
     await host.start()
     const diagnose = pluginId => requestDiagnostics({ ...channel, endpoint, pluginId })
     const report = await diagnose('odk.tile.clock')
     assert.deepEqual(report.plugins, [])
-    assert.deepEqual(report.runtimes, [{ host: 'electron-renderer', instance: 'frame-1', state: 'available', plugins: [{
+    assert.deepEqual(report.runtimes, [{ host: 'shell-ui', instance: 'frame-1', state: 'available', plugins: [{
       manifest, state: 'running', enabled: true, health: { state: 'unknown', reason: 'not-declared' },
     }] }])
     assert.equal(JSON.stringify(report).includes('private-fixture'), false)
@@ -361,7 +361,7 @@ for (const selected of [false, true]) {
     await host.setEnabled('odk.system.plugin-diagnostics', true)
     assert.equal(host.get(port), provider)
     assert.deepEqual((await diagnose('odk.tile.clock')).runtimes, report.runtimes)
-    runtime = { ...runtime, plugins: [{ ...runtime.plugins[0], manifest: { ...manifest, host: 'electron-main' } }] }
+    runtime = { ...runtime, plugins: [{ ...runtime.plugins[0], manifest: { ...manifest, host: 'shell-service' } }] }
     assert.equal((await diagnose()).runtimes[0].reason, 'probe-failed')
     await assert.rejects(diagnose('odk.tile.clock'), /runtime-unavailable/)
     await host.stop()

@@ -28,7 +28,7 @@ function sourcePlugin({ id, name, port, requires = [], optionalRequires = [], ch
   return {
     manifest: {
       schemaVersion: 1, ...(compatibleProvides ? { compatibleProvides } : {}), id: `odk.source.${id}`, name, version: '1.0.0',
-      kind: 'service', host: 'electron-main',
+      kind: 'service', host: 'shell-service',
       provides: [{ interface: port }, ...(readingPort ? [{ interface: readingPort }] : []), ...(healthInterface ? [{ interface: healthInterface }] : [])],
       requires: [...requires.map(interfaceName => ({ interface: interfaceName })), ...optionalRequires.map(interfaceName => ({ interface: interfaceName, optional: true }))],
       permissions: [`source.${id}`, ...(Object.keys(channels).length ? ['ipc'] : [])],
@@ -66,13 +66,13 @@ function createDataSourcePlugins() {
       stop: source => source.stop?.() }),
     sourcePlugin({
       id: 'pi-sessions', createReadings: scan => createPiSessionReadings({ scan }), name: 'Agent Sessions', port: DATA_PORTS.piSessions, requires: [DATA_PORTS.odkLink],
-      construct: (config, ctx) => config.create({ odkLink: ctx.get(DATA_PORTS.odkLink), signal: ctx.signal }),
+      construct: (config, ctx) => config.create({ ...config.options, odkLink: ctx.get(DATA_PORTS.odkLink), signal: ctx.signal }),
       stop: source => source.stop?.(),
       channels: { 'odk-pi-sessions': scan => scan() },
     }),
     sourcePlugin({
       id: 'pi-events', name: 'Pi session events', port: DATA_PORTS.piEvents, requires: [DATA_PORTS.odkLink],
-      construct: (config, ctx) => config.create({ odkLink: ctx.get(DATA_PORTS.odkLink), signal: ctx.signal }),
+      construct: (config, ctx) => config.create({ readLocal: config.readLocal, odkLink: ctx.get(DATA_PORTS.odkLink), signal: ctx.signal }),
       stop: source => source.stop?.(),
       channels: { 'odk-pi-session-events': (read, request) => read({
         cwd: typeof request?.cwd === 'string' ? request.cwd : '',
@@ -112,7 +112,10 @@ function createDataSourcePlugins() {
       construct: (config, ctx) => config.create({ ...config.options, signal: ctx.signal }),
       stop: source => source.stop?.(),
       compatibleProvides: [[DATA_PORTS.camera]],
-      channels: { 'odk-camera-frame': async source => { await source.refresh(); return source.snapshot() } },
+      channels: {
+        'odk-camera-status': source => source.status?.() ?? { present: null, capturedAt: null },
+        'odk-camera-frame': async source => { await source.refresh(); return source.snapshot() },
+      },
     }),
     sourcePlugin({
       id: 'quota', createReadings: createQuotaReadings, name: 'AI usage and quotas', port: DATA_PORTS.quota,

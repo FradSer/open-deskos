@@ -77,7 +77,7 @@ test('timeouts, disconnects, and malformed reports settle pending diagnosis', as
   await assert.rejects(timed, /timeout/)
   const invalid = f.server.diagnoseRuntime('futu-poller')
   const request = await f.next()
-  f.send({ type: 'runtime_diagnosis_result', requestId: request.requestId, report: { ...report, host: 'electron-main' } })
+  f.send({ type: 'runtime_diagnosis_result', requestId: request.requestId, report: { ...report, host: 'shell-service' } })
   await assert.rejects(invalid, /invalid-report/)
   const disconnected = f.server.diagnoseRuntime('futu-poller')
   await f.next()

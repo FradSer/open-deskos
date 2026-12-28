@@ -1,5 +1,6 @@
 'use strict'
 
+const { randomUUID } = require('node:crypto')
 const { canStopTurn, parseProposalSources, isGmailMessageId, projectConversationFrame } = require('../personal-agent-frame')
 const { parseReplyTo } = require('../personal-agent-reply-reference')
 
@@ -30,7 +31,7 @@ function ownClient(ctx, client, smokeMode) {
 function define({ id, name, kind = 'system', port, permission, broadcast = false, create }) {
   return {
     manifest: {
-      schemaVersion: 1, id, name, version: '1.0.0', kind, host: 'electron-main',
+      schemaVersion: 1, id, name, version: '1.0.0', kind, host: 'shell-service',
       provides: [{ interface: port }], requires: [], permissions: ['ipc', permission, ...(broadcast ? ['broadcast'] : [])],
     },
     create,
@@ -43,7 +44,7 @@ function createSystemChannelPlugins() {
     {
       manifest: {
         schemaVersion: 1, id: 'odk.system.personal-agent-diagnostics', name: 'Personal Agent lifecycle diagnosis',
-        version: '1.0.0', kind: 'system', host: 'electron-main',
+        version: '1.0.0', kind: 'system', host: 'shell-service',
         provides: [{ interface: 'odk:plugin-runtime/personal-agent/v1' }],
         requires: [{ interface: SYSTEM_PORTS.personalAgent, optional: true }], permissions: [],
       },
@@ -59,7 +60,7 @@ function createSystemChannelPlugins() {
     {
       manifest: {
         schemaVersion: 1, id: 'odk.system.remote-bridge-diagnostics', name: 'Remote Bridge lifecycle diagnosis',
-        version: '1.0.0', kind: 'system', host: 'electron-main',
+        version: '1.0.0', kind: 'system', host: 'shell-service',
         provides: [{ interface: 'odk:plugin-runtime/remote-bridge/v1' }],
         requires: [{ interface: SYSTEM_PORTS.remoteLink, optional: true }], permissions: [],
       },
@@ -75,7 +76,7 @@ function createSystemChannelPlugins() {
     {
       manifest: {
         schemaVersion: 1, id: 'odk.system.service-notifications', name: 'Service notification routing',
-        version: '1.0.0', kind: 'system', host: 'electron-main',
+        version: '1.0.0', kind: 'system', host: 'shell-service',
         provides: [{ interface: SYSTEM_PORTS.serviceNotifications }],
         requires: [{ interface: SYSTEM_PORTS.personalAgent, optional: true }], permissions: ['broadcast'],
       },
@@ -92,7 +93,7 @@ function createSystemChannelPlugins() {
     {
       manifest: {
         schemaVersion: 1, id: 'odk.system.frame-status', name: 'Initial frame status',
-        version: '1.0.0', kind: 'system', host: 'electron-main', provides: [],
+        version: '1.0.0', kind: 'system', host: 'shell-service', provides: [],
         requires: [SYSTEM_PORTS.personalAgent, SYSTEM_PORTS.remoteLink].map(interfaceName => ({ interface: interfaceName, optional: true })),
         permissions: ['shell.frames', 'broadcast'],
       },
@@ -122,9 +123,12 @@ function createSystemChannelPlugins() {
         const snapshot = () => projectConversationFrame(client.snapshot())
         const lifecycle = ownClient(ctx, client, config.smokeMode)
         let pendingToggle = null
+        const withTransition = frame => pendingToggle ? { ...frame, state: pendingToggle.state, message: '' } : frame
+        let configuration = null
         let lastBriefing = ''
         let lastHydra = 'null'
         ctx.onCleanup(client.subscribe(status => {
+          if (status.state === 'unavailable') configuration = null
           if (status.briefing || status.hydra || lastHydra !== 'null') {
             const signature = JSON.stringify([status.briefing, status.hydra])
             if (signature !== lastBriefing) {
@@ -135,73 +139,85 @@ function createSystemChannelPlugins() {
               if (ids.size) broadcast('odk-data-changed', [...ids])
             }
           }
-          if (pendingToggle === 'starting' && status.state === 'idle') return
-          if (['sending', 'cancelling'].includes(pendingToggle) && status.state === 'recording') return
+          if (status.toggleRefusal) {
+            const { toggleRefusal, ...frame } = status
+            if (!pendingToggle?.requestId || pendingToggle.requestId !== toggleRefusal.requestId) return
+            pendingToggle = null
+            broadcast('odk-personal-agent-status', { ...projectConversationFrame(frame), voiceFailure: toggleRefusal.reason })
+            return
+          }
+          if (pendingToggle?.state === 'starting' && status.state === 'idle') return
+          if (pendingToggle?.state === 'sending' && status.state === 'recording') return
           pendingToggle = null
           broadcast('odk-personal-agent-status', projectConversationFrame(status))
         }))
-        bind(ctx, 'odk-personal-agent-status', snapshot)
+        bind(ctx, 'odk-personal-agent-status', () => withTransition(snapshot()))
         bind(ctx, 'odk-personal-agent-consumer-ready', (event, id) => ({
-          accepted: config.isConsumerFrame?.(event) === true && client.consumerReady?.(id) === true,
+          accepted: config.isClient?.(event) === true && client.consumerReady?.(id) === true,
         }))
         bind(ctx, 'odk-personal-agent-toggle', () => {
           const current = snapshot()
-          if (pendingToggle || ['transcribing', 'thinking'].includes(current.state)) return { accepted: false }
-          const sent = client.toggle()
+          if (configuration?.busy || pendingToggle || ['transcribing', 'thinking'].includes(current.state)) return { accepted: false }
+          const requestId = randomUUID()
+          const sent = client.toggle(requestId)
           if (sent) {
-            pendingToggle = current.state === 'recording' ? 'sending' : 'starting'
-            broadcast('odk-personal-agent-status', { ...current, state: pendingToggle, message: '' })
+            pendingToggle = { requestId, state: current.state === 'recording' ? 'sending' : 'starting' }
+            broadcast('odk-personal-agent-status', withTransition(current))
           } else broadcast('odk-personal-agent-status', { ...current, activated: true })
           return { accepted: sent }
         })
         bind(ctx, 'odk-personal-agent-cancel', event => {
-          if (config.isConsumerFrame?.(event) !== true) return { accepted: false }
+          if (config.isClient?.(event) !== true) return { accepted: false }
           const current = snapshot()
           if (pendingToggle || current.state !== 'recording' || current.cancelInput !== true) return { accepted: false }
           const sent = client.cancelRecording()
           if (sent) {
-            pendingToggle = 'cancelling'
-            broadcast('odk-personal-agent-status', { ...current, state: 'sending', message: '' })
+            pendingToggle = { state: 'sending' }
+            broadcast('odk-personal-agent-status', withTransition(current))
           }
           return { accepted: sent }
         })
         bind(ctx, 'odk-personal-agent-stop-turn', (event, ownerTurnId) => {
-          if (ctx.signal.aborted || pendingToggle || config.isConsumerFrame?.(event) !== true) return { sent: false }
+          if (ctx.signal.aborted || pendingToggle || config.isClient?.(event) !== true) return { sent: false }
           const current = client.snapshot()
           return { sent: canStopTurn(current) && ownerTurnId === current.ownerTurnId && client.stopTurn?.(ownerTurnId) === true }
         })
         bind(ctx, 'odk-personal-agent-bot', async (event, command) => {
-          const current = () => !ctx.signal.aborted && config.isConsumerFrame?.(event) === true
+          const current = () => !ctx.signal.aborted && config.isClient?.(event) === true
           if (!current() || !client.botCommand) return { ok: false, reason: 'unavailable' }
           const result = await client.botCommand(command)
           return current() ? result : { ok: false, reason: 'unknown' }
         })
-        const authLinks = new WeakMap()
-        const configEpochs = new WeakMap()
         bind(ctx, 'odk-personal-agent-config', async (event, command) => {
-          if (config.isConsumerFrame?.(event) !== true) throw Error('Pi configuration requires a trusted Shell frame')
-          const sender = event.sender
-          const epoch = {}
-          configEpochs.set(sender, epoch)
-          authLinks.delete(sender)
-          const result = await client.configure(command)
-          if (ctx.signal.aborted || config.isConsumerFrame?.(event) !== true || configEpochs.get(sender) !== epoch) return null
-          const url = result?.login?.event?.url
-          if (typeof url === 'string' && url.length <= 2048) {
-            try {
-              const parsed = new URL(url)
-              if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) authLinks.set(sender, url)
-            } catch { /* A malformed login URL never grants external navigation. */ }
+          if (config.isClient?.(event) !== true) throw Error('Pi configuration requires a trusted Shell client')
+          // A busy Pi login drops toggles without acknowledging them. Hold new
+          // input until the active request and any login prompt finish.
+          const current = { event, busy: true }
+          configuration = current
+          try {
+            const result = await client.configure(command)
+            if (ctx.signal.aborted || config.isClient?.(event) !== true || configuration !== current) return null
+            current.busy = ['prompt', 'working'].includes(result?.login?.state)
+            const url = result?.login?.event?.url
+            if (typeof url === 'string' && url.length <= 2048) {
+              try {
+                const parsed = new URL(url)
+                if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) current.url = url
+              } catch { /* A malformed login URL never grants external navigation. */ }
+            }
+            return result
+          } catch (error) {
+            if (configuration === current) configuration = null
+            throw error
           }
-          return result
         })
         bind(ctx, 'odk-personal-agent-auth-open', async (event, url) => {
-          if (ctx.signal.aborted || config.isConsumerFrame?.(event) !== true || typeof url !== 'string'
-            || authLinks.get(event.sender) !== url || !config.openExternal) return false
+          if (ctx.signal.aborted || config.isClient?.(event) !== true || typeof url !== 'string'
+            || configuration?.event !== event || configuration?.url !== url || !config.openExternal) return false
           try { await config.openExternal(url); return true } catch { return false }
         })
         bind(ctx, 'odk-personal-agent-gmail-open', async (event, proposalId, messageId) => {
-          if (ctx.signal.aborted || config.isConsumerFrame?.(event) !== true || !config.openExternal
+          if (ctx.signal.aborted || config.isClient?.(event) !== true || !config.openExternal
             || typeof proposalId !== 'string' || !isGmailMessageId(messageId)) return false
           const status = client.snapshot()
           if (status.state === 'unavailable' || status.proposalCapabilities?.read === false) return false
@@ -212,14 +228,16 @@ function createSystemChannelPlugins() {
           try { await config.openExternal(`https://mail.google.com/mail/#all/${messageId}`); return true } catch { return false }
         })
         bind(ctx, 'odk-personal-agent-text', async (_event, text, replyTo) => {
+          if (configuration?.busy || pendingToggle) return { accepted: false, delivery: 'refused' }
           const reference = replyTo === undefined ? undefined : parseReplyTo(replyTo)
           if (reference === null) return { accepted: false }
-          if (pendingToggle || typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 3000) return { accepted: false }
+          if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 3000) return { accepted: false }
           if (client.sendTextReceipt) return client.sendTextReceipt(text, reference)
           return { accepted: await (reference ? client.sendText(text, reference) : client.sendText(text)) }
         })
         bind(ctx, 'odk-personal-agent-reply-action', async (event, id) => {
-          if (pendingToggle || config.isConsumerFrame?.(event) !== true || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return {accepted:false}
+          if (configuration?.busy || pendingToggle) return { accepted: false, delivery: 'refused' }
+          if (config.isClient?.(event) !== true || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return {accepted:false}
           return client.replyActionReceipt?.(id) ?? {accepted:false}
         })
         bind(ctx, 'odk-personal-agent-proposal', (_event, command) => {
@@ -228,6 +246,10 @@ function createSystemChannelPlugins() {
             || (['ride_estimate', 'ride_start'].includes(command.decision) ? command.confirmation !== undefined : !['accept', 'ignore', 'mute', 'done', 'snooze', 'useful', 'irrelevant', 'incorrect'].includes(command.decision))
             || (command.confirmation !== undefined && (typeof command.confirmation !== 'string' || command.confirmation.length > 2048)))) return { accepted: false }
           if (command.type === 'proposal_presented' && (!Array.isArray(command.ids) || command.ids.length > 64 || !command.ids.every(id => typeof id === 'string' && id.length === 36))) return { accepted: false }
+          if (command.type === 'proposal_respond') {
+            if (configuration?.busy || pendingToggle) return { accepted: false, delivery: 'refused' }
+            if (client.proposalResponseReceipt) return client.proposalResponseReceipt(command)
+          }
           return { accepted: client.proposalCommand(command) }
         })
         return { ports: { [SYSTEM_PORTS.personalAgent]: client }, ...lifecycle }
@@ -247,7 +269,7 @@ function createSystemChannelPlugins() {
           broadcast('odk-remote-link-state', { state, sequence })
         }))
         ctx.onCleanup(client.onNavigation(direction => broadcast('odk-remote-navigation', { direction })))
-        ctx.onCleanup(client.onInput(input => broadcast('odk-remote-input', { input })))
+        ctx.onCleanup(client.onInput(input => broadcast('odk-remote-input', typeof input === 'string' ? { input } : input)))
         const status = () => ({ state: client.getLinkState(), sequence })
         bind(ctx, 'odk-remote-link-state', status)
         bind(ctx, 'odk-remote-publish-page-state', (_event, state) => client.publishPageState(state))

@@ -121,7 +121,7 @@ function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken
         // A bind that failed is not a running listener, so this service is taken
         // back out of the registry: keeping it there is what left the tile
         // reading "syncing" for the life of the process, because every later
-        // refresh skips a service it believes is already listening. main.js calls
+        // refresh skips a service it believes is already listening. service.js calls
         // this on a timer precisely so it gets another chance. Only this service
         // is affected; every other declared service still gets its listener,
         // because a package that cannot bind must not take the services beside it

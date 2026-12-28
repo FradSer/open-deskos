@@ -40,12 +40,12 @@ async function selection(t) {
   await fs.writeFile(path.join(bundle, 'bundle.json'), JSON.stringify({ ...payload, signature }))
   const keyring = path.join(root, 'publishers.json')
   await fs.writeFile(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['shell-service'],
   } } }))
   const env = { ...process.env, ODK_CONFIG_DIR: path.join(root, 'config'), XDG_STATE_HOME: path.join(root, 'state'),
     LOCALAPPDATA: path.join(root, 'state'), ODK_NATIVE_KEYRING: keyring }
   const invoke = args => execFile(process.execPath, [path.resolve(__dirname, '../../scripts/odk-plugin-cli.js'), 'native', ...args],
-    { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+    { env })
   const installed = JSON.parse((await invoke(['install', bundle, '--keyring', keyring, '--trust', '--grant', 'desk.data'])).stdout)
   assert.equal(installed.effect, 'selection-only')
   const config = () => readConfig(path.join(env.ODK_CONFIG_DIR, 'plugins.json'))
@@ -74,7 +74,7 @@ async function runtime(t, replacements = [], { link = false, extraRead = async (
   let defaultLinkStarts = 0
   const updates = []
   const handlers = new Map()
-  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.extra', name: 'Extra readings', version: '1.0.0', kind: 'service', host: 'electron-main',
+  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.extra', name: 'Extra readings', version: '1.0.0', kind: 'service', host: 'shell-service',
     provides: [{ interface: 'odk:desk-reading/extra/v1' }, { interface: 'odk:desk-service-readings/extra/v1' }], requires: [], permissions: [] },
     create() { return { ports: {
       'odk:desk-reading/extra/v1': [{ id: 'extra.source', label: 'Extra source', kind: 'tile', read: extraRead }],

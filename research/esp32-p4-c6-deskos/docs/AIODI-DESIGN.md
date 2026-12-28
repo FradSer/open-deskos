@@ -102,6 +102,6 @@ components:
 
 # AIODI research design tokens
 
-The frontmatter contains the original P4/LVGL reference tokens. Use the [aiodi API](../firmware/components/lua_modules/lua_module_lvgl/README.md#lua-module-lvgl-lib-aiodi) for actual component and scaling behavior. These tokens do not replace the Electron Shell design contract.
+The frontmatter contains the original P4/LVGL reference tokens. Use the [aiodi API](../firmware/components/lua_modules/lua_module_lvgl/README.md#lua-module-lvgl-lib-aiodi) for actual component and scaling behavior. These tokens do not replace the MyGo Shell design contract.
 
 Use black backgrounds, charcoal surfaces and flat borders. Use red, green or blue for a state or one focal item. Use Montserrat Bold for numbers and Noto Sans SC Regular for Chinese text. Do not send Chinese glyphs to font_bold. Use grid_metrics and aiodi.px for geometry. Use supported icon_label glyphs. The Shell owns the App frame and Back control.

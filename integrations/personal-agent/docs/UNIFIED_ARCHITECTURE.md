@@ -9,7 +9,7 @@ The [implementation ledger](PERSONAL_AGENT_IMPLEMENTATION.md) owns verification 
 | Layer | Owner and responsibility | Boundary |
 | --- | --- | --- |
 | 1. Host tools and state | Host-installed executables, credentials, writable state, and service identity | Host tools stay separate from immutable releases |
-| 2. Shared Shell | One Electron Shell for CM5/Linux, Windows x64, and macOS | Platform adapters own host differences; renderer code does not acquire host authority |
+| 2. Shared Shell | MyGo Shell on CM5/Linux, Windows x64, macOS and Android | Platform adapters own host differences. The views have no direct device authority |
 | 3. Personal Agent | CM5 resident service with Alma tool selection and Pi Durable Code Mode | The model selects tools. The host checks access, receipts, and recovery. |
 | 4. Reviewed runtime capabilities | Host-owned descriptors and fixed DeskOS plugin implementations | Configuration selects reviewed identities; it cannot select arbitrary executable factories |
 | 5. Skills | Separate runtime guidance and repository coding guidance | Guidance grants no tools, credentials, lifecycle authority, or installation permission |
@@ -21,7 +21,7 @@ The writable `ODK_WORKSPACE` checkout remains separate from releases and convers
 A local check cannot authorize deployment, service installation, activation, or rollback.
 
 The Shell presents conversation state and child activity through its existing channels.
-Personal Agent remains an external service; its models and tools do not run in renderer code.
+Personal Agent remains an external service; its models and tools do not run in the native views.
 CM5 owns inference, transcription, memory, task admission, and the public conversation checkpoint.
 Windows runs `display-client.mjs` and retains separate host acceptance.
 It exposes the existing authenticated local pipe to its Shell.
@@ -132,8 +132,9 @@ Each saved identity has separate conversations for direct messages, assignments,
 Only one active task can use a saved identity.
 The [child task contract](AGENT_TASKS.md) specifies bot controls, task states, revisions, storage limits, and cancellation.
 
-The conversation avatar pipeline carries bounded activity through the resident service, Shell client, Main channel plugin, and preload.
-The renderer displays saved name, packaged avatar, and actual active state.
+The resident sends bounded avatar activity to the Shell client.
+The local service forwards this data to the native conversation.
+The native conversation displays saved name, packaged avatar, and actual active state.
 Unavailable transport produces an unavailable status rather than an inferred completion.
 Rendered activity evidence does not prove physical input or task quality.
 

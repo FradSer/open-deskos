@@ -41,11 +41,15 @@ The runner writes `corpus.json` only after all four checks pass.
 Run the [capture script](../../../runtime/shell/scripts/capture-paradigms.cjs) from `runtime/shell`.
 
 ```sh
-pnpm exec electron scripts/capture-paradigms.cjs --corpus "$ODK_PROACTIVE_LIVE_OUTPUT/corpus.json" --out /absolute/private/captures
+node scripts/capture-paradigms.cjs --corpus "$ODK_PROACTIVE_LIVE_OUTPUT/corpus.json" --out /absolute/private/captures
 ```
 
-Shell checks the original advice, read-only next step, provider status, action availability, short labels and card bounds before capture.
-The fixture launcher removes the private profile after Electron stops.
+The preview uses the native MyGo conversation and the supplied frames.
+System is the default.
+Set `ODK_THEME=pixel` to inspect the same data in Pixel.
+The check requires a ready provider, advice, evidence and a read-only next step.
+It cannot execute a suggestion.
+Keep the output in a private directory.
 
 ## Inspect the plan
 

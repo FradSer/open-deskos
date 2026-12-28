@@ -7,7 +7,7 @@ const READING_PORT = 'odk:desk-service-readings/personal-agent/v1'
 function createPersonalAgentReadingsPlugin() {
   return {
     manifest: { schemaVersion: 1, id: 'odk.source.personal-agent-readings', name: 'Personal Agent source readings', version: '1.0.0',
-      kind: 'service', host: 'electron-main', provides: [{ interface: READING_PORT }], requires: [], permissions: ['source.personal-agent-readings'] },
+      kind: 'service', host: 'shell-service', provides: [{ interface: READING_PORT }], requires: [], permissions: ['source.personal-agent-readings'] },
     create(ctx) {
       const config = ctx.capability('source.personal-agent-readings')
       const source = createPersonalAgentReadingSource({ ...config, signal: ctx.signal })

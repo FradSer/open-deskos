@@ -6,16 +6,54 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
 jobs:
   inventory-and-boundaries:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - name: Test repository commands with isolated fixtures
+      - name: Test repository commands and workflow contracts
         run: node --test tests/repo-management.test.mjs
       - name: Check inventory and dependency boundaries
         run: node tools/repo.mjs check
+
+  native-shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+      ODK_TEST_FAST_CONCURRENCY: '4'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime/shell/go.mod
+          cache-dependency-path: runtime/shell/go.sum
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            runtime/shell/pnpm-lock.yaml
+            integrations/personal-agent/pnpm-lock.yaml
+      - name: Install independent test dependencies
+        run: |
+          pnpm --dir runtime/shell install --frozen-lockfile
+          pnpm --dir integrations/personal-agent install --frozen-lockfile
+      - name: Check Go code
+        working-directory: runtime/shell
+        run: go vet ./...
+      - name: Build the native Shell
+        run: pnpm --dir runtime/shell run build
+      - name: Run headless Go and Node tests
+        run: pnpm --dir runtime/shell run test:fast
+      - name: Cross-compile for Windows x64 and Linux arm64
+        working-directory: runtime/shell
+        run: |
+          GOOS=windows GOARCH=amd64 go build -mod=readonly -o "$RUNNER_TEMP/odk-shell.exe" ./cmd/odk-shell
+          GOOS=linux GOARCH=arm64 go build -mod=readonly -o "$RUNNER_TEMP/odk-shell-arm64" ./cmd/odk-shell

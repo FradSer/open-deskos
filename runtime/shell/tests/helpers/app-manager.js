@@ -31,7 +31,7 @@ async function selection(t, { mode = 'signed', transformManager, parentDir = os.
     const env = { ...process.env, ODK_CONFIG_DIR: path.join(root, 'config'), XDG_STATE_HOME: path.join(root, 'state'),
       LOCALAPPDATA: path.join(root, 'state') }
     const invoke = args => execFile(process.execPath, [path.resolve(__dirname, '../../scripts/odk-plugin-cli.js'), ...args],
-      { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+      { env })
     await invoke(['link', bundle, '--trust', '--replace', '--grant', 'ipc', '--grant', 'system.app-manager'])
     const config = () => readConfig(path.join(env.ODK_CONFIG_DIR, 'plugins.json'))
     return { root, env, invoke, load: options => loadDevelopmentPlugins(config(), options) }
@@ -45,12 +45,12 @@ async function selection(t, { mode = 'signed', transformManager, parentDir = os.
   await fs.writeFile(path.join(bundle, 'bundle.json'), JSON.stringify({ ...payload, signature }))
   const keyring = path.join(root, 'publishers.json')
   await fs.writeFile(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['shell-service'],
   } } }))
   const env = { ...process.env, ODK_CONFIG_DIR: path.join(root, 'config'), XDG_STATE_HOME: path.join(root, 'state'),
     LOCALAPPDATA: path.join(root, 'state'), ODK_NATIVE_KEYRING: keyring }
   const invoke = args => execFile(process.execPath, [path.resolve(__dirname, '../../scripts/odk-plugin-cli.js'), 'native', ...args],
-    { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+    { env })
   const installed = JSON.parse((await invoke(['install', bundle, '--keyring', keyring, '--trust', '--grant', 'ipc', '--grant', 'system.app-manager'])).stdout)
   assert.equal(installed.effect, 'selection-only')
   const config = () => readConfig(path.join(env.ODK_CONFIG_DIR, 'plugins.json'))

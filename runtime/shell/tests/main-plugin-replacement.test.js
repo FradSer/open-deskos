@@ -32,7 +32,7 @@ test('a replacement can depend on an extension in the complete validated graph',
   const port = 'odk:replacement-provider/v1'
   const replacement = weatherReplacement().plugin
   const selected = { ...replacement, manifest: { ...replacement.manifest, requires: [{ interface: port }] } }
-  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.provider', name: 'Provider', version: '1.0.0', kind: 'service', host: 'electron-main',
+  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.provider', name: 'Provider', version: '1.0.0', kind: 'service', host: 'shell-service',
     provides: [{ interface: port }], requires: [], permissions: [] }, create() { throw Error('validation must not execute') } }
   const composition = createMainPlugins({ replacementPlugins: [selected], developmentPlugins: [extension] })
   assert.equal(composition.find(plugin => plugin.manifest.id === selected.manifest.id), selected)
@@ -79,7 +79,7 @@ test('invalid replacements fail before factory execution', () => {
   const plugin = { ...replacement, create() { executions++; throw Error('must not execute') } }
   for (const manifest of [
     { ...plugin.manifest, id: 'odk.unknown.replacement' },
-    { ...plugin.manifest, host: 'electron-renderer' },
+    { ...plugin.manifest, host: 'shell-ui' },
     { ...plugin.manifest, kind: 'surface' },
     { ...plugin.manifest, provides: [] },
     { ...plugin.manifest, requires: [{ interface: 'odk:absent/v1' }] },
@@ -161,7 +161,7 @@ test('a running legacy Camera replacement reports undeclared health through diag
 
 test('default capture retains dynamic extension contracts without capturing replacement factories', () => {
   const extension = { manifest: { schemaVersion: 1, id: 'odk.test.reading-extension', name: 'Reading extension', version: '1.0.0',
-    kind: 'service', host: 'electron-main', provides: [{ interface: 'odk:desk-reading/extension/v1' }], requires: [], permissions: [] },
+    kind: 'service', host: 'shell-service', provides: [{ interface: 'odk:desk-reading/extension/v1' }], requires: [], permissions: [] },
     create() { throw Error('composition must not construct extensions') } }
   const selected = weatherReplacement().plugin
   let defaults
@@ -201,7 +201,7 @@ test('restoration selects actual Weather default after a startup replacement add
   const dependency = 'odk:replacement-provider/v1'
   const replacement = weatherReplacement().plugin
   replacement.manifest.requires = [{ interface: dependency }]
-  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.provider', name: 'Provider', version: '1.0.0', kind: 'service', host: 'electron-main',
+  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.provider', name: 'Provider', version: '1.0.0', kind: 'service', host: 'shell-service',
     provides: [{ interface: dependency }], requires: [], permissions: [] }, create: () => ({ ports: { [dependency]: {} } }) }
   let defaults
   const selected = createMainPlugins({ replacementPlugins: [replacement], developmentPlugins: [extension], onDefaults: definitions => { defaults = definitions } })

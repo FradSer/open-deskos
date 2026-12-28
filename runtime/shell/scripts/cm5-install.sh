@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Run ON the CM5 (Debian/Ubuntu, arm64) inside the synced runtime/shell directory.
-# Installs Electron runtime dependencies, installs node modules for arm64,
+# Installs GTK and the Node service dependencies for the prebuilt native Shell,
 # and registers a kiosk autostart entry backed by scripts/start-kiosk.sh.
 set -euo pipefail
 
 # Route planning before architecture detection or any host installation.
 for argument in "$@"; do
   if [ "$argument" = --dry-run ] || [ "$argument" = --help ]; then
-    exec node "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/cm5-release.js" "$@"
+    exec node "$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/cm5-release.js" "$@"
   fi
 done
 if [ "$#" -gt 0 ]; then
@@ -20,8 +20,8 @@ if [ "$(uname -m)" != "aarch64" ]; then
   exit 1
 fi
 
-DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
-REPOSITORY_ROOT="$(CDPATH= cd -- "${DIR}/../.." >/dev/null && pwd -P)"
+DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
+REPOSITORY_ROOT="$(CDPATH='' cd -- "${DIR}/../.." >/dev/null && pwd -P)"
 PERSONAL_AGENT_SOURCE="${REPOSITORY_ROOT}/integrations/personal-agent"
 source "${DIR}/scripts/cm5-personal-agent.sh"
 cd "$DIR"
@@ -35,18 +35,26 @@ if [ "$(id -u)" -ne 0 ]; then
   SUDO="sudo"
 fi
 
-echo "== installing Electron runtime dependencies =="
-$SUDO apt-get update || echo "apt-get update failed; using cached package indexes" >&2
-if ! $SUDO apt-get install -y rsync libgtk-3-0 libnss3 libgbm1 libxss1 libasound2 unclutter mesa-utils libgl1-mesa-dri libegl1 libgles2 2>/dev/null; then
-  echo "retrying with libasound2t64 (Ubuntu 24.04 naming)"
-  $SUDO apt-get install -y rsync libgtk-3-0 libnss3 libgbm1 libxss1 libasound2t64 unclutter mesa-utils libgl1-mesa-dri libegl1 libgles2
+if [ ! -x bin/odk-shell ] || [ -L bin/odk-shell ] || [ -L bin ]; then
+  echo "Stage the Linux arm64 native Shell with cm5-stage-release.sh before installation." >&2
+  exit 1
 fi
+
+echo "== checking the native graphics requirements =="
+$SUDO apt-get update || echo "apt-get update failed; using cached package indexes" >&2
+GTK_CANDIDATE="$(LC_ALL=C apt-cache policy libgtk-4-1 | awk '/Candidate:/ { print $2 }')"
+if [ -z "$GTK_CANDIDATE" ] || [ "$GTK_CANDIDATE" = "(none)" ] || ! dpkg --compare-versions "$GTK_CANDIDATE" ge 4.14; then
+  echo "MyGo requires GTK 4.14 or later. This system offers ${GTK_CANDIDATE:-no candidate}." >&2
+  exit 1
+fi
+$SUDO apt-get install -y rsync python3 libgtk-4-1 libepoxy0 libwebkitgtk-6.0-4 fontconfig unclutter mesa-utils libgl1-mesa-dri libegl1 libgles2
+python3 -I scripts/check-mygo-libs.py
 
 echo "== installing Mali GPU userspace (firmware + libmali blob) =="
 if [ "${ODK_SKIP_GPU_USERSPACE:-0}" = "1" ]; then
-  echo "skipped (ODK_SKIP_GPU_USERSPACE=1); the shell will render through llvmpipe"
+  echo "skipped (ODK_SKIP_GPU_USERSPACE=1); check the graphics path on this host"
 elif ! "${DIR}/scripts/cm5-gpu-userspace.sh" install; then
-  echo "warning: Mali userspace not installed; the shell will render through llvmpipe" >&2
+  echo "warning: Mali userspace not installed; check the graphics path on this host" >&2
 fi
 
 echo "== installing the bundled CJK face for surfaces outside the Shell =="
@@ -54,7 +62,7 @@ echo "== installing the bundled CJK face for surfaces outside the Shell =="
 # style itself (an external page, a packaged App under another theme) draws
 # Chinese as tofu boxes. Register the release's own face instead of depending on
 # a package repository; it carries GB2312 Han and CJK punctuation.
-$SUDO install -D -m 0644 "${DIR}/src/renderer/fonts/NotoSansSC-Regular.ttf" \
+$SUDO install -D -m 0644 "${DIR}/assets/fonts/NotoSansSC-Regular.ttf" \
   /usr/local/share/fonts/odk/NotoSansSC-Regular.ttf
 if ! $SUDO fc-cache -f >/dev/null 2>&1; then
   echo "warning: fc-cache failed; restart the session before expecting the CJK face" >&2
@@ -103,29 +111,26 @@ for group in video render; do
 done
 
 run_as_target_user() {
-  if [ "$(id -u)" -eq "${TARGET_UID}" ]; then
-    "$@"
-  else
-    # Installs and release commands use the pnpm each project declares (COREPACK_ENABLE_PROJECT_SPEC=1):
-    # runtime/shell and integrations/personal-agent pin pnpm 11.22.0, and pnpm refuses to run under a
-    # different major than a project's packageManager field. See docs/ARCHITECTURE.md#adr-0017.
-    runuser -u "${TARGET_USER}" -- env \
-      HOME="${TARGET_HOME}" \
-      USER="${TARGET_USER}" \
-      LOGNAME="${TARGET_USER}" \
-      XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" \
-      DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${TARGET_UID}/bus" \
-      DISPLAY="${DISPLAY:-}" \
-      WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
-      XAUTHORITY="${XAUTHORITY:-}" \
-      PATH="${KIOSK_BIN:-${NODE_BIN:-/usr/local/bin}}:${NODE_BIN:-/usr/local/bin}:/usr/local/bin:/usr/bin:/bin" \
-      COREPACK_ENABLE_PROJECT_SPEC=1 \
-      "$@"
+  local -a launch=(env)
+  if [ "$(id -u)" -ne "${TARGET_UID}" ]; then
+    launch=(runuser -u "${TARGET_USER}" -- env)
   fi
+  # Both invocation paths need the kiosk user's Corepack wrapper and graphical session.
+  "${launch[@]}" \
+    HOME="${TARGET_HOME}" \
+    USER="${TARGET_USER}" \
+    LOGNAME="${TARGET_USER}" \
+    XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${TARGET_UID}/bus" \
+    DISPLAY="${DISPLAY:-}" \
+    WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+    XAUTHORITY="${XAUTHORITY:-}" \
+    PATH="${KIOSK_BIN:-${NODE_BIN:-/usr/local/bin}}:${NODE_BIN:-/usr/local/bin}:/usr/local/bin:/usr/bin:/bin" \
+    COREPACK_ENABLE_PROJECT_SPEC=1 \
+    "$@"
 }
 
-TARGET_NODE="$(runuser -u "${TARGET_USER}" -- env HOME="${TARGET_HOME}" PATH="/usr/local/bin:/usr/bin:/bin" sh -c 'command -v node')"
-if [ -z "${TARGET_NODE}" ]; then
+if ! TARGET_NODE="$(run_as_target_user sh -c 'command -v node')"; then
   echo "Could not locate Node for the kiosk user." >&2
   exit 1
 fi
@@ -158,7 +163,7 @@ EOF
 
 install_p4_camera_mic
 
-echo "== installing node modules (downloads linux-arm64 Electron) =="
+echo "== installing Node service dependencies =="
 # Staging checks free space before the transfer. Re-check on the device: another
 # job can consume the root filesystem between stage and dependency install.
 INSTALL_MIN_FREE_MB="${ODK_STAGE_MIN_FREE_MB:-2500}"
@@ -168,18 +173,12 @@ if ! [[ "${FREE_MB}" =~ ^[0-9]+$ ]] || [ "${FREE_MB}" -lt "${INSTALL_MIN_FREE_MB
   exit 1
 fi
 $SUDO chown -R "${TARGET_UID}:${TARGET_GID}" "${DIR}"
-if [ -x "${COREPACK_PNPM}" ]; then
-  run_as_target_user pnpm install --frozen-lockfile
-else
-  run_as_target_user npm install
+if [ ! -x "${COREPACK_PNPM}" ]; then
+  echo "Could not find Corepack for the declared pnpm version." >&2
+  exit 1
 fi
-run_as_target_user "${DIR}/node_modules/.bin/unocss" "src/renderer/**/*.html" "src/renderer/**/*.js" \
-  -c uno.config.mjs -o src/renderer/uno.css --minify
-SANDBOX_FLAG=""
-if [ "$(id -u)" = "0" ]; then
-  SANDBOX_FLAG="--no-sandbox"
-fi
-echo "electron $(run_as_target_user "${DIR}/node_modules/.bin/electron" --version $SANDBOX_FLAG 2>/dev/null || echo '?') on $(uname -m)"
+run_as_target_user node scripts/validate-shell.js "$DIR"
+run_as_target_user pnpm install --frozen-lockfile --prod
 
 echo "== configuring borderless Openbox kiosk window manager =="
 $SUDO mkdir -p /usr/share/themes/OpenDeskOS/openbox-3
@@ -215,7 +214,7 @@ RUNTIME_ROOT="${ODK_RUNTIME_ROOT:-/opt/odk}"
 RELEASES_DIR="${RUNTIME_ROOT}/releases"
 RELEASE_ID="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
 RELEASE_DIR="${RELEASES_DIR}/${RELEASE_ID}"
-# A failed build must not leave an 869 MiB partial candidate on the root
+# A failed installation must not leave a partial candidate on the root
 # filesystem. Activation clears this duty once the transaction succeeds.
 RELEASE_ACTIVATED=0
 cleanup_partial_release() {
@@ -225,8 +224,8 @@ cleanup_partial_release() {
 }
 trap cleanup_partial_release EXIT
 $SUDO install -d -o "${TARGET_UID}" -g "${TARGET_GID}" -m 0755 "${RELEASE_DIR}"
-if [ "$(CDPATH= cd -- "${DIR}" >/dev/null && pwd -P)" != "$(CDPATH= cd -- "${RELEASE_DIR}" >/dev/null && pwd -P)" ]; then
-  copy_release_input "${DIR}/." "${RELEASE_DIR}/"
+if [ "$(CDPATH='' cd -- "${DIR}" >/dev/null && pwd -P)" != "$(CDPATH='' cd -- "${RELEASE_DIR}" >/dev/null && pwd -P)" ]; then
+  copy_shell_release_input "${DIR}/." "${RELEASE_DIR}/"
   echo "== sealing staged peripheral and experiment sources into the release =="
   for tree in peripherals integrations experiments .agents; do
     if [ -d "${REPOSITORY_ROOT}/${tree}" ]; then
@@ -328,11 +327,7 @@ if [ -d "${RUNTIME_ROOT}/current" ]; then
     ODK_KIOSK_XAUTHORITY="${KIOSK_XAUTHORITY}" \
     node "${DIR}/scripts/update-runtime.js"
 else
-  if [ -x "${COREPACK_PNPM}" ]; then
-    (cd "${RELEASE_DIR}" && run_as_target_user pnpm preflight)
-  else
-    (cd "${RELEASE_DIR}" && run_as_target_user npm run preflight)
-  fi
+  (cd "${RELEASE_DIR}" && run_as_target_user bash scripts/verify-release.sh)
   $SUDO node "${RELEASE_DIR}/scripts/validate-release.js" "${RELEASE_DIR}"
   $SUDO chown -R "root:${TARGET_GID}" "${RELEASE_DIR}"
   $SUDO chmod -R u+rX,g+rX,o-rwx,a-w "${RELEASE_DIR}"

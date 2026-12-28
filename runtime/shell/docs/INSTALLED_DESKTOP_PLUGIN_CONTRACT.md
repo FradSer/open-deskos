@@ -1,96 +1,51 @@
-# Installed desktop composition plugin contract
+# Installed desktop and built-in views
 
-Read this when replacing installed Widget placement and installed App page composition.
-[User applications](USER_APPLICATIONS.md) owns package verification, revisions, placement, sandbox limits, and package data.
-This component does not replace that package runtime.
+## Built-in views
 
-## Public interface and ownership
+The [MyGo desk](../internal/desk/view.go) draws the built-in Widgets, Apps, State Bar and Overview.
+The [layout](../assets/layout.json) assigns each Widget to a page and an App.
+The [App Manager](APP_MANAGER_PLUGIN_CONTRACT.md) controls the foreground App.
 
-The [Renderer adapter](../src/renderer/core/user-app-desktop-plugins.js) registers `odk.system.user-app-desktop` with the common Host.
-Its public port is `odk:system/user-app-desktop/v1`.
-Trusted preloaded code can supply one definition through `window.odkUserAppDesktopReplacements` before Shell startup.
-An external browser entry can define the factory through `window.odkUserAppDesktopLoading.define({ id, create })`.
-Development links require explicit trust and replacement authorization through the existing Plugin CLI.
-Signed revisions use the existing publisher policy, verified byte capture, trust record, and exact grant checks.
-The definition must retain the identity, Renderer host, system kind, port declarations, and empty requirements and permissions.
-The adapter captures the default mount function before later replacement code can change it.
+The [UI inventory](../internal/desk/control.go) reports each compiled component as a `surface` on `shell-ui`.
+The [control service](../src/renderer-management.js) accepts `inventory`, `enable` and `disable`.
+The Shell refuses changes to the active or pending App.
+These commands change visibility in the current process.
+They provide no installation or code replacement operation.
 
-The factory returns a port with synchronous `mount(options)`.
-Mount receives the track, layout, status element, and catalog and page change callbacks.
-Its controller provides `refresh()` and `dispose()`.
-The Host owns mounted controllers and waits for their cleanup during shutdown.
-A rejected controller with `dispose()` remains owned until cleanup succeeds.
-Invalid factory results still release registered context cleanup.
-Rejected asynchronous mounts retain settlement ownership and release eventual controllers without permitting asynchronous mounting.
-Failed cleanup retains ownership for an explicit stop retry.
+## Appearance
 
-The [default implementation](../src/renderer/core/user-app-desktop.js) owns catalog reconciliation and mounted package frames.
-It retains unchanged frames and replaces changed revisions or placements.
-Catalog failures preserve stale content with an unavailable status.
-Released controllers ignore refresh calls and pending catalog responses.
-Failed frame release preserves the entry for cleanup retry.
+[System](AI_PLUGIN_GUIDE.md#appearance) follows the platform settings.
+Pixel uses Zpix and square corners.
+The [appearance loader](../src/appearance-plugins.js) accepts color declarations for Pixel, Instrument, Border Beam and Liquid Glass at startup.
+The [native theme](../internal/desk/appearance.go) uses the supported color tokens.
+An appearance declaration cannot replace a Go view.
+[Package documents](USER_APPLICATIONS.md#appearance-theme-tokens-and-fonts) receive the selected theme and its tokens.
 
-The [Shell](../src/renderer/shell.js) retains pager, foreground navigation, Back, startup fallback, and recovery authority.
-Invalid definitions fall back to the built-in implementation before construction.
-Startup failure requires successful resource release before built-in recovery.
-Retained cleanup failure leaves a visible unavailable status and a manual Refresh action.
-Shutdown refuses new recovery and waits for pending recovery.
-Page shutdown also cancels initial startup before installed surfaces can mount.
-Recovery cannot construct or mount another implementation after shutdown begins.
+## Installed packages
 
-## External startup loading
+The [package catalog](../src/plugins/desk-runtime.js) runs in `shell-service` as `odk.system.package-catalog`.
+It provides `odk:system/package-catalog/v1`.
+The `odk.system.user-apps` service uses that catalog.
+The Shell reads `odk-user-apps-list` at startup and after `odk-user-apps-changed`.
+The [desk](../internal/desk/state.go) discards older list responses.
 
-The external manifest uses `entry` for a relative browser JavaScript file.
-It retains the same system identity and public port without surface placement fields or a replacement stylesheet.
-The [discovery validator](../src/development-plugins.js) uses the same interface validator as the Renderer adapter.
-Discovery reads declarations without executing browser code in Main.
-The [shared browser loader](../src/renderer/core/development-plugins.js) receives selected entries through the authenticated Renderer discovery channel.
-It accepts at most one desktop entry and validates its declaration before script execution.
-Only that executing script can define its selected identity, exactly once, with a factory function.
-The loader captures the declared manifest independently from the script's factory definition.
-Wrong, duplicate, missing, or failed definitions leave the built-in implementation available.
-Desktop and surface consumers share one loading queue, script identity check, and definition collection.
-Each consumer retains its own declaration checks and definition endpoint.
-The desktop endpoint remains `window.odkUserAppDesktopLoading`; it does not own a separate loading implementation.
-Surface discovery excludes the desktop system identity.
-Conflicting preloaded and external desktop selections reject composition and restore the built-in implementation.
-Shutdown cancels pending entry loading and waits for its operation to settle before releasing the desktop owner.
-Cancellation abandons a pending read-only discovery reply without waiting for Main to return it.
-Late replies cannot execute scripts, and late rejections remain handled.
+An installed App has a page ID of `installed:<id>`.
+A Widget requires a valid placement on an existing grid page.
+The desk sends the logical grid and occupied cells through `odk-user-apps-geometry`.
+The visible columns can change with the window width.
+The desk returns to Home if the current page disappears.
 
-## Evidence and limits
+## Document lifetime
 
-The [independent fixture](../tests/fixtures/user-app-desktop-replacement/entry.js) uses array reconciliation instead of the default keyed map.
-It shares public catalog, sandboxed frame, and grid placement services without calling the default desktop factory.
-The [shared behavior checks](../tests/user-app-desktop-independent.test.js) run the default scenarios against its public mount port.
-These direct port checks do not prove Host loading.
-The [Host checks](../tests/user-app-desktop-plugins.test.js) cover selection, shutdown, malformed controllers, and retained cleanup.
+The [document host](../cmd/odk-shell/documents.go) creates a MyGo WebView for each installed document.
+The service checks the App ID, revision and frame token for `odk-user-apps-mount`.
+The [package server](../internal/packages/server.go) associates the page with its document and message handler.
+A ready message completes startup.
+Failure or timeout releases the document.
+Cleanup detaches the page, destroys the WebView and requests `odk-user-apps-unmount`.
 
-The [Electron checks](../tests/user-app-desktop-plugins-electron.test.js) load the actual Shell and preload in private profiles.
-External modes use actual CLI development links or signed installations and the authenticated discovery plugin.
-They execute the independent browser entry through the same loader that production Shell startup uses.
-Controlled catalog records and protocol responses supply package fixtures.
-Checks cover default and independent factories, invalid declarations, failed startup, cleanup retry, and shutdown during recovery cleanup and startup.
-They retain unchanged frames, built-in views, foreground state, and package counter state across catalog changes.
-They exercise Back through browser pointer input and preserve package state across three Shell themes.
-A wrong App surface role is rejected through the same loading path.
-Both external modes also reject a factory definition with the wrong identity and retain functional built-in desktop composition.
-Shutdown removes discovery access and closes captured native assets before the parent removes the private profile.
-Gated discovery checks exercise shutdown before the authenticated desktop reply returns in both external modes.
-Execution markers are added to private entry copies before signing or linking and confirmed in healthy external modes.
-These checks do not verify package installation or live provider data.
-
-The [production Main checks](../tests/app-manager-main-bootstrap.test.js) start all Main plugins with private state and controlled external inputs.
-Default and trusted development selections mount real catalog snapshots through actual preload, discovery, and the package document protocol.
-The alternative executes its entry marker while the default desktop mount is forbidden.
-A missing alternative entry fails through the same startup path.
-Public package commands move and remove the Widget while retaining the unchanged App frame, counter state, and built-in foreground.
-Renderer shutdown removes installed surfaces; Main shutdown removes its handlers.
-Private accepted snapshots seed this startup check; it does not exercise installation verification or signed desktop selection in production Main.
-
-Authenticated runtime management, runtime replacement, and state transfer are not implemented for this component.
-Theme checks do not establish screenshot equivalence, density, or complete package appearance propagation.
-Physical input, assistive technology, density, raster pixels, and display presentation remain unverified.
-[Native host evidence](PLUGIN_COVERAGE.md#native-installed-desktop-acceptance) records controlled Windows and CM5 composition acceptance.
-[The feature matrix](PLUGIN_FEATURE_MATRIX.md) owns remaining feature gaps.
-[Plugin coverage](PLUGIN_COVERAGE.md) owns recorded command results.
+The WebView runs installed package content only.
+The native desk owns placement, the page indicator and navigation.
+An installed App can request a return through its document handler.
+A Widget has no return callback.
+[User applications](USER_APPLICATIONS.md) defines package verification, permissions and data access.

@@ -32,7 +32,7 @@ function fixture(t) {
 
 test('native selection schema rejects malformed authorization, nested history and dual ownership', t => {
   const { file } = fixture(t)
-  const native = { revision: 'a'.repeat(64), host: 'electron-main', replace: false, grants: ['fixture'], trustAcknowledgedAt: '2026-10-08T00:00:00.000Z' }
+  const native = { revision: 'a'.repeat(64), host: 'shell-service', replace: false, grants: ['fixture'], trustAcknowledgedAt: '2026-10-08T00:00:00.000Z' }
   for (const change of [{ revision: '../escape' }, { host: 'python-agent' }, { replace: 'yes' },
     { grants: ['fixture', 'fixture'] }, { grants: ['invalid permission'] }, { trustAcknowledgedAt: 'invalid' },
     { unknown: true }, { previous: { ...native, previous: native } }, { previous: null }]) {

@@ -16,6 +16,7 @@ test('packaged Widget skill checks pass without a repository-level skill tree', 
     const release = path.join(root, 'releases', 'candidate')
     fs.mkdirSync(path.join(release, 'tests', 'features'), { recursive: true })
     fs.writeFileSync(path.join(release, 'release.json'), JSON.stringify({ id: 'candidate', schemaVersion: 1 }))
+    fs.copyFileSync(path.join(runtime, 'package.json'), path.join(release, 'package.json'))
     fs.cpSync(path.join(sourceRoot, '.agents', 'skills', 'odk-widget'),
       path.join(release, '.agents', 'skills', 'odk-widget'), { recursive: true })
     fs.copyFileSync(path.join(__dirname, 'odk-widget-skill.test.js'),

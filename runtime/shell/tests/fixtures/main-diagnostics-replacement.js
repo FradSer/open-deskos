@@ -76,7 +76,7 @@ function independentMainDiagnostics({ healthPorts = [], runtimePorts = [] } = {}
   }
   return {
     manifest: { schemaVersion: 1, id: 'odk.system.plugin-diagnostics', name: 'Selected Main diagnosis', version: '2.0.0',
-      kind: 'system', host: 'electron-main', provides: [], permissions: ['plugin.diagnostics'],
+      kind: 'system', host: 'shell-service', provides: [], permissions: ['plugin.diagnostics'],
       requires: [...new Set([...declaredHealth, ...runtimePorts])].map(interfaceName => ({ interface: interfaceName, optional: true })) },
     create(ctx) {
       const options = ctx.capability('plugin.diagnostics')
@@ -91,7 +91,7 @@ function independentMainDiagnostics({ healthPorts = [], runtimePorts = [] } = {}
         if (request.pluginId && !selected.length && !runtimes.some(item => item.plugins.some(plugin => plugin.manifest.id === request.pluginId))) {
           return { ok: false, error: runtimes.some(item => item.state === 'unavailable') ? 'runtime-unavailable' : 'unknown-plugin' }
         }
-        return { ok: true, scope: 'electron-main', plugins: selected.map(plugin => {
+        return { ok: true, scope: 'shell-service', plugins: selected.map(plugin => {
           const port = healthPort(plugin.manifest.id)
           return { ...plugin, health: declaredHealth.has(port) && plugin.manifest.provides.some(item => item.interface === port)
             ? health(ctx.get(port)) : { state: 'unknown', reason: 'not-declared' } }

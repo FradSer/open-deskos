@@ -31,11 +31,6 @@ test('raw Open DeskOS Link transport retains token handshake inputs', async () =
   assert.equal(channel.platform, 'win32')
 })
 
-test('Main grants raw Open DeskOS Link transport alongside the default constructor', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8')
-  assert.ok(/'source\.odk-link':\s*\{\s*create:\s*createOdkLinkClient,\s*createTransport:\s*createOdkLinkTransport,\s*options:/.test(main))
-})
-
 test('completion subscription rejects malformed hints and abort joins its only socket', {skip:require('./not-ported').posixOnlyReason('unix-socket'),timeout:3000}, async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'odk-completion-abort-')),endpoint=path.join(root,'s.sock')
   const peers=new Set(),requests=[],hints=[]

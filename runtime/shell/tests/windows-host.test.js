@@ -44,8 +44,8 @@ test('the Windows Shell Host has executable scenarios', () => {
   assert.match(feature, /the panel geometry equals the display bounds/)
   assert.match(feature, /it is asked again while the window is short of the display/)
   assert.match(feature, /it is not movable, resizable, maximizable or minimizable/)
-  assert.match(feature, /the launcher downloads the Electron binary before it starts the shell/)
-  assert.match(feature, /the launcher reports an installation failure before starting the shell/)
+  assert.match(feature, /the launcher runs the release binary from its own directory/)
+  assert.match(feature, /a missing binary stops launch without network access or local builds/)
 })
 
 test('the Windows runbook states which surfaces are ported and which are not', () => {
@@ -78,10 +78,10 @@ test('the Windows runbook states which surfaces are ported and which are not', (
   assert.match(runbook, /pnpm run build:native/)
 
   // The panel covers the display rather than the work area, and it is not a
-  // window the user can drag; both are stated with the measurement that
-  // established them, so a reader can tell a rule from a guess.
-  assert.match(runbook, /panel covers the display, not the work area/)
+  // window the user can drag. The runbook must probe the native process.
+  assert.match(runbook, /Panel must cover the full display/)
   assert.match(runbook, /WS_THICKFRAME/)
+  assert.match(runbook, /Get-Process -Name odk-shell/)
   assert.match(runbook, /not topmost/)
 })
 
@@ -97,29 +97,24 @@ test('the Windows entry points do not require bash', () => {
   assert.match(launcher, /ODK_SHELL_KIOSK/)
   assert.match(launcher, /\.env\.local/)
 
-  // One set of acceptance rules: the CM5 wrapper delegates to the Node script
-  // rather than repeating the checks it performs.
-  const wrapper = read(RUNTIME, 'tests/smoke.sh')
-  assert.match(wrapper, /node tests\/smoke\.mjs/)
-  assert.doesNotMatch(wrapper, /check_tokens\.mjs/)
-
-  const smoke = read(RUNTIME, 'tests/smoke.mjs')
-  assert.match(smoke, /check_tokens\.mjs/)
-  assert.match(smoke, /layout-harness\.mjs/)
+  assert.match(launcher, /'--smoke'/)
+  const start = read(RUNTIME, 'scripts/start-shell.mjs')
+  for (const name of ['Smoke', 'Version', 'Kiosk']) {
+    assert.ok(start.includes("'--" + name.toLowerCase() + "': '-" + name + "'"))
+  }
+  assert.match(read(RUNTIME, 'package.json'), /start-shell\.mjs --smoke/)
 })
 
-test('the Windows launcher downloads Electron before starting when the binary is absent', () => {
+test('the Windows launcher runs only its prebuilt native executable', () => {
   const launcher = read(RUNTIME, 'run.ps1')
-
-  assert.match(launcher, /node_modules\\electron\\install\.js/)
-  assert.match(launcher, /Start-Process -FilePath 'node'.*?-NoNewWindow -Wait -PassThru/)
-  assert.match(launcher, /if \(\$install\.ExitCode -ne 0\)/)
-  assert.match(launcher, /exit \$install\.ExitCode/)
-})
-
-test('pnpm permits the Electron package build on Windows', () => {
-  const workspace = read(RUNTIME, 'pnpm-workspace.yaml')
-  assert.match(workspace, /^  electron: true$/m)
+  const kiosk = read(RUNTIME, 'scripts', 'windows-kiosk.ps1')
+  assert.match(launcher, /Join-Path \$PSScriptRoot 'bin\\odk-shell\.exe'/)
+  assert.match(launcher, /\$env:ODK_SHELL_ROOT = \$PSScriptRoot/)
+  assert.match(launcher, /exit \$LASTEXITCODE/)
+  assert.match(launcher, /'--kiosk'/)
+  assert.match(launcher, /'--smoke'/)
+  assert.doesNotMatch(launcher, /Invoke-WebRequest|Start-Process|node_modules|SkipStyles/)
+  assert.doesNotMatch(kiosk, /SkipStyles/)
 })
 
 test('the supported-host decision is recorded where a reader looks for it', repositoryOnly, () => {

@@ -87,7 +87,7 @@ Devices distinguishes unconfigured, unavailable, synchronizing, and connected Hy
 It shows the selected controller, firmware, clock availability, and plant readings.
 **Remove association** clears the Hydra selection and its cached session.
 The gateway and local watering continue under their existing owners.
-Only registered Shell main frames can change this association.
+Only the native Devices App can request this change through the private Shell channel.
 
 ## Confirmed control
 

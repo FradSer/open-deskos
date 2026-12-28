@@ -73,6 +73,13 @@ function check(manifest) {
   const errors = []
   if (existsSync(join(root, 'pnpm-workspace.yaml'))) errors.push('Root pnpm workspace is not supported: preserve independent installs')
   for (const project of manifest.projects) {
+    if (project.goModule) {
+      const dir = join(root, project.root)
+      const mod = join(dir, 'go.mod')
+      if (!existsSync(mod)) errors.push(`Missing go.mod: ${project.id}`)
+      else if (readFileSync(mod, 'utf8').match(/^module\s+(\S+)/m)?.[1] !== project.goModule) errors.push(`Go module path mismatch: ${project.id}`)
+      if (!existsSync(join(dir, 'go.sum'))) errors.push(`Missing go.sum: ${project.id}`)
+    }
     if (project.lockfile && !existsSync(join(root, project.root, localPath(project.lockfile)))) errors.push(`Missing independent lockfile: ${project.id}`)
   }
   for (const project of manifest.projects.filter(project => project.kind === 'node')) {
@@ -86,10 +93,10 @@ function check(manifest) {
     if (!manifest.projects.some(project => project.kind === 'node' && project.root === (slash(dirname(file)) || '.'))) errors.push(`unregistered Node package: ${dirname(file)}`)
   }
   const boundary = manifest.boundaries?.recommendations
-  const renderer = manifest.boundaries?.rendererRoots ?? []
+  const services = manifest.boundaries?.shellServiceRoots ?? []
   const backends = manifest.boundaries?.backendRoots ?? []
   const sourceRoots = new Set(manifest.projects.filter(project => project.root !== '.').map(project => project.root))
-  for (const directory of renderer) sourceRoots.add(directory)
+  for (const directory of services) sourceRoots.add(directory)
   const sources = new Set([...sourceRoots].flatMap(directory => files(join(root, directory))))
   for (const directory of ['tools', 'tests']) for (const file of files(join(root, directory))) sources.add(file)
   for (const file of sources) {
@@ -97,7 +104,7 @@ function check(manifest) {
     const sourcePath = slash(relative(root, file))
     for (const specifier of imports(readFileSync(file, 'utf8'))) {
       const target = specifier.startsWith('.') ? slash(relative(root, resolve(dirname(file), specifier))) : null
-      if (renderer.some(directory => inside(sourcePath, directory)) && (target && backends.some(directory => inside(target, directory)) || (manifest.boundaries?.backendPackages ?? []).some(name => specifier === name || specifier.startsWith(`${name}/`)))) errors.push(`renderer imports backend: ${sourcePath} -> ${specifier}`)
+      if (services.some(directory => inside(sourcePath, directory)) && (target && backends.some(directory => inside(target, directory)) || (manifest.boundaries?.backendPackages ?? []).some(name => specifier === name || specifier.startsWith(`${name}/`)))) errors.push(`Shell service imports backend: ${sourcePath} -> ${specifier}`)
       if (!boundary) continue
       const internal = inside(sourcePath, boundary.root)
       if (!internal && target && inside(target, boundary.root) && target !== `${boundary.root}/${boundary.entry}`) errors.push(`Use recommendations public entry: ${sourcePath} -> ${specifier}`)

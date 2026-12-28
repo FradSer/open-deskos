@@ -1,6 +1,6 @@
 # Preserved Apple P4 client
 
-This SwiftUI app and macOS CLI serve the P4 research device through USB serial. They are not part of the active Electron Shell. The old Rust companion was a design proposal, not this Swift implementation. iOS and iPadOS cannot supply macOS CGEvent injection. Do not assume the mobile client has host injection, EventKit or package-install capabilities.
+This SwiftUI app and macOS CLI serve the P4 research device through USB serial. They are not part of the active MyGo Shell. The old Rust companion was a design proposal, not this Swift implementation. iOS and iPadOS cannot supply macOS CGEvent injection. Do not assume the mobile client has host injection, EventKit or package-install capabilities.
 
 ## macOS CLI and background checks
 

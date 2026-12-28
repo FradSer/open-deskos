@@ -235,7 +235,7 @@ not an OTA partition write; installer delivery stays file-copy-and-verify.
 
 # Preserved firmware boundary
 
-This is the historical ESP-Claw fork used by P4+C6 research. Supported board-manager targets are Guition JC4880P443C, Waveshare ESP32-S3 Touch LCD 2.8, and M5Stack PaperColor; see [build instructions](README.md). This directory does not define the active Electron Shell release.
+This is the historical ESP-Claw fork used by P4+C6 research. Supported board-manager targets are Guition JC4880P443C, Waveshare ESP32-S3 Touch LCD 2.8, and M5Stack PaperColor; see [build instructions](README.md). This directory does not define the active MyGo Shell release.
 
 ## Removed upstream surfaces
 

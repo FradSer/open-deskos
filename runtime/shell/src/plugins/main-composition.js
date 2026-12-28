@@ -5,7 +5,6 @@ const { createRendererDiagnosticsPlugin } = require('../renderer-diagnostics')
 const { createRendererControlPlugin } = require('../renderer-management')
 const { createHostedPiDiagnosticsPlugin } = require('./hosted-pi-diagnostics')
 const { createFutuRuntimeDiagnosticsPlugin } = require('./futu-runtime-diagnostics')
-const { createRendererDevelopmentPlugin } = require('./renderer-development')
 const { createDiagnosticsPlugin } = require('../plugin-diagnostics')
 const { createPluginControlPlugin } = require('../plugin-control')
 const { createDataSourcePlugins } = require('./data-sources')
@@ -28,7 +27,7 @@ function validateMainReplacement(raw, original) {
 
 function createMainPlugins({ developmentPlugins = [], replacementPlugins = [], onDefaults = () => {}, report = error => console.error(`development composition unavailable: ${error.message}`) } = {}) {
   const sources = [...createDataSourcePlugins(), createPersonalAgentReadingsPlugin()]
-  const systems = [...createSystemChannelPlugins(), createPluginControlPlugin(), createRendererControlPlugin(), createRendererDiagnosticsPlugin(), createHostedPiDiagnosticsPlugin(), createFutuRuntimeDiagnosticsPlugin(), createRendererDevelopmentPlugin()]
+  const systems = [...createSystemChannelPlugins(), createPluginControlPlugin(), createRendererControlPlugin(), createRendererDiagnosticsPlugin(), createHostedPiDiagnosticsPlugin(), createFutuRuntimeDiagnosticsPlugin()]
   const build = extensions => {
     const providers = [...sources, ...extensions]
     const readingPorts = providers.flatMap(plugin => plugin.manifest.provides.filter(port => /^odk:desk-reading\/.+\/v1$/.test(port.interface)).map(port => port.interface))

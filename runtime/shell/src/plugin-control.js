@@ -3,7 +3,7 @@
 const { listenOdkData } = require('./odk-data-control')
 const ID = 'odk.system.plugin-control'
 
-function createPluginControl({ snapshot, inventorySnapshot = snapshot, setEnabled, activate, signal, scope = 'electron-main', protectedIds = [ID] }) {
+function createPluginControl({ snapshot, inventorySnapshot = snapshot, setEnabled, activate, signal, scope = 'shell-service', protectedIds = [ID] }) {
   return { async dispatch(request) {
     if (request?.command === 'inventory') {
       if (Object.keys(request).some(key => !['v', 'id', 'command'].includes(key))) return { ok: false, error: 'invalid-command' }
@@ -27,7 +27,7 @@ function createPluginControl({ snapshot, inventorySnapshot = snapshot, setEnable
     if (!snapshot().some(plugin => plugin.manifest.id === request.pluginId)) return { ok: false, error: 'unknown-plugin' }
     if (['activate', 'restore-default'].includes(request.command)) {
       const restoring = request.command === 'restore-default'
-      if (scope !== 'electron-main' || typeof activate !== 'function') return { ok: false, error: 'activation-unavailable' }
+      if (scope !== 'shell-service' || typeof activate !== 'function') return { ok: false, error: 'activation-unavailable' }
       try {
         const receipt = await activate(request.pluginId, { signal, ...(restoring ? { restoreDefault: true } : {}) })
         const plugin = snapshot().find(plugin => plugin.manifest.id === request.pluginId)
@@ -50,7 +50,7 @@ function createPluginControl({ snapshot, inventorySnapshot = snapshot, setEnable
 function createPluginControlPlugin() {
   return {
     manifest: { schemaVersion: 1, id: ID, name: 'Plugin runtime control', version: '1.0.0',
-      kind: 'system', host: 'electron-main', provides: [], requires: [], permissions: ['plugin.control'] },
+      kind: 'system', host: 'shell-service', provides: [], requires: [], permissions: ['plugin.control'] },
     create(ctx) {
       const config = ctx.capability('plugin.control')
       let server

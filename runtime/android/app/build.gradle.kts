@@ -1,99 +1,94 @@
-import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.FileSystemOperations
-import org.gradle.api.tasks.InputDirectory
-import org.gradle.api.tasks.OutputDirectory
-import org.gradle.api.tasks.PathSensitive
-import org.gradle.api.tasks.PathSensitivity
-import org.gradle.api.tasks.TaskAction
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.gradle.process.ExecOperations
 import javax.inject.Inject
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
 }
 
-// The shared renderer lives with the Shell. Android keeps no copy of it.
 val shellRoot = rootProject.layout.projectDirectory.dir("../shell")
-val shellSource = shellRoot.dir("src")
 
-/**
- * Stages the shared renderer into the APK asset set. The staged tree is a build
- * output, so a renderer change reaches the next build without entering version
- * control.
- */
-abstract class StageRenderer : DefaultTask() {
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val rendererSource: DirectoryProperty
+// Match the NDK and page size that MyGo uses for Android c-shared builds.
+val deskNdk = "28.2.13676358"
 
-    /**
-     * The Shell document loads markdown-it and highlight.js from the Shell's own
-     * dependency install, so the staged tree carries them at that same path.
-     */
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val rendererLibraries: ConfigurableFileCollection
-
-    /** The asset root the WebView asset loader serves at `/assets/`. */
-    @get:OutputDirectory
-    abstract val assetDirectory: DirectoryProperty
-
-    @get:Inject
-    abstract val fileSystem: FileSystemOperations
+abstract class BuildDesk @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:Internal abstract val root: DirectoryProperty
+    @get:Input abstract val ndkHome: Property<String>
+    @get:OutputDirectory abstract val libraries: DirectoryProperty
 
     @TaskAction
-    fun stage() {
-        val styles = rendererSource.file("renderer/uno.css").get().asFile
-        check(styles.isFile) {
-            "Shared renderer styles are missing at " + styles.path +
-                ". Run pnpm install and pnpm styles in runtime/shell first."
-        }
-        val libraries = rendererLibraries.files
-        val markdownIt = libraries.singleOrNull { it.name == "markdown-it.umd.min.js" }
-        val highlightJs = libraries.singleOrNull { it.name == "highlight.min.js" }
-        check(markdownIt != null && markdownIt.isFile && highlightJs != null && highlightJs.isFile) {
-            "Shared renderer libraries are missing. Run pnpm install in runtime/shell first."
-        }
-        fileSystem.sync {
-            // Mirrors the Shell root, so a relative path in the document resolves
-            // here exactly as it does on the other hosts: `web` holds `src`, and
-            // `node_modules` sits beside it.
-            into(assetDirectory)
-            from(rendererSource) {
-                include("plugin-host.js")
-                include("renderer/**")
-                exclude("renderer/themes/liquid-glass-sdk.js")
-                into("web")
+    fun build() {
+        val prebuilt = File(ndkHome.get(), "toolchains/llvm/prebuilt")
+        val bin = prebuilt.listFiles()?.singleOrNull { it.isDirectory }?.resolve("bin")
+            ?: error("Android NDK missing at $prebuilt. Set ANDROID_NDK_HOME.")
+        val targets = listOf(
+            Triple("arm64-v8a", "arm64", "aarch64-linux-android"),
+            Triple("x86_64", "amd64", "x86_64-linux-android"),
+        )
+        for ((abi, arch, triple) in targets) {
+            val driver = "${triple}26-clang" + if (File.separatorChar == '\\') ".cmd" else ""
+            val compiler = bin.resolve(driver)
+            check(compiler.isFile) { "Android NDK compiler missing at $compiler" }
+            val output = libraries.file("$abi/libmygoapp.so").get().asFile
+            output.parentFile.mkdirs()
+            exec.exec {
+                workingDir(root)
+                environment("GOOS", "android")
+                environment("GOARCH", arch)
+                environment("GOWORK", "off")
+                environment("CGO_ENABLED", "1")
+                environment("CC", "\"$compiler\"")
+                environment("CGO_LDFLAGS", "-Wl,-z,max-page-size=16384")
+                commandLine(
+                    "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-buildmode=c-shared",
+                    "-tags=mygo_noinspector,mygo_nodownload",
+                    "-ldflags=-s -w -X github.com/egoist/mygo.production=1 -X runtime.godebugDefault=madvdontneed=1",
+                    "-o", output, "./cmd/odk-shell",
+                )
             }
-            from(markdownIt) { into("node_modules/markdown-it/dist/browser") }
-            from(highlightJs) { into("node_modules/@highlightjs/cdn-assets") }
+            output.parentFile.resolve("libmygoapp.h").delete()
         }
     }
 }
 
-val stageRenderer = tasks.register<StageRenderer>("stageRenderer") {
-    rendererSource.set(shellSource)
-    rendererLibraries.from(
-        shellRoot.file("node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"),
-        shellRoot.file("node_modules/@highlightjs/cdn-assets/highlight.min.js"),
-    )
-    assetDirectory.set(layout.buildDirectory.dir("staged-assets"))
+val buildDesk = tasks.register<BuildDesk>("buildDesk") {
+    root.set(shellRoot)
+    inputs.files(shellRoot.file("go.mod"), shellRoot.file("go.sum"),
+        shellRoot.dir("assets"), shellRoot.dir("cmd"), shellRoot.dir("internal"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    ndkHome.set(providers.environmentVariable("ANDROID_NDK_HOME")
+        .orElse(androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$deskNdk").asFile.path }))
+    libraries.set(layout.buildDirectory.dir("generated/shell"))
+}
+
+val noticeDir = layout.buildDirectory.dir("generated/deskNotices")
+val deskNotices = tasks.register<Sync>("deskNotices") {
+    from(shellRoot.dir("assets")) {
+        include("**/*LICENSE*.txt", "**/*NOTICE*.md")
+        into("notices")
+    }
+    into(noticeDir)
+}
+tasks.named("preBuild") { dependsOn(deskNotices) }
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(buildDesk, BuildDesk::libraries)
+    }
 }
 
 android {
+    ndkVersion = deskNdk
     namespace = "com.odk.shell"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.odk.shell"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 1
+        targetSdk = 36
+        versionCode = 2
         versionName = "0.1.0"
-    }
-
-    buildFeatures {
-        buildConfig = true
     }
 
     compileOptions {
@@ -102,6 +97,7 @@ android {
     }
 
     sourceSets {
+        getByName("main").assets.srcDir(noticeDir)
         getByName("test") {
             // The contract fixture stays where the desk keeps it, so both ends
             // answer to one file instead of two copies.
@@ -116,15 +112,8 @@ kotlin {
     }
 }
 
-androidComponents {
-    onVariants { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(stageRenderer) { it.assetDirectory }
-    }
-}
-
 dependencies {
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.webkit)
+    implementation(project(":mygo"))
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
 }

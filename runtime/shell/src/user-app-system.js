@@ -1,3 +1,5 @@
+'use strict'
+
 const path = require('node:path')
 const { createUserAppStore } = require('./user-app-store')
 const { createUserAppVerifier } = require('./user-app-verifier')
@@ -7,15 +9,9 @@ const { buildUserAppDocument, USER_APP_CSP } = require('./user-app-content')
 const { resolveShellHost } = require('./platform')
 const { readOrCreateToken } = require('./local-channel')
 const { createUserAppApi } = require('./user-app-api')
-const { createUserAppDevices, isActiveDeviceFrame } = require('./user-app-devices')
+const { createUserAppDevices } = require('./user-app-devices')
 const { createUserAppData, loadFutuDisplayGrants } = require('./user-app-data')
 const { FUTU_DISPLAY_READING } = require('./plugins/readings/futu')
-const { NATIVE_PLUGIN_SCHEME, NATIVE_PLUGIN_PRIVILEGES } = require('./native-renderer-assets')
-
-// supportFetchAPI + corsEnabled are what let a sandboxed frame (opaque origin) load the
-// appearance fonts this process serves; without them every font request is a network
-// error rather than a CORS-checked read.
-const USER_APP_SCHEME_PRIVILEGES = { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
 
 /**
  * Where this Shell Host keeps installed Widgets and Apps, and which control
@@ -32,12 +28,57 @@ function resolveUserAppSurface({ env = process.env, host, homedir } = {}) {
   }
 }
 
-function registerUserAppScheme(protocol) {
-  protocol.registerSchemesAsPrivileged([{ scheme: 'odk-user-app', privileges: USER_APP_SCHEME_PRIVILEGES },
-    { scheme: NATIVE_PLUGIN_SCHEME, privileges: NATIVE_PLUGIN_PRIVILEGES }])
+// Only the native Shell can register a document. A token identifies one
+// mount, not one package, so a late operation cannot regain authority when
+// the same revision opens again. Openings occupy a slot until confirmed.
+function createPackageFrames(store, appearancePlugins, stopping) {
+  const frames = new Map()
+  const refused = () => ({ ok: false, error: 'frame-inactive' })
+  function isActive(frame) {
+    return !stopping() && frame?.ready === true && frames.get(frame.frameToken) === frame
+  }
+  async function mount(client, request) {
+    const { appId, revision, frameToken, theme, radius } = request || {}
+    if (typeof appId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(appId)
+        || typeof revision !== 'string' || !/^[a-f0-9]{32}$/.test(revision)
+        || typeof frameToken !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(frameToken)
+        || frames.has(frameToken) || frames.size >= 64) return refused()
+    const frame = { appId, revision, frameToken, client, ready: false }
+    frames.set(frameToken, frame)
+    try {
+      const url = new URL('odk-user-app://app/' + appId + '/' + revision)
+      url.searchParams.set('token', frameToken)
+      if (typeof theme === 'string') url.searchParams.set('theme', theme)
+      if (typeof radius === 'number' || typeof radius === 'string') url.searchParams.set('radius', String(radius))
+      const response = await createUserAppResponse(url.href, store, buildUserAppDocument, USER_APP_CSP, { appearancePlugins })
+      if (!response.ok) return { ok: false, error: 'revision-unavailable' }
+      const html = await response.text()
+      if (stopping() || frames.get(frameToken) !== frame) return refused()
+      frame.ready = true
+      return { ok: true, html }
+    } finally {
+      if (!frame.ready && frames.get(frameToken) === frame) frames.delete(frameToken)
+    }
+  }
+  function unmount(client, request) {
+    const frame = frames.get(request?.frameToken)
+    if (!frame || client !== frame.client) return refused()
+    frames.delete(frame.frameToken)
+    return { ok: true }
+  }
+  const activeOnly = handler => (client, request) => {
+    const frame = frames.get(request?.frameToken)
+    if (!isActive(frame) || frame.client !== client || frame.appId !== request.appId || frame.revision !== request.revision) return refused()
+    return handler(frame, request)
+  }
+  return { mount, unmount, isActive, activeOnly, clear: () => frames.clear() }
 }
 
-async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env = process.env, smokeMode = false, odkData = null, store: selectedStore, isStopping = () => app.isQuitting === true, onCleanup, appearancePlugins, desktopGeometry, deviceGateway, shellDocument, dataGrants = async () => [], readFutuDisplay }) {
+async function startUserAppSystem({
+  ipc, broadcast, env = process.env, host = resolveShellHost({ env }), smokeMode = false,
+  odkData = null, store: selectedStore, isStopping = () => false, onCleanup, appearancePlugins,
+  desktopGeometry, deviceGateway, dataGrants = async () => [], readFutuDisplay,
+}) {
   let stopped = false
   let server = null
   let opening = null
@@ -48,7 +89,8 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   let packageData = null
   const releases = new Set()
   const pending = new Set()
-  const stopping = () => stopped || isStopping() || app.isQuitting === true
+  const stopping = () => stopped || isStopping()
+  let frames
   const execute = (action, unavailable = () => ({ ok: false, error: 'application-store-unavailable' })) => {
     if (stopping()) return unavailable()
     const value = action()
@@ -60,6 +102,7 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   }
   const stop = () => {
     stopped = true
+    frames?.clear()
     packageData?.close()
     if (releasing) return releasing
     releasing = (async () => {
@@ -84,17 +127,16 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
     })().finally(() => { releasing = null })
     return releasing
   }
-  if (onCleanup) onCleanup(stop)
-  else app.once('before-quit', () => { void stop().catch(error => console.error(error.message)) })
-  const host = resolveShellHost({ env })
+  onCleanup(stop)
   const surface = resolveUserAppSurface({ host })
-  if (!selectedStore) verifier = createUserAppVerifier({ electronPath: process.execPath })
+  if (!selectedStore && !smokeMode) verifier = createUserAppVerifier()
   const store = smokeMode
     ? { list: async () => [], getContent: async () => ({ ok: false, error: 'not-found' }) }
     : selectedStore || createUserAppStore({ workspace: env.ODK_WORKSPACE, stateDir: surface.stateDir, verify: bundle => verifier.verify(bundle),
       ...(desktopGeometry ? { getDesktopGeometry: desktopGeometry.read } : {}) })
-  const hostState = resolveShellHost({ env }).stateDir
-  const isActive = identity => !stopping() && isActiveDeviceFrame(identity.event, identity, BrowserWindow.getAllWindows(), shellDocument)
+  const hostState = host.stateDir
+  frames = createPackageFrames(store, appearancePlugins, stopping)
+  const { isActive, activeOnly } = frames
   packageApi = createUserAppApi({ store, publicDns: env.ODK_PACKAGE_API_PUBLIC_DNS === 'cloudflare', stateDir: hostState, runtimeDir: env.XDG_RUNTIME_DIR, isActive })
   packageDevices = createUserAppDevices({ store, gateway: deviceGateway, grantsFile: path.join(hostState, 'device-grants.json'), isActive })
   packageData = createUserAppData({ store, registry: odkData?.registry, readFutuDisplay })
@@ -121,7 +163,7 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   const refreshFutuGrants = grantRefresh(() => loadFutuDisplayGrants(futuGrantsFile), packageData.replaceFutuDisplayGrants)
   const control = createUserAppControl(store, () => {
     if (stopping()) return
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('odk-user-apps-changed')
+    broadcast('odk-user-apps-changed')
     // An installed revision drives which packages may answer, so a new, replaced
     // or removed revision re-registers what those packages may publish.
     if (odkData) void Promise.resolve(execute(() => odkData.syncPackages())).catch(() => {
@@ -129,50 +171,42 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
     })
   })
   const bind = (channel, handler) => {
-    ipcMain.handle(channel, (...args) => execute(() => handler(...args)))
-    releases.add(() => ipcMain.removeHandler(channel))
+    ipc.handle(channel, (...args) => execute(() => handler(...args)))
+    releases.add(() => ipc.removeHandler(channel))
   }
   if (desktopGeometry) {
-    const geometryReport = (event, pages) => {
-      if (stopping()) return { ok: false }
-      const win = BrowserWindow.getAllWindows().find(win => win.webContents === event.sender)
-      if (!win || event.senderFrame !== win.webContents.mainFrame) return { ok: false }
-      try {
-        if (require('node:url').fileURLToPath(new URL(event.senderFrame.url)) !== path.join(__dirname, 'renderer', 'index.html')) return { ok: false }
-      } catch { return { ok: false } }
-      const changed = desktopGeometry.update(pages)
-      if (changed) for (const target of BrowserWindow.getAllWindows()) target.webContents.send('odk-user-apps-changed')
+    bind('odk-user-apps-geometry', (_client, pages) => {
+      if (desktopGeometry.update(pages)) broadcast('odk-user-apps-changed')
       return { ok: true }
-    }
-    ipcMain.on('odk-user-apps-geometry', geometryReport)
-    releases.add(() => ipcMain.removeListener('odk-user-apps-geometry', geometryReport))
-  }
-  bind('odk-user-apps-api', (event, request) => {
-    const identity = { appId: request?.appId, revision: request?.revision, frameToken: request?.frameToken, event }
-    return packageApi.read(identity.appId, identity.revision, request?.sourceId, identity, request?.invocation)
-  })
-  bind('odk-user-apps-read-data', (event, request) => {
-    const identity = { appId: request?.appId, revision: request?.revision, frameToken: request?.frameToken }
-    return packageData.read(identity.appId, identity.revision, request?.readingId, {
-      refreshGrants: request?.readingId === FUTU_DISPLAY_READING ? refreshFutuGrants : refreshDataGrants,
-      isActive: () => !stopping() && isActiveDeviceFrame(event, identity, BrowserWindow.getAllWindows(), shellDocument),
     })
-  })
-  bind('odk-user-apps-device', (event, value) => {
-    const identity = { appId: value?.appId, revision: value?.revision, frameToken: value?.frameToken, event }
-    const request = value?.request
+  }
+  bind('odk-user-apps-mount', frames.mount)
+  bind('odk-user-apps-unmount', frames.unmount)
+  bind('odk-user-apps-api', activeOnly(async (frame, request) => {
+    const result = await packageApi.read(frame.appId, frame.revision, request.sourceId, frame, request.invocation)
+    return isActive(frame) ? result : { ok: false, error: 'frame-inactive' }
+  }))
+  bind('odk-user-apps-read-data', activeOnly((frame, request) => {
+    return packageData.read(frame.appId, frame.revision, request.readingId, {
+      refreshGrants: request.readingId === FUTU_DISPLAY_READING ? refreshFutuGrants : refreshDataGrants,
+      isActive: () => isActive(frame),
+    })
+  }))
+  bind('odk-user-apps-device', activeOnly((frame, { request }) => {
     if (!request || typeof request !== 'object' || Array.isArray(request)) return { ok: false, error: 'invalid-device-request' }
-    if (request.type === 'read' && Object.keys(request).length === 1) return packageDevices.read(identity)
-    if (request.type === 'send' && Object.keys(request).length === 3) return packageDevices.send(identity, request.peer, request.payload)
+    if (request.type === 'read' && Object.keys(request).length === 1) return packageDevices.read(frame)
+    if (request.type === 'send' && Object.keys(request).length === 3) return packageDevices.send(frame, request.peer, request.payload)
     return { ok: false, error: 'invalid-device-request' }
-  })
+  }))
   bind('odk-user-apps-list', () => control.dispatch({ command: 'list' }))
-  bind('odk-user-apps-dispatch', (_event, request) => control.dispatch(request))
-  bind('odk-user-apps-publish', (_event, request) => odkData?.registry.publish(request?.appId, request?.data) ?? { ok: false, error: 'unknown-reading' })
-  protocol.handle('odk-user-app', request => execute(
-    () => createUserAppResponse(request.url, store, buildUserAppDocument, USER_APP_CSP, { appearancePlugins }),
-    () => new Response('Application runtime unavailable', { status: 503 })))
-  releases.add(() => protocol.unhandle('odk-user-app'))
+  bind('odk-user-apps-dispatch', (_client, request) => control.dispatch(request))
+  bind('odk-user-apps-publish', activeOnly((frame, request) => {
+    if (!store.withCurrentRevision) return { ok: false, error: 'revision-unavailable' }
+    return store.withCurrentRevision(frame.appId, frame.revision, () => {
+      if (!isActive(frame)) return { ok: false, error: 'frame-inactive' }
+      return odkData?.registry.publish(frame.appId, request.data) ?? { ok: false, error: 'unknown-reading' }
+    })
+  }))
   if (smokeMode || !surface.controlEndpoint) return
   try {
     if (stopping()) return
@@ -190,4 +224,4 @@ async function startUserAppSystem({ app, ipcMain, protocol, BrowserWindow, env =
   if (stopping()) await stop()
 }
 
-module.exports = { registerUserAppScheme, startUserAppSystem, resolveUserAppSurface, USER_APP_SCHEME_PRIVILEGES }
+module.exports = { startUserAppSystem, resolveUserAppSurface }

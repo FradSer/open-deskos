@@ -53,20 +53,39 @@ test('kiosk launcher resolves the active immutable release before falling back t
   assert.match(launcher, /ODK_RUNTIME_ROOT:-\/opt\/odk/)
   assert.match(launcher, /ACTIVE_RELEASE="\$\{RUNTIME_ROOT\}\/current"/)
   assert.match(launcher, /if \[ -d "\$\{ACTIVE_RELEASE\}" \]/)
-  assert.match(launcher, /DIR="\$\(CDPATH= cd -- "\$\{ACTIVE_RELEASE\}"/)
+  assert.match(launcher, /DIR="\$\(CDPATH='' cd -- "\$\{ACTIVE_RELEASE\}"/)
 })
 
 test('CM5 kiosk enables hardware acceleration by default and allows software fallback via environment', () => {
-  assert.match(launcher, /ODK_SKIP_STYLE_BUILD=1/)
   assert.match(launcher, /LIBGL_ALWAYS_SOFTWARE="\$\{LIBGL_ALWAYS_SOFTWARE:-0\}"/)
-  assert.match(launcher, /ELECTRON_EXTRA_LAUNCH_ARGS="\$\{ELECTRON_EXTRA_LAUNCH_ARGS:-\}"/)
-  assert.match(launcher, /\.\/run\.sh --kiosk \$\{ELECTRON_EXTRA_LAUNCH_ARGS\}/)
-  assert.match(launcher, /SingletonLock/)
-  assert.match(launcher, /SingletonCookie/)
-  assert.match(launcher, /SingletonSocket/)
+  assert.match(launcher, /\.\/run\.sh --kiosk >>/)
+  assert.doesNotMatch(launcher, /SingletonLock|SingletonCookie|SingletonSocket|EXTRA_LAUNCH_ARGS/)
 })
 
-test('kiosk launcher hides the X11 pointer and disables screen blanking before starting Electron', () => {
+test('the Shell launcher uses its prebuilt binary and ignores local settings for smoke and version', {
+  skip: posixOnlyReason('cm5-tooling'),
+}, t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk native launch ')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const run = path.join(root, 'run.sh')
+  fs.copyFileSync(path.join(__dirname, '../run.sh'), run)
+  fs.writeFileSync(path.join(root, '.env.local'), 'FIXTURE=local\nODK_SHELL_ROOT=/wrong\n')
+  fs.mkdirSync(path.join(root, 'bin'))
+  fs.writeFileSync(path.join(root, 'bin', 'odk-shell'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$ODK_SHELL_ROOT" "$FIXTURE" "$@"\nexit 17\n', { mode: 0o755 })
+  const launch = args => spawnSync('bash', [run, ...args], {
+    env: { PATH: process.env.PATH, ODK_SHELL_ROOT: '/unrelated', FIXTURE: 'inherited', WAYLAND_DISPLAY: 'fixture' },
+    encoding: 'utf8',
+  })
+  for (const [options, fixture] of [[[], 'local'], [['--kiosk', 'one argument'], 'local'], [['--smoke'], 'inherited'], [['--version'], 'inherited']]) {
+    const result = launch(options)
+    assert.equal(result.status, 17, result.stderr)
+    assert.deepEqual(result.stdout.trim().split('\n'), [root, root, fixture, ...options])
+  }
+  fs.unlinkSync(path.join(root, 'bin', 'odk-shell'))
+  assert.equal(launch([]).status, 1)
+})
+
+test('kiosk launcher hides the X11 pointer and disables screen blanking before starting the native window', () => {
   assert.match(launcher, /command -v unclutter/)
   assert.match(launcher, /unclutter\s+-idle\s+0\.1\s+-root/)
   assert.match(launcher, /command -v xset/)
@@ -80,26 +99,38 @@ test('kiosk launcher hides the X11 pointer and disables screen blanking before s
 test('CM5 startup selects RGB and resets scanout before disabling DPMS', { skip: posixOnlyReason('cm5-tooling') }, t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-display-color-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const bin = path.join(root, 'bin')
   const scripts = path.join(root, 'scripts')
-  fs.mkdirSync(bin)
   fs.mkdirSync(scripts)
   fs.copyFileSync(launcherPath, path.join(scripts, 'start-kiosk.sh'))
   const log = path.join(root, 'commands')
-  const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
-  stub('uname', 'echo aarch64')
-  stub('xrandr', `echo "xrandr $*" >> '${log}'; if [ "$1" = --prop ]; then printf 'HDMI-1 connected primary 1920x1280+0+0\\n\\tcolor_format: yuv444\\n\\tcolor_depth: 24bit\\n'; fi`)
-  stub('xset', `echo "xset $*" >> '${log}'`)
-  stub('openbox', 'exit 0')
-  stub('unclutter', 'exit 0')
-  fs.writeFileSync(path.join(root, 'run.sh'), '#!/bin/sh\nkill -TERM "$PPID"\n', { mode: 0o755 })
-  const result = spawnSync('bash', [path.join(scripts, 'start-kiosk.sh')], {
-    env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, ODK_RUNTIME_ROOT: path.join(root, 'missing-release'), DISPLAY: ':fixture' },
-    timeout: 5000,
-    encoding: 'utf8',
-  })
-  assert.equal(result.signal, 'SIGTERM', result.stderr)
-  const calls = fs.readFileSync(log, 'utf8')
-  assert.match(calls, /xrandr --output HDMI-1 --set color_format rgb --set color_depth 24bit/)
-  assert.match(calls, /xset dpms force off\nxset dpms force on\nxset -dpms/)
+  // Execute the full launcher with local command doubles. Stop on the first launch
+  // so a timeout can never masquerade as an intentional termination signal.
+  const commands = `
+    uname() { echo aarch64; }
+    xrandr() {
+      echo "xrandr $*" >> "$CALLS"
+      if [ "$1" = --prop ]; then
+        printf 'HDMI-1 connected primary 1920x1280+0+0\\n\\tcolor_format: yuv444\\n\\tcolor_depth: 24bit\\n'
+      fi
+    }
+    xset() { echo "xset $*" >> "$CALLS"; }
+    openbox() { :; }
+    unclutter() { :; }
+    function ./run.sh { echo "run $* $LIBGL_ALWAYS_SOFTWARE" >> "$CALLS"; exit 0; }
+    source "$1"
+  `
+  for (const software of ['', '1']) {
+    fs.writeFileSync(log, '')
+    const result = spawnSync('bash', ['-c', commands, 'fixture', path.join(scripts, 'start-kiosk.sh')], {
+      env: { PATH: process.env.PATH, HOME: root, ODK_RUNTIME_ROOT: path.join(root, 'missing-release'), DISPLAY: ':fixture',
+        LIBGL_ALWAYS_SOFTWARE: software, CALLS: log },
+      timeout: 5000,
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.error?.message || result.stderr)
+    const calls = fs.readFileSync(log, 'utf8')
+    assert.match(calls, /xrandr --output HDMI-1 --set color_format rgb --set color_depth 24bit/)
+    assert.match(calls, /xset dpms force off\nxset dpms force on\nxset -dpms/)
+    assert.equal(calls.trim().split('\n').at(-1), 'run --kiosk ' + (software || '0'))
+  }
 })

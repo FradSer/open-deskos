@@ -7,7 +7,7 @@ const REASONS = new Set(['provider-unavailable', 'capability-unavailable', 'ambi
 function createFutuRuntimeDiagnosticsPlugin() {
   return {
     manifest: { schemaVersion: 1, id: 'odk.system.futu-runtime-diagnostics', name: 'Futu runtime diagnosis',
-      version: '1.0.0', host: 'electron-main', kind: 'system', permissions: [],
+      version: '1.0.0', host: 'shell-service', kind: 'system', permissions: [],
       provides: [{ interface: FUTU_RUNTIME_PORT }], requires: [{ interface: DESK_PORTS.futu, optional: true }] },
     create(ctx) {
       return { ports: { [FUTU_RUNTIME_PORT]: { async snapshot() {

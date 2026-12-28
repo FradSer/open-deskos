@@ -20,7 +20,7 @@ function fixture(t) {
   fs.mkdirSync(folder)
   const env = { ODK_CONFIG_DIR: path.join(root, 'config') }
   const marker = path.join(root, 'executed')
-  const manifest = { schemaVersion: 1, id: 'odk.test.development', name: 'Development fixture', version: '1.0.0', kind: 'service', host: 'electron-main', entry: 'entry.cjs', permissions: ['fixture'], provides: [{ interface: 'odk:test-development/v1' }] }
+  const manifest = { schemaVersion: 1, id: 'odk.test.development', name: 'Development fixture', version: '1.0.0', kind: 'service', host: 'shell-service', entry: 'entry.cjs', permissions: ['fixture'], provides: [{ interface: 'odk:test-development/v1' }] }
   const write = value => fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify(value))
   write(manifest)
   fs.writeFileSync(path.join(folder, 'entry.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed'); exports.create = ctx => ({ ports: { 'odk:test-development/v1': ctx.capability('fixture') } })`)
@@ -195,7 +195,7 @@ test('development discovery rejects capability escalation and entry path escape 
 
 test('Main composition discovers development readings and preserves its default on conflicts', () => {
   const port = 'odk:desk-reading/development/v1'
-  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.development', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: port }], requires: [], permissions: [] }, create() { throw Error('preflight must not execute') } }
+  const extension = { manifest: { schemaVersion: 1, id: 'odk.test.development', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: port }], requires: [], permissions: [] }, create() { throw Error('preflight must not execute') } }
   const result = createMainPlugins({ developmentPlugins: [extension] })
   assert.ok(result.find(plugin => plugin.manifest.id === 'odk.system.data').manifest.requires.some(requirement => requirement.interface === port))
   const baseline = createMainPlugins().map(plugin => plugin.manifest)
@@ -447,7 +447,7 @@ test('linked Futu replacement retains catalog service identities through dynamic
   assert.equal(main(['link', f.folder, '--trust', '--replace'], f.env), 0)
   const definitions = loadDevelopmentPlugins(readConfig(resolveConfigPath(f.env)))
   const composed = createPluginHost()
-  composed.register({ manifest: { schemaVersion: 1, id: 'odk.test.catalog', name: 'Catalog fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: DESK_PORTS.catalog }] }, create: () => ({ ports: { [DESK_PORTS.catalog]: {} } }) })
+  composed.register({ manifest: { schemaVersion: 1, id: 'odk.test.catalog', name: 'Catalog fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: DESK_PORTS.catalog }] }, create: () => ({ ports: { [DESK_PORTS.catalog]: {} } }) })
   definitions.forEach(plugin => composed.register(plugin))
   await composed.start()
   assert.equal(composed.list().find(plugin => plugin.manifest.id === original.manifest.id).state, 'running')

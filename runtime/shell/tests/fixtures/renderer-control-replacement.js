@@ -6,7 +6,7 @@ const { listenOdkData } = require('../../src/odk-data-control')
 function independentRendererControl() {
   return {
     manifest: { schemaVersion: 1, id: 'odk.system.renderer-control', name: 'Selected Renderer control channel', version: '2.0.0',
-      kind: 'system', host: 'electron-main', provides: [], requires: [], permissions: ['system.renderer-control'] },
+      kind: 'system', host: 'shell-service', provides: [], requires: [], permissions: ['system.renderer-control'] },
     create(ctx) {
       const options = ctx.capability('system.renderer-control')
       const control = createRendererManagement({ ...options, signal: ctx.signal })

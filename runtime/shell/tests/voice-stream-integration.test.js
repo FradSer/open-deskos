@@ -65,3 +65,81 @@ test('resident transcription and partial reply reach the Shell before completion
   assert.equal(final.transcript, transcript)
   assert.equal(final.message, '## 项目\n整理完成')
 })
+
+for (const relay of [false, true]) test(`busy resident refuses ${relay ? 'relayed' : 'direct'} microphone and approval requests before dispatch`, { timeout: 5000 }, async t => {
+  const { personalAgentService, until } = require('./helpers/personal-agent-service')
+  const { integrationURL } = require('./helpers/repo-root')
+  const load = file => import(integrationURL('personal-agent/src/' + file, __dirname))
+  const { listen } = await load('socket.mjs')
+  const { PersonalAgentService } = await load('service.mjs')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-mic-busy-'))
+  const hub = path.join(dir, 'hub.sock'), local = path.join(dir, 'relay.sock')
+  const piConfig = { busy: false, disconnect() {}, request(command) {
+    this.busy = command.action === 'login'
+    return this.busy ? { login: { state: 'prompt' } } : {}
+  } }
+  let captures = 0
+  const decisions = []
+  const service = new PersonalAgentService({
+    record: async () => { captures++; throw Error('No capture') },
+    prompt: async () => 'Next answer',
+  })
+  const watch = {
+    responding: false, interact() {},
+    async respond(id, decision, confirmation) { decisions.push({ id, decision, confirmation }) },
+  }
+  service.attachWatch(watch)
+  service.setState('idle', 'Existing answer')
+  const server = await listen(hub, service, { piConfig })
+  const owner = createPersonalAgentClient({ socketPath: hub })
+  const client = createPersonalAgentClient({ socketPath: relay ? local : hub })
+  const channel = personalAgentService(client)
+  let display
+  t.after(async () => {
+    owner.stop()
+    await channel.close()
+    await display?.close()
+    await server.close()
+    await service.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  if (relay) {
+    const { connect } = require('node:net')
+    const { createDisplayRelay } = await load('display-relay.mjs')
+    const { createDisplayVoice } = await load('display-voice.mjs')
+    display = await createDisplayRelay({ endpoint: local, stateDir: dir, alias: 'fixture',
+      connect: () => connect(hub),
+      createVoice: options => createDisplayVoice({ ...options, record: async () => { captures++; throw Error('No capture') } }),
+    })
+  }
+  owner.start()
+  await waitFor(owner, state => state.state === 'idle')
+  await channel.start()
+  await until(() => channel.snapshot().state === 'idle', 'Initial status missing', 1000)
+  await owner.configure({ action: 'login' })
+  assert.equal((await channel.call('toggle')).accepted, true)
+  await until(() => channel.snapshot().voiceFailure === 'configuration', 'Missing configuration refusal', 1000)
+  assert.equal(channel.snapshot().state, 'idle')
+  assert.equal(channel.snapshot().message, 'Existing answer')
+  assert.equal(captures, 0)
+  assert.equal(owner.snapshot().voiceFailure, undefined)
+  assert.equal(client.snapshot().toggleRefusal, undefined)
+  const decision = { type: 'proposal_respond', id: require('node:crypto').randomUUID(), decision: 'accept', confirmation: 'Confirm' }
+  const refused = { accepted: false, delivery: 'refused' }
+  assert.deepEqual(await channel.call('proposal', decision), refused)
+  await owner.configure({ action: 'cancel' })
+  watch.responding = true
+  assert.equal((await channel.call('toggle')).accepted, true)
+  await until(() => channel.snapshot().voiceFailure === 'busy', 'Missing active suggestion refusal', 1000)
+  assert.equal(captures, 0)
+  assert.deepEqual(await channel.call('proposal', decision), refused)
+  watch.responding = false
+  service.setState('thinking')
+  assert.deepEqual(await channel.call('proposal', decision), refused)
+  service.setState('idle')
+  assert.deepEqual(decisions, [])
+  assert.deepEqual(await channel.call('proposal', decision), { accepted: true, delivery: 'accepted' })
+  assert.deepEqual(decisions, [{ id: decision.id, decision: decision.decision, confirmation: decision.confirmation }])
+  assert.equal((await channel.call('text', 'Next turn')).accepted, true)
+  await until(() => channel.snapshot().message === 'Next answer', 'The next turn remained blocked', 1000)
+})

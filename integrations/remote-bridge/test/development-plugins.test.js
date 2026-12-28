@@ -143,7 +143,7 @@ test('operational CLI starts external USB, serves diagnosis, and releases resour
 test('selection rejects changes to transport ports, authority, and USB policy before entry execution', async t => {
   const selection = await selected(t)
   const changes = [
-    manifest => { manifest.host = 'electron-main' },
+    manifest => { manifest.host = 'shell-service' },
     manifest => { manifest.kind = 'service' },
     manifest => { manifest.permissions = ['network'] },
     manifest => { manifest.provides[0].interface = 'odk:remote/other/v1' },

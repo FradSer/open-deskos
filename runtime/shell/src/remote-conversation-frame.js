@@ -7,7 +7,7 @@ const text=(value,n)=>typeof value==='string' && value.length<=n && !/[\x00-\x08
 const nativeName=value=>text(value,160) && value.trim()===value && !/[\r\n\t\x7f\u2028\u2029]/.test(value)
 const states=new Set(['disabled','live','partial','stale','unavailable'])
 const unavailable=()=>({state:'unavailable',messages:[]})
-/** This projection has no actions. Only bounded conversation text and source references reach the renderer. */
+/** This projection has no actions. Only bounded conversation text and source references reach the native conversation. */
 function parseRemoteConversation(value) {
   if(!value || !states.has(value.state) || !Array.isArray(value.messages) || value.messages.length>8 || Buffer.byteLength(JSON.stringify(value))>65536)return unavailable()
   for(const key of ['omittedReplies','expiredReplies'])if(value[key]!==undefined && (!Number.isSafeInteger(value[key]) || value[key]<0))return unavailable()

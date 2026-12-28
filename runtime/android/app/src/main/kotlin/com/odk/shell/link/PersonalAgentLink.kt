@@ -14,7 +14,13 @@ sealed class LinkState {
     data class Dropped(val reason: String) : LinkState()
 }
 
-data class SubmitOutcome(val accepted: Boolean, val reason: String?)
+data class SubmitOutcome(val accepted: Boolean, val reason: String?, val uncertain: Boolean = false)
+
+interface AgentLink {
+    fun start()
+    fun stop()
+    fun submit(text: String, replyTo: JSONObject? = null): SubmitOutcome
+}
 
 /**
  * The one outbound link the phone holds to its desk.
@@ -29,7 +35,7 @@ class PersonalAgentLink(
     private val sessionId: String,
     private val onFrame: (JSONObject, Boolean) -> Unit,
     private val onState: (LinkState) -> Unit,
-) {
+) : AgentLink {
     private class PendingSubmit(val requestId: String, val firstFrameSHA256: String) {
         val challenge = CountDownLatch(1)
         val receipt = CountDownLatch(1)
@@ -52,7 +58,7 @@ class PersonalAgentLink(
 
     fun isDevelopment(): Boolean = development
 
-    fun start() {
+    override fun start() {
         if (!running.compareAndSet(false, true)) return
         worker = Thread({ loop() }, "odk-personal-agent-link").apply {
             isDaemon = true
@@ -60,14 +66,15 @@ class PersonalAgentLink(
         }
     }
 
-    fun stop() {
+    override fun stop() {
         running.set(false)
+        worker?.interrupt()
         closeSocket()
         failPending("The link was closed")
     }
 
     /** One owner turn at a time, answered by the desk's own generator. */
-    fun submit(text: String, replyTo: JSONObject? = null): SubmitOutcome {
+    override fun submit(text: String, replyTo: JSONObject?): SubmitOutcome {
         if (text.trim().isEmpty() || text.toByteArray(Charsets.UTF_8).size > 16 * 1024 || Regex("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]").containsMatchIn(text)) return SubmitOutcome(false, "Invalid owner text")
         if (replyTo != null && !PersonalAgentProtocol.validReplyTo(replyTo)) return SubmitOutcome(false, "Invalid reply reference")
         val credential = config.controlCredential ?: return SubmitOutcome(false, NO_CONTROL)
@@ -85,13 +92,13 @@ class PersonalAgentLink(
             }
             val nonce = request.nonce ?: return SubmitOutcome(false, request.reason ?: "The desk did not open a challenge")
             val proof = PersonalAgentProtocol.proof(credential, PersonalAgentProtocol.transcript(nonce, request.firstFrameSHA256))
-            if (!writeLine(PersonalAgentProtocol.submit(request.requestId, proof))) return SubmitOutcome(false, NO_LINK)
+            if (!writeLine(PersonalAgentProtocol.submit(request.requestId, proof))) return SubmitOutcome(false, NO_LINK, uncertain = true)
             if (!request.receipt.await(RECEIPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                return SubmitOutcome(false, "The desk did not confirm the turn")
+                return SubmitOutcome(false, "The desk did not confirm the turn", uncertain = true)
             }
-            return SubmitOutcome(request.accepted == true, request.reason)
+            return SubmitOutcome(request.accepted == true, request.reason, uncertain = request.accepted == null)
         } catch (_: InterruptedException) {
-            return SubmitOutcome(false, "The turn was cancelled")
+            return SubmitOutcome(false, "The turn was cancelled", uncertain = true)
         } finally {
             synchronized(submitLock) { pendingSubmit = null }
         }
@@ -102,8 +109,10 @@ class PersonalAgentLink(
             try {
                 onState(LinkState.Connecting)
                 val connection = Socket()
-                connection.connect(InetSocketAddress(config.host, config.port), CONNECT_TIMEOUT_MS)
                 socket = connection
+                if (!running.get()) return
+                connection.connect(InetSocketAddress(config.host, config.port), CONNECT_TIMEOUT_MS)
+                if (!running.get()) return
                 output = connection.outputStream
                 writeLine(PersonalAgentProtocol.hello(machine, sessionId, config.reportToken))
                 attempt = 0
@@ -163,7 +172,7 @@ class PersonalAgentLink(
             PersonalAgentProtocol.RECEIPT -> {
                 pendingSubmit?.let { request ->
                     if (record.optString("requestId") == request.requestId) {
-                        request.accepted = PersonalAgentProtocol.acceptedOf(record) == true
+                        request.accepted = PersonalAgentProtocol.acceptedOf(record)
                         request.receipt.countDown()
                     }
                 }
@@ -178,6 +187,7 @@ class PersonalAgentLink(
                 }
                 if (named.isNotEmpty() && named != request.requestId) return
                 request.reason = reason
+                // After submission, only a receipt can establish delivery.
                 request.challenge.countDown()
                 request.receipt.countDown()
             }

@@ -20,7 +20,7 @@ const run = promisify(execFile)
 const id = 'odk.test.activation'
 const port = 'odk:test/activation/v1'
 const manifest = { schemaVersion: 1, id, name: 'Activation fixture', version: '1.0.0', kind: 'service',
-  host: 'electron-main', entry: 'entry.cjs', provides: [{ interface: port }], requires: [], permissions: ['fixture'] }
+  host: 'shell-service', entry: 'entry.cjs', provides: [{ interface: port }], requires: [], permissions: ['fixture'] }
 
 async function fixture(t, { channel = false, load } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-activate-'))
@@ -30,12 +30,12 @@ async function fixture(t, { channel = false, load } = {}) {
   const keys = crypto.generateKeyPairSync('ed25519')
   env.ODK_NATIVE_KEYRING = path.join(root, 'publishers.json')
   const policy = { schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [id], hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [id], hosts: ['shell-service'],
   } } }
   await fs.writeFile(env.ODK_NATIVE_KEYRING, JSON.stringify(policy))
   const platform = resolveShellHost({ env })
   const store = createNativePluginStore({ stateDir: path.join(platform.stateDir, 'plugins/native'),
-    keyring: new Map([['fixture', { publicKey: keys.publicKey, identities: [id], hosts: ['electron-main'] }]]) })
+    keyring: new Map([['fixture', { publicKey: keys.publicKey, identities: [id], hosts: ['shell-service'] }]]) })
   const manager = createNativePluginManager({ store, configPath })
   async function select(version, { fail = false } = {}) {
     const source = path.join(root, version)
@@ -65,7 +65,7 @@ async function fixture(t, { channel = false, load } = {}) {
     if (trace.failDefault) throw Error('private default failure')
     return { ports: { [port]: { version: 'default' } } } } })
   host.register({ manifest: { schemaVersion: 1, id: 'odk.test.consumer', name: 'Consumer', version: '1.0.0',
-    kind: 'service', host: 'electron-main', provides: [], requires: [{ interface: port }], permissions: [] },
+    kind: 'service', host: 'shell-service', provides: [], requires: [{ interface: port }], permissions: [] },
     create(ctx) { trace.push(`consumer:${ctx.get(port).version}`); ctx.onCleanup(() => trace.push('cleanup:consumer')); return {} } })
   if (channel) host.register(createPluginControlPlugin())
   const { createNativeRuntimeActivator } = require('../src/native-runtime-activation')
@@ -85,7 +85,7 @@ test('Main activation rereads signed revisions, restarts consumers, and preserve
   for (const version of ['2.0.0', '3.0.0']) {
     const revision = version === '2.0.0' ? readConfig(f.configPath).plugins[id].native.revision : await f.select(version)
     const before = await fs.readFile(f.configPath, 'utf8')
-    assert.deepEqual(await f.control.dispatch(request), { ok: true, scope: 'electron-main', pluginId: id,
+    assert.deepEqual(await f.control.dispatch(request), { ok: true, scope: 'shell-service', pluginId: id,
       revision, version, state: 'running' })
     assert.equal(f.host.get(port).version, version)
     assert.equal(await fs.readFile(f.configPath, 'utf8'), before)
@@ -103,7 +103,7 @@ test('activation refuses changed trust, grants, host, disabled state, policy, an
       const selection = config.plugins[id].native
       if (change === 'trust') selection.trustAcknowledgedAt = 'invalid'
       if (change === 'grants') selection.grants = []
-      if (change === 'host') selection.host = 'electron-renderer'
+      if (change === 'host') selection.host = 'shell-ui'
       if (change === 'disabled') config.plugins[id].enabled = false
       if (change === 'missing-selection') delete config.plugins[id].native
       if (change === 'runtime-disabled') await f.host.setEnabled(id, false)
@@ -252,7 +252,7 @@ test('default restoration rebuilds consumers without publisher access or saved-s
   await f.control.dispatch(request)
   await fs.writeFile(f.env.ODK_NATIVE_KEYRING, 'invalid policy')
   const before = await fs.readFile(f.configPath, 'utf8')
-  assert.deepEqual(await f.control.dispatch(restoreRequest), { ok: true, scope: 'electron-main', pluginId: id,
+  assert.deepEqual(await f.control.dispatch(restoreRequest), { ok: true, scope: 'shell-service', pluginId: id,
     implementation: 'built-in', version: '1.0.0', state: 'running' })
   assert.equal(f.host.get(port).version, 'default')
   assert.equal(f.trace.at(-1), 'consumer:default')

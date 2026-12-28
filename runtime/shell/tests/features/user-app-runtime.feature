@@ -1,10 +1,9 @@
 Feature: Sandboxed self-contained user applications
 
-  Scenario: Bound native macOS verification without optional background maintenance
+  Scenario: Bound native package verification
     Given a candidate has visible content or a controlled script failure
-    When the isolated macOS verifier starts
-    Then its initial process arguments delay best-effort tasks until shutdown
-    And other platforms keep their original process arguments
+    When the isolated native verifier starts
+    Then the service passes the document and result paths to the verifier
     And sandbox, permissions, and network restrictions stay active
     And the child closes normally within the unchanged eight-second deadline
     And its exit code agrees with its final verdict
@@ -29,7 +28,7 @@ Feature: Sandboxed self-contained user applications
     Then the old frame receives no successful result
     And a subsequent operation cannot reach Bridge
 
-  Scenario: Device verification releases its private Electron profile after process closure
+  Scenario: Device verification releases its private WebView profile after process closure
     Given the parent creates one private profile for device verification
     When the child completes its opaque-frame and grant checks
     Then the child releases its runtime and exits without deleting its profile
@@ -112,7 +111,7 @@ Feature: Sandboxed self-contained user applications
 
   Scenario: Startup does not create resources after quit
     Given Shell startup is waiting for an asynchronous catalog or control listen
-    When Electron emits before-quit before that operation finishes
+    When the Shell closes before that operation finishes
     Then startup creates no window or timer after the operation finishes
     And a control listener that finishes after quit closes immediately
   Scenario: Render a valid user document
@@ -128,15 +127,15 @@ Feature: Sandboxed self-contained user applications
 
   Scenario: Bound hostile verification
     Given a bundle whose JavaScript never terminates
-    When the independent Electron verification process exceeds its deadline
+    When the independent native verification process exceeds its deadline
     Then the process group is killed and verification fails
     And the calling process remains responsive
 
-  Scenario: Verify packages concurrently without sharing an Electron profile
+  Scenario: Verify packages concurrently without sharing a WebView profile
     Given two valid packages are verified at the same time
-    When each independent Electron process starts
-    Then both verifications succeed without using the global Electron profile
-    And userData and sessionData use the same private directory before Electron readiness
+    When each independent verifier process starts
+    Then both verifications succeed without using the default WebView session
+    And each document uses an ephemeral session
     And the macOS verifier hides its Dock entry before readiness
     And hidden verification windows do not throttle document processing
     And every temporary bundle, result and profile directory is removed

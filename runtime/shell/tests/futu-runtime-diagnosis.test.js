@@ -14,7 +14,7 @@ test('Main exposes the owned Futu source report through a declared runtime port'
   const host = createPluginHost()
   t.after(() => host.stop())
   let queries = 0
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.futu', name: 'Fixture', version: '1.0.0', host: 'electron-main', kind: 'service', permissions: [], requires: [], provides: [{ interface: DESK_PORTS.futu }] },
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.futu', name: 'Fixture', version: '1.0.0', host: 'shell-service', kind: 'service', permissions: [], requires: [], provides: [{ interface: DESK_PORTS.futu }] },
     create: () => ({ ports: { [DESK_PORTS.futu]: { source: { async diagnoseRuntime(service, options) {
       assert.equal(service, 'futu-poller')
       assert.ok(options.signal instanceof AbortSignal)

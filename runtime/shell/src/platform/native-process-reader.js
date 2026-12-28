@@ -2,7 +2,7 @@
 
 const path = require('node:path')
 
-// The in-repo addon is built against Electron's ABI into its own directory: it
+// The in-repo addon is built against Node's ABI into its own directory: it
 // is not an npm dependency, so it never appears under `node_modules`.
 const DEFAULT_MODULE_PATH = path.join(__dirname, '..', '..', 'native', 'odk-process', 'build', 'Release', 'odk_process.node')
 

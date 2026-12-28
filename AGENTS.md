@@ -2,12 +2,16 @@
 
 ## Project structure
 
-- `runtime/shell/` is the active Electron Shell. CM5 (RK3588S, Linux arm64) is the reference host. Windows and macOS use the same Shell.
+- `runtime/shell/` owns the MyGo Native UI and the local desktop service.
+  CM5 (RK3588S, Linux arm64) is the reference host.
+  Windows x64 and macOS use the same desktop Shell.
+  `runtime/android/` builds the Android host from the shared Go views.
 - Read @runtime/shell/docs/WINDOWS_HOST.md for 64-bit Windows operations.
 - `peripherals/esp32-s3-remote/` and `peripherals/esp32-p4-camera/` have separate hardware acceptance gates. Neither may block touch or keyboard input.
 - `integrations/remote-bridge/` connects the Remote. `research/esp32-p4-c6-deskos/` preserves the previous device OS; it does not define active product requirements.
 - Read @PRODUCT.md for scope. Read @runtime/shell/CONTEXT.md for terms. Read @runtime/shell/docs/ARCHITECTURE.md for an applicable architecture decision.
-- The root provides UnoCSS; it is not a package workspace. Install runtime dependencies with pnpm in `runtime/shell/`.
+- Install Node dependencies with pnpm in each package directory.
+  Use `runtime/shell/go.mod` for MyGo and the Go toolchain.
 - Use `monorepo.json` for project ownership and commands. Read `docs/MONOREPO.md` for repository checks and dependency boundaries.
 - Import the recommendation subsystem through `integrations/personal-agent/src/recommendations/index.mjs`. Keep Pi Durable execution in the resident adapters.
 
@@ -16,13 +20,13 @@
 - Keep all Personal Agent and assistant generated content generic and composable.
 - Do not create domain-specific or bespoke cards such as custom ride widgets.
 - Build generated UI from shared primitives: structured text, status badges, attribute chips, option selectors, and standard buttons.
-- Keep domain logic in backend services, never in renderer presentation cards.
+- Keep domain logic in backend services, outside the native presentation code.
 
 ## Verification and operations
 
 - Define Given/When/Then scenarios in the applicable `.feature` file before behavior changes. Reproduce a bug with a failing regression test before implementation.
 - Run affected checks. Repair change-caused failures. Report unrelated failures, blocked checks, and hardware not tested.
-- Documentation changes require content and reference checks; they do not require firmware or Electron runs.
+- Check the content and references of documentation changes. Run applicable host checks for code changes.
 - Obtain authorization for deployment, activation, rollback, service installation, firmware flashing, and live camera or microphone capture.
 - A host-test pass does not prove device acceptance. Exclude credentials, tokens, diagnostic dumps, and temporary builds from commits.
 

@@ -46,11 +46,11 @@ async function fixture(t, replacement, read, { mutateCaptured = true, ipc } = {}
     await write('2.0.0')
     const keyring = path.join(root, 'publishers.json')
     fs.writeFileSync(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-      publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [id], hosts: ['electron-main'],
+      publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [id], hosts: ['shell-service'],
     } } }))
     env.ODK_NATIVE_KEYRING = keyring
     const authorization = ['--keyring', keyring, '--trust', '--grant', 'source.quota', '--grant', 'ipc']
-    const command = args => run(process.execPath, [cli, 'native', ...args], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+    const command = args => run(process.execPath, [cli, 'native', ...args], { env })
     const installed = JSON.parse((await command(['install', bundle, ...authorization])).stdout)
     assert.equal(installed.effect, 'selection-only')
     const config = readConfig(resolveConfigPath(env))
@@ -62,7 +62,7 @@ async function fixture(t, replacement, read, { mutateCaptured = true, ipc } = {}
     native = { write, bundle, keyring, store, command, authorization,
       selected: () => readConfig(resolveConfigPath(env)).plugins[id] }
   } else if (replacement) {
-    await run(process.execPath, [cli, 'link', directory, '--trust', '--replace', '--grant', 'source.quota', '--grant', 'ipc'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+    await run(process.execPath, [cli, 'link', directory, '--trust', '--replace', '--grant', 'source.quota', '--grant', 'ipc'], { env })
     replacements = loadDevelopmentPlugins(readConfig(resolveConfigPath(env)))
     assert.equal(replacements.length, 1)
     assert.equal(replacements[0].manifest.version, '2.0.0')

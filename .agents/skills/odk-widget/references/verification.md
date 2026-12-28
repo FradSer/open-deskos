@@ -2,8 +2,9 @@
 
 Use [shared changes](#shared-change-coverage), [generated content](#generated-content-evidence), [native capture](#native-capture), and [verification commands](#verification-commands) for task-specific gates.
 
-Read this before verification. Use isolated harnesses for source and renderer checks.
-CM5 is the reference host; Windows and macOS share the Shell.
+Read this before verification. Use isolated source, MyGo view and package checks.
+CM5 is the reference desktop host. Windows and macOS share the desktop Shell.
+Android runs the shared native desk with its mobile transport.
 Verify platform-sensitive changes on each affected real host before claiming its acceptance.
 Inspect harness behavior before execution.
 In isolated harnesses, do not show foreground windows, steal focus, use production credentials, or affect production services.
@@ -17,7 +18,7 @@ A Windows SSH process in Session 0 does not prove interactive Session 1 renderin
 
 Test the final candidate through its actual composition.
 For plugin replacement claims, also apply [plugin replacement](plugin-replacement.md).
-Separate source checks, DOM assertions, rendered geometry, operational health, and user acceptance.
+Separate source checks, native control assertions, package DOM measurements, rendered geometry, service health and user acceptance.
 A successful component or process does not establish the user's completed task.
 A fixture pass does not prove live-source recovery or physical input.
 Capture device evidence on the affected host; transfer it to the task evidence directory.
@@ -92,15 +93,17 @@ Record the missing product capability separately; a populated preview does not i
 Scope fixture controls to the preview and verify their removal after capture.
 Never fill missing production data with preview values.
 
-For Shell Home success previews, use [the isolated harness](../../../../runtime/shell/tests/home-preview.cjs).
-Its synthetic Camera frame needs no hardware capture or external image provider.
-Use the failure harness separately for unavailable states and interaction recovery.
+Run `pnpm --dir runtime/shell run preview:home <output-directory>` from the project root.
+The preview script uses the MyGo test views in `runtime/shell/internal/desk/view_test.go`.
+It saves fixture images of Home, App navigation and the catalog.
+Check the selected scenario, dimensions and source state before using each image.
+Use separate offline and interaction cases for recovery.
 
 ## Generated content evidence
 
 Verify each affected production path with the same relevant facts and generation settings.
 A curated proposal preview cannot prove ordinary chat, retained history, or failure recovery.
-Record the route, model settings, sanitized outcome, validated tree, persisted message identity, and receiving renderer.
+Record the route, model settings, sanitized outcome, validated tree, persisted message identity, and receiving view.
 Distinguish model output, projection, fallback, persistence, relay, and final rendering.
 Compare the same payload at its owner and display host when delivery crosses hosts.
 Select cases for the task: short replies, long documents, code, comparisons, or unavailable facts.
@@ -112,19 +115,19 @@ Preserve user history unless the task authorizes its regeneration.
 
 ## Native capture
 
-DOM readiness and a paint event do not prove that a native image contains the current frame.
-Use `tests/helpers/native-page-capture.js` for the shared Electron capture handshake.
-Inspect the actual frame in the acknowledged image that the helper returns.
-Reuse that image for pixel checks and saved captures.
-Do not add another image readback after a valid capture.
-Record requested and settled DOM, grid, native content, and image dimensions with their scale.
-Keep native fonts, zoom, and gutters in the evidence.
-Resolve viewport emulation and window-manager clamping before attributing dimension failures to theme loading.
-Name captures by scenario, theme, width, height, and state; record candidate identity in their manifest.
-When hosts disagree, inspect selected fonts and glyph metrics before changing geometry or acceptance limits.
-Do not repair capture failures with blind sleeps, repeated full runs, relaxed assertions, or GPU bypasses.
-Use isolated scenarios to diagnose batch capture failures under the same native graphics settings.
-Keep that evidence separate from live theme-switching acceptance.
+Run `runtime/shell/tests/window.acceptance.js` in a graphical session.
+The desktop command `bin/odk-shell --smoke --screenshot=<new-file.png>` captures an isolated window.
+Use `bin/odk-shell.exe` on Windows.
+Use `ODK_THEME=system` or `ODK_THEME=pixel` for a single launch.
+Check the actual saved frame for legible controls, expected readings and the selected theme.
+A successful process exit alone cannot establish the image contents.
+
+For package documents, check actual WebView output separately from the native desk.
+Record the viewport, display scale, font readiness, zoom and source revision.
+Use the same capture for visual inspection and pixel checks.
+Investigate differences in host fonts and window limits before changing geometry.
+Keep fixture captures separate from live theme changes.
+For Android, follow `runtime/shell/docs/ANDROID_HOST.md` and label emulator evidence separately.
 
 ## Theme interaction coverage
 
@@ -136,15 +139,17 @@ Check default, hover, pressed, selected, disabled, busy, recording, and invalid 
 Verify pointer, keyboard, touch, and source recovery after the appearance change.
 Check reduced transparency, increased contrast, and forced colors separately.
 Keep integrated fields and transparent hit targets under their existing container frame.
-Wire reusable assertions into the existing shared harness, rather than a screenshot-only path.
-Shared stylesheets or token names do not establish rendered parity.
+Put reusable assertions in the shared tests.
+Compare the native toolbar and OS controls above and below the view.
+On Android, verify status and navigation icon contrast after switching from a light system appearance to Pixel.
+Check the return to System and the next cold start.
 When equal Widget/App typography is required, compare actual font sizes with identical content, including expanded and compact continuations.
 
 ## Difficult states
 
 Use deterministic success, unavailable, malformed, slow, unauthorized, empty, corrupt-cache, and stale-cache fixtures for external data.
 Include long English/CJK, extreme values, missing units, and partial readings.
-Check Instrument, Pixel, Border Beam, and Liquid Glass themes where inherited.
+Check System, Pixel, Instrument, Border Beam and Liquid Glass where inherited.
 Exercise keyboard, touch, reduced motion, and screen-reader feedback for interactive Apps.
 Check focus, wrapping, overflow, actual text sizes, and reachable recovery controls.
 Remove temporary stress routes.
@@ -152,34 +157,23 @@ Update every affected verification layer when displayed information changes.
 
 ## Density
 
-`tests/helpers/widget-density.js` measures text, SVG outlines, and meters.
-The standard resolutions are `1920x1280`, `1920x1080`, `960x640`, `480x854`, and `320x480`.
-
-| Measurement | Meaning | Standard limit |
-| --- | --- | --- |
-| `fill` | Visible element envelope / inner frame | 54–70%; target 62% |
-| `occupied` | Geometric union of element boxes / inner frame | ≥20% |
-| `emptyBand` | Largest vertical empty band / frame height | ≤28% |
-
-Read current profiles in `tests/widget-density.cjs`; do not copy old numeric examples.
-A nonstandard profile must name its justification.
-A measurement limitation covers content that the collector cannot see, such as canvas-painted figures.
-Only that class may set `maxEmptyBand` above 0.45.
-A single-reading instrument has one numeral and at most one detail line.
-Two or more text rows cannot claim sparse-by-design status.
-Multi-row text keeps `minOccupied >= 0.12` and `maxEmptyBand <= 0.45`.
-Only documented thin-cell telemetry may use a lower occupied floor.
-A few short rows in an empty card do not qualify.
-Restructure content when these constraints fail.
+Use `pnpm run geometry` from `runtime/shell` for the native desk.
+The Home cases in `internal/desk/view_test.go` define the compact and wide viewports.
+Add an affected size when a defect occurs outside those cases.
+Check text, icons, meters and the visible controls against their actual parent bounds.
+Check the heading, main reading and supporting rows at each size.
+Keep the accessible App entry when a Widget omits a visible heading.
+Measure the largest empty band and occupied area when changing a dense reading.
+A canvas or custom drawing needs an inspection of the actual painted output.
+Do not enlarge supporting readings to fill space at the expense of the primary answer.
 Do not widen tolerance or lower a floor to fit the measured output.
-Do not enlarge supporting readings to satisfy density when that change displaces the primary answer.
 Change acceptance criteria only for a changed requirement or justified product constraint.
 
-Wait for Montserrat, Noto Sans SC, and Zpix fonts before measurement.
-Allow two animation frames and the harness settle period after theme changes.
-Mock each invoked preload/IPC endpoint in the isolated density harness.
-Missing mocks must not turn intended live fixtures into unconfigured placeholders.
-Verify remote-asset bounds, CSP, and actual Electron loading.
+Use `runtime/shell/docs/USER_APPLICATIONS.md#check-desk-readability` for installed package drafts.
+Supply declared synthetic sources when the draft uses readings.
+Verify the populated and unavailable states after fonts load.
+Check all four Widget insets and identify the exact revision in the report.
+A missing fixture cannot stand in for successful loading.
 
 ## Fixture controls and execution scheduling
 
@@ -227,7 +221,7 @@ Use the rerun to narrow the investigation; clear the gate only with a successful
 Run from `runtime/shell`.
 Start with affected tests, then applicable shared gates.
 List applicable gates and their inputs before costly checks.
-Run affected and shared renderer checks before freezing a release candidate.
+Run the affected service, native view and package checks before freezing a release candidate.
 Freeze all scoped source, fixtures, and tests before the final content-bound suite.
 Check that receipt digests cover every input the gate reads.
 Record uncovered inputs in the candidate manifest.
@@ -236,7 +230,7 @@ Await transfers and mutations before dependent checks.
 
 | Tier | Required evidence |
 | --- | --- |
-| Focused repair | Reproduce the defect; run affected deterministic tests and a representative renderer check |
+| Focused repair | Reproduce the defect. Run focused tests and check the affected view. |
 | Shared interface delivery | Run applicable composition, theme, density, navigation, build, and release checks once on the final candidate |
 | Device acceptance | Check the activated candidate and relevant real services or input on the affected host |
 
@@ -244,17 +238,22 @@ Do not repeat unrelated full suites for every spacing edit.
 Keep physical input, microphone, live-model behavior, and learning experiments separate when they exercise different boundaries.
 After an external failure, check health and use bounded retries; record a persistent blocker instead of restarting unrelated steps.
 
-| Built-in | Installable package |
+| Scope | Command from `runtime/shell` |
 | --- | --- |
-| `node --test tests/<focused>.test.js` | `node --test tests/user-app*.test.js` |
-| `node --test tests/pixel-icons.test.js` | `pnpm exec electron tests/user-app-lifecycle.cjs` |
-| `pnpm styles` | Package-specific behavior and sandbox checks |
-| `pnpm exec electron tests/widget-app-styles.cjs` | `pnpm test` |
-| `pnpm exec electron tests/widget-density.cjs` | `bash tests/smoke.sh` |
-| `bash tests/smoke.sh` | |
+| Service contracts | `node --test tests/<focused>.test.js` |
+| Embedded icons and fonts | `go test ./assets` |
+| Native desk and Personal Agent | `pnpm run geometry` |
+| Phone view and transport | `go test ./internal/mobile` and `docs/ANDROID_HOST.md` |
+| Native Home and App images | `pnpm run preview:home <output-directory>` |
+| Package contracts | `node --test tests/user-app*.test.js` |
+| Desktop executable | `pnpm run build` |
+| Isolated desktop startup | `pnpm run smoke` |
+| Window and package behavior | `pnpm run test:acceptance` |
 
-Use `pnpm e2e` for applicable shared composition, navigation, interaction, or theme delivery.
-For Widget composition, also use `tests/home-preview.cjs --widget-grid` and the affected surface harness.
+The desktop acceptance suite needs a graphical session.
+Check `README.md` for host requirements before launch.
+Use `docs/PLUGIN_COVERAGE.md` for service and replacement checks.
+
 Keep complete-gate failures open until the complete applicable command passes.
 Report passed commands, candidate identity, test scope, and unverified device/assistive-technology checks.
 Provide the authorized deployment workflow with the exact candidate manifest and all affected runtime components.

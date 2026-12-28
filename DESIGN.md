@@ -1,5 +1,5 @@
 ---
-name: Open DeskOS / CM5 Desk Instrument
+name: Open DeskOS / Instrument
 colors:
   bg: "#000000"
   surface: "#171717"
@@ -44,7 +44,7 @@ typography:
     year-wide-max: "148px"
     year-max: "180px"
 rounded:
-  card: "36px"
+  card: "26px"
   pill: "999px"
 spacing:
   xs: "4px"
@@ -57,57 +57,81 @@ spacing:
 
 ## Scope and intent
 
-This governs the shared Linux, Windows, and macOS Shell. Historical LVGL/Lua/AIODI rules remain in [P4+C6 research](research/esp32-p4-c6-deskos/docs/AIODI-DESIGN.md).
-
-Use a quiet black field, charcoal surfaces, outlined instruments, and heavy tabular numerals. Show only local or sourced facts. Today does not repeat time, network, focus, or provider configuration already owned by the State Bar or dedicated surfaces. Controls have visible rest, focus, and active states; motion explains a change rather than decorating idle content.
+The desktop and Android hosts share [MyGo Native UI](https://mygo.run/docs/ui).
+New installations use System.
+Use the platform appearance for controls, text, focus and selection.
+Keep the desk recognizable through its content and placement.
+The values above describe the optional Instrument palette and the type scale for installed documents.
+See [P4+C6 research](research/esp32-p4-c6-deskos/docs/AIODI-DESIGN.md) for the earlier device.
 
 ## Tokens and geometry
 
-- White carries primary reading. Red, green, and blue mark a specific state or focal action; inactive surfaces stay neutral.
-- Declare `--odk-status-critical`, `--odk-status-warning`, `--odk-status-healthy`, and `--odk-status-info` once in `runtime/shell/src/renderer/shell.css`. Keep mixed status treatments in these tokens. Overview values and state words use the Widget and App `--odk-accent-red` and `--odk-accent-green` tokens. Warning values use `--odk-accent-red`. Source icons retain their category colors.
-- `stroke` separates Widgets; `stroke-focus` marks keyboard focus. Depth uses tone and outlines, without drop shadows or glow.
-- Montserrat Bold carries numerals/compact labels; Noto Sans SC Regular carries body text. Supporting text on charcoal uses `secondary-strong`; `secondary` is for subdued non-text indicators.
-- `typography.scale` names the fixed steps. Fluid `clamp()` values use two named steps as their endpoints.
-- Widget supporting text is at least 12px. Compact layouts retain readable square cells and scroll vertically.
-- Widget visual content targets 62% of the inner frame (54–70% accepted). Measure text line boxes, SVG visual frames, and meters, excluding empty wrappers. Rectangle union must exceed 20%; no full-width empty vertical band may exceed 28%. Wide dates and 100% values remain contained.
-- App interiors share heading/body/label roles, controls at least 44px, visible search labels, and wrapping metadata. Desktop footprints align with the Home grid; compact Apps fit within page margins.
+Use the MyGo palette for built-in surfaces.
+[Appearance](runtime/shell/internal/desk/appearance.go) maps the [custom colors](runtime/shell/assets/appearance.json) to that palette.
+Use a label with color to distinguish errors, stale readings and unavailable sources.
+Keep the reading, unit and source together.
+Show only local or sourced facts.
+
+On wide screens, keep Personal Agent beside the Overview and the three-column grid.
+Check both 1920×1280 and 1280×776.
+Compact layouts provide a toolbar action to switch between the desk and Personal Agent.
+Use fewer columns as space decreases.
+Keep the reading order and scroll the page vertically.
+Do not scroll individual Widgets.
+Size each reading from its measured Cell.
+Keep supporting text at least 12 units high and data at least 14.
+Give actions at least 44 units of height.
+Wrap metadata and keep field labels visible.
+Check short and long values, large text and both system appearances.
+
+Use the [appearance contract](runtime/shell/docs/USER_APPLICATIONS.md#appearance-theme-tokens-and-fonts) in HTML packages.
+Apply `--odk-widget-inset` once on all four sides of the Widget root.
 
 ## Quoted Pi content
 
-The transcript keeps Pi's dark-theme roles. A user prompt uses a full-width band.
-Each tool box shows the recorded outcome and its result. Markdown, code, and diffs keep Pi's colors.
-Assistant text and thoughts use the base surface. The desk's session list, filters, framing, and controls retain `--odk-*` tokens.
-
-Declare `--pi-*` once, scoped to `.pi-app-wrapper` in `runtime/shell/src/renderer/shell.css`; never use them outside transcript surfaces.
-[ADR-0015](runtime/shell/docs/ARCHITECTURE.md#adr-0015) and [ADR-0021](runtime/shell/docs/ARCHITECTURE.md#adr-0021) own the reading decisions.
+Keep user prompts, assistant text, code, reasoning and tool results distinct.
+Show recorded tool outcomes.
+Collapse reasoning initially.
+Use the current theme for list rows, transcript text and controls.
+[ADR-0015](runtime/shell/docs/ARCHITECTURE.md#adr-0015) and [ADR-0021](runtime/shell/docs/ARCHITECTURE.md#adr-0021) define the transcript rules.
 
 ## Themes
 
-Pixel uses the unchanged local Zpix v3.2.0 WOFF2. It supplies Latin, Chinese, digits, input text, placeholders, and code. Use Regular without synthetic weight/style; establish hierarchy with size and spacing. Numeral sizing accounts for narrower Latin advances while retaining Widget density. Instrument and Border Beam retain Noto Sans SC/Montserrat. Zpix needs separate commercial license; see [its notice](runtime/shell/src/renderer/fonts/ZPIX-NOTICE.md) for source, checksum, and terms. Do not convert or subset it.
+Select a theme in **Appearance**.
+The Shell retains the selection, page and drafts.
+Return to **System** to follow the host again.
+See [launch options](runtime/shell/README.md#themes-and-geometry) for a session override.
 
-The optional `border-beam` theme uses [Libraries.dev](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/border-beam)'s rotating conic-gradient edge. It uses existing neutral tokens. Home Widgets, Usage, and the Pi outer surface receive thin edges without changing geometry/content or adding React. This theme permits a six-second edge cycle. It does not add outward bloom or intercept input.
-Use static edges for reduced motion. Pause animation when the document is hidden.
+| Appearance | Treatment |
+| --- | --- |
+| System | MyGo host preferences for light and dark colors, accent, contrast and text scale where available |
+| Pixel | Zpix, square corners, Pixelarticons, stepped progress, a green selection marker and sampled Onee poses |
+| Instrument | Black background, charcoal surfaces, bright readings, Noto Sans SC and Montserrat numerals |
+| Border Beam | Instrument colors and a narrow conic gradient along the edge of each surface |
+| Liquid Glass | Blue and violet background with the MyGo glass material and a solid alternative for reduced transparency |
 
-Pixel samples Onee into square cells with a local SVG filter. The live animation, expressions, and static poses stay unchanged. Compact Onee uses half the cell size. The static fallback uses the same filter.
+Pixel uses the original Zpix v3.2.0 TrueType font for native views and WOFF2 for documents.
+Use Regular for Latin, Chinese and digits.
+Use size and spacing to show hierarchy.
+Keep the files unchanged.
+Read the [Zpix notice](runtime/shell/assets/fonts/ZPIX-NOTICE.md) before distribution.
+Commercial use requires a separate license.
 
-New installations use Pixel; explicit local selection survives restart. There is no State Bar theme selector.
+Onee uses the same expressions in each theme.
+Pixel samples each pose on a 24×24 grid.
+Border Beam follows the [rotating edge design](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/border-beam) with a six-second cycle.
+Use static edges and poses when the host requests reduced motion.
+Stop animation when the window is hidden.
 
 ## Interaction
 
-- Widgets display readings. Apps own interactive views. Swipe up from the bottom handle to return from a Widget App. This restores its source page and focus. A focused handle accepts ArrowUp, Enter, or Space. Gamepad B returns from the foreground App. Escape remains available for other App entry points. Touch and keyboard work without Remote Link or camera services.
-- Attribute the Console driving a Hosted Pi in the overview header for as long as it drives. Local input retains authority.
-- Show unavailable/synchronizing peripheral states honestly and keep hardware acceptance separate.
-- State Bar status icons omit corner badges.
-- Pointer paging has a short spatial transition; keyboard/Remote changes are immediate. Respect reduced motion. Page marks crossfade opacity without scaling targets or animating layout width.
-- Home shows one neutral horizontal handle with a 44-pixel target. Swipe the handle sideways to change pages. A focused handle accepts ArrowLeft, ArrowRight, Home, or End. Its accessible name identifies the current page. Theme changes preserve its location and target.
-- App cards use the same border width, border color, and theme radius as Widgets. Controls retain their focus outlines. App contents have no additional outer frame. The Shell App title is available to assistive technology without a visible title bar. Widget Apps have no empty header.
-- `runtime/shell/src/renderer/card-frame.css` owns card geometry and material. Plugins style content inside that frame. The prepared glass SDK owns its continuous edge; CSS owns fallback edges. Launch targets retain independent focus geometry.
-- Put session status/goals before PID/command disclosures. Refresh preserves expansion, focus, and scroll. Usage refresh actions stay beside provider state before optional metric details.
-- A not-started focus dial is neutral; Today has no decorative active dot.
+Widgets show readings.
+Apps own the detailed views and controls.
+Use the Back handle, Escape or gamepad B to return to the source.
+Keep direct touch and keyboard input available without the Remote.
+Preserve local input authority when a Console drives Hosted Pi.
 
-The resident Agent centers Onee above an identity group that states its name and status. A small header top inset keeps Onee close to the State Bar. The transparent header floats above scrolling messages. The identity group only displays the Agent name and status. It has no arrow, edit action, or keyboard stop. Every theme keeps an opaque elevated identity capsule with a clear 1px outline. Its animation follows input, service work, replies, completion, and failures. Reduced motion uses static poses. Hidden and released pages stop animation work. Messages use rounded bubbles. One conversation region scrolls above the fixed composer. Show actual messages and service states. Do not copy sample questions from design references.
-
-Liquid Glass owns its glass material gradients and backdrop colors. These use translucent blues and purples. They sit outside the semantic color palette. The WeRead book cover uses a 3px radius. This is a small image corner, not a card or pill shape. Both are intentional theme materials. Keep them out of the semantic color and radius scales. Record their exact values in `.impeccable/design.json` as theme tonal ramps, not as semantic tokens.
-
-Each related task uses one two-column Grid row for its label and Reply button. The row owns alignment and spacing. Single-task and multiple-task messages use the same structure. Long labels wrap inside the available column.
-Task references use a small icon and gray text without a frame or fill. They retain readable contrast, keyboard focus, and 44-pixel targets.
+Use the same Personal Agent controls for voice, text and task replies.
+Show actual service state and separate a failed request from an empty conversation.
+Keep the composer accessible below the scrolling history.
+Use shared controls for generated choices and approvals.

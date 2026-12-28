@@ -250,7 +250,7 @@ Feature: Independent resident Personal Agent
     Given a recommendation message renders a composed OpenUI tree
     When the owner reads the bubble
     Then each visible component appears once on the same card
-    And the renderer keeps each reading label and value
+    And the view keeps each reading label and value
     And the host checks the numbers in headings against the evidence
 
   Scenario: A reading label can also occur in its value
@@ -262,7 +262,7 @@ Feature: Independent resident Personal Agent
   Scenario: Generated advice and conversation messages render safe Markdown
     Given a recommendation advice and a remote conversation message contain strong text and a code span
     When the Shell renders the recommendation and the plain-text conversation message
-    Then both render their semantic Markdown through the maintained safe renderer
+    Then both render their semantic Markdown through the maintained safe view
     And the advice keeps its single reading size and visual priority
     And raw HTML stays literal and links stay inert text with readable URLs
     And plain messages with no Markdown keep their exact original text
@@ -396,10 +396,10 @@ Feature: Independent resident Personal Agent
     Then no Sources or Details disclosure appears
     And the hidden original advice remains unacknowledged
 
-  Scenario: Remote microphone asks the renderer before controlling recording
+  Scenario: Remote microphone asks the view before controlling recording
     Given the CM5 Personal Agent service is connected and no interaction has been activated
     When the Remote sends mic
-    Then preload delivers one argument-free MIC intent to the renderer
+    Then the service delivers one argument-free MIC intent to the native desk
     And one recording toggle is sent to the resident Personal Agent service
     And no prompt is sent to the Pi Sessions monitor
 
@@ -537,7 +537,7 @@ Feature: Independent resident Personal Agent
     When a partial, final, or error update arrives
     Then the reader position and current App remain unchanged
     And no popup opens or takes focus
-    And repeated unchanged snapshots retain the existing reply DOM
+    And repeated unchanged snapshots retain the current reply view
 
   Scenario: Final replies render safe readable Markdown
     Given a voice interaction is active
@@ -547,7 +547,7 @@ Feature: Independent resident Personal Agent
     And Markdown character references and escaped punctuation display their decoded literal text
     And links display readable inert labels and URLs and images display only their alt text
     And raw HTML and unsafe links never execute, navigate, or load network assets
-    And repeated identical replies retain their DOM and scroll position
+    And repeated identical replies retain their view and scroll position
     And Instrument, Pixel, and Border Beam retain meaningful emphasis without synthesizing Pixel weights or styles
     And long English, CJK, code, and tables remain readable and bounded at native and compact sizes
 
@@ -576,7 +576,7 @@ Feature: Independent resident Personal Agent
     And the owner can cancel the reference without losing the draft
     When the owner submits the reply
     Then only the message ID and exact source key and revision accompany the text
-    And the renderer supplies no target, project, or session authority
+    And the view supplies no target, project, or session authority
     And a failed or disconnected submission retains the draft and reference
     And accepted replies and later completed updates remain in the same durable session thread
     And another session requires an explicit selection
@@ -677,7 +677,7 @@ Feature: Independent resident Personal Agent
     And the desk projection preserves bounded next-step text and excludes the retired reason
     And the capsule names the read-only preview instead of adding a label to the message
     And the frame explicitly declares read-only suggestion capabilities
-    And the renderer shows no response, execution, or ride quote control
+    And the view shows no response, execution, or ride quote control
     And no suggestion acknowledgement or response crosses the read-only link
 
 
@@ -690,29 +690,29 @@ Feature: Independent resident Personal Agent
 
   Scenario: Native Pi configuration belongs to the trusted Shell frame
     Given the Personal Agent service provides native Pi configuration
-    When the current Shell main frame requests configuration
+    When the current native Shell window requests configuration
     Then the request uses the bounded Personal Agent configuration channel
     And a foreign frame cannot request configuration
     And Pi keeps ownership of model settings and authentication
 
   Scenario: Sign-in links belong to the current configuration response
-    Given native Pi returns a sign-in link to the requesting Shell main frame
+    Given native Pi returns a sign-in link to the requesting native Shell window
     When the owner selects that link
     Then only that frame can open the current credential-free HTTPS link
     And another URL or a foreign frame cannot open it
     And a newer configuration request invalidates the previous link
     And a late superseded response cannot restore the previous link
 
-  Scenario: Renderer readiness keeps its existing frame boundary
+  Scenario: View readiness keeps its existing frame boundary
     Given the Shell has a supported Personal Agent connection
-    When its current main frame reports renderer readiness
+    When its active client reports view readiness
     Then only the validated main-frame request reaches the resident
     And a foreign frame cannot report readiness
     And an older client without readiness support refuses the request
 
   Scenario: Recording cancellation waits for its cleanup acknowledgement
     Given the Personal Agent is recording for the current Shell
-    When its trusted main frame cancels the recording
+    When the native Shell window cancels the recording
     Then one cancellation request reaches the resident
     And a foreign frame cannot cancel it
     And duplicate input stays blocked until the resident reports cleanup completion
@@ -924,38 +924,38 @@ Feature: Independent resident Personal Agent
     And execution, confirmation, postponement, rating, and category controls are absent
     And the draft and the completed result remain unchanged
 
-  Scenario: OpenUI primitives render through the shared DOM adapter
+  Scenario: OpenUI primitives render through the shared native controls
     Given a parsed OpenUI document contains text, chips, badges and buttons
-    When the renderer mounts it in a recommendation message
+    When the view mounts it in a recommendation message
     Then every node maps to an existing shared primitive and no domain-specific card appears
-    And the concentric radius scale, one reading size and capsule state ownership are unchanged
+    And the active theme defines the radius and the shared type scale
     And no React runtime, inline style, inline script or remote asset is required
 
-  # --- OpenUI full component tree (renderer contract) ----------------------
-  Scenario: The full OpenUI component tree reaches the renderer
+  # --- OpenUI full component tree (view contract) ----------------------
+  Scenario: The full OpenUI component tree reaches the view
     Given a parsed candidate carries a ui tree with nested generic primitives
     When the host publishes the candidate to the Shell
-    Then the renderer receives every component node in that ui tree
+    Then the view receives every component node in that ui tree
     And no node is projected into a flat preview item list
     And nested children render in the order the model emitted them
 
   Scenario: An unknown OpenUI primitive is rendered and never dropped
-    Given a ui tree holds one type the renderer does not register
-    When the renderer mounts the tree in a recommendation message
+    Given a ui tree holds one type the view does not register
+    When the view mounts the tree in a recommendation message
     Then the unknown type appears as a plain text node
     And its siblings and children still render
     And the tree never loses the unknown node silently
 
-  Scenario: OpenUI rendering uses only shared DOM primitives
+  Scenario: OpenUI rendering uses only shared native primitives
     Given a composable OpenUI tree holds text, badges, metrics and option selectors
-    When the renderer maps each type to a concentric shared primitive class
-    Then rendered text uses textContent and never innerHTML
+    When the view maps each type to a shared native control
+    Then the view treats each text value as plain text
     And no React runtime, inline style, inline script or remote asset is required
-    And the primitives use the concentric radius scale and the shared type scale
+    And the primitives use the active theme and shared type scale
 
-  Scenario: Host authority survives the OpenUI renderer
+  Scenario: Host authority survives the OpenUI view
     Given OpenUI owns the component vocabulary and the rendered structure
-    When a candidate with an approved action reaches the renderer
+    When a candidate with an approved action reaches the view
     Then only the host binds the approved action label and tool
     And evidence provenance, freshness and lifecycle receipts stay with the host
     And the host validates the candidate before publication
@@ -1026,10 +1026,10 @@ Feature: Independent resident Personal Agent
 
   Scenario: The host supplies questions for a stored read-only preview
     Given a saved preview has place options and an expiration time
-    When the Shell publishes the conversation to the renderer
+    When the Shell publishes the conversation to the view
     Then the host supplies labeled questions and the permitted read requests
-    And the renderer uses shared OpenUI components and standard controls
-    And the renderer cannot turn model text or an old preview object into an action
+    And the view uses shared OpenUI components and standard controls
+    And the view cannot turn model text or an old preview object into an action
 
   Scenario: A choice must match a current question
     Given the owner has a displayed question with two or more options

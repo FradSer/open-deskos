@@ -153,14 +153,11 @@ Ordinary installed packages need the separate device grant bridge described in t
 ```sh
 cd runtime/shell
 node --test tests/device-gateway.test.js tests/data-source-plugins.test.js tests/config-inventory.test.js
-pnpm exec electron tests/device-gateway-electron.cjs
+go test ./internal/desk -run 'Devices|Gateway|Hydra|Peripheral'
 ```
 
-The Electron fixture uses an isolated profile and deterministic device state by default.
-Its live branch uses `ODK_DEVICE_GATEWAY_TEST_SOCKET` to connect to an existing shared Bridge endpoint.
-It does not open a serial port or create a gateway worker.
-This fixture does not support the former `ODK_DEVICE_GATEWAY_TEST_CONFIG` selector.
-The parent `device-gateway-electron.test.js` excludes live selectors and verifies controlled device state.
+The native tests use controlled snapshots and simulated service responses.
+They do not open a serial port or start a gateway worker.
 A selected Bridge endpoint alone does not prove a real board or current S3 acknowledgement.
 Separately authorized live checks need the target host, exact candidate, selected identity, and sole Bridge owner.
 They also need fresh handshake and result evidence from that host.

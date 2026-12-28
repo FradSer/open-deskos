@@ -4,7 +4,7 @@ const { SYSTEM_PORTS } = require('../../src/plugins/system-channels')
 function independentResidentDiagnosis() {
   const port = 'odk:plugin-runtime/personal-agent/v1'
   return {
-    manifest: { schemaVersion: 1, id: 'odk.system.personal-agent-diagnostics', name: 'Independent resident diagnosis', version: '2.0.0', kind: 'system', host: 'electron-main',
+    manifest: { schemaVersion: 1, id: 'odk.system.personal-agent-diagnostics', name: 'Independent resident diagnosis', version: '2.0.0', kind: 'system', host: 'shell-service',
       provides: [{ interface: port }], requires: [{ interface: SYSTEM_PORTS.personalAgent, optional: true }], permissions: [] },
     create(ctx) {
       const unavailable = reason => [{ host: 'personal-agent', instance: 'resident', state: 'unavailable', reason, plugins: [] }]
@@ -22,7 +22,7 @@ function independentResidentDiagnosis() {
 function independentRemoteDiagnosis() {
   const port = 'odk:plugin-runtime/remote-bridge/v1'
   return {
-    manifest: { schemaVersion: 1, id: 'odk.system.remote-bridge-diagnostics', name: 'Independent bridge diagnosis', version: '2.0.0', kind: 'system', host: 'electron-main',
+    manifest: { schemaVersion: 1, id: 'odk.system.remote-bridge-diagnostics', name: 'Independent bridge diagnosis', version: '2.0.0', kind: 'system', host: 'shell-service',
       provides: [{ interface: port }], requires: [{ interface: SYSTEM_PORTS.remoteLink, optional: true }], permissions: [] },
     create(ctx) {
       const unavailable = reason => [{ host: 'remote-bridge', instance: 'bridge', state: 'unavailable', reason, plugins: [] }]

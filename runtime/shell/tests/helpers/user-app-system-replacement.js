@@ -10,7 +10,6 @@ const { createPluginHost } = require('../../src/plugin-host')
 const { startUserAppSystem, resolveUserAppSurface } = require('../../src/user-app-system')
 const { createUserAppStore } = require('../../src/user-app-store')
 const { createShellOdkData } = require('../../src/odk-data')
-const { USER_APP_CSP } = require('../../src/user-app-content')
 const { DESK_PORTS } = require('../../src/plugins/desk-runtime')
 const net = require('node:net')
 const { once } = require('node:events')
@@ -40,10 +39,7 @@ async function runtimeFiles() {
     }
   }
   await visit('src/user-app-system.js')
-  await visit('src/user-app-verifier-runner.js')
-  for (const name of ['src/renderer/config/desktop_layout.js', 'src/renderer/fonts/zpix.woff2',
-    'src/renderer/fonts/Montserrat-Bold.ttf', 'src/renderer/fonts/NotoSansSC-Regular.ttf',
-    'src/renderer/themes/pixel-graphics.css']) files.add(name)
+  files.add('src/packages/pixel-graphics.css')
   return [...files].sort()
 }
 
@@ -67,12 +63,12 @@ async function selection(t) {
   await fs.writeFile(path.join(bundle, 'bundle.json'), JSON.stringify({ ...payload, signature }))
   const keyring = path.join(root, 'publishers.json')
   await fs.writeFile(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [ID], hosts: ['shell-service'],
   } } }))
   const env = { ...process.env, ODK_CONFIG_DIR: path.join(root, 'config'), XDG_STATE_HOME: path.join(root, 'state'),
     LOCALAPPDATA: path.join(root, 'state'), ODK_NATIVE_KEYRING: keyring }
   const invoke = args => execFile(process.execPath, [path.resolve(__dirname, '../../scripts/odk-plugin-cli.js'), 'native', ...args],
-    { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+    { env })
   const installed = JSON.parse((await invoke(['install', bundle, '--keyring', keyring, '--trust', '--grant', 'desk.user-apps'])).stdout)
   assert.equal(installed.effect, 'selection-only')
   const config = () => readConfig(path.join(env.ODK_CONFIG_DIR, 'plugins.json'))
@@ -92,8 +88,7 @@ async function runtime(t, plugins = [], { ui, verify = () => true, html = '<p id
   await fs.mkdir(draft, { recursive: true })
   await fs.writeFile(path.join(draft, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id: 'counter', name: 'Counter', version: '1', kind: 'app', data: { fields: { count: { type: 'number' } } } }))
   await fs.writeFile(path.join(draft, 'index.html'), html)
-  // This host check seeds a fixture revision. Electron verification has its own
-  // gate; no production installation or document verifier claim is made here.
+  // This host check seeds a fixture revision. The native verifier has its own gate.
   const store = createUserAppStore({ workspace: env.ODK_WORKSPACE, stateDir: surface.stateDir, verify })
   assert.equal((await store.install('counter')).ok, true)
   const publications = new Set()
@@ -103,28 +98,25 @@ async function runtime(t, plugins = [], { ui, verify = () => true, html = '<p id
   await data.syncPackages()
   if (initialSync) data.syncPackages = initialSync
   const handlers = new Map()
-  const routes = new Map()
   const changes = []
   let starts = 0
-  const dataPlugin = { manifest: { schemaVersion: 1, id: 'odk.system.data', name: 'Fixture Open DeskOS Data', version: '1.0.0', kind: 'service', host: 'electron-main',
+  const dataPlugin = { manifest: { schemaVersion: 1, id: 'odk.system.data', name: 'Fixture Open DeskOS Data', version: '1.0.0', kind: 'service', host: 'shell-service',
     provides: [{ interface: DESK_PORTS.data }], requires: [], permissions: [] }, create: () => ({ ports: { [DESK_PORTS.data]: data } }) }
   const catalogPlugin = { manifest: { schemaVersion: 1, id: 'odk.system.package-catalog', name: 'Selected fixture catalog',
-    version: '2.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: DESK_PORTS.catalog }], requires: [], permissions: [] },
+    version: '2.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: DESK_PORTS.catalog }], requires: [], permissions: [] },
     create: () => ({ ports: { [DESK_PORTS.catalog]: catalog || store } }) }
   const composition = createMainPlugins({ replacementPlugins: [...plugins, dataPlugin, catalogPlugin] })
   const keep = new Set([ID, dataPlugin.manifest.id, catalogPlugin.manifest.id])
   const host = createPluginHost({ disabled: composition.filter(plugin => !keep.has(plugin.manifest.id)).map(plugin => plugin.manifest.id), capabilities: {
     'desk.user-apps': { smokeMode: false, isStopping: () => false, options: { env, desktopGeometry: ui?.desktopGeometry,
-      app: ui?.app || { once() {} }, BrowserWindow: ui?.BrowserWindow || { getAllWindows: () => [{ webContents: { send: name => changes.push(name) } }] },
-      ipcMain: { on(name, handler) { ui?.ipcMain.on(name, handler); handlers.set(name, handler) },
-        removeListener(name, handler) { ui?.ipcMain.removeListener(name, handler); handlers.delete(name) },
-        handle(name, handler) { assert.equal(handlers.has(name), false); ui?.ipcMain.handle(name, handler); handlers.set(name, handler) },
-        removeHandler(name) { ui?.ipcMain.removeHandler(name); handlers.delete(name) } },
-      protocol: { handle(name, handler) { assert.equal(routes.has(name), false); ui?.protocol.handle(name, handler); routes.set(name, handler) },
-        unhandle(name) {
-          if (releaseFailures > 0) { releaseFailures--; throw Error('fixture protocol release failed') }
-          ui?.protocol.unhandle(name); routes.delete(name)
-        } },
+      broadcast: name => changes.push(name),
+      ipc: {
+        handle(name, handler) { assert.equal(handlers.has(name), false); handlers.set(name, handler) },
+        removeHandler(name) {
+          if (releaseFailures > 0) { releaseFailures--; throw Error('fixture handler release failed') }
+          handlers.delete(name)
+        },
+      },
     }, start(options) {
       starts++
       assert.equal(plugins.length, 0, 'signed factory must own runtime startup')
@@ -136,7 +128,10 @@ async function runtime(t, plugins = [], { ui, verify = () => true, html = '<p id
   await host.start()
   assert.equal(host.list().find(plugin => plugin.manifest.id === ID).state, 'running')
   let sequence = 0
-  return { root, env, surface, host, handlers, routes, changes, store, data, policy: USER_APP_CSP, starts: () => starts, endpoint: surface.controlEndpoint,
+  return { root, env, surface, host, handlers, changes, store, data, starts: () => starts, endpoint: surface.controlEndpoint,
+    mount(appId, revision, frameToken = 'fixture-' + ++sequence, theme) {
+      return handlers.get('odk-user-apps-mount')(null, { appId, revision, frameToken, theme })
+    },
     published() {
       return new Promise(resolve => {
         const listener = id => { publications.delete(listener); resolve(id) }

@@ -13,7 +13,7 @@ function createNativeRuntimeActivator({ host, env = process.env, configPath = re
       if (signal?.aborted) throw Error('native activation cancelled')
       const current = host.list().find(plugin => plugin.manifest.id === id)
       const states = restoreDefault && !completed ? ['running', 'failed', 'cleanup-failed', 'cleanup-blocked', 'blocked'] : ['running']
-      if (!current || current.manifest.host !== 'electron-main' || !current.enabled || !states.includes(current.state)
+      if (!current || current.manifest.host !== 'shell-service' || !current.enabled || !states.includes(current.state)
         || (env.ODK_DISABLED_PLUGINS || '').split(/[\s,]+/).includes(id)) throw Error('native activation requires a running Main plugin')
     }
     const result = pending.then(async () => {
@@ -26,7 +26,7 @@ function createNativeRuntimeActivator({ host, env = process.env, configPath = re
       } else {
         const config = readConfig(configPath)
         const preference = config.plugins[id]
-        if (!preference?.native || preference.native.host !== 'electron-main' || preference.enabled === false) {
+        if (!preference?.native || preference.native.host !== 'shell-service' || preference.enabled === false) {
           throw Error('native activation requires an enabled signed Main selection')
         }
         // Use startup's capture and authorization path, with no error suppression.

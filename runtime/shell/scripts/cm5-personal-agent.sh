@@ -2,7 +2,12 @@
 # Sourced by cm5-install.sh after resolving the kiosk user and release paths.
 
 RELEASE_PRIVATE_EXCLUDES=(--exclude '.env*' --exclude '*.env' --exclude 'auth.json' --exclude '.pi')
-
+# Anchor these paths at the Shell root. Production dependencies can contain dist directories.
+SHELL_BUILD_EXCLUDES=(
+  --exclude '/dist' --exclude '/coverage' --exclude '/.nyc_output' --exclude '/.artifacts'
+  --exclude '/build' --exclude '/native/odk-process/build' --exclude '/test-results'
+  --exclude '/*.log' --exclude '/*.test' --exclude '/*.test.exe' --exclude '/odk-shell' --exclude '/odk-shell.exe'
+)
 
 # This optional manager uses only these standard-library source modules.
 SERVICE_RUNTIME_RELEASE_FILES=(
@@ -29,7 +34,7 @@ unset service_runtime_file
 validate_service_runtime_source() {
   local base="${1%/}" source="${1%/}/service-runtime" entry canonical
   if [ ! -e "${source}" ] && [ ! -L "${source}" ]; then return 0; fi
-  canonical="$(CDPATH= cd -- "${base}" && pwd -P)" || return 1
+  canonical="$(CDPATH='' cd -- "${base}" && pwd -P)" || return 1
   if [ "${canonical}" != "${base}" ]; then
     echo "Service runtime source must use a canonical integration directory" >&2
     return 1
@@ -54,6 +59,10 @@ copy_integrations_release_input() {
 
 copy_release_input() {
   run_as_target_user rsync -a "${RELEASE_PRIVATE_EXCLUDES[@]}" "$@"
+}
+
+copy_shell_release_input() {
+  copy_release_input "${SHELL_BUILD_EXCLUDES[@]}" "$@"
 }
 
 prepare_personal_agent_release() {

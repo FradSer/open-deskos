@@ -1,48 +1,23 @@
 'use strict'
 
-/*
- * Package appearance context.
- *
- * A user package is an opaque frame: it cannot read the Shell's theme, inherit its
- * custom properties, or load its fonts over the network. Instead of asking every
- * package author to vendor a palette, a face, and a theme switch, the Shell serves
- * one context document into the package:
- *
- *   <html data-theme="pixel">          the active appearance, kept current by a message
- *   :root { --odk-* }                  the theme's resolved semantic tokens
- *   [data-theme='pixel'] { … }         every appearance's overrides, so a switch is instant
- *   @font-face { … }                   the theme's own faces, served by this process
- *
- * The Shell paints the card behind the transparent package document.
- * tests/user-app-context.cjs compares the rendered Shell and package tokens.
- *
- * This grants no new capability: still no network, no Shell DOM, no preload. It only
- * closes the appearance gap between a built-in tile and an installed package.
- */
-
+// Isolated documents receive public palette values and release fonts only.
+// Every theme is present so the host can update a frame without reloading it.
 const path = require('node:path')
 const fs = require('node:fs')
+const { createAppearancePlugins, systemAppearance, DEFAULT_THEME, FONTS } = require('./appearance-plugins')
+const pixelGraphicsCss = fs.readFileSync(path.join(__dirname, 'packages/pixel-graphics.css'), 'utf8')
+const defaults = createAppearancePlugins()
+const appearances = (plugins = defaults) => [systemAppearance, ...plugins.map(p => p.appearance)]
+const THEMES = appearances().map(appearance => appearance.theme)
+const select = (theme, plugins) => appearances(plugins).find(item => item.theme === theme) || systemAppearance
 
-const { createAppearanceHost, DEFAULT_THEME, FONTS } = require('./renderer/core/appearance-plugins')
-const pixelGraphicsCss = fs.readFileSync(path.join(__dirname, 'renderer/themes/pixel-graphics.css'), 'utf8')
-const packagedAppearances = createAppearanceHost()
-const THEMES = packagedAppearances.declarations().map(appearance => appearance.theme)
-const appearances = plugins => plugins ? createAppearanceHost({ plugins }) : packagedAppearances
-
-/*
- * The radius a package's own inner shapes should match. A tile's radius is derived
- * from the grid (`calc(var(--radius) * 0.72)` at the desk, other values when the grid
- * collapses), so it is not a cell ratio and cannot be computed from the frame size:
- * the Shell measures its own host element and passes the value along. Without a
- * measured value the context falls back to the card token.
- */
 function tileRadius(value) {
   const number = Number.parseFloat(String(value ?? ''))
   return Number.isFinite(number) && number >= 0 && number <= 120 ? `${Number(number.toFixed(2))}px` : null
 }
 
 function normalizeTheme(theme, { appearancePlugins } = {}) {
-  return appearances(appearancePlugins).preview(theme).theme
+  return select(theme, appearancePlugins).theme
 }
 
 function fontFace(fontId) {
@@ -63,7 +38,7 @@ function tokenBlock(selector, tokens, extra = '') {
  * attribute write inside the package instead of a reload.
  */
 function buildContextStyle({ radius, appearancePlugins } = {}) {
-  const declarations = appearances(appearancePlugins).declarations()
+  const declarations = appearances(appearancePlugins)
   const faces = [...new Set(declarations.flatMap(appearance => appearance.faces))].map(fontFace).join('')
   const blocks = declarations.map(appearance => tokenBlock(`[data-theme='${appearance.theme}']`, appearance.tokens, appearance.extra || '')).join('')
   const measured = tileRadius(radius)
@@ -74,17 +49,17 @@ function buildContextStyle({ radius, appearancePlugins } = {}) {
   const canvas = '@layer odk-package-canvas{:root,:root>body{background:transparent!important}}'
   const type = ':root{color-scheme:dark;font-family:var(--odk-font);color:var(--odk-primary)}'
     + ':where(button,input,select,textarea){font:inherit;color:inherit;accent-color:var(--odk-accent-blue)}'
-  return `${faces}${fallback}${blocks}${tile}${canvas}${type}${pixelGraphicsCss}`
+  return `${faces}${fallback}${type}${blocks}${tile}${canvas}${pixelGraphicsCss}`
 }
 
 function contextTokens(theme, { appearancePlugins } = {}) {
-  return { ...appearances(appearancePlugins).preview(theme).tokens }
+  return { ...select(theme, appearancePlugins).tokens }
 }
 
 function resolveFont(fontId, { runtimeRoot = process.env.ODK_RUNTIME_ROOT || path.join(__dirname, '..') } = {}) {
   const font = Object.prototype.hasOwnProperty.call(FONTS, fontId) ? FONTS[fontId] : null
   if (!font) return null
-  const file = path.join(runtimeRoot, 'src', font.file)
+  const file = path.join(runtimeRoot, font.file)
   return { file, contentType: font.contentType }
 }
 

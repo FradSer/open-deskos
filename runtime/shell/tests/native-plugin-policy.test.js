@@ -13,9 +13,9 @@ test('publisher policy rejects malformed shape unauthorized key types links and 
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const file = path.join(root, 'keyring.json')
   const pair = crypto.generateKeyPairSync('ed25519')
-  const rule = { publicKey: pair.publicKey.export({ format: 'pem', type: 'spki' }), identities: ['odk.test.native'], hosts: ['electron-main'] }
+  const rule = { publicKey: pair.publicKey.export({ format: 'pem', type: 'spki' }), identities: ['odk.test.native'], hosts: ['shell-service'] }
   for (const change of [{ identities: [] }, { identities: ['wrong'] }, { identities: ['odk.test.native', 'odk.test.native'] },
-    { hosts: ['python-agent'] }, { hosts: [] }, { hosts: ['electron-main', 'electron-main'] }, { unknown: true },
+    { hosts: ['python-agent'] }, { hosts: [] }, { hosts: ['shell-service', 'shell-service'] }, { unknown: true },
     { publicKey: pair.privateKey.export({ format: 'pem', type: 'pkcs8' }) }]) {
     await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, publishers: { fixture: { ...rule, ...change } } }))
     await assert.rejects(readNativeKeyring(file), /policy/)

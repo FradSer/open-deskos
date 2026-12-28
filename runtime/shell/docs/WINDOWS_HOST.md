@@ -30,45 +30,60 @@ Run deployment, service installation, firewall changes and live microphone check
 
 ## Install and start
 
-Use Node 22 or later and the pnpm version declared by `packageManager`. Bash, WSL and Git Bash are not required. The optional native reader also needs Visual Studio Build Tools with C++ and Python.
+Use Windows x64 with Go 1.27.3 or later, Node and the pnpm version in `package.json`.
+The build requires no Bash, WSL or Git Bash.
+Install the WebView2 Runtime for HTML packages if the system does not include it.
 
 ```powershell
 cd runtime\shell
-pnpm install
-pnpm start
-pwsh -File run.ps1
-pwsh -File run.ps1 -Kiosk
+pnpm install --frozen-lockfile
+pnpm run build
+node scripts\start-shell.mjs --version
+node scripts\start-shell.mjs
 ```
 
-Electron downloads its binary on first launch. `run.ps1` performs this download when the binary is missing.
+The native launcher uses `bin\odk-shell.exe` in this installation.
+A missing binary stops launch.
+Run `pnpm run build` after a Go or embedded asset change.
+Start the Panel with `node scripts\start-shell.mjs --kiosk`.
 
-`run.ps1` reads `.env.local`. Its format is one `KEY=VALUE` per line with `#` comments. Keep the file out of Git and release artifacts. The default content size is 1920×1280. To set another development size:
+Live startup reads `.env.local` with one `KEY=VALUE` per line.
+Use `#` for comments.
+Keep the file outside Git and release artifacts.
+Smoke and version checks skip this file.
+
+The [theme settings](../README.md#themes-and-geometry) include a system default and a Pixel option.
+The following example selects a development size and theme for one session.
 
 ```powershell
-$env:ODK_SHELL_WIDTH = '1280'; $env:ODK_SHELL_HEIGHT = '800'; pwsh -File run.ps1
+$env:ODK_SHELL_WIDTH = '1280'
+$env:ODK_SHELL_HEIGHT = '800'
+$env:ODK_THEME = 'pixel'
+node scripts\start-shell.mjs
 ```
 
 ## Native process reader
 
-```powershell
-pnpm run build:native
-```
+The [optional Windows process reader](#native-reader-implementation) runs in the Node service.
+The managed process source remains available after a build or load failure.
+A working directory can be unknown.
 
-The artifact is `native\odk-process\build\Release\odk_process.node`. The build uses Electron headers and ABI. Non-Windows builds are a no-op. Build or load failure never blocks the Shell. It uses the managed process source and reports unreadable working directories as unknown.
-
-The build script loads the artifact in Electron with `ELECTRON_RUN_AS_NODE=1`. Keep `win_delay_load_hook=true` in `binding.gyp`: Windows exports symbols from `electron.exe`, not `node.dll`. A missing hook can cause `Module did not self-register`. The probe uses a temporary file and calls Electron directly, without a command shell. See [native reader](WINDOWS_HOST.md#native-reader-implementation).
-
-Stop the `OdkDesk` task before a rebuild. Killing Electron alone is insufficient because the task restarts it and holds the native artifact open. Start the task again after the build. Git and the release tool do not carry this artifact.
+Stop the `OdkDesk` task before an authorized rebuild.
+The task can restart the Shell and keep the native module open.
+Start the task again after the build.
 
 ## Acceptance
 
 ```powershell
-node tests\smoke.mjs
-node --test tests\*.test.js
-pnpm run build:native
+go test -mod=readonly ./...
+pnpm test
+node scripts\validate-shell.js .
+node scripts\start-shell.mjs --smoke
 ```
 
-`tests/smoke.sh` delegates to `tests/smoke.mjs`. A window check requires a graphical session. It fails if that session is absent. Run GUI tests in the interactive task described below.
+Run GUI checks in the [interactive session](#interactive-gui-checks).
+A successful smoke check returns exit code zero and `ODK_SHELL_SMOKE_OK`.
+Host tests and compilation cannot accept the target device.
 
 ## Capabilities and limits
 
@@ -283,7 +298,9 @@ Display state is under `%LOCALAPPDATA%\odk`. The central Personal Agent owns its
 
 ## Interactive GUI checks
 
-An SSH session runs in Session 0 and cannot display Electron windows. Register the check from SSH or the login session, then run it in the logged-on desktop:
+An SSH session runs in Session 0 and cannot display the Shell window.
+Register the check from SSH or the login session.
+Run it on the logged-on desktop after authorization.
 
 ```powershell
 $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
@@ -307,13 +324,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-kiosk.ps1
 
 The kiosk wrapper restarts the Shell after three seconds and writes `%LOCALAPPDATA%\odk\kiosk.log` without a console window.
 
-The panel covers the display, not the work area. It is not topmost and does not hide the host taskbar. Another foreground application regains its window and taskbar. Apply geometry after the Shell window is shown. Request fullscreen and display-bound `setBounds`; compare bounds every 400 ms and retry at most eight times. Stop once coverage is correct.
+The Panel must cover the full display.
+Keep the taskbar available to other foreground applications.
+The Panel is not topmost.
+Check the actual window bounds after login and restart.
+The host work area can be smaller than the display.
 
-Do not use `isFullScreen()` as acceptance. On the measured frameless window it stayed false when bounds were already `0,0 1280x800`. A logon race had previously left the panel at `1280x728`. A new display-sized window also initially returned the `1280x776` work area.
+Verify movement, resizing, maximization and minimization on the target.
+Check `WS_THICKFRAME`, `WS_MAXIMIZEBOX` and `WS_MINIMIZEBOX`.
+Confirm that dragging and `Win+Down` leave the Panel at the display bounds.
+[ADR-0034](ARCHITECTURE.md#adr-0034) describes the required geometry.
+Earlier measurements cannot establish acceptance for the native window.
 
-The panel is not movable, resizable, maximizable or minimizable. Accepted device probes had no `WS_THICKFRAME`, `WS_MAXIMIZEBOX` or `WS_MINIMIZEBOX`; dragging and `Win+Down` left geometry unchanged. [ADR-0034](ARCHITECTURE.md#adr-0034) records the reason. `tests/kiosk-panel.test.js` covers retries; `tests/kiosk-window-order.test.js` covers order and host-shell availability.
-
-Check the real window in an interactive session:
+Check the selected installation from its `runtime\shell` directory in an interactive session.
 
 ```powershell
 Add-Type -Namespace Odk -Name W -MemberDefinition @'
@@ -322,7 +345,10 @@ public struct RECT { public int L, T, R, B; }
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool GetWindowRect(IntPtr h, out RECT r);
 '@
-$h = (Get-Process electron | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
+$binary = (Resolve-Path '.\bin\odk-shell.exe').Path
+$panel = @(Get-Process -Name odk-shell | Where-Object { $_.Path -eq $binary -and $_.MainWindowHandle -ne 0 })
+if ($panel.Count -ne 1) { throw 'Expected one native Panel in this installation' }
+$h = $panel[0].MainWindowHandle
 $r = New-Object Odk.W+RECT; [void][Odk.W]::GetWindowRect($h, [ref]$r)
 "panel {0},{1} {2}x{3}" -f $r.L, $r.T, ($r.R - $r.L), ($r.B - $r.T)
 ```
@@ -333,7 +359,8 @@ Stop the panel task before stopping its process:
 
 ```powershell
 Stop-ScheduledTask -TaskName OdkDesk
-Get-Process electron -ErrorAction SilentlyContinue | Stop-Process
+$binary = (Resolve-Path '.\bin\odk-shell.exe').Path
+Get-Process -Name odk-shell -ErrorAction SilentlyContinue | Where-Object Path -eq $binary | Stop-Process
 ```
 
 ## Transfer changes with hash checks
@@ -343,7 +370,11 @@ The development checkout is the source. A transfer must match every selected fil
 1. Archive paths relative to the repository root: `tar czf change.tgz runtime/shell/src/…`.
 2. Use `md5 -q` to create `change.hashes`. Each line is `<md5> <repository-relative-path>`. Include every archived file.
 3. Copy both files with `scp` to `C:\Users\<user>\`.
-4. Upload an ASCII `.ps1`. It calls the deploy script, extracts under `ODK_WORKSPACE`, checks each hash, builds styles and restarts the desk. Any mismatch fails. Only full agreement may print `DEPLOY_OK`.
+4. Upload an ASCII `.ps1`. Extract under `ODK_WORKSPACE`. Check each hash before the build.
+   Build the native binary or transfer a verified Windows x64 build.
+   Include `assets` and `src` from the same revision.
+   Run `node scripts\validate-shell.js .` in the target Shell directory.
+   Stop on any mismatch. Only full agreement may print `DEPLOY_OK`.
 5. Register/start an interactive task from SSH. Poll a marker unique to this run. Copy the log back and read it before accepting the result.
 
 PowerShell 5.1 `Join-Path` joins rather than resolves an absolute child. Pass relative archive names. SSH/cmd can consume quotes, pipes and redirects; put complex logic in the uploaded file. Old `DONE` markers are not completion evidence. Check task state with `schtasks /query`; use `/end` if a previous instance prevents the new run.
@@ -396,7 +427,8 @@ Put long commands in a background task with a log so an SSH disconnect does not 
 Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "$env:USERPROFILE\step.cmd" -PassThru -NoNewWindow
 ```
 
-Task settings must allow battery start and must not stop on a battery transition. Electron does not download its binary during `pnpm install`. `run.ps1` downloads it on first launch and writes `node_modules/electron/path.txt`. If network access blocks the download, configure an approved mirror.
+Configure the task to start on battery power.
+Keep the task active when the power source changes.
 
 ## Remaining device limits
 
@@ -433,35 +465,24 @@ does not apply.
 
 ### Build
 
-```sh
+Install Visual Studio Build Tools with C++ and Python on the Windows build host.
+Run the following command in `runtime\shell`.
+
+```powershell
 pnpm run build:native
 ```
 
-On a non-Windows host the script is a no-op. On Windows it builds against
-Electron's headers, so the module matches the process that loads it:
-
-```sh
-node-gyp rebuild --directory=native/odk-process \
-  --runtime=electron --target=<electron version> --arch=x64 \
-  --dist-url=https://electronjs.org/headers
-```
-
-It needs a C++ toolchain (Visual Studio Build Tools with the C++ workload and
-Python). Without it, the desk still starts: the shell falls back to a managed
-process-table read and every session work directory reads as unknown.
+The build uses the Node headers for the service process.
+It skips other operating systems.
+If the module is unavailable, the service uses managed process inspection.
 
 ### Loading
 
-After a successful build the script loads the artifact inside Electron's own Node
-(`ELECTRON_RUN_AS_NODE=1`). That step exists because compiling is not loading:
-on Windows the symbols a native module needs are exported by `electron.exe`
-rather than by a `node.dll`, so a module built without Electron's delay-load hook
-compiles and then refuses to load with `Module did not self-register` or `The
-specified procedure could not be found`. `binding.gyp` therefore keeps
-`win_delay_load_hook` set to `true` at both the top level and the target; if the
-load check ever fails, that variable is the first thing to inspect.
+The Node process must load the module before the check passes.
+A successful compilation alone does not prove that the service can use the module.
 
 ### Artifact
 
-`build/Release/odk_process.node`, which Git ignores and the release tooling does
-not stage. A Windows host builds it once after installing.
+The module is `native\odk-process\build\Release\odk_process.node`.
+Git and the CM5 staging tool exclude this artifact.
+Build it on the Windows host after installation.

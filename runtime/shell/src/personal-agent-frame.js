@@ -6,8 +6,7 @@ const { validOpenUITree, parseReplyPresentation, parseReplyActions } = require('
  *
  * The resident Personal Agent produces every briefing, reply and notification.
  * Android holds no generator, so this projection is the only content that
- * crosses the link: it keeps the fields the Shell renderer reads and drops
- * everything else. An oversized or malformed status degrades to an explicit
+ * crosses the link. It only includes the fields that the native view reads. An oversized or malformed status degrades to an explicit
  * unavailable state rather than a silently truncated one.
  */
 
@@ -115,6 +114,12 @@ function readableProposals(value) {
   return kept
 }
 
+function parseNotifications(notices) {
+  return notices
+    .filter(item => typeof item?.id === 'string' && typeof item.message === 'string')
+    .map(({ id, message }) => ({ id, message }))
+}
+
 function projectPersonalAgentFrame(status) {
   if (!status || typeof status !== 'object' || !PERSONAL_AGENT_STATES.has(status.state)) {
     return personalAgentUnavailable('Personal Agent state unavailable')
@@ -138,11 +143,7 @@ function projectPersonalAgentFrame(status) {
     frame.judgment = {}
     for (const key of ['status', 'provider', 'model']) if (typeof status.judgment[key] === 'string' && status.judgment[key].length <= 256) frame.judgment[key] = status.judgment[key]
   }
-  if (Array.isArray(status.notifications)) {
-    frame.notifications = status.notifications
-      .filter((notification) => notification && typeof notification.id === 'string' && typeof notification.message === 'string')
-      .map((notification) => ({ id: notification.id, message: notification.message }))
-  }
+  if (!ownerOnly && Array.isArray(status.notifications)) frame.notifications = parseNotifications(status.notifications)
   for (const key of ['briefing', 'agents', 'remote']) {
     if (status[key] && typeof status[key] === 'object') frame[key] = status[key]
   }
@@ -246,6 +247,7 @@ module.exports = {
   parseProposalSources,
   isGmailMessageId,
   parseVoiceFailure,
+  parseNotifications,
   parseReplyPresentation,
   MAX_PERSONAL_AGENT_FRAME_BYTES,
   PERSONAL_AGENT_STATES,

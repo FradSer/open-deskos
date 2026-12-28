@@ -14,18 +14,18 @@ test('verifier observation preserves spawn identity and excludes private fields'
   const child = new EventEmitter()
   child.stdout = new EventEmitter()
   let onFile, watcherClosed = 0
-  const args = ['profile', 'runner', 'private-bundle', path.join(directory, 'result.json')]
+  const args = ['--verify-package', 'private-bundle', '--result', path.join(directory, 'result.json')]
   const options = { env: { PRIVATE_FIXTURE_VALUE: 'not-for-diagnostics' } }
   const observer = createVerifierObserver({
     watch(folder, callback) { assert.equal(folder, directory); onFile = callback; return { on() {}, close() { watcherClosed++ } } },
     spawnProcess(executable, actualArgs, actualOptions) {
-      assert.equal(executable, 'fixture-electron')
+      assert.equal(executable, 'fixture-odk-shell')
       assert.equal(actualArgs, args)
       assert.equal(actualOptions, options)
       return child
     },
   })
-  assert.equal(observer.spawnProcess('fixture-electron', args, options), child)
+  assert.equal(observer.spawnProcess('fixture-odk-shell', args, options), child)
   child.emit('spawn')
   fs.writeFileSync(args[3], JSON.stringify({ ok: true, error: 'private-result-content' }))
   onFile('change', 'result.json')
@@ -44,7 +44,7 @@ test('verifier observation preserves spawn identity and excludes private fields'
   assert.equal(snapshot[0].events.find(event => event.event === 'file-result').ok, true)
   assert.equal(snapshot[0].closed, true)
   assert.equal(watcherClosed, 1)
-  assert.doesNotMatch(JSON.stringify(snapshot), /private|fixture-electron|result\.json|not-for-diagnostics/)
+  assert.doesNotMatch(JSON.stringify(snapshot), /private|fixture-odk-shell|result\.json|not-for-diagnostics/)
 })
 
 test('verifier observation failure never replaces the spawn error or leaks a watcher', async () => {
@@ -54,7 +54,7 @@ test('verifier observation failure never replaces the spawn error or leaks a wat
     watch() { return { on() {}, close() { closed++ } } },
     spawnProcess() { throw failure },
   })
-  assert.throws(() => observer.spawnProcess('electron', ['profile', 'runner', 'bundle', '/fixture/result.json'], {}), error => error === failure)
+  assert.throws(() => observer.spawnProcess('odk-shell', ['--verify-package', 'bundle', '--result', '/fixture/result.json'], {}), error => error === failure)
   await observer.close()
   assert.equal(closed, 1)
   assert.equal(observer.snapshot()[0].events.at(-1).event, 'spawn-failed')
@@ -100,7 +100,7 @@ test('an unavailable result watcher preserves child execution and closure', asyn
     watch() { throw Error('Controlled watcher failure') },
     spawnProcess() { return child },
   })
-  assert.equal(observer.spawnProcess('electron', ['profile', 'runner', 'bundle', '/fixture/result.json'], {}), child)
+  assert.equal(observer.spawnProcess('odk-shell', ['--verify-package', 'bundle', '--result', '/fixture/result.json'], {}), child)
   child.emit('spawn')
   child.stdout.emit('data', Buffer.from('{"ok":true}\n'))
   child.emit('exit', 0, null)

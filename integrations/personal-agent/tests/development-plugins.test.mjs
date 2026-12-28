@@ -1406,7 +1406,7 @@ for (const invalid of ['host', 'kind', 'permissions', 'requires', 'duplicate', '
     const selected = await selection(t, invalid === 'inactive' ? 'watch' : 'home', "throw Error('entry executed')")
     const config = JSON.parse(await readFile(selected.config, 'utf8'))
     const definition = config.replacements[0]
-    if (invalid === 'host') definition.manifest.host = 'electron-main'
+    if (invalid === 'host') definition.manifest.host = 'shell-service'
     if (invalid === 'kind') definition.manifest.kind = 'transport'
     if (invalid === 'permissions') definition.manifest.permissions = ['native.extra']
     if (invalid === 'requires') definition.manifest.requires = []

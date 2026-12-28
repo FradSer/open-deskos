@@ -77,7 +77,7 @@ object PersonalAgentProtocol {
     }
 
     fun acceptedOf(record: JSONObject): Boolean? =
-        if (record.optString("type") == RECEIPT) record.optBoolean("accepted", false) else null
+        if (record.optString("type") == RECEIPT) record.opt("accepted") as? Boolean else null
 
     fun refusalReason(record: JSONObject): String? {
         if (record.optString("type") != ERROR) return null

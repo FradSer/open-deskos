@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -15,7 +15,7 @@ async function fixture(t) {
   const manifest = { schemaVersion: 1, projects: [
     { id: 'agent', root: 'integrations/agent', kind: 'node', owner: 'link', packageName: '@test/agent', lockfile: 'pnpm-lock.yaml', commands: { test: { argv: [process.execPath, '-e', 'process.exit(7)'], mode: 'check' }, deploy: { argv: ['never-run'], mode: 'manual', reason: 'Requires device authorization' } } },
     { id: 'recommendations', root: 'integrations/agent/src/recommendations', kind: 'subsystem', owner: 'link', installRoot: 'integrations/agent', commands: {} }
-  ], boundaries: { recommendations: { root: 'integrations/agent/src/recommendations', entry: 'index.mjs', reviewedPeers: ['../errors.mjs'], allowedPackages: ['zod'] }, rendererRoots: ['runtime/shell/src/renderer'], backendRoots: ['integrations/agent/src'] } }
+  ], boundaries: { recommendations: { root: 'integrations/agent/src/recommendations', entry: 'index.mjs', reviewedPeers: ['../errors.mjs'], allowedPackages: ['zod'] }, shellServiceRoots: ['runtime/shell/src'], backendRoots: ['integrations/agent/src'], backendPackages: ['@test/agent'] } }
   await put('.git-agent/config.yml', 'scopes:\n  - name: link\n')
   await put('integrations/agent/package.json', JSON.stringify({ name: '@test/agent' }))
   await put('integrations/agent/pnpm-lock.yaml', 'lockfileVersion: 9')
@@ -37,7 +37,7 @@ test('checks inventory and rejects package omissions and invalid ownership', asy
   assert.match(f.run('check').stderr, /owner/)
 })
 
-test('enforces public entry, reviewed peers, and renderer separation', async t => {
+test('enforces public entry, reviewed peers, and Shell service separation', async t => {
   const f = await fixture(t)
   await f.put('integrations/agent/src/consumer.mjs', "import './recommendations/private.mjs'")
   assert.match(f.run('check').stderr, /public entry/)
@@ -48,8 +48,10 @@ test('enforces public entry, reviewed peers, and renderer separation', async t =
   await f.put('integrations/agent/src/errors.mjs', 'export {}')
   await f.put('integrations/agent/src/whitebox.mjs', `const example = "import './recommendations/private.mjs'"; const path = './recommendations/private.mjs'; const template = \`import './recommendations/private.mjs'\`;`)
   assert.equal(f.run('check').status, 0)
-  await f.put('runtime/shell/src/renderer/bad.mjs', "import '../../../../integrations/agent/src/errors.mjs'")
-  assert.match(f.run('check').stderr, /renderer.*backend/)
+  await f.put('runtime/shell/src/bad.mjs', "import '../../../integrations/agent/src/errors.mjs'")
+  assert.match(f.run('check').stderr, /Shell service.*backend/)
+  await f.put('runtime/shell/src/bad.mjs', "const agent = require('@test/agent/subpath')")
+  assert.match(f.run('check').stderr, /Shell service.*backend/)
 })
 
 test('uses argv and propagates command exit, never executes manual commands', async t => {
@@ -66,4 +68,45 @@ test('affected selects the subsystem and transitive consumers without executing 
   assert.deepEqual(affectedProjectIds(manifest, ['integrations/agent/src/recommendations/index.mjs']), ['agent', 'recommendations', 'shell'])
   assert.deepEqual(affectedProjectIds(manifest, ['research/old/package.json']), [])
   assert.deepEqual(affectedProjectIds(manifest, ['monorepo.json']), ['agent', 'recommendations', 'shell'])
+})
+
+test('a mixed project retains independent Node and Go dependency checks', async t => {
+  const f = await fixture(t)
+  f.manifest.projects[0].goModule = 'example.test/agent'
+  await f.save()
+  assert.match(f.run('check').stderr, /go\.mod/)
+  await f.put('integrations/agent/go.mod', 'module example.test/other\n')
+  await f.put('integrations/agent/go.sum', '')
+  assert.match(f.run('check').stderr, /Go module path/)
+  await f.put('integrations/agent/go.mod', 'module example.test/agent\n\ngo 1.27.3\n')
+  assert.equal(f.run('check').status, 0)
+  await rm(join(f.root, 'integrations/agent/go.sum'))
+  assert.match(f.run('check').stderr, /go\.sum/)
+  await rm(join(f.root, 'integrations/agent/pnpm-lock.yaml'))
+  assert.match(f.run('check').stderr, /independent lockfile/)
+})
+
+test('the native Shell inventory and CI use the package and module as their command and toolchain sources', async () => {
+  const read = file => readFile(new URL('../' + file, import.meta.url), 'utf8')
+  const inventory = JSON.parse(await read('monorepo.json'))
+  const shell = inventory.projects.find(project => project.id === 'shell')
+  assert.ok(shell.goModule)
+  const { scripts } = JSON.parse(await read('runtime/shell/package.json'))
+  for (const name of ['build', 'fast', 'acceptance', 'geometry', 'matrix', 'smoke', 'verify-release']) {
+    const argv = shell.commands[name]?.argv
+    assert.equal(argv?.[0], 'pnpm', name)
+    assert.ok(scripts[argv.at(-1)], name)
+  }
+  const checks = await read('.github/workflows/repository-checks.yml')
+  const nightly = await read('.github/workflows/nightly-matrix.yml')
+  for (const workflow of [checks, nightly]) {
+    assert.match(workflow, /go-version-file: runtime\/shell\/go\.mod/)
+    assert.match(workflow, /pnpm --dir runtime\/shell install --frozen-lockfile/)
+  }
+  assert.match(checks, /go vet \.\/\.\.\./)
+  assert.match(checks, /pnpm --dir runtime\/shell run build/)
+  assert.match(checks, /pnpm --dir runtime\/shell run test:fast/)
+  for (const target of ['windows GOARCH=amd64', 'linux GOARCH=arm64']) assert.ok(checks.includes('GOOS=' + target), target)
+  for (const setting of ['schedule:', 'cron:', 'workflow_dispatch:', 'ubuntu-24.04', 'libgtk-4-1', 'libwebkitgtk-6.0-4',
+    'xvfb-run', 'pnpm --dir runtime/shell run test:matrix']) assert.ok(nightly.includes(setting), setting)
 })

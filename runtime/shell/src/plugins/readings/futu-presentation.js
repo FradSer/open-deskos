@@ -1,9 +1,4 @@
-;(function (root, create) {
-  const value = create()
-  if (typeof module === 'object' && module.exports) module.exports = value
-  else root.odkFutuPresentation = value.projectFutuPresentation
-})(typeof window !== 'undefined' ? window : globalThis, function () {
-  'use strict'
+'use strict'
 
 function finiteNumber(raw) {
   if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return null
@@ -49,5 +44,4 @@ function projectFutuPresentation(reading) {
   return { ...result, summary: portfolio.summary, todayRatio: portfolio.todayRatio, positions }
 }
 
-  return { finiteNumber, summarize, projectFutuPresentation }
-})
+module.exports = { finiteNumber, summarize, projectFutuPresentation }

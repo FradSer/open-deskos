@@ -32,37 +32,38 @@
       "root": "runtime/shell",
       "kind": "node",
       "owner": "shell",
+      "goModule": "github.com/FradSer/open-deskos/runtime/shell",
       "commands": {
+        "build": {
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "build"],
+          "mode": "check"
+        },
         "test": {
-          "argv": [
-            "pnpm",
-            "--config.verify-deps-before-run=false",
-            "test"
-          ],
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "test"],
           "mode": "check"
         },
         "fast": {
-          "argv": [
-            "pnpm",
-            "--config.verify-deps-before-run=false",
-            "test:fast"
-          ],
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "test:fast"],
           "mode": "check"
         },
         "acceptance": {
-          "argv": [
-            "pnpm",
-            "--config.verify-deps-before-run=false",
-            "test:acceptance"
-          ],
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "test:acceptance"],
           "mode": "check"
         },
-        "styles": {
-          "argv": [
-            "pnpm",
-            "--config.verify-deps-before-run=false",
-            "styles"
-          ],
+        "matrix": {
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "test:matrix"],
+          "mode": "check"
+        },
+        "geometry": {
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "geometry"],
+          "mode": "check"
+        },
+        "smoke": {
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "smoke"],
+          "mode": "check"
+        },
+        "verify-release": {
+          "argv": ["pnpm", "--config.verify-deps-before-run=false", "run", "verify-release"],
           "mode": "check"
         }
       },
@@ -472,8 +473,8 @@
         "zod"
       ]
     },
-    "rendererRoots": [
-      "runtime/shell/src/renderer"
+    "shellServiceRoots": [
+      "runtime/shell/src"
     ],
     "backendRoots": [
       "integrations/agent-gateway/src",

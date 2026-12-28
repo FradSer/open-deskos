@@ -4,7 +4,7 @@
   "name": "Independent App Manager",
   "version": "2.0.0",
   "kind": "system",
-  "host": "electron-main",
+  "host": "shell-service",
   "entry": "entry.cjs",
   "provides": [{ "interface": "odk:system/app-manager/v1" }],
   "requires": [],

@@ -33,14 +33,14 @@ function fixture(t, files) {
     'checkout/scripts/lib/runtime-release.js': fs.readFileSync(path.join(__dirname, '..', 'scripts/lib/runtime-release.js')),
     'checkout/scripts/cm5-gpu-userspace.sh': 'echo checkout\n',
     'bin/timeout': '#!/bin/sh\nshift\nexec "$@"\n',
-    ...Object.fromEntries(['systemctl', 'pgrep', 'ssh', 'xrandr', 'glxinfo', 'es2_info', 'ss', 'ldd']
+    ...Object.fromEntries(['systemctl', 'pgrep', 'ssh', 'xrandr', 'glxinfo', 'es2_info', 'ss']
       .map(name => [`bin/${name}`, unavailable])),
     ...files,
   }
   for (const [relative, contents] of Object.entries(entries)) {
     const file = path.join(home, relative)
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    const executable = relative.startsWith('bin/') || relative.endsWith('/electron') || relative.endsWith('.sh')
+    const executable = relative.startsWith('bin/') || relative.endsWith('/odk-shell') || relative.endsWith('.sh')
     fs.writeFileSync(file, contents, { mode: executable ? 0o755 : 0o600 })
   }
   return home
@@ -50,7 +50,7 @@ function installed(t) {
   const home = fixture(t, {
     'bin/systemctl': '#!/bin/sh\necho active\n',
     'bin/pgrep': '#!/bin/sh\necho 42\n',
-    'bin/ldd': '#!/bin/sh\necho "libc.so => /lib/libc.so"\n',
+    'runtime/releases/live/scripts/check-mygo-libs.py': 'print("GTK 4.16.1")\n',
     'bin/readlink': `#!/bin/sh
 case "$2" in
   /proc/42/exe) echo "$KIOSK_EXE" ;;
@@ -59,15 +59,15 @@ case "$2" in
 esac
 `,
     'runtime/releases/live/release.json': '{"id":"live","schemaVersion":1}',
-    'runtime/releases/live/package.json': '{}',
+    'runtime/releases/live/package.json': '{"version":"1.2.3"}',
     'runtime/releases/live/scripts/start-kiosk.sh': '#!/bin/sh\n',
     'runtime/releases/live/scripts/cm5-gpu-userspace.sh': 'test "$1" = verify && echo live\n',
-    'runtime/releases/live/node_modules/.bin/electron': '#!/bin/sh\necho live\n',
-    'runtime/releases/live/node_modules/.pnpm/electron@1/node_modules/electron/dist/electron': '',
-    'runtime/releases/live/run.sh': '#!/bin/sh\necho \'{"ok":true,"release":"live"}\'\n',
+    'runtime/releases/live/bin/odk-shell': '#!/bin/sh\necho "odk-shell 1.2.3 linux/arm64"\n',
+    'runtime/releases/live/run.sh': '#!/bin/sh\necho ODK_SHELL_SMOKE_OK\n',
+    'runtime/releases/live/src/service.js': 'module.exports = {}',
     'runtime/releases/old/release.json': '{"id":"old","schemaVersion":1}',
     'runtime/releases/old/package.json': '{}',
-    'runtime/releases/old/node_modules/electron/dist/electron': '',
+    'runtime/releases/old/bin/odk-shell': '',
     'runtime/releases/old/scripts/cm5-gpu-userspace.sh': 'echo old\n',
     '.config/systemd/user/odk-shell.service': '',
   })
@@ -76,10 +76,9 @@ esac
   const old = path.join(root, 'releases/old')
   fs.symlinkSync('releases/live', path.join(root, 'current'))
   fs.symlinkSync('releases/old', path.join(root, 'previous'))
-  fs.symlinkSync('.pnpm/electron@1/node_modules/electron', path.join(live, 'node_modules/electron'))
   const unit = path.join(home, '.config/systemd/user/odk-shell.service')
   fs.writeFileSync(unit, `ExecStart=${root}/current/scripts/start-kiosk.sh\n`)
-  const exe = fs.realpathSync(path.join(live, 'node_modules/electron/dist/electron'))
+  const exe = fs.realpathSync(path.join(live, 'bin/odk-shell'))
   const report = extra => acceptance(home, { ODK_RUNTIME_ROOT: root, DISPLAY: ':fixture', KIOSK_EXE: exe, KIOSK_DIR: live, ...extra })
   return { root, live, old, unit, report }
 }
@@ -134,15 +133,15 @@ test('CM5 acceptance preserves distinct Mali library names in JSON', t => {
   assert.equal(evidence(), 'firmware 1234567890ab;')
 })
 
-test('CM5 acceptance runs the installed GPU and Electron checks from the same release', t => {
+test('CM5 acceptance runs the installed GPU and native binary checks from the same release', t => {
   const { live, report } = installed(t)
   const check = report()
   assert.equal(check('active-release').ok, true)
   assert.equal(check('rollback-release').ok, true)
   assert.equal(check('kiosk-release-launcher').ok, true)
   assert.equal(check('kiosk-process').ok, true)
-  assert.match(check('electron-version').detail, /^live on /)
-  assert.match(check('smoke-run').detail, /"release":"live"/)
+  assert.equal(check('shell-version').detail, 'odk-shell 1.2.3 linux/arm64')
+  assert.equal(check('smoke-run').detail, 'ODK_SHELL_SMOKE_OK')
   assert.equal(check('shared-libs-complete').ok, true)
   assert.equal(check('xorg-bgra-module').detail, 'live')
   fs.unlinkSync(path.join(live, 'scripts/cm5-gpu-userspace.sh'))
@@ -150,23 +149,59 @@ test('CM5 acceptance runs the installed GPU and Electron checks from the same re
 })
 
 test('CM5 acceptance rejects partial output from failed commands', t => {
-  const { root, live, report } = installed(t)
-  fs.appendFileSync(path.join(live, 'node_modules/.bin/electron'), 'exit 1\n')
+  const { live, report } = installed(t)
+  fs.appendFileSync(path.join(live, 'bin/odk-shell'), 'exit 1\n')
   fs.appendFileSync(path.join(live, 'run.sh'), 'exit 124\n')
-  fs.appendFileSync(path.join(root, '../bin/ldd'), 'exit 1\n')
+  fs.appendFileSync(path.join(live, 'scripts/check-mygo-libs.py'), 'raise SystemExit(1)\n')
   const check = report()
-  const names = ['electron-version', 'smoke-run', 'shared-libs-complete']
+  const names = ['shell-version', 'smoke-run', 'shared-libs-complete']
   assert.deepEqual(names.filter(name => check(name).ok), [])
 })
 
-test('CM5 acceptance requires top-level smoke success and reports unresolved libraries', t => {
-  const { root, live, report } = installed(t)
-  fs.writeFileSync(path.join(live, 'run.sh'), '#!/bin/sh\necho \'{"ok":false,"nested":{"ok":true}}\'\n')
-  fs.appendFileSync(path.join(root, '../bin/ldd'), 'echo "libabsent.so => not found"\n')
+test('CM5 acceptance requires the exact success marker and supported native libraries', t => {
+  const { live, report } = installed(t)
+  fs.writeFileSync(path.join(live, 'run.sh'), '#!/bin/sh\necho "skipped: ODK_SHELL_SMOKE_OK"\n')
+  fs.writeFileSync(path.join(live, 'scripts/check-mygo-libs.py'), 'raise SystemExit("GTK 4.8.3 is too old")\n')
   const check = report()
   assert.equal(check('smoke-run').ok, false)
   assert.equal(check('shared-libs-complete').ok, false)
-  assert.match(check('shared-libs-complete').detail, /libabsent\.so/)
+  assert.match(check('shared-libs-complete').detail, /GTK 4\.8\.3 is too old/)
+})
+
+test('CM5 refuses the wrong architecture and external native executables', t => {
+  const { live, old, report } = installed(t)
+  const shell = path.join(live, 'bin/odk-shell')
+  fs.writeFileSync(shell, '#!/bin/sh\necho "odk-shell 1.2.3 darwin/arm64"\n')
+  assert.equal(report()('shell-version').ok, false)
+  fs.unlinkSync(shell)
+  fs.symlinkSync(path.join(old, 'bin/odk-shell'), shell)
+  const check = report()
+  for (const name of ['shell-version', 'smoke-run', 'kiosk-process']) assert.equal(check(name).ok, false, name)
+})
+
+test('MyGo runtime checks the GTK API version and reports missing libraries', () => {
+  const checker = path.join(__dirname, '../scripts/check-mygo-libs.py')
+  const run = (minor, absent = '') => spawnSync('python3', ['-I', '-c', [
+    'import sys, runpy, ctypes',
+    'from types import SimpleNamespace',
+    'def load(name, *args, **kwargs):',
+    '    if name == sys.argv[3]: raise OSError(name + " is missing")',
+    '    return SimpleNamespace(gtk_get_major_version=lambda: 4, gtk_get_minor_version=lambda: int(sys.argv[2]), gtk_get_micro_version=lambda: 7)',
+    'ctypes.CDLL = load',
+    'runpy.run_path(sys.argv[1], run_name="__main__")',
+  ].join('\n'), checker, String(minor), absent], { encoding: 'utf8' })
+  const old = run(8)
+  assert.notEqual(old.status, 0)
+  assert.match(old.stderr, /GTK 4\.8\.7.*4\.14/)
+  const missing = run(14, 'libepoxy.so.0')
+  assert.notEqual(missing.status, 0)
+  assert.match(missing.stderr, /libepoxy\.so\.0/)
+  const webkit = run(16, 'libwebkitgtk-6.0.so.4')
+  assert.notEqual(webkit.status, 0)
+  assert.match(webkit.stderr, /libwebkitgtk-6\.0\.so\.4/)
+  const valid = run(14)
+  assert.equal(valid.status, 0, valid.stderr)
+  assert.match(valid.stdout, /GTK 4\.14\.7/)
 })
 
 test('CM5 acceptance keeps indented update state inside one JSON report', t => {
@@ -179,7 +214,7 @@ test('CM5 acceptance keeps indented update state inside one JSON report', t => {
 test('CM5 acceptance rejects a stale kiosk executable, working directory or launcher', t => {
   const { root, old, unit, report } = installed(t)
   fs.writeFileSync(unit, `# ExecStart=${root}/current/scripts/start-kiosk.sh\nExecStart=${old}/scripts/start-kiosk.sh\n`)
-  const stale = report({ KIOSK_EXE: path.join(old, 'node_modules/electron/dist/electron') })
+  const stale = report({ KIOSK_EXE: path.join(old, 'bin/odk-shell') })
   assert.equal(stale('kiosk-process').ok, false)
   assert.equal(stale('kiosk-release-launcher').ok, false)
   assert.equal(report({ KIOSK_DIR: old })('kiosk-process').ok, false)
@@ -189,7 +224,7 @@ test('CM5 acceptance rejects the old kiosk when current changes during the smoke
   const { live, report } = installed(t)
   fs.writeFileSync(path.join(live, 'run.sh'), `#!/bin/sh
 ln -sfn releases/old "$ODK_RUNTIME_ROOT/current" || exit 1
-echo '{"ok":true}'
+echo ODK_SHELL_SMOKE_OK
 `)
   const check = report()
   assert.equal(check('smoke-run').ok, true)
@@ -349,7 +384,7 @@ test('CM5 acceptance accepts a display that answers even from a non-graphical se
     'bin/xrandr': '#!/bin/sh\nprintf "Screen 0: minimum 320 x 200, current 1920 x 1280, maximum 16384 x 16384\\nHDMI-1 connected primary 1920x1280+0+0 (normal left inverted right x axis y axis) 222mm x 148mm\\n   1920x1280     60.00*+\\n"\n',
   })
   // The stub stands in for a display that answers; DISPLAY itself is left unset so this test does not
-  // also launch the 60-second Electron smoke, which is a different check with its own evidence.
+  // also launch the 60-second native smoke, which is a different check with its own evidence.
   const check = acceptance(home, { XDG_SESSION_TYPE: 'tty' })
   assert.equal(check('session-type').ok, true)
   assert.match(check('session-type').detail, /an X display answered with mode 1920x1280/)

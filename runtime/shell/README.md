@@ -1,74 +1,88 @@
 # Open DeskOS Shell
 
-Linux, Windows x64 and macOS run the same Electron Display Shell in `runtime/shell/`. Orange Pi CM5 (RK3588S, Linux arm64) is the reference host. Its default HDMI content size is 1920×1280. The platform layer owns host differences.
+Linux, Windows x64 and macOS run the same Display Shell from `runtime/shell/`.
+[MyGo Native UI](https://mygo.run/docs/ui) draws the desk.
+The Shell runs `src/service.js` as a local Node process for data and hardware services.
+Orange Pi CM5 is the reference Linux arm64 host.
+Its HDMI content size is 1920×1280.
 
-Use [root PRODUCT](../../PRODUCT.md) for product scope, [CONTEXT](CONTEXT.md) for terms, and [ARCHITECTURE](docs/ARCHITECTURE.md) for decisions. [WINDOWS_HOST](docs/WINDOWS_HOST.md) owns Windows operations. The systemd, GPU and release commands below are CM5/Linux operations.
+[Product](../../PRODUCT.md) defines scope.
+[Shell terms](CONTEXT.md) and [Architecture](docs/ARCHITECTURE.md) define the contracts.
+[Windows operations](docs/WINDOWS_HOST.md) covers Windows.
+The CM5 procedures below apply to Linux.
 
-The internal package ID is `@odk/shell`. Deployment must transfer required profile state before activation. The Apple P4 USB companion remains separate research. S3 Remote, P4 camera/microphone and C6 hardware gates never block base installation or direct input.
+The package ID is `@odk/shell`.
+Transfer the required profile state before activation.
+S3 Remote, P4 camera, P4 microphone and C6 acceptance are independent of base installation and direct input.
+The Apple P4 USB companion remains a research project.
 
 ## Development
 
+Use the Go version in [go.mod](go.mod) or later.
+Use Node and the pnpm version in [package.json](package.json).
+Run these commands from the repository root on macOS or Linux.
+
 ```sh
+pnpm --dir integrations/personal-agent install --frozen-lockfile
 cd runtime/shell
-pnpm install
-pnpm styles
+pnpm install --frozen-lockfile
+pnpm run build
+./run.sh --version
+./run.sh --smoke
 ./run.sh
-ODK_SHELL_KIOSK=1 ./run.sh --kiosk
-bash tests/smoke.sh
-pnpm test
+```
+
+The launchers use `bin/odk-shell` or `bin\odk-shell.exe` from the same installation.
+Rebuild the executable after a Go or embedded asset change.
+Live startup reads device settings and starts configured services.
+Smoke and version checks skip `.env.local`.
+Use `./run.sh --kiosk` for a Panel.
+
+Run these checks in `runtime/shell`.
+
+```sh
+go test -mod=readonly ./...
 pnpm test:fast
 pnpm test:acceptance
-pnpm test:matrix
-pnpm run e2e
-pnpm exec electron tests/widget-app-styles.cjs
-pnpm exec electron tests/widget-density.cjs
-pnpm exec electron tests/page-indicator.cjs
-pnpm exec electron tests/pixel-font.cjs
-pnpm exec electron tests/pi-sessions-states.cjs
-pnpm exec electron tests/capture-sheet.cjs
+pnpm smoke
+pnpm geometry
+pnpm run preview:home
 ```
 
-Use `pnpm test:fast` for local checks. It runs Node contract files that do not start a graphical Electron process. It uses eight workers on most hosts. The CM5 reference host uses four workers so kiosk services keep room. Set `ODK_TEST_FAST_CONCURRENCY` to override that number. Use `pnpm test:acceptance` for Electron fixture checks. It keeps two workers to protect the CM5 Mali GPU. `pnpm test` and `pnpm preflight` still run every test file.
+`pnpm test` runs the fast and acceptance checks.
+Acceptance opens a native window and exercises a mounted HTML package.
+`pnpm run preview:home` saves synthetic examples in `dist/previews/`.
+Append a directory path to select another output location.
+See [Android](docs/ANDROID_HOST.md) for the shared mobile build.
 
-Use `pnpm test:matrix` for the full rendering matrix. Revision acceptance runs one representative combination in each Electron process by default. The full-matrix gate restores every Cell, theme, size, and reading state. It also compares complete consumer sets across all four revisions. The nightly workflow and a manual dispatch run this gate. CM5 device acceptance keeps a manual `pnpm test:matrix` run. The nightly workflow does not run on the device.
-
-Linux/macOS use `./run.sh`; Windows uses `run.ps1`. Use `node tests/smoke.mjs` for the shared smoke checks. `tests/smoke.sh` is the CM5 wrapper. Live startup reads configured services and user state; it is not an isolated fixture test.
-
-The Pi state capture harness asserts fixture DOM states before writing screenshots and `manifest.json`. Screenshots support review; DOM assertions decide the result. It defaults to this checkout. To inspect an installed release:
-
-```sh
-ODK_SHELL_ROOT=/opt/odk/current ODK_CAPTURE_DIR=/tmp/states \
-  electron tests/pi-sessions-states.cjs
-ODK_SHEET_DIR=/tmp/states ODK_SHEET_OUT=/tmp/states/sheet.png \
-  electron tests/capture-sheet.cjs
-```
+Linux requires GTK 4.14 or later.
+WebKitGTK 6.0 supplies the system web view for HTML packages.
+A host with GTK 4.8 cannot start this MyGo release.
+Check the version on the target before deployment.
 
 ## Themes and geometry
 
-Pixel uses the unchanged local Zpix v3.2.0 WOFF2 for Latin/CJK text without synthetic bold. Personal/education terms differ from commercial terms. Keep the original [Zpix notice](src/renderer/fonts/ZPIX-NOTICE.md) and obtain the author's commercial license when required.
+The default appearance follows the host.
+Select **Appearance** in the desk toolbar to change the theme.
+The Shell saves the selection in `appearance.json` under the user state directory.
+Linux and macOS use `$XDG_STATE_HOME/odk` or `~/.local/state/odk`.
+Windows uses `%LOCALAPPDATA%\odk`.
 
-Border Beam uses local CSS inspired by [Libraries.dev](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/border-beam). No React dependency is added. New installs default to Pixel. Development can select `odkTheme.set('border-beam')` or `odkTheme.set('instrument')`; the selection persists. Reduced motion stops border movement; hidden windows pause it. Run `pnpm exec electron tests/border-beam-theme.cjs`. CM5 drawing performance requires device evidence.
-
-All themes retain page, focus and hit areas. State Bar paging uses dots/bars. Pi and page capsules are 44px high. Run `pnpm geometry` after Widget composition, placement or type changes. Widgets adapt to Cells and preserve type floors. Apps can scroll; glanceable Widgets cannot.
-
-Run `pnpm exec electron tests/home-preview.cjs --widget-grid` to check every registered Widget in shared three-by-three grids. The harness preserves each declared card span and the first Home Overview row. Geometry and E2E include this check. Its report and captures use an isolated temporary directory.
-
-Density checks run in E2E. To collect focused measurements:
+Set `ODK_THEME` for a session override.
+The values are `system`, `pixel`, `instrument`, `border-beam` and `liquid-glass`.
 
 ```sh
-pnpm exec electron tests/widget-density.cjs --state=live --sizes=1920x1280,480x854
-pnpm exec electron tests/widget-density.cjs --date=2026-12-31T23:59:00
-pnpm exec electron tests/widget-density.cjs --report-only --output=/tmp/widget-density.json --capture-dir=/tmp/widget-density
-pnpm exec electron tests/hydra-style.cjs --density-report-only
+ODK_THEME=pixel ./run.sh
+ODK_SHELL_WIDTH=1280 ODK_SHELL_HEIGHT=776 ./run.sh
 ```
 
-The content-box target is 62%, with an eight-percentage-point tolerance. Union occupancy must reach 20%; the largest full-width vertical gap is at most 28%. Measure tight text/SVG/meter boxes, not empty containers or backgrounds. Do not count overlaps twice. These are visual boxes, not glyph-pixel coverage.
+Pixel uses Zpix for Latin and CJK text.
+Keep the [Zpix notice](assets/fonts/ZPIX-NOTICE.md), [open font license](assets/fonts/OFL-LICENSE.txt) and [native code licenses](assets/GO-LICENSES.txt).
+Obtain the required commercial license for commercial use.
 
-A fixed clock makes runs repeatable. `--date` changes it; `--capture-dir` saves Home and individual Widget images. A violation returns nonzero. `--report-only` collects the failure and still reports `ok:false`; it never establishes acceptance.
-
-Hydra comparison mode reports composition and density separately. `--density-report-only` does not establish density acceptance.
-
-Wayland startup adds `--ozone-platform-hint=auto`; root startup adds `--no-sandbox`.
+Each Widget adapts to its Cell.
+Check the geometry after changes to composition, placement or type.
+Check motion and input on each target host.
 
 ## Data, control and voice
 
@@ -89,7 +103,7 @@ export ODK_CLIPROXY_MANAGEMENT_KEY_FILE=/etc/odk/cliproxy-management.key
 
 The Shell reads quotas from CLIProxyAPI's existing authentication files. It does not copy OAuth tokens or read macOS Keychain. Prefer a management key file with mode `0600`. `ODK_CLIPROXY_MANAGEMENT_KEY` remains a temporary environment form. Keep keys and authentication files out of Git and logs.
 
-Remote management requires HTTPS. Plain HTTP is allowed only for `127.0.0.1`, `::1` or `localhost`. Requests and provider token replacement stay in main/CLIProxyAPI. The renderer receives only sanitized account, plan, quota and reset fields; CSP denies remote connections and preload never exposes tokens. A failed provider leaves its card unavailable without stopping other accounts.
+Remote management requires HTTPS. Plain HTTP is allowed only for `127.0.0.1`, `::1` or `localhost`. The Node service and CLIProxyAPI handle requests and provider tokens. The Display Shell receives only sanitized account, plan, quota and reset fields. A failed provider leaves its card unavailable without stopping other accounts.
 
 ## Peripherals
 
@@ -112,26 +126,43 @@ Use [release control planning](docs/RELEASE_CONTROL.md) before a future authoriz
 The unified planner and legacy `--dry-run` options only report decisions.
 They do not reserve capacity or authorize deployment. Legacy execution has not migrated to mandatory admission.
 
-Run from the repository root after deployment authorization:
+Staging uses `rsync` on both hosts before the installer can run.
+Check Node and Corepack on the kiosk.
+Check GTK 4.14 or later and WebKitGTK 6.0 before activation.
+The stock Debian 12 GTK 4.8 packages cannot run this release.
+Use a compatible host image for a normal installation.
+
+Run these commands from the repository root after deployment authorization.
 
 ```sh
-# From the development checkout: verify the host suite, stage, activate, then verify on CM5.
-cd runtime/shell && node scripts/release-host-preflight.js --run
+node runtime/shell/scripts/release-host-preflight.js --run
 bash runtime/shell/scripts/cm5-stage-release.sh
-
-# Optional, only after the camera hardware acceptance gate:
-# bash runtime/shell/scripts/p4-camera-acceptance.sh
-
 ssh cm5 'cd /opt/odk/current && bash scripts/cm5-acceptance.sh'
 ```
 
-The graphical autostart imports display variables and starts `odk-shell.service`. The service resolves the active release and restarts after exit. Its log is `~/.local/state/odk-shell/launcher.log`.
+Get separate authorization for the P4 camera check in `runtime/shell/scripts/p4-camera-acceptance.sh`.
 
-Composition validation requires `schemaVersion:1`. Extra declared fields such as tile `minCell` are valid; a missing schema version fails. `tests/runtime-release.test.js` covers both cases.
+The graphical session starts `odk-shell.service` with the display variables.
+The service resolves the active release and restarts the Shell after exit.
+The launcher writes `~/.local/state/odk-shell/launcher.log`.
 
 ## Controlled runtime update
 
-The installer builds a versioned release and creates `/opt/odk/current`. A candidate needs valid `release.json`: schema version 1 and an ID matching its directory. The staging host must hold a passing test receipt for the candidate's content digest (`node scripts/release-host-preflight.js --run`); staging refuses without it. The device then checks dependency integrity and the style build, and the activation smoke must pass before the transaction is accepted. Failed post-activation kiosk/smoke restores the previous release.
+The staging host runs both Go and Node tests.
+The receipt covers the candidate sources, assets, module files, launchers and integration inputs.
+The host builds a Linux arm64 executable in a temporary directory.
+Local desktop executables stay outside the transfer.
+
+The installer checks GTK and installs production dependencies with the declared pnpm version.
+It creates a versioned release under `/opt/odk/releases`.
+The `release.json` file must have schema version 1 and an ID equal to the directory name.
+The executable, launcher and service entry must belong to the release.
+
+The device checks the service imports, executable version and architecture.
+Activation requires a successful `--smoke` check with the exact `ODK_SHELL_SMOKE_OK` marker.
+A failed restart or smoke check during an update restores the previous release.
+The active pointer is `/opt/odk/current`.
+Launch and verification do not build or install files in that release.
 
 Run the standalone updater from the runtime directory only for an approved activation:
 
@@ -141,6 +172,8 @@ ODK_CANDIDATE_RELEASE=/opt/odk/releases/<release-id> \
 ODK_KIOSK_USER=<kiosk-user> \
 ODK_KIOSK_UID=$(id -u <kiosk-user>) \
 ODK_KIOSK_HOME=/home/<kiosk-user> \
+ODK_KIOSK_NODE_BIN=<node-bin-directory> \
+ODK_KIOSK_BIN_DIR=/home/<kiosk-user>/.local/lib/odk/bin \
 node scripts/update-runtime.js
 ```
 
@@ -202,15 +235,21 @@ Remote Bridge uses `$XDG_RUNTIME_DIR/odk-remote/bridge.sock`. Production does no
 
 ## Tests without a display
 
+Use a Linux host with GTK 4.14 or later.
+For example, use an Ubuntu 24.04 test host with `libgtk-4-1`, `libepoxy0`, `libgl1-mesa-dri`, `xvfb` and `xauth`.
+Include `libwebkitgtk-6.0-4` for HTML package checks.
+Build the Shell before the following checks.
+
 ```sh
-xvfb-run -a --server-args="-screen 0 1920x1280x24" bash tests/smoke.sh
-ELECTRON_DISABLE_SANDBOX=1 xvfb-run -a --server-args="-screen 0 1920x1280x24" \
-  ./node_modules/.bin/electron tests/e2e.js
+python3 -I scripts/check-mygo-libs.py
+xvfb-run -a --server-args="-screen 0 1920x1280x24" ./run.sh --smoke
+xvfb-run -a --server-args="-screen 0 1920x1280x24" bash scripts/verify-release.sh
 ```
 
-Host fixture checks do not establish physical touch, S3 Remote input, screen-reader announcements, GPU performance, live microphone or provider accuracy. Aggregate E2E acceptance requires every required subprocess to pass; scoped success never replaces a failed aggregate.
+A host check cannot establish physical touch, Remote input, accessibility announcements, GPU performance, microphone quality or provider accuracy.
 
-[ADR-0016](docs/ARCHITECTURE.md#adr-0016) records the Mali pair, BGRA channel patch, and software presentation path.
+[ADR-0016](docs/ARCHITECTURE.md#adr-0016) records the Mali pair and BGRA channel patch.
+Get authorization before a driver change or session restart.
 Run `sudo scripts/cm5-gpu-userspace.sh install` to build the matching glamor module and install Mali userspace.
 Restart the graphical session after installation or removal.
 Run `sudo scripts/cm5-gpu-userspace.sh verify` after the restart.

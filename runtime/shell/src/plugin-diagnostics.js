@@ -84,7 +84,7 @@ function createDiagnosticsPlugin({ healthPorts = [], runtimePorts = [] } = {}) {
   const declaredHealth = new Set(healthPorts)
   return {
     manifest: { schemaVersion: 1, id: 'odk.system.plugin-diagnostics', name: 'Plugin diagnosis channel',
-      version: '1.0.0', kind: 'system', host: 'electron-main', provides: [], requires: [...new Set([...declaredHealth, ...runtimePorts])].map(interfaceName => ({ interface: interfaceName, optional: true })), permissions: ['plugin.diagnostics'] },
+      version: '1.0.0', kind: 'system', host: 'shell-service', provides: [], requires: [...new Set([...declaredHealth, ...runtimePorts])].map(interfaceName => ({ interface: interfaceName, optional: true })), permissions: ['plugin.diagnostics'] },
     create(ctx) {
       const config = ctx.capability('plugin.diagnostics')
       let server
@@ -105,7 +105,7 @@ function createDiagnosticsPlugin({ healthPorts = [], runtimePorts = [] } = {}) {
           if (request.pluginId && !selected.length && !runtimes.some(runtime => runtime.plugins.some(plugin => plugin.manifest.id === request.pluginId))) {
             return { ok: false, error: runtimes.some(runtime => runtime.state === 'unavailable') ? 'runtime-unavailable' : 'unknown-plugin' }
           }
-          return { ok: true, scope: 'electron-main', ...(runtimePorts.length ? { runtimes: runtimes.map(runtime => ({ ...runtime,
+          return { ok: true, scope: 'shell-service', ...(runtimePorts.length ? { runtimes: runtimes.map(runtime => ({ ...runtime,
             plugins: request.pluginId ? runtime.plugins.filter(plugin => plugin.manifest.id === request.pluginId) : runtime.plugins })) } : {}), plugins: selected.map(plugin => ({ ...plugin,
             health: declaredHealth.has(healthPort(plugin.manifest.id)) && plugin.manifest.provides.some(port => port.interface === healthPort(plugin.manifest.id))
               ? readHealth(ctx.get(healthPort(plugin.manifest.id))) : { state: 'unknown', reason: 'not-declared' },
@@ -119,7 +119,7 @@ function createDiagnosticsPlugin({ healthPorts = [], runtimePorts = [] } = {}) {
 async function requestDiagnostics({ endpoint, tokenFile, platform = process.platform, pluginId, timeoutMs = 2000 }) {
   const response = await requestLocalControl({ endpoint, tokenFile, platform, timeoutMs, label: 'plugin diagnosis',
     request: { command: 'diagnose', ...(pluginId ? { pluginId } : {}) } })
-  if (response.scope !== 'electron-main' || !Array.isArray(response.plugins) || (response.runtimes !== undefined && !Array.isArray(response.runtimes))) throw Error('invalid plugin diagnosis states')
+  if (response.scope !== 'shell-service' || !Array.isArray(response.plugins) || (response.runtimes !== undefined && !Array.isArray(response.runtimes))) throw Error('invalid plugin diagnosis states')
   return response
 }
 

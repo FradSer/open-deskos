@@ -1,6 +1,10 @@
 package com.odk.shell.link
 
 import com.odk.shell.fixtureJson
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,6 +122,58 @@ class PersonalAgentLinkTest {
                 org.junit.Assert.assertEquals("control refused", outcome.reason)
                 assertFalse(dropped.get())
             } finally { link.stop() }
+        }
+    }
+
+    @Test
+    fun onlyAnExplicitReceiptConfirmsAnOwnerTurn() {
+        val credential = fixture.getJSONObject("control").getString("credential")
+        val text = "  准确的正文\n"
+        val ref = JSONObject().put("messageId", "a".repeat(64)).put("sourceKey", "source").put("sourceRevision", "b".repeat(64))
+        for (accepted in listOf(true, false, "true", null)) {
+            withDesk({ socket ->
+                val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                val writer = socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
+                val hello = JSONObject(reader.readLine())
+                assertEquals("report", hello.getString("token"))
+                writer.write("""{"v":1,"type":"personal-agent","frame":{"state":"idle"}}""" + "\n")
+                writer.flush()
+                val raw = reader.readLine()
+                val first = JSONObject(raw)
+                val requestId = first.getString("requestId")
+                assertEquals(text, first.getString("text"))
+                com.odk.shell.assertJsonEquals("reply", ref, first.getJSONObject("replyTo"))
+                val digest = PersonalAgentProtocol.frameDigest(raw.toByteArray(Charsets.UTF_8))
+                val nonce = "f".repeat(64)
+                val challenge = JSONObject().put("v", 2).put("type", "challenge").put("requestId", requestId)
+                    .put("domain", PersonalAgentProtocol.CONTROL_DOMAIN).put("algorithm", "hmac-sha256")
+                    .put("nonce", nonce).put("firstFrameSHA256", digest)
+                writer.write(challenge.toString() + "\n")
+                writer.flush()
+                val submit = JSONObject(reader.readLine())
+                assertEquals(requestId, submit.getString("requestId"))
+                val transcript = PersonalAgentProtocol.transcript(nonce, digest)
+                assertTrue(PersonalAgentProtocol.proofMatches(credential, transcript, submit.getString("proof")))
+                if (accepted != null) {
+                    val receipt = JSONObject().put("v", 1).put("type", "personal-agent-receipt")
+                        .put("requestId", requestId).put("accepted", accepted)
+                    writer.write(receipt.toString() + "\n")
+                    writer.flush()
+                }
+            }) { port ->
+                val ready = CountDownLatch(1)
+                val link = PersonalAgentLink(LinkConfig("127.0.0.1", port, "report", credential),
+                    "phone", "session", { _, _ -> ready.countDown() }, {})
+                try {
+                    link.start()
+                    assertTrue(ready.await(2, TimeUnit.SECONDS))
+                    val receipt = link.submit(text, ref)
+                    assertEquals(accepted == true, receipt.accepted)
+                    assertEquals(accepted !is Boolean, receipt.uncertain)
+                } finally {
+                    link.stop()
+                }
+            }
         }
     }
 

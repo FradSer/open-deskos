@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Device-side release gate. The full test suite runs once on the staging host and
-# is bound to a content receipt; here the artifact must prove it belongs on this
-# host: dependency integrity, the style build the sealed release will serve, and
-# the pre/post-activation Electron smoke that update-runtime.js already runs.
+# Host tests cover the content digest. These checks exercise the installed files.
 set -euo pipefail
-DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
+DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
 cd "$DIR"
+# A native frame can paint without the WebKit runtime that installed packages use.
+if [ "$(uname -s)" = Linux ]; then
+  python3 -I scripts/check-mygo-libs.py
+fi
 node scripts/validate-runtime-dependencies.js "$DIR"
-pnpm styles
+node scripts/validate-shell.js "$DIR"
+# Loading service modules verifies their imports without connecting to providers.
+node -e "require('./src/service.js')"

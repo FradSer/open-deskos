@@ -32,7 +32,7 @@ Earlier attempts included timeouts and invalid answers. These results do not est
 This check used upstream `main` at `eb3e5a49` and Pi 1.4.0.
 See the [runtime contract](CONTRACT.md#durable-runtime) for current execution and storage.
 Native Pi owns models, authentication, and classifier requests.
-The Electron composer exposes `/login`, `/model`, and `/thinking`.
+The desktop composer exposes `/login`, `/model`, and `/thinking`.
 Explicit login can restore Jev after failed startup authentication.
 The rename procedure preserves state and rejects retired service variable prefixes.
 
@@ -70,28 +70,13 @@ This section tracks current work; the evidence sections below retain their origi
 
 Independent reviews verified ownership, cancellation, capacity, batch isolation, feedback identity, recurrence, learning evidence, provider withdrawal, stale acknowledgements, and malformed inventory isolation.
 Checks use isolated state and controlled provider responses.
-The full Personal suite passed 1295 tests, skipped eight gated cases, and had no failures.
-This run includes final capacity, stale acknowledgement, and producer isolation regressions.
-Type checking passes.
-The affected Shell run passes all 74 checks.
-Earlier full-suite fixture failures were repaired and verified at their affected boundaries.
-Hydra's fixture now uses the actual Shell display-only frame.
-All 168 matrix cases and four-theme capture checks pass with unchanged size, font, and density thresholds.
-The complete Electron E2E run passes; all driver, motion, geometry, composition, density, and theme gates return zero.
-Android projection tests pass: 9 tests, zero failures.
-The recommendation panel passes four themes, three sizes, five states, keyboard input, simulated touch, and visible-body acknowledgement.
-All-source Overview synthesis passes four renderer themes.
-Shared Widget styles and density checks pass without profile changes.
-One native fade capture failed during parallel checks; the unchanged strict gate passed in E2E and a separate rerun.
-Offline replay measures host behavior; it does not establish model quality, calibration, user benefit, or disk durability.
+The earlier display results applied only to their original revisions.
+Use [Shell verification](../../../runtime/shell/README.md#development) for the current native views.
+[Task verification](AGENT_TASKS.md) separates display tests from the offline service pipeline.
+Offline replay does not establish model quality, calibration, user benefit or disk durability.
 The store retains 64 full proposals and 1024 compact handled receipts.
-Capacity recovery requires an obsolete topic update or removal and restart; unknown actions remain protected.
-The branch is prepared for pull-request review.
-Live models, physical input, target-device acceptance, and deployment remain unverified.
-
-Personal Agent commands: `node --test --test-timeout=120000 --test-concurrency=4 tests/*.test.mjs`, `pnpm typecheck`, and `pnpm test:proactive:evaluate`.
-Shell commands: `pnpm e2e` and `pnpm exec electron tests/hydra-style.cjs --capture-dir=/tmp/odk-hydra-shared-frame-preview`.
-Android command: `./gradlew testDebugUnitTest --tests com.odk.shell.link.PersonalAgentFrameTest`.
+Capacity recovery requires an obsolete topic update or removal and restart.
+Unknown actions remain protected.
 
 ## Implemented scope
 
@@ -106,7 +91,7 @@ Android command: `./gradlew testDebugUnitTest --tests com.odk.shell.link.Persona
 | Automatic procedural learning | Mem0 extracts facts from verified host checks | General benefit across task families |
 | Temporary children | Separate Durable sessions and homes; controlled live execution passes | Broader live workloads |
 | Saved identities | Revision checks, persistent homes, and one active task per identity; controlled live restart passes | Broader live workloads and physical interaction |
-| Conversation avatars | Bounded activity through service, client, Main, preload, and renderer | Physical-input acceptance |
+| Conversation avatars | Bounded activity through the resident, Shell service and native conversation | Physical-input acceptance |
 | Reviewed capabilities | Canonical registry and isolated browser lifecycle; all seven browser command kinds run on CM5 | Live model-driven browser tasks |
 
 ## Integrated pull requests
@@ -126,8 +111,8 @@ Pending microphone frames retain current child activity and voice metadata.
 
 ## Offline evidence
 
-Current gates check the corrected integration candidate.
-Rows marked previous retain their original evidence boundary.
+The results below apply to the listed integration candidate before the MyGo migration.
+They do not verify the current native Shell.
 
 | Check | Result | Evidence boundary |
 | --- | --- | --- |

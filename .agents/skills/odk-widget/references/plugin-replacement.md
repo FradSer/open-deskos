@@ -1,10 +1,12 @@
 # Plugin replacement and preserved behavior
 
 Read this for plugin extraction, replacement, or compatibility claims that affect a Widget or App.
-This guide defines development gates, not new runtime contracts.
+Use these checks for supported service, appearance and package changes.
+The native desk compiles its Go views.
+A `shell-ui` inventory record does not authorize a new executable view.
 Read @PRODUCT.md for scope.
 Read @runtime/shell/docs/ARCHITECTURE.md for kernel and plugin boundaries.
-Read @runtime/shell/docs/PLUGIN_COVERAGE.md for implementation evidence and remaining work.
+Read @runtime/shell/docs/PLUGIN_COVERAGE.md for current checks and evidence limits.
 These repository documents require a source checkout; packaged skill checks cannot certify their availability.
 
 ## Choose the acceptance gap first
@@ -32,7 +34,7 @@ Separate built-in App views, installed package composition, and package runtime 
 Reconcile the feature matrix with those paths; filenames and directory placement alone do not establish ownership.
 Keep startup, authorization, direct input, Back, and recovery under the documented kernel authority.
 Use existing public contracts before adding a capability or abstraction.
-Keep provider requests and credentials outside renderer plugins.
+Keep provider requests and credentials in the service that owns the source.
 
 Write shared Given/When/Then scenarios for the default implementation and replacement.
 Include values, provenance, units, state transitions, cache behavior, navigation, and resource release where applicable.
@@ -81,7 +83,7 @@ For third-party implementation claims, check that required contracts are availab
 Do not broaden algorithm replacement evidence into stylesheet, provider, or navigation replacement evidence.
 
 Identify which composition boundaries the fixture controls or replaces.
-A fixture that uses actual preload or CLI can still bypass production startup and consumer wiring.
+A fixture that uses the real client or CLI can still bypass production startup and the final consumer.
 For production integration claims, exercise the production composition and all affected consumer contexts together.
 Separate Shell document results from installed-package document results when configuration crosses their isolation boundary.
 
@@ -108,7 +110,7 @@ Keep these controls isolated; do not weaken production policy to create a passin
 
 When comparing implementations, also assert the applicable product requirement independently.
 Check policy-sensitive effects in the rendered consumer, including styles, focus, and permitted actions.
-Matching DOM attributes alone cannot prove that browser policy permits their effect.
+For packages, verify the effect inside the actual WebView under the production document policy.
 Record shared defects separately from replacement regressions.
 Preserve the compatibility baseline until an authorized repair changes its behavior scenario.
 
@@ -117,7 +119,7 @@ Preserve the compatibility baseline until an authorized repair changes its behav
 Compare both implementations through the same public consumer scenarios.
 Keep comparison inputs equal, including time, selected data, and settled fonts.
 When inputs differ, repeat the comparison with controlled inputs before changing rendering tolerances.
-Use actual preload and rendered consumers when the claim includes the interface.
+Exercise the real service client and the visible consumer when the claim includes the interface.
 Check long English and CJK content, supported themes, compact sizes, and wide sizes.
 Measure positive element dimensions and containment on both axes.
 Verify that overflow content has a usable path to its final character.
@@ -125,7 +127,7 @@ Keep text above the product minimum size.
 
 For decoded images, compare distinct image regions and aspect ratio.
 A nonempty canvas does not prove correct image content.
-For keyboard behavior, use browser input dispatch and check focus, scrolling, and page ownership.
+Use MyGo input events or the active package WebView to check focus, scrolling and page ownership.
 Programmatic scroll assignment and synthetic DOM events prove narrower behavior.
 Report these evidence levels separately from physical input acceptance.
 
@@ -172,7 +174,7 @@ For runtime replacement or recovery claims, apply the operation gates below.
 
 Exercise update, rollback, removal, and process restart when the compatibility claim includes those operations.
 Check retained data, stored revisions, configuration, and unaffected peers.
-Do not substitute an in-process Host restart for an Electron process restart.
+Start a fresh Shell process to check saved selection and resource recovery after restart.
 
 Follow [verification](verification.md) for isolated execution and applicable shared gates.
 Report declaration, execution, source, rendered, lifecycle, live-provider, and device evidence separately.
@@ -208,7 +210,7 @@ A timeout can end the request while preparation or dispatched work still owns re
 Require validated settlement from the initiating authority before releasing an uncertain operation's slot.
 Test late completion, foreign reports, duplicate reports, and frame changes without automatic replay.
 
-Verify browser asset authority before document loading when later publication must work without navigation.
+For package revisions, verify the frame identity and asset permissions before publication.
 Record who retains each captured revision and when its resources can be released.
 Test repeated replacement against declared resource limits.
 Retained immutable captures alone do not prove bounded operation over time.
@@ -277,7 +279,7 @@ Do not broaden replacement permissions merely to make recovery pass.
 
 Use one feature's complete path to establish a reusable verification method.
 Apply that method to each remaining feature and runtime before claiming system completion.
-Keep feature status in @runtime/shell/docs/PLUGIN_FEATURE_MATRIX.md and measured evidence in @runtime/shell/docs/PLUGIN_COVERAGE.md.
+Keep feature status in @runtime/shell/docs/PLUGIN_FEATURE_MATRIX.md and checks in @runtime/shell/docs/PLUGIN_COVERAGE.md.
 Do not copy historical run results into this skill.
 
 Before extending common infrastructure, identify the feature acceptance gap that the change closes.

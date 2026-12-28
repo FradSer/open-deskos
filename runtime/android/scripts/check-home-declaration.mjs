@@ -1,82 +1,62 @@
 #!/usr/bin/env node
-// Proves the built Android host answers the HOME intent.
-//
-// Run it after `./gradlew assembleDebug`. It reads the merged manifest and the
-// APK badging, and fails before any device step when the app cannot become the
-// default Home app. It also runs a negative control, so a check that always
-// passes cannot stand in for the declaration.
-//
-// Usage: node scripts/check-home-declaration.mjs
+// Check the merged manifest, then verify the launcher and native payload in the APK.
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const here = path.dirname(fileURLToPath(import.meta.url))
-const root = path.resolve(here, '..')
-const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT ||
-  '/opt/homebrew/share/android-commandlinetools'
-const aapt = path.join(sdk, 'build-tools/34.0.0/aapt')
-const merged = path.join(root, 'app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml')
-const apk = path.join(root, 'app/build/outputs/apk/debug/app-debug.apk')
+const id = 'com.odk.shell'
+const component = id + '.ShellActivity'
 
-const MAIN = 'android.intent.action.MAIN'
-const HOME = 'android.intent.category.HOME'
-const DEFAULT = 'android.intent.category.DEFAULT'
-const LAUNCHER = 'android.intent.category.LAUNCHER'
-const ACTIVITY = 'com.odk.shell.ShellActivity'
-
-function homeCategories(manifest) {
-  const filters = [...manifest.matchAll(/<intent-filter\b[^>]*>([\s\S]*?)<\/intent-filter>/g)]
-    .map((match) => match[1])
-  return filters.map((body) => ({
-    main: body.includes(MAIN),
-    home: body.includes(HOME),
-    default: body.includes(DEFAULT),
-    launcher: body.includes(LAUNCHER),
-  }))
-}
-
-function assertHome(manifest, label) {
-  const findings = []
-  const filters = homeCategories(manifest)
-  const homes = filters.filter((entry) => entry.home)
-  if (homes.length !== 1) findings.push(label + ' declares ' + homes.length + ' HOME filters, expected one')
-  if (!homes.some((entry) => entry.main && entry.home && entry.default)) {
-    findings.push(label + ' has no MAIN + HOME + DEFAULT intent filter')
+export function checkPackage({ manifest, badging, xml, entries }) {
+  assert.ok(manifest.includes('android:allowBackup="false"'), 'application backup must stay disabled')
+  const tags = manifest.match(/<activity-alias\s[\s\S]*?<\/activity-alias>/g) || []
+  const alias = tags.find(tag => tag.includes(`android:name="${component}"`))
+  assert.ok(alias?.includes('android:targetActivity="dev.mygo.MyGoActivity"') &&
+    alias.includes('android:exported="true"'), 'the public launcher must target MyGoActivity')
+  const filters = alias.match(/<intent-filter\b[^>]*>[\s\S]*?<\/intent-filter>/g) || []
+  const resolves = (...categories) => filters.some(filter => filter.includes('android.intent.action.MAIN') &&
+    categories.every(name => filter.includes(`"android.intent.category.${name}"`)))
+  assert.equal(manifest.match(/"android\.intent\.category\.HOME"/g)?.length, 1, 'expected one HOME declaration')
+  assert.ok(resolves('HOME', 'DEFAULT') && resolves('LAUNCHER'), 'missing default HOME or LAUNCHER intent')
+  assert.ok(badging.includes(`package: name='${id}'`), 'unexpected APK application ID')
+  // aapt badging omits activity aliases. Read the binary manifest to verify the exported entry.
+  const packaged = xml.match(/^( +)E: activity-alias\b[\s\S]*?(?=^\1E: |(?![\s\S]))/m)?.[0] || ''
+  assert.ok(packaged.includes(`="${component}"`) && packaged.includes('="dev.mygo.MyGoActivity"') &&
+    /android:exported[^\n]*0xffffffff/.test(packaged), 'unexpected APK alias')
+  const intents = packaged.split('E: intent-filter').slice(1).filter(intent => intent.includes('android.intent.action.MAIN'))
+  assert.ok(intents.some(intent => intent.includes('android.intent.category.HOME') && intent.includes('android.intent.category.DEFAULT')) &&
+    intents.some(intent => intent.includes('android.intent.category.LAUNCHER')), 'missing APK launcher or HOME filter')
+  for (const abi of ['arm64-v8a', 'x86_64']) {
+    assert.ok(entries.includes(`lib/${abi}/libmygoapp.so`), `missing ${abi} Shell library`)
   }
-  if (!filters.some((entry) => entry.main && entry.launcher)) {
-    findings.push(label + ' has no MAIN + LAUNCHER intent filter')
+  for (const notice of ['GO-LICENSES.txt', 'TABLER-LICENSE.txt', 'PIXELARTICONS-NOTICE.md',
+    'fonts/OFL-LICENSE.txt', 'fonts/NOTO-SANS-SC-NOTICE.md', 'fonts/ZPIX-NOTICE.md',
+    'onee/LICENSE-AGPL-3.0.txt', 'onee/NOTICE.md']) {
+    assert.ok(entries.includes(`assets/notices/${notice}`), `missing ${notice}`)
   }
-  return findings
+  assert.ok(!entries.some(name => /^assets\/(?:web|host|node_modules)\//.test(name)), 'unexpected desktop assets')
 }
 
-const findings = []
-let manifest
-try {
-  manifest = readFileSync(merged, 'utf8')
-} catch {
-  findings.push('merged manifest missing; run ./gradlew assembleDebug first: ' + merged)
+if (import.meta.main ?? (existsSync(process.argv[1] || '') && import.meta.filename === realpathSync(process.argv[1]))) {
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
+  assert.ok(sdk, 'Set ANDROID_HOME to the installed Android SDK.')
+  const buildTools = path.join(sdk, 'build-tools')
+  const version = readdirSync(buildTools).filter(v => /^\d+\.\d+\.\d+$/.test(v))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1)
+  assert.ok(version, 'Install Android SDK build tools.')
+  const exe = name => process.platform === 'win32' ? name + '.exe' : name
+  const aapt = path.join(buildTools, version, exe('aapt'))
+  const jar = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', exe('jar')) : exe('jar')
+  const build = path.resolve(import.meta.dirname, '../app/build')
+  const apk = path.join(build, 'outputs/apk/debug/app-debug.apk')
+  const options = { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }
+  checkPackage({
+    manifest: readFileSync(path.join(build, 'intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml'), 'utf8'),
+    badging: execFileSync(aapt, ['dump', 'badging', apk], options),
+    xml: execFileSync(aapt, ['dump', 'xmltree', apk, 'AndroidManifest.xml'], options),
+    entries: execFileSync(jar, ['tf', apk], options).split(/\r?\n/),
+  })
+  execFileSync(path.join(buildTools, version, exe('zipalign')), ['-c', '-P', '16', '4', apk], options)
+  console.log('Android native APK and HOME declaration passed')
 }
-if (manifest) findings.push(...assertHome(manifest, 'merged manifest'))
-
-// Negative control: the check must reject the original LAUNCHER-only manifest.
-const original = '<manifest><application><activity android:name=".ShellActivity">' +
-  '<intent-filter><action android:name="' + MAIN + '"/>' +
-  '<category android:name="' + LAUNCHER + '"/></intent-filter></activity></application></manifest>'
-if (assertHome(original, 'negative control').length === 0) {
-  findings.push('the declaration check accepts a LAUNCHER-only manifest')
-}
-
-try {
-  const badging = execFileSync(aapt, ['dump', 'badging', apk], { encoding: 'utf8' })
-  if (!badging.includes('launchable-activity: name=\'' + ACTIVITY + '\'')) {
-    findings.push('APK launchable activity is not ' + ACTIVITY)
-  }
-} catch (error) {
-  findings.push('APK badging unreadable; run ./gradlew assembleDebug first: ' + error.message)
-}
-
-for (const finding of findings) console.log('FAIL ' + finding)
-console.log('HOME_DECLARATION findings=' + findings.length)
-process.exit(findings.length === 0 ? 0 : 1)

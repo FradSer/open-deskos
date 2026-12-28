@@ -24,7 +24,7 @@ function markdownFiles(directory) {
 if (!exists('.git')) {
   test('deployed runtime does not require repository topology metadata', () => {
     assert.equal(fs.existsSync(path.join(__dirname, '..', 'package.json')), true)
-    assert.equal(fs.existsSync(path.join(__dirname, '..', 'src', 'main.js')), true)
+    assert.equal(fs.existsSync(path.join(__dirname, '..', 'src', 'service.js')), true)
   })
 } else {
   test('separates the shared Shell, reference peripherals, experiments, and preserved P4+C6 research', () => {
@@ -46,13 +46,13 @@ if (!exists('.git')) {
     assert.equal(exists(path.join('runtime', 'linux')), false, 'the runtime directory must not name a host platform')
   })
 
-  test('the Shell and CM5 launcher use the canonical ODK profile identity', () => {
+  test('the Shell and CM5 launcher use the native kiosk entry point', () => {
     const runtimeRoot = path.resolve(__dirname, '..')
     const manifest = JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'package.json'), 'utf8'))
     assert.equal(manifest.name, '@odk/shell')
-    assert.match(manifest.description, /Linux, Windows, and macOS/)
+    assert.match(manifest.description, /Linux, Windows, macOS and Android/)
     const launcher = fs.readFileSync(path.join(runtimeRoot, 'scripts', 'start-kiosk.sh'), 'utf8')
-    assert.ok(launcher.includes(manifest.name), 'the CM5 profile launcher and Electron package identity must agree')
+    assert.ok(launcher.includes('./run.sh --kiosk'))
   })
 
   test('git-agent uses concise scopes aligned with the current topology', () => {
@@ -93,23 +93,3 @@ if (!exists('.git')) {
     }
   })
 }
-
-// Test harnesses run on the desk the operator is using, so none of them may
-// activate a window. A guard here is what keeps the boundary once the harnesses
-// themselves are hidden: a bash-level rule matches command text and cannot see
-// a harness flipping `show` back on.
-test('no test harness activates a window', () => {
-  const harnesses = fs.readdirSync(__dirname).filter((name) => name.endsWith('.cjs'))
-  assert.ok(harnesses.length > 0, 'expected Electron harnesses in tests/')
-  const visible = []
-  for (const name of harnesses) {
-    const source = fs.readFileSync(path.join(__dirname, name), 'utf8')
-    for (const match of source.matchAll(/new BrowserWindow\(\{([\s\S]*?)\}\)/g)) {
-      const options = match[1]
-      if (!/(^|[,\s])show:\s*false/.test(options)) {
-        visible.push(`${name}: ${options.split('\n')[0].trim().slice(0, 60)}`)
-      }
-    }
-  }
-  assert.deepEqual(visible, [], `these harnesses could activate a window: ${visible.join(' | ')}`)
-})

@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('node:assert/strict')
-const { execFileSync, spawn } = require('node:child_process')
+const { spawn } = require('node:child_process')
 const { once } = require('node:events')
 const { createInterface } = require('node:readline')
 const { createRequire } = require('node:module')
@@ -10,8 +10,8 @@ const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { integrationPath, integrationURL } = require('./repo-root')
 const { createPersonalAgentClient } = require('../../src/personal-agent-client')
-const { createPluginHost } = require('../../src/plugin-host')
-const { createMainPlugins } = require('../../src/plugins/main-composition')
+const { personalAgentService } = require('./personal-agent-service')
+const { randomUUID } = require('node:crypto')
 
 const ownerText = '请保存为我的关注规则：工作日 9:00–18:00，每 15 分钟检查一次 Gmail 的「工作」标签。发现需要我处理的新邮件，就在 Personal Agent 对话列表里提醒我一次，并给一个下一步。'
 const pauseText = '暂停刚保存的 Gmail「工作」标签关注规则。'
@@ -24,22 +24,22 @@ const readJSON = async (path, fallback) => {
   try { return JSON.parse(await readFile(path, 'utf8')) } catch (error) { if (error.code === 'ENOENT') return fallback; throw error }
 }
 
-async function verifyGmailRoutine(ipc, win, evaluate) {
+async function verifyGmailRoutine() {
   const { ROUTINE_FILENAME } = await import(integrationURL('personal-agent/src/recommendations/index.mjs'))
   const { parse: parseYaml } = createRequire(integrationPath('personal-agent/package.json'))('yaml')
+  const release = process.env.ODK_GMAIL_ROUTINE_E2E_RELEASE
+  assert.ok(release && process.env.ODK_MCP_GMAIL_CREDENTIALS_FILE, 'Set the private Gmail credential path and test email release path')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-gr-')))
   const state = join(root, 'state')
   const agentState = join(state, 'odk-personal-agent', 'personal-agent')
   const config = join(root, 'personal.json'), memoryFile = join(root, 'memory.json')
   const routine = join(agentState, ROUTINE_FILENAME), checkpoint = join(state, 'odk-personal-agent', 'proactive', 'state.json')
   const clock = join(root, 'clock.json'), trace = join(root, 'requests.jsonl')
-  const node = process.env.ODK_TEST_NODE || execFileSync('which', ['node'], { encoding: 'utf8' }).trim()
+  const node = process.env.ODK_TEST_NODE || process.execPath
   const env = { ...process.env, XDG_RUNTIME_DIR: root, XDG_STATE_HOME: state, ODK_CONFIG_DIR: root,
     ODK_PERSONAL_AGENT_CONFIG: config, ODK_DISABLED_PLUGINS: 'odk.personal-agent.home',
     ODK_MCP_GMAIL_ROUTINE_E2E_CLOCK: clock, ODK_MCP_GMAIL_ROUTINE_E2E_TRACE: trace }
   for (const key of ['ODK_PROACTIVE_CONFIG', 'ODK_PRIVATE_RECOMMENDATIONS_FILE', 'ODK_TASK_TARGETS_FILE', 'ODK_DATA_SOCKET']) delete env[key]
-  const release = process.env.ODK_GMAIL_ROUTINE_E2E_RELEASE
-  assert.ok(release && env.ODK_MCP_GMAIL_CREDENTIALS_FILE, 'Set the private Gmail credential path and test email release path')
   const setClock = async (time, running = false) => {
     await writeFile(clock + '.tmp', JSON.stringify({ at: Date.parse(time), ...(running ? { start: Date.now() } : {}) }), { mode: 0o600 })
     await rename(clock + '.tmp', clock)
@@ -53,12 +53,7 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
   let routineId
   const generated = []
   const client = createPersonalAgentClient({ socketPath: join(root, 'odk-personal-agent', 'agent.sock'), reconnectDelayMs: 100 })
-  const host = createPluginHost({ capabilities: {
-    ipc,
-    broadcast: (name, frame) => { if (!win.isDestroyed()) win.webContents.send(name, frame) },
-    'system.personal-agent': { options: {}, create: () => client, smokeMode: false,
-      isConsumerFrame: event => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame },
-  } })
+  const channel = personalAgentService(client)
   async function wait(check, message, timeout = 10000) {
     const until = Date.now() + timeout
     do {
@@ -69,20 +64,15 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
     } while (Date.now() < until)
     assert.fail(typeof message === 'function' ? message() : message)
   }
-  const submit = text => evaluate(`(() => {
-    const form = document.querySelector('.agent-composer')
-    if (form.dataset.mode !== 'keyboard') form.querySelector('.agent-keys').click()
-    const input = form.querySelector('textarea')
-    input.value = ${JSON.stringify(text)}
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    form.querySelector('.agent-send').click()
-  })()`)
+  async function submit(text) {
+    assert.equal((await channel.call('text', text)).accepted, true)
+  }
   const doc = async () => {
     try { return parseYaml(await readFile(routine, 'utf8')).entries } catch (error) { if (error.code === 'ENOENT') return []; throw error }
   }
   const progress = async id => (await readJSON(checkpoint, {})).gmailRoutines?.[id]
-  const pending = () => (client.snapshot().proposals ?? []).filter(p => p.privateData && p.status === 'pending')
-  const rearm = () => assert.equal(client.proposalCommand({ type: 'proposal_list' }), true)
+  const pending = () => (channel.snapshot().proposals ?? []).filter(p => p.privateData && p.status === 'pending')
+  const rearm = async () => assert.equal((await channel.call('proposal', { type: 'proposal_list' })).accepted, true)
   function startResident(hook) {
     exited = undefined
     resident = spawn(node, ['--import', hook, integrationPath('personal-agent/src/main.mjs')],
@@ -122,15 +112,14 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
       manifest.transport.env[key] = { fromEnv: key }
     }
     await catalog.installMcp(manifest)
-    createMainPlugins().filter(p => p.manifest.id === 'odk.system.personal-agent').forEach(p => host.register(p))
-    await host.start()
+    await channel.start()
     startResident(hook)
-    await wait(() => client.snapshot().textInput && client.snapshot().state === 'idle', 'Personal Agent is unavailable', 25000)
-    const { selected } = await client.configure({ action: 'list' })
+    await wait(() => channel.snapshot().textInput && channel.snapshot().state === 'idle', 'Personal Agent is unavailable', 25000)
+    assert.equal((await channel.call('consumer-ready', randomUUID())).accepted, true)
+    const { selected } = await channel.call('config', { action: 'list' })
     const model = selected?.provider + '/' + selected?.id
     assert.equal(model, env.ODK_PERSONAL_AGENT_MODEL, 'Use the model configured on CM5')
-    await evaluate(`[...document.querySelectorAll('#dots .dot')].find(dot => dot.getAttribute('aria-label')?.includes('Personal Agent'))?.click()`)
-    unsubscribe = client.subscribe(({ ownerTurnId, state }) => { if (ownerTurnId) ownerTurn = { ownerTurnId, state } })
+    unsubscribe = channel.subscribe(({ ownerTurnId, state }) => { if (ownerTurnId) ownerTurn = { ownerTurnId, state } })
     await submit(ownerText)
     const entry = await wait(async () => {
       assert.notEqual(ownerTurn?.state, 'error', 'The real model did not complete the Gmail routine save turn')
@@ -160,7 +149,7 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
     assert.equal(pending().length, 0)
     const firstAttempt = Date.now()
     await setClock(weekday + 'T08:59:56+08:00', true)
-    rearm()
+    await rearm()
     await wait(async () => await requests('gmail_history') > 0 || (await progress(entry.id))?.slot === slot('0540')
       || Date.now() - firstAttempt >= 45000, 'The first scheduled slot did not start', 50000)
     if (!await requests('gmail_history') && !(await progress(entry.id))?.slot && !generated.length && !pending().length) {
@@ -174,32 +163,20 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
     assert.ok(generated.some(row => row.model === model && row.candidates === 0), 'The real model must skip informational mail')
     const first = await wait(() => pending()[0], 'No pending suggestion appeared from real Gmail and the real model')
     assert.equal(pending().length, 1)
-    const card = `[data-proposal-id="${first.id}"].personal-agent-proposal`
-    await wait(() => evaluate(`Boolean(document.querySelector('.agent-conversation ${card}'))`), 'The recommendation is missing from the conversation')
-    const rendered = await evaluate(`(() => {
-      const card = document.querySelector(${JSON.stringify(card)})
-      const action = card.querySelectorAll('.personal-agent-proposal-primary button, button.personal-agent-proposal-primary')
-      return { actions: action.length, action: action[0]?.textContent?.trim(),
-        openUI: !!card.querySelector('.personal-agent-preview-card'), sourceDisclosure: !!card.querySelector('.personal-agent-proposal-evidence') }
-    })()`)
-    assert.equal(rendered.actions, 1, 'The real recommendation must offer exactly one next step')
-    assert.match(rendered.action, /查看邮件|准备回复/)
-    assert.equal(rendered.openUI, true)
-    assert.equal(rendered.sourceDisclosure, false)
+    assert.equal(first.offered, true)
+    assert.match(first.nextStep, /^(查看邮件|准备回复)$/)
+    assert.ok(['private_source_review', 'private_source_prepare_reply'].includes(first.action?.tool))
+    assert.ok(first.ui, 'The service must supply a structured suggestion')
+    assert.equal((await channel.call('proposal', { type: 'proposal_presented', ids: [first.id] })).accepted, true)
     assert.equal(await requests('gmail_history', 200) >= 1, true)
     assert.equal(await requests('model', 200) >= 3, true)
-    report('one-action-in-conversation', { action: rendered.action, openUI: rendered.openUI, generated: generated.map(row => row.candidates) })
-    if (process.env.ODK_GMAIL_ROUTINE_E2E_SCREENSHOT) {
-      await evaluate(`document.querySelector(${JSON.stringify(card)})?.scrollIntoView({ block: 'center' })`)
-      await pause(250)
-      await writeFile(process.env.ODK_GMAIL_ROUTINE_E2E_SCREENSHOT, (await win.capturePage()).toPNG(), { mode: 0o600 })
-    }
+    report('one-action-in-conversation', { action: first.nextStep, openUI: true, generated: generated.map(row => row.candidates), transport: 'private-ndjson' })
     const reapply = release + '.reapplied'
     await wait(() => exists(reapply), 'The test label was not reapplied', 120000)
     const before = await requests('gmail_history')
     const generationCount = generated.length
     await setClock(weekday + 'T09:14:56+08:00', true)
-    rearm()
+    await rearm()
     await wait(async () => (await progress(entry.id))?.slot === slot('0555'), 'The 09:15 check did not complete', 60000)
     assert.ok(await requests('gmail_history', 200) > before)
     assert.equal(generated.length, generationCount)
@@ -218,7 +195,7 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
     const checked = await requests('gmail_history')
     for (const outside of [weekday + 'T18:00:00+08:00', '2026-11-14T09:00:00+08:00']) {
       await setClock(outside)
-      rearm()
+      await rearm()
       await pause(1400)
       assert.equal(await requests('gmail_history'), checked)
     }
@@ -231,7 +208,7 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
       return ownerTurn?.state === 'idle' && (await doc())[0]?.enabled === false
     }, 'The real model did not pause the saved routine', 180000)
     await setClock('2026-11-16T09:15:00+08:00')
-    rearm()
+    await rearm()
     await pause(1500)
     assert.equal(await requests('gmail_history'), checked)
     assert.equal(pending().length, 0)
@@ -243,10 +220,12 @@ async function verifyGmailRoutine(ipc, win, evaluate) {
     throw error
   } finally {
     unsubscribe?.()
-    await host.stop().catch(() => {})
-    client.stop()
-    await stopResident()
-    await rm(root, { recursive: true, force: true })
+    try {
+      await channel.close()
+    } finally {
+      await stopResident()
+      await rm(root, { recursive: true, force: true })
+    }
   }
 }
 

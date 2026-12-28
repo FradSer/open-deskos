@@ -9,7 +9,7 @@ Feature: Hydra telemetry through the shared Bridge
   Scenario: Actual Main preserves the existing Hydra consumers
     Given an isolated Bridge fixture supplies a paired Hydra telemetry stream
     And the host retains an old MQTT URL
-    When actual Main starts with its default source and real preload
+    When the desktop service starts with its default source and private connection
     Then the existing Hydra Widget and App show the same sensor values
     And Devices and Hydra share one Bridge connection
     And no MQTT source is constructed

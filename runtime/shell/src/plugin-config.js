@@ -32,7 +32,7 @@ function validateConfig(config) {
       if (!link || typeof link !== 'object' || Array.isArray(link)
         || typeof link.path !== 'string' || !path.isAbsolute(link.path) || link.path.includes('\0')
         || (link.replace !== undefined && typeof link.replace !== 'boolean')
-        || (link.host !== undefined && !['electron-main', 'electron-renderer'].includes(link.host))
+        || (link.host !== undefined && !['shell-service', 'shell-ui'].includes(link.host))
         || typeof link.trustAcknowledgedAt !== 'string' || !Number.isFinite(Date.parse(link.trustAcknowledgedAt))
         || !Array.isArray(link.grants) || new Set(link.grants).size !== link.grants.length
         || link.grants.some(name => typeof name !== 'string' || !/^[a-z][a-z0-9.-]*$/.test(name))) {
@@ -51,7 +51,7 @@ function validateNativeSelection(selection, history = true) {
   if (!selection || typeof selection !== 'object' || Array.isArray(selection)
     || Object.keys(selection).some(key => !['revision', 'host', 'replace', 'grants', 'trustAcknowledgedAt', ...(history ? ['previous'] : [])].includes(key))
     || typeof selection.revision !== 'string' || !/^[a-f0-9]{64}$/.test(selection.revision)
-    || !['electron-main', 'electron-renderer'].includes(selection.host) || typeof selection.replace !== 'boolean'
+    || !['shell-service', 'shell-ui'].includes(selection.host) || typeof selection.replace !== 'boolean'
     || typeof selection.trustAcknowledgedAt !== 'string' || !Number.isFinite(Date.parse(selection.trustAcknowledgedAt))
     || !Array.isArray(selection.grants) || new Set(selection.grants).size !== selection.grants.length
     || selection.grants.some(name => typeof name !== 'string' || !/^[a-z][a-z0-9.-]*$/.test(name))) throw Error('invalid native plugin selection')

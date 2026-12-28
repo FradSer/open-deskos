@@ -5,7 +5,7 @@ function independentFutuDiagnosis() {
   const port = 'odk:plugin-runtime/python-agent/futu-poller/v1'
   const knownReasons = ['provider-unavailable', 'capability-unavailable', 'ambiguous-peer', 'requests-full', 'channel-busy', 'timeout', 'disconnected', 'invalid-report', 'stopped', 'cancelled', 'peer-changed']
   return {
-    manifest: { schemaVersion: 1, id: 'odk.system.futu-runtime-diagnostics', name: 'Independent Futu diagnosis', version: '2.0.0', host: 'electron-main', kind: 'system',
+    manifest: { schemaVersion: 1, id: 'odk.system.futu-runtime-diagnostics', name: 'Independent Futu diagnosis', version: '2.0.0', host: 'shell-service', kind: 'system',
       provides: [{ interface: port }], requires: [{ interface: DESK_PORTS.futu, optional: true }], permissions: [] },
     create(ctx) {
       const unavailable = reason => [{ host: 'python-agent', instance: 'futu-poller', state: 'unavailable', reason, plugins: [] }]

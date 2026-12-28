@@ -57,7 +57,7 @@ for (const independent of [false, true]) test(`${independent ? 'selected indepen
   t.after(() => host.stop())
   const provider = selectedProvider(independent)
   assert.ok(provider)
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.bot-client', name: 'Client', version: '1.0.0', kind: 'system', host: 'electron-main', provides: [{ interface: 'odk:system/personal-agent/v1' }] },
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.bot-client', name: 'Client', version: '1.0.0', kind: 'system', host: 'shell-service', provides: [{ interface: 'odk:system/personal-agent/v1' }] },
     create: () => ({ ports: { 'odk:system/personal-agent/v1': client } }) })
   host.register(provider)
   host.register(createDiagnosticsPlugin({ runtimePorts: ['odk:plugin-runtime/personal-agent/v1'] }))
@@ -121,7 +121,7 @@ for (const independent of [false, true]) test(`${independent ? 'selected indepen
   assert.equal((await client.diagnose())[0].reason, 'timeout')
   const provider = selectedProvider(independent)
   const host = createPluginHost()
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.client', name: 'Client', version: '1.0.0', kind: 'system', host: 'electron-main', provides: [{ interface: 'odk:system/personal-agent/v1' }] },
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.client', name: 'Client', version: '1.0.0', kind: 'system', host: 'shell-service', provides: [{ interface: 'odk:system/personal-agent/v1' }] },
     create: () => ({ ports: { 'odk:system/personal-agent/v1': client } }) })
   host.register(provider)
   await host.start()

@@ -10,8 +10,8 @@ const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { integrationPath, integrationURL } = require('./repo-root')
 const { createPersonalAgentClient } = require('../../src/personal-agent-client')
-const { createPluginHost } = require('../../src/plugin-host')
-const { createMainPlugins } = require('../../src/plugins/main-composition')
+const { personalAgentService } = require('./personal-agent-service')
+const { randomUUID } = require('node:crypto')
 const { createShellOdkData } = require('../../src/odk-data')
 const { listenOdkData } = require('../../src/odk-data-control')
 const { createWeatherSource } = require('../../src/weather-source')
@@ -37,7 +37,7 @@ async function until(check, message, timeout = 10000) {
   assert.fail(typeof message === 'function' ? message() : message)
 }
 
-async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInterval = false, useMem0 = false } = {}) {
+async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMem0 = false } = {}) {
   const started = performance.now()
   const report = (phase, detail = {}) => console.log('WEATHER_INTENT_E2E_PHASE ' + JSON.stringify({
     phase, elapsedMs: Math.round(performance.now() - started), ...detail,
@@ -56,9 +56,7 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
   delete env.ODK_TASK_TARGETS_FILE
   const client = createPersonalAgentClient({ socketPath: join(root, 'odk-personal-agent', 'agent.sock'), reconnectDelayMs: 100 })
   let weatherSource
-  const host = createPluginHost({ capabilities: {
-    ipc,
-    broadcast: (name, frame) => { if (!win.isDestroyed()) win.webContents.send(name, frame) },
+  const channel = personalAgentService(client, { pluginIds, capabilities: {
     'source.weather': { create: options => { weatherSource = createWeatherSource(options); return weatherSource }, options: {
       latitude: 31.23, longitude: 121.47, place: 'Shanghai', cacheFile: join(root, 'weather.json'),
       onUpdate: () => client.servicePush([readingId]),
@@ -66,8 +64,6 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     'desk.data': { create: createShellOdkData, smokeMode: false },
     'desk.link': { listen: listenOdkData, smokeMode: false, enabled: true, options: { endpoint, stateDir: root },
       report: message => process.stderr.write(message + '\n') },
-    'system.personal-agent': { options: {}, create: () => client, smokeMode: false,
-      isConsumerFrame: event => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame },
   } })
   let resident, exited, exit, output, unsubscribe, ownerTurn, submittedText
   const generationReceipts = []
@@ -85,12 +81,11 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
       await writeFile(memoryFile, '{}', { mode: 0o600 })
     }
     await writeFile(personalConfig, JSON.stringify(profile), { mode: 0o600 })
-    createMainPlugins().filter(plugin => pluginIds.has(plugin.manifest.id)).forEach(plugin => host.register(plugin))
-    await host.start()
+    await channel.start()
     await until(() => lstat(endpoint).then(stat => stat.isSocket(), error => {
       if (error.code !== 'ENOENT') throw error
       return false
-    }), () => 'The Data Link did not start: ' + JSON.stringify(host.list().map(({ manifest, state, error }) => [manifest.id, state, error])))
+    }), 'The Data Link did not start')
     const { odkDataRequest } = await import(integrationURL('personal-agent/src/odk-data.mjs'))
     const { createIntentStore, ROUTINE_FILENAME } = await import(integrationURL('personal-agent/src/recommendations/index.mjs'))
     const { parse: parseYaml } = createRequire(integrationPath('personal-agent/package.json'))('yaml')
@@ -116,7 +111,7 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     report('weather-ready', { field, value: evidence[field], measuredAt: evidence.asOf })
     const agentRoot = integrationPath('personal-agent')
     const entry = join(agentRoot, 'src', 'main.mjs')
-    resident = spawn(process.env.npm_node_execpath || 'node', [entry],
+    resident = spawn(process.execPath, [entry],
       { cwd: agentRoot, env, stdio: ['ignore', 'pipe', 'inherit'] })
     exit = once(resident, 'exit').then(result => { exited = result }, error => { exited = [String(error)] })
     output = createInterface({ input: resident.stdout })
@@ -136,22 +131,18 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
       assert.notEqual(ownerTurn?.state, 'error', 'The submitted Weather Intent conversation turn ended in error')
       return check()
     }, message, timeout)
-    const navigate = name => evaluate(`[...document.querySelectorAll('#dots .dot')].find(dot => dot.getAttribute('aria-label')?.includes(${JSON.stringify(name)}))?.click()`)
-    await wait(() => client.snapshot().textInput === true && client.snapshot().state === 'idle',
-      () => 'Personal Agent did not become ready for text: ' + (client.snapshot().message || client.snapshot().state), 25000)
-    const { selected: model } = await client.configure({ action: 'list' })
+    await wait(() => channel.snapshot().textInput === true && channel.snapshot().state === 'idle',
+      () => 'Personal Agent did not become ready for text: ' + (channel.snapshot().message || channel.snapshot().state), 25000)
+    assert.equal((await channel.call('consumer-ready', randomUUID())).accepted, true)
+    const { selected: model } = await channel.call('config', { action: 'list' })
     assert.ok(typeof model?.provider === 'string' && model.provider && typeof model.id === 'string' && model.id,
       'The resident did not report a selected model')
     const selectedModel = model.provider + '/' + model.id
     if (env.ODK_PERSONAL_AGENT_MODEL) assert.equal(selectedModel, env.ODK_PERSONAL_AGENT_MODEL, 'Resident did not select the configured model')
     report('resident-ready', { selectedModel })
     assert.deepEqual(intentStore().list(), [])
-    assert.equal((client.snapshot().proposals ?? []).length, 0)
-    await navigate('Home')
-    await wait(() => evaluate(`document.querySelector('[data-widget="odk.tile.weather"] .w-weather-number')?.textContent === ${JSON.stringify(String(reading.value.temperatureC))}`),
-      'The Weather Widget did not display the Data Link temperature')
-    await navigate('Personal Agent')
-    unsubscribe = client.subscribe(({ ownerTurnId, state, transcript }) => {
+    assert.equal((channel.snapshot().proposals ?? []).length, 0)
+    unsubscribe = channel.subscribe(({ ownerTurnId, state, transcript }) => {
       if (!ownerTurnId || transcript !== submittedText || (ownerTurn && ownerTurn.id !== ownerTurnId) || ownerTurn?.state === state) return
       ownerTurn = { id: ownerTurnId, state }
       report('owner-turn', { state })
@@ -159,24 +150,12 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     async function submit(text) {
       submittedText = text
       ownerTurn = undefined
-      report('composer-submit')
-      await wait(() => evaluate(`(() => {
-        const form = document.querySelector('.agent-composer')
-        if (!form) return false
-        if (form.dataset.mode !== 'keyboard') form.querySelector('.agent-keys').click()
-        const input = form.querySelector('textarea')
-        if (!input || input.disabled) return false
-        input.value = ${JSON.stringify(text)}
-        input.dispatchEvent(new Event('input', { bubbles: true }))
-        const send = form.querySelector('.agent-send')
-        if (!send || send.disabled) return false
-        send.click()
-        return true
-      })()`), 'The composer did not accept the next test input')
+      report('service-submit')
+      assert.equal((await channel.call('text', text)).accepted, true)
     }
     async function remember(name, value) {
       await submit(`记住 ${name}：${value}`)
-      const reply = await wait(() => ownerTurn?.state === 'idle' && client.snapshot().message?.trim(),
+      const reply = await wait(() => ownerTurn?.state === 'idle' && channel.snapshot().message?.trim(),
         'The model did not complete the exact note command', 180000)
       assert.match(reply, /已保存|已记住|已记录|已更新|saved|remembered|updated/i, 'The model must confirm that the note was saved')
     }
@@ -190,10 +169,10 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     let ownerText = defaultOwnerText, dueAt, at, schedule
     if (pinIdea) {
       await submit(idea)
-      await wait(() => ownerTurn?.state === 'idle' && client.snapshot().message?.trim(),
+      await wait(() => ownerTurn?.state === 'idle' && channel.snapshot().message?.trim(),
         'The model did not complete the idea discussion', 180000)
       assert.deepEqual(intentStore().list(), [])
-      assert.equal((client.snapshot().proposals ?? []).length, 0)
+      assert.equal((channel.snapshot().proposals ?? []).length, 0)
       await assert.rejects(lstat(intentStore().file), { code: 'ENOENT' })
       report('idea-discussed', { text: idea, routineExists: false })
       dueAt = Math.ceil((Date.now() + (useMem0 ? 120000 : 180000)) / 60000) * 60000
@@ -213,7 +192,7 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     const intent = await wait(() => {
       if (ownerTurn?.state !== 'idle') return false
       const saved = intentStore().list()
-      assert.equal(saved.length, 1, 'The completed Weather Intent turn did not save exactly one Intent: ' + (client.snapshot().message || 'No owner response'))
+      assert.equal(saved.length, 1, 'The completed Weather Intent turn did not save exactly one Intent: ' + (channel.snapshot().message || 'No owner response'))
       return saved[0]
     }, () => 'The Weather Intent turn did not complete: ' + (ownerTurn?.state ?? 'not observed'), 240000)
     report('intent-saved', { revision: intent.revision })
@@ -238,7 +217,7 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     if (!useMem0) assert.deepEqual(JSON.parse(await readFile(memoryFile, 'utf8')), {})
     report('routine-yaml-verified', { file: ROUTINE_FILENAME })
 
-    const proposals = () => (client.snapshot().proposals ?? []).filter(p => p.status === 'pending' && p.ruleId === 'intent-' + intent.id)
+    const proposals = () => (channel.snapshot().proposals ?? []).filter(p => p.status === 'pending' && p.ruleId === 'intent-' + intent.id)
     if (pinIdea) {
       const refreshed = await freshWeatherAfter(Date.parse(reading.value.asOf), Math.max(1000, dueAt - Date.now() - 1000))
       evidence = refreshed.value
@@ -251,11 +230,11 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     }
     const current = await wait(() => {
       const proposal = proposals()[0]
-      assert.ok(proposal || !client.snapshot().proposalError, 'Weather Intent generation failed: ' + client.snapshot().proposalError)
+      assert.ok(proposal || !channel.snapshot().proposalError, 'Weather Intent generation failed: ' + channel.snapshot().proposalError)
       if (pinIdea && Date.now() < dueAt) assert.equal(proposal, undefined, 'The model suggestion arrived before the saved time')
       return proposal
     },
-      () => 'No suggestion reached the Shell: ' + (client.snapshot().proposalError || client.snapshot().message || client.snapshot().state),
+      () => 'No suggestion reached the Shell: ' + (channel.snapshot().proposalError || channel.snapshot().message || channel.snapshot().state),
       180000 + (pinIdea ? Math.max(0, dueAt - Date.now()) : 0))
     report('suggestion-published')
     const generation = await wait(() => generationReceipts.find(receipt => receipt.topics.includes(current.ruleId) && receipt.candidates > 0),
@@ -270,81 +249,31 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
     report('generation-verified', { model: generation.model, trigger: generation.trigger, at: generation.at })
     assert.equal(current.action, null)
     assert.equal(current.confirmation, '')
+    function nodes(node) {
+      if (!node) return []
+      return [node, ...(node.children ?? node.props?.children ?? []).flatMap(nodes)]
+    }
+    const elements = nodes(current.ui)
     if (useMem0) {
-      const countNodes = (node, type) => Number(node?.type === type)
-        + (node?.children ?? node?.props?.children ?? []).reduce((count, child) => count + countNodes(child, type), 0)
-      assert.equal(countNodes(current.ui, 'OwnerStep'), 1, 'OpenUI must contain exactly one read-only next step')
-      assert.equal(countNodes(current.ui, 'ApprovedAction'), 0)
+      assert.equal(elements.filter(node => node.type === 'OwnerStep').length, 1, 'OpenUI must contain exactly one read-only next step')
+      assert.equal(elements.some(node => node.type === 'ApprovedAction'), false)
     }
     assert.equal(current.evidence.length, 1)
     const { id: evidenceId, ...source } = current.evidence[0]
     assert.match(evidenceId, /^e\d+$/)
     assert.deepEqual(source, { readingId, field, value: evidence[field], state: 'live', measuredAt: evidence.asOf, ruleId: current.ruleId })
-    const cardSelector = `.agent-conversation .agent-message-assistant .personal-agent-proposal[data-proposal-id="${current.id}"]`
-    await wait(() => evaluate(`!!document.querySelector(${JSON.stringify(cardSelector)} + ' .personal-agent-proposal-advice')`),
-      'The matching conversation card did not render advice')
-    win.showInactive()
-    await evaluate(`document.querySelector(${JSON.stringify(cardSelector)} + ' .personal-agent-proposal-advice').scrollIntoView({ block: 'center', behavior: 'instant' })`)
-    await wait(() => evaluate(`(() => {
-      const advice = document.querySelector(${JSON.stringify(cardSelector)} + ' .personal-agent-proposal-advice')
-      const bounds = advice?.getBoundingClientRect()
-      const view = advice?.closest('.agent-conversation').getBoundingClientRect()
-      return bounds && bounds.top >= Math.max(0, view.top) && bounds.bottom <= Math.min(innerHeight, view.bottom)
-    })()`), 'The advice was outside the conversation viewport')
-    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-    const rendered = await evaluate(`(() => {
-      const card = document.querySelector(${JSON.stringify(cardSelector)})
-      return { evidenceDisclosure: Boolean(card.querySelector('details.personal-agent-proposal-evidence')),
-        sourceIdentifier: card.textContent.includes(${JSON.stringify(readingId)}),
-        canExecute: Boolean(card.querySelector('.personal-agent-proposal-primary, a')),
-        advice: card.querySelector('.personal-agent-proposal-advice')?.textContent,
-        nextSteps: [...card.querySelectorAll('.personal-agent-proposal-next-step')].map(node => node.textContent.trim()),
-        readings: [...card.querySelectorAll('.openui-reading, .openui-metric')].map(node => ({
-          label: node.querySelector('.personal-agent-preview-label')?.textContent ?? '',
-          value: node.querySelector('.personal-agent-preview-value')?.textContent ?? '',
-        })) }
-    })()`)
-    const { advice, readings, nextSteps, ...controls } = rendered
-    if (useMem0) assert.deepEqual(nextSteps, [current.nextStep])
-    assert.deepEqual(controls, { evidenceDisclosure: false, sourceIdentifier: false, canExecute: false })
+    const { advice } = current
+    assert.ok(advice.trim())
+    assert.equal(current.offered, true)
+    assert.equal((await channel.call('proposal', { type: 'proposal_presented', ids: [current.id] })).accepted, true)
+    const readings = elements.filter(node => ['Reading', 'Metric'].includes(node.type)).map(node => node.props)
     assert.match(pinIdea ? [advice, current.nextStep].join(' ') : advice, /jacket|外套/i)
     const temperatureReadings = readings.filter(({ label, value }) => /temperature|气温|温度/i.test(label) && /\d/.test(value))
     for (const { label, value } of temperatureReadings) {
-      assert.match(`${label} ${value}`, /°\s*C|℃|摄氏度/i, 'A rendered temperature must show degrees Celsius')
+      assert.match(`${label} ${value}`, /°\s*C|℃|摄氏度/i, 'A temperature reading must show degrees Celsius')
     }
     assert.equal(proposals().length, 1)
-    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(cardSelector)}).length`), 1)
-    const replySelector = `.agent-conversation .agent-message-assistant[data-owner-turn-id="${ownerTurn.id}"]:not(.agent-recommendation) .agent-message-body`
-    const typography = await wait(() => evaluate(`(() => {
-      const reply = document.querySelector(${JSON.stringify(replySelector)})
-      const advice = document.querySelector(${JSON.stringify(cardSelector)} + ' .personal-agent-proposal-advice')
-      if (!reply?.checkVisibility() || !reply.textContent.trim() || !advice?.checkVisibility()) return null
-      return {
-        replyFontSize: getComputedStyle(reply.querySelector('p') || reply).fontSize,
-        recommendationFontSize: getComputedStyle(advice.querySelector('p') || advice).fontSize,
-      }
-    })()`), 'The completed model reply and recommendation were not both rendered in the conversation')
-    assert.equal(typography.recommendationFontSize, typography.replyFontSize,
-      'The Weather Intent recommendation must match the completed model reply font size')
-    report('card-verified', typography)
-    await evaluate(`document.querySelector(${JSON.stringify(cardSelector)}).scrollIntoView({ block: 'end', behavior: 'instant' })`)
-    await evaluate(`(() => {
-      const latest = document.querySelector('.agent-latest')
-      if (latest && !latest.hidden) latest.click()
-    })()`)
-    await wait(() => evaluate(`document.querySelector('.agent-latest')?.hidden !== false`),
-      'Jump to latest still covered the reminder controls')
-    await wait(() => evaluate(`(() => {
-      const pause = document.querySelector(${JSON.stringify(cardSelector)} + ' button[data-proposal-action="mute"]')
-      const bounds = pause?.getBoundingClientRect()
-      const view = pause?.closest('.agent-conversation').getBoundingClientRect()
-      return bounds && bounds.top >= Math.max(0, view.top) && bounds.bottom <= Math.min(innerHeight, view.bottom)
-    })()`), 'The Pause reminder control was outside the conversation viewport')
-    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-    if (process.env.ODK_INTENT_E2E_SCREENSHOT) {
-      const image = await win.webContents.capturePage()
-      await writeFile(process.env.ODK_INTENT_E2E_SCREENSHOT, image.toPNG(), { mode: 0o600 })
-    }
+    report('proposal-verified', { transport: 'private-ndjson' })
     const checkpoint = join(stateDir, 'proactive', 'state.json')
     if (useMem0) {
       const refreshed = await freshWeatherAfter(Date.parse(current.evidence[0].measuredAt), 30000)
@@ -353,23 +282,18 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
       'The same suggestion did not receive refreshed live weather evidence')
       await remember(unrelatedNote, unrelatedValue)
       assert.deepEqual(proposals().map(p => p.id), [current.id], 'An unrelated note cannot invalidate the recommendation')
-      assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(cardSelector)})`), true)
       report('unrelated-note-preserved-card')
       await remember(walkNote, walkPaused)
       await wait(async () => {
         const state = JSON.parse(await readFile(checkpoint, 'utf8'))
         return state.proposals.find(p => p.id === current.id)?.status === 'expired'
       }, 'Changing the referenced note did not expire the saved proposal')
-      await wait(() => evaluate(`!document.querySelector(${JSON.stringify(cardSelector)})`),
-        'The expired proposal remained in the conversation')
+      await wait(() => !proposals().some(p => p.id === current.id), 'Expired proposal remained active')
       assert.equal(proposals().length, 0)
       assert.deepEqual(intentStore().list(), [intent], 'The rule must remain enabled at the same revision')
       assert(Date.now() < dueAt + 12 * 60000, 'The saved schedule was still open')
       assert(Date.now() - Date.parse(freshWeather.measuredAt) < 300000, 'The weather evidence must still be fresh')
-      report('referenced-note-expired-card', { status: 'expired', stillEnabled: true, removedFromConversation: true })
-      if (process.env.ODK_INTENT_E2E_EXPIRED_SCREENSHOT) {
-        await writeFile(process.env.ODK_INTENT_E2E_EXPIRED_SCREENSHOT, (await win.capturePage()).toPNG(), { mode: 0o600 })
-      }
+      report('referenced-note-expired-card', { status: 'expired', stillEnabled: true, removedFromPending: true })
       resident.kill('SIGTERM')
       await exit
       assert.deepEqual(exited, [0, null], 'Close the resident before opening its native Qdrant store')
@@ -386,9 +310,9 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
         selectedModel, generationModel: generation.model, trigger: generation.trigger, generatedAt: generation.at,
         dueAt: new Date(dueAt).toISOString(), field, weatherValue: evidence[field], measuredAt: evidence.asOf,
         conversationSave: true, routineRevision: intent.revision, namedNotes: routine.if.memoryKeys, nextStep: current.nextStep,
-        openUI: true, nextStepCount: 1, readOnly: true, sourceDisclosure: false, nativeMem0: true,
-        unrelatedNotePreservedCard: true, expiredAfterReferencedNoteWrite: true, removedFromConversation: true,
-        routineStillEnabled: true, refreshedWeatherEvidenceAt: freshWeather.measuredAt, ...typography }))
+        openUI: true, nextStepCount: 1, readOnly: true, nativeMem0: true,
+        unrelatedNotePreservedProposal: true, expiredAfterReferencedNoteWrite: true, removedFromPending: true,
+        routineStillEnabled: true, refreshedWeatherEvidenceAt: freshWeather.measuredAt, transport: 'private-ndjson' }))
       return
     }
     if (schedule) {
@@ -401,39 +325,29 @@ async function verifyWeatherIntent(ipc, win, evaluate, { pinIdea = false, useInt
         return claim?.checkSlot?.slice(11) >= nextMinute && claim.checkSlot
       }, 'The next interval slot was not recorded', Math.max(0, nextAt - Date.now()) + 30000)
       assert.deepEqual(proposals().map(p => p.id), [current.id])
-      assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(cardSelector)}).length`), 1)
-      report('next-slot-deduplicated', { slot, sameCard: true })
+      report('next-slot-deduplicated', { slot, sameProposal: true })
     }
-    const matchingCards = proposals().length
-    await evaluate(`(() => {
-      const card = document.querySelector(${JSON.stringify(cardSelector)})
-      const pause = card.querySelector('button[data-proposal-action="mute"]')
-      if (!pause || pause.textContent !== 'Pause reminder' || pause.disabled) throw Error('The reminder pause control is unavailable')
-      pause.scrollIntoView({ block: 'center', behavior: 'instant' })
-    })()`)
-    await wait(() => evaluate(`document.querySelector(${JSON.stringify(cardSelector)} + ' button[data-proposal-action="mute"]')?.checkVisibility() === true`),
-      'The pause reminder control did not become visible inline')
-    await evaluate(`document.querySelector(${JSON.stringify(cardSelector)} + ' button[data-proposal-action="mute"]').click()`)
+    const matchingProposals = proposals().length
+    const result = await channel.call('proposal', { type: 'proposal_respond', id: current.id, decision: 'mute' })
+    assert.equal(result.accepted, true)
     await wait(() => intentStore().list().find(saved => saved.id === intent.id)?.enabled === false,
       'Pause reminder did not persist the exact Intent disabled')
     await wait(() => proposals().length === 0, 'The paused Intent retained a pending suggestion')
-    await wait(() => evaluate(`!document.querySelector(${JSON.stringify(cardSelector)})`),
-      'The paused reminder card remained in the conversation')
     report('reminder-paused')
     console.log('WEATHER_INTENT_E2E_PASS ' + JSON.stringify({ arch: process.arch, provider: 'Open-Meteo', readingId,
       field, value: evidence[field], measuredAt: evidence.asOf, conversationSave: true,
       ...(pinIdea ? { discussionBeforeSave: true, savedSchedule: routine.when, dueAt: new Date(dueAt).toISOString(),
         generatedAt: generation.at, trigger: generation.trigger, advice, nextStep: current.nextStep,
         ...(schedule ? { nextSlotDeduplicated: true } : {}) } : {}),
-      persistedRevision: intent.revision, matchingCards, readOnly: true, sourceDisclosure: false, backendEvidenceVerified: true, reminderPaused: true,
-      selectedModel, generationModel: generation.model, routineFile: ROUTINE_FILENAME, memorySeparate: true, temperatureReadings, ...typography }))
+      persistedRevision: intent.revision, matchingProposals, readOnly: true, backendEvidenceVerified: true, reminderPaused: true,
+      selectedModel, generationModel: generation.model, routineFile: ROUTINE_FILENAME, memorySeparate: true, temperatureReadings, transport: 'private-ndjson' }))
   } finally {
     unsubscribe?.()
     output?.close()
     if (resident && !exited) resident.kill('SIGTERM')
     try {
       if (exit) await exit
-      await host.stop()
+      await channel.close()
     } finally { await rm(root, { recursive: true, force: true }) }
   }
 }

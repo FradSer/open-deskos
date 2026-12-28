@@ -59,7 +59,7 @@ def test_trust_and_grants_are_required_before_import(tmp_path, trusted, missing)
 
 
 @pytest.mark.parametrize("change", [
-    {"id": "odk.futu.unknown"}, {"host": "electron-main"}, {"kind": "transport"},
+    {"id": "odk.futu.unknown"}, {"host": "shell-service"}, {"kind": "transport"},
     {"provides": [{"interface": "odk:futu/loop/v2"}]}, {"permissions": ["futu.credentials"]},
     {"entry": "../outside.py"}, {"entry": "/outside.py"}, {"entry": "missing.py"},
 ])

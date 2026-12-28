@@ -25,7 +25,7 @@ async function setup(t, independent, source) {
   t.after(async () => { await host.stop(); await fs.rm(root, { recursive: true, force: true }) })
   const selected = createMainPlugins({ replacementPlugins: independent ? [independentFutuDiagnosis()] : [] }).find(plugin => plugin.manifest.id === id)
   assert.equal(selected.manifest.version, independent ? '2.0.0' : '1.0.0')
-  if (source !== undefined) host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.futu', name: 'Source', version: '1.0.0', host: 'electron-main', kind: 'service', provides: [{ interface: DESK_PORTS.futu }] },
+  if (source !== undefined) host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.futu', name: 'Source', version: '1.0.0', host: 'shell-service', kind: 'service', provides: [{ interface: DESK_PORTS.futu }] },
     create: () => ({ ports: { [DESK_PORTS.futu]: { source } } }),
   })
   host.register(selected)

@@ -13,6 +13,7 @@ exports.create = context => {
   const cancel = () => { stopped = true; cached = unavailable() }
   context.signal.addEventListener('abort', cancel, { once: true })
   const source = {
+    status: () => ({ present: stopped ? null : present(), capturedAt: cached.capturedAt }),
     snapshot: () => cached,
     refresh() {
       if (stopped) return Promise.resolve(cached)
@@ -46,6 +47,8 @@ exports.create = context => {
   }
   context.onCleanup(() => source.stop())
   const ipc = context.capability('ipc')
+  ipc.handle('odk-camera-status', source.status)
+  context.onCleanup(() => ipc.removeHandler('odk-camera-status'))
   ipc.handle('odk-camera-frame', async () => { await source.refresh(); return source.snapshot() })
   context.onCleanup(() => ipc.removeHandler('odk-camera-frame'))
   return { ports: {

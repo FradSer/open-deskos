@@ -250,3 +250,21 @@ Feature: Resident push-to-talk coding agent
     Then it removes only recorder-owned private directories before admitting a new recording
     And it preserves unrelated entries and refuses symbolic links
     And missing Agent configuration cannot grant a remote recording lease
+
+  Scenario: A second display requests voice during Pi sign-in
+    Given another connection holds a Pi configuration request
+    When a display submits a microphone toggle with a request identifier
+    Then only the requesting display receives a refusal with that identifier
+    And the resident keeps its current answer and starts no recording
+    And the display accepts new input after the configuration closes
+
+  Scenario: An approval competes with another display
+    Given an authenticated display submits a proposal decision with a request identifier
+    When a different display holds a Pi login or an active turn
+    Then the resident refuses the decision before dispatch and identifies its request
+    And a later admission does not assert completion of the operation
+
+  Scenario: The active suggestion holds voice admission
+    Given the Personal Agent processes a suggestion response while its public state remains idle
+    When another display requests voice
+    Then the resident returns a busy refusal to that display without starting a recording

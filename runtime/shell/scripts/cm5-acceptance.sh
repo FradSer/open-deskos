@@ -100,15 +100,20 @@ release_evidence() {
   fi
 }
 
+native_executable() {
+  local executable="$DIR/bin/odk-shell"
+  [ -f "$executable" ] && [ -x "$executable" ] &&
+    [ "$(readlink -f "$executable" 2>/dev/null)" = "$executable" ] || return 1
+  printf '%s\n' "$executable"
+}
+
 kiosk_running() {
-  local electron pid
+  local executable pid
   [ -n "$ACTIVE_RUNTIME_DIR" ] || return 1
-  electron="$(readlink -f "$ACTIVE_RUNTIME_DIR/node_modules/electron/dist/electron" 2>/dev/null)" || return 1
-  [[ "$electron" == "$ACTIVE_RUNTIME_DIR/"* ]] && [ -x "$electron" ] || return 1
-  # pnpm resolves Electron through symlinks. The launcher also runs the app from ".".
+  executable="$(native_executable)" || return 1
   while IFS= read -r pid; do
     [[ "$pid" =~ ^[0-9]+$ ]] || continue
-    [ "$(readlink -f "/proc/$pid/exe" 2>/dev/null)" = "$electron" ] || continue
+    [ "$(readlink -f "/proc/$pid/exe" 2>/dev/null)" = "$executable" ] || continue
     [ "$(readlink -f "/proc/$pid/cwd" 2>/dev/null)" = "$ACTIVE_RUNTIME_DIR" ] && return 0
   done < <(pgrep -u "$(id -u)" -f '[[:space:]]--kiosk([[:space:]]|$)' 2>/dev/null)
   return 1
@@ -321,8 +326,7 @@ else
   check "gpu-renderer" "false" "true" "hardware" "glxinfo not installed (mesa-utils); record manually"
 fi
 
-# Chromium renders through EGL/GLES, not the Mesa GLX path that glxinfo probes,
-# so the EGL vendor is the authoritative acceleration evidence.
+# Check EGL independently. A GLX string alone cannot identify the native drawing path.
 if command -v es2_info >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
   EGL_DETAIL="$(es2_info 2>/dev/null | grep -E 'EGL_VENDOR|EGL_VERSION' | tr '\n' ';' | sed 's/;$//')"
   if [ -n "$EGL_DETAIL" ]; then
@@ -348,7 +352,7 @@ if [ -r "$MALI_FIRMWARE" ] && [ -d "$MALI_BLOB_DIR" ]; then
   done
   check "mali-userspace" "true" "false" "hardware" "firmware $(sha256sum "$MALI_FIRMWARE" | cut -c1-12);${mali_blobs}"
 else
-  check "mali-userspace" "false" "false" "hardware" "no /lib/firmware/mali_csffw.bin or ${MALI_BLOB_DIR}; the shell renders through llvmpipe"
+  check "mali-userspace" "false" "false" "hardware" "no /lib/firmware/mali_csffw.bin or ${MALI_BLOB_DIR}"
 fi
 
 if [ -r /var/log/Xorg.0.log ]; then
@@ -373,46 +377,34 @@ else
   check "touch-devices" "false" "true" "hardware" "no touch-named evdev device in /proc/bus/input/devices"
 fi
 
-ELECTRON_BIN="./node_modules/.bin/electron"
-if [ -x "$ELECTRON_BIN" ]; then
-  if EV="$("$ELECTRON_BIN" --version 2>/dev/null)" && [ -n "$EV" ]; then
-    check "electron-version" "true" "true" "runtime" "$EV on $(uname -m)"
+# Pure Go uses runtime loading for the graphics stack, so ldd cannot verify it.
+if LIBRARIES="$(python3 -I "$DIR/scripts/check-mygo-libs.py" 2>&1)"; then
+  check "shared-libs-complete" "true" "true" "runtime" "$LIBRARIES"
+else
+  check "shared-libs-complete" "false" "true" "runtime" "$LIBRARIES"
+fi
+
+if SHELL_BIN="$(native_executable)"; then
+  if VERSION="$(node -p 'require("./package.json").version || ""' 2>/dev/null)" && [ -n "$VERSION" ] &&
+     LABEL="$(timeout 10 "$SHELL_BIN" --version 2>/dev/null)" && [ "$LABEL" = "odk-shell $VERSION linux/arm64" ]; then
+    check "shell-version" "true" "true" "runtime" "$LABEL"
   else
-    check "electron-version" "false" "true" "runtime" "electron binary did not report a version"
+    check "shell-version" "false" "true" "runtime" "expected the release version for linux/arm64"
   fi
 
-  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-    SMOKE_COMMAND=(env -u ODK_SMOKE_RESULT_FILE ODK_SKIP_STYLE_BUILD=1 ./run.sh --smoke)
-    if command -v timeout >/dev/null 2>&1; then
-      SMOKE_COMMAND=(timeout 60 "${SMOKE_COMMAND[@]}")
-    fi
-    if ! SMOKE="$("${SMOKE_COMMAND[@]}" 2>/dev/null | tail -n1)"; then
-      check "smoke-run" "false" "true" "runtime" "smoke command failed"
-    elif node -e 'process.exitCode = JSON.parse(require("node:fs").readFileSync(0, "utf8"))?.ok === true ? 0 : 1' <<< "$SMOKE" 2>/dev/null; then
-      check "smoke-run" "true" "true" "runtime" "$SMOKE"
-    else
-      check "smoke-run" "false" "true" "runtime" "${SMOKE:-no output}"
-    fi
-  else
+  if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     check "smoke-run" "false" "true" "runtime" "skipped: no display server in this session"
-  fi
-
-  ELECTRON_DIST="node_modules/electron/dist/electron"
-  if [ -f "$ELECTRON_DIST" ]; then
-    if ! LIBRARIES="$(ldd "$ELECTRON_DIST" 2>/dev/null)" || [ -z "$LIBRARIES" ]; then
-      check "shared-libs-complete" "false" "true" "runtime" "ldd could not inspect Electron"
-    elif MISSING_LIBS="$(awk '/not found/ {print $1}' <<< "$LIBRARIES" | sort -u | paste -sd, -)" && [ -z "$MISSING_LIBS" ]; then
-      check "shared-libs-complete" "true" "true" "runtime" "ldd resolves all shared libraries"
-    else
-      check "shared-libs-complete" "false" "true" "runtime" "unresolved shared libs: ${MISSING_LIBS}"
-    fi
+  elif [ "$(readlink -f "$DIR/run.sh" 2>/dev/null)" != "$DIR/run.sh" ] ||
+       ! SMOKE="$(timeout 60 ./run.sh --smoke 2>/dev/null)"; then
+    check "smoke-run" "false" "true" "runtime" "smoke command failed"
+  elif [ "$SMOKE" = ODK_SHELL_SMOKE_OK ]; then
+    check "smoke-run" "true" "true" "runtime" "$SMOKE"
   else
-    check "shared-libs-complete" "false" "true" "runtime" "electron dist binary not found at ${ELECTRON_DIST}"
+    check "smoke-run" "false" "true" "runtime" "no native frame confirmation"
   fi
 else
-  check "electron-version" "false" "true" "runtime" "node_modules/.bin/electron missing; run scripts/cm5-install.sh first"
-  check "shared-libs-complete" "false" "true" "runtime" "skipped: electron not installed"
-  check "smoke-run" "false" "true" "runtime" "skipped: electron not installed"
+  check "shell-version" "false" "true" "runtime" "no release-owned executable at bin/odk-shell"
+  check "smoke-run" "false" "true" "runtime" "skipped: no release-owned Shell"
 fi
 
 DESKTOP_FILE="${HOME}/.config/autostart/odk-shell.desktop"
@@ -426,9 +418,9 @@ service_evidence "odk-shell.service" "true" "runtime"
 if [ -n "$ACTIVE_RUNTIME_DIR" ] && [ "$(readlink -f "$RUNTIME_ROOT/current" 2>/dev/null)" != "$ACTIVE_RUNTIME_DIR" ]; then
   check "kiosk-process" "false" "true" "runtime" "active release changed during acceptance; repeat the report"
 elif kiosk_running; then
-  check "kiosk-process" "true" "true" "runtime" "active release Electron kiosk process is running"
+  check "kiosk-process" "true" "true" "runtime" "active release native kiosk process is running"
 else
-  check "kiosk-process" "false" "true" "runtime" "no active Electron kiosk process found"
+  check "kiosk-process" "false" "true" "runtime" "no active native kiosk process found"
 fi
 service_evidence "odk-remote-bridge.service" "false" "peripheral"
 configuration_evidence

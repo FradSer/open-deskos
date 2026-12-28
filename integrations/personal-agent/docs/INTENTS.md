@@ -191,19 +191,19 @@ node --test tests/proactive*.test.mjs tests/didi*.test.mjs tests/alma-tool-selec
 pnpm typecheck
 ```
 
-The Shell checks use `runtime/shell/tests/proactive-panel.test.js` and the isolated `proactive-panel.cjs` Electron fixture.
+The Shell checks use `runtime/shell/tests/proactive-panel.test.js` and the isolated `proactive-panel.cjs` service fixture.
+Run `go test ./internal/agentui` in `runtime/shell` for the corresponding interface checks.
 Synthetic checks do not establish live Jev quality, actual MCP availability, device acceptance, or a paid order.
 
 For the Weather Widget scenario, use an isolated model profile with access to a test model.
-Run `electron runtime/shell/tests/proactive-panel.cjs --weather-intent-only` from the repository root on the test host.
-On CM5, add `--fixture-x11` to use the test X11 session.
-The scenario uses live Shanghai weather and the real Data Link, resident, composer, and recommendation card.
+Run `node runtime/shell/tests/proactive-panel.cjs --weather-intent-only` from the repository root on the test host.
+The scenario uses live Shanghai weather, the Data Link, the resident Agent and the proposal service.
 Record the model separately from the Weather provider.
 
 Use `--weather-interval-routine-only` to check a new weather idea at a later interval.
 The scenario uses the device clock and verifies that the next slot keeps the same suggestion.
 
-For Gmail, run the same Electron fixture with `--gmail-routine-only`.
+For Gmail, run the same service fixture with `--gmail-routine-only`.
 Set `ODK_MCP_GMAIL_CREDENTIALS_FILE` to the read-only test grant.
 Set `ODK_GMAIL_ROUTINE_E2E_RELEASE` to a new file path in a private directory.
 After the save receipt, send synthetic mail to the test account and apply the selected label.

@@ -84,6 +84,25 @@ async function fixture(t, replacement) {
 
 for (const replacement of [false, true, 'signed']) {
   const label = replacement === 'signed' ? 'signed independent' : replacement ? 'linked independent' : 'default'
+  test(`${label} Camera status checks presence without capturing or returning a frame`, async t => {
+    const f = await fixture(t, replacement)
+    const status = f.handlers.get('odk-camera-status')
+    assert.equal(typeof status, 'function')
+    assert.deepEqual(await status(null), { present: true, capturedAt: null })
+    f.present(false)
+    assert.deepEqual(await status(null), { present: false, capturedAt: null })
+    assert.equal(f.calls(), 0)
+    f.present(true)
+    const live = await f.read()
+    f.advance()
+    assert.deepEqual(await status(null), { present: true, capturedAt: live.capturedAt })
+    f.present(false)
+    assert.deepEqual(await status(null), { present: false, capturedAt: live.capturedAt })
+    assert.equal(f.calls(), 1)
+    await f.host.setEnabled('odk.source.camera', false)
+    assert.equal(f.handlers.has('odk-camera-status'), false)
+    assert.deepEqual(await status(null), { present: null, capturedAt: null })
+  })
   test(`${label} Camera stop retains every active capture`, async t => {
     const f = await fixture(t, replacement)
     const releases = []
@@ -190,7 +209,7 @@ for (const replacement of [false, true, 'signed']) {
     await f.host.setEnabled('odk.source.camera', true)
     assert.notEqual(f.host.get(sourcePort), source)
     assert.equal(f.host.get(sourcePort).snapshot().status, 'unavailable')
-    assert.equal(f.handlers.size, 1)
+    assert.deepEqual([...f.handlers.keys()].sort(), ['odk-camera-frame', 'odk-camera-status'])
     await f.host.stop()
     assert.equal(f.handlers.size, 0)
   })

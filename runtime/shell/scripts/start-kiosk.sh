@@ -4,29 +4,24 @@
 # under ~/.local/state/odk-shell/.
 set -uo pipefail
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd -P)"
-SOURCE_DIR="$(CDPATH= cd -- "${SCRIPT_DIR}/.." >/dev/null && pwd -P)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd -P)"
+SOURCE_DIR="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." >/dev/null && pwd -P)"
 RUNTIME_ROOT="${ODK_RUNTIME_ROOT:-/opt/odk}"
 ACTIVE_RELEASE="${RUNTIME_ROOT}/current"
 if [ -d "${ACTIVE_RELEASE}" ]; then
-  DIR="$(CDPATH= cd -- "${ACTIVE_RELEASE}" >/dev/null && pwd -P)"
+  DIR="$(CDPATH='' cd -- "${ACTIVE_RELEASE}" >/dev/null && pwd -P)"
 else
   DIR="${SOURCE_DIR}"
 fi
-cd "$DIR"
+cd "$DIR" || exit 1
 
 LOG_DIR="${HOME}/.local/state/odk-shell"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/launcher.log"
-PROFILE_DIR="${HOME}/.config/@odk/shell"
 
 export ODK_SHELL_KIOSK=1
-# Runtime releases are sealed after preflight; their generated stylesheet is
-# already part of the release and must not be rewritten during kiosk launch.
-export ODK_SKIP_STYLE_BUILD=1
 # Enable hardware GPU acceleration by default; allow explicit software fallback.
 export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-0}"
-export ELECTRON_EXTRA_LAUNCH_ARGS="${ELECTRON_EXTRA_LAUNCH_ARGS:-}"
 
 # The Rockchip panel needs RGB 8-bit and a scanout refresh to clear stale CSC.
 if [ -n "${DISPLAY:-}" ] && [ "$(uname -m)" = "aarch64" ] &&
@@ -59,9 +54,8 @@ if [ -n "${DISPLAY:-}" ] && command -v unclutter >/dev/null 2>&1; then
 fi
 
 while true; do
-  rm -f "${PROFILE_DIR}/SingletonLock" "${PROFILE_DIR}/SingletonCookie" "${PROFILE_DIR}/SingletonSocket"
   echo "$(date '+%Y-%m-%dT%H:%M:%S%z') starting kiosk shell from ${DIR}" >> "$LOG"
-  ./run.sh --kiosk ${ELECTRON_EXTRA_LAUNCH_ARGS} >> "$LOG" 2>&1
+  ./run.sh --kiosk >> "$LOG" 2>&1
   code=$?
   echo "$(date '+%Y-%m-%dT%H:%M:%S%z') shell exited (code ${code}); restarting in 3s" >> "$LOG"
   sleep 3

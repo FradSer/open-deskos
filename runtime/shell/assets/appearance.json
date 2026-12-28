@@ -1,0 +1,29 @@
+{
+  "instrument": {
+    "--odk-bg": "#000000",
+    "--odk-surface": "#171717",
+    "--odk-elevated": "#1f1f1f",
+    "--odk-button": "#383838",
+    "--odk-stroke": "#383838",
+    "--odk-stroke-focus": "#b5b5b5",
+    "--odk-primary": "#ffffff",
+    "--odk-secondary": "#706f70",
+    "--odk-secondary-strong": "#b5b5b5",
+    "--odk-accent-red": "#eb5757",
+    "--odk-accent-green": "#34c759",
+    "--odk-accent-blue": "#025bc2"
+  },
+  "pixel": {},
+  "border-beam": {},
+  "liquid-glass": {
+    "--odk-bg": "#080b11",
+    "--odk-surface": "#131a25",
+    "--odk-elevated": "#1b2635",
+    "--odk-button": "#2c3849",
+    "--odk-stroke": "#4d5f75",
+    "--odk-stroke-focus": "#e4edf8",
+    "--odk-primary": "#f3f7fc",
+    "--odk-secondary": "#a6b3c3",
+    "--odk-secondary-strong": "#d4deea"
+  }
+}

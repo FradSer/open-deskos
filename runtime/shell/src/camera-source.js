@@ -104,7 +104,13 @@ function createCameraSource(options = {}) {
     return Promise.allSettled([...pending]).then(() => {})
   }
 
-  return { refresh, snapshot: () => state, stop }
+  // The State Bar may poll for hardware even when capture is not authorized.
+  // Only inspect the configured path. A cached image is independent of presence.
+  function status() {
+    return { present: stopped ? null : provider.present(), capturedAt: state.capturedAt }
+  }
+
+  return { refresh, status, snapshot: () => state, stop }
 }
 
 module.exports = { createCameraSource, createCameraCaptureProvider }

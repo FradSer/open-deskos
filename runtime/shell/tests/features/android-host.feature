@@ -1,13 +1,20 @@
-Feature: Android Shell Host renders the shared Personal Agent
+Feature: Android uses the shared native MyGo desk
 
-  The Android host shows the renderer every other Shell Host shows. The desk
-  generates every briefing and reply, so the phone only carries them.
+  Scenario: Android packages the shared Shell
+    Given the Shell module pins MyGo and embeds the native desk assets
+    When Gradle builds the Android package
+    Then it packages the matching MyGo host and libmygoapp.so for arm64 and x86_64
+    And each library loads the same desk as the desktop hosts
+    And the package contains no browser document or JavaScript bridge
+    And the package includes license notices for the native code, fonts, avatar and icons
+    And the host keeps the existing application ID and private data directory
 
-  Scenario: The host loads the shared renderer
-    Given the Android app packages a staged renderer asset set
-    When the WebView loads the Shell document
-    Then the loaded document is the shared renderer
-    And no renderer file under Android differs from the shared source
+  Scenario: Android keeps system bar icons visible on all themes
+    Given Android uses a light appearance
+    When the owner selects Pixel
+    Then the status and navigation bars use light icons on the dark screen
+    When the owner selects System
+    Then the bar icons follow the Android appearance again
 
   Scenario: The phone reads the desk over an outbound link
     Given the phone holds a provisioned report token
@@ -45,6 +52,18 @@ Feature: Android Shell Host renders the shared Personal Agent
     And the conversation shows no generated reply
     And a turn presented without a valid proof is refused by the desk
 
+  Scenario: The phone requires an explicit receipt
+    Given the desk challenged an owner turn and the phone sent its proof
+    When the phone receives a malformed receipt or loses the link before the receipt
+    Then the phone reports uncertain delivery
+    And it does not clear the draft or submit it again
+
+  Scenario: The link reads typed configuration fields
+    Given the app-private configuration contains a malformed credential
+    When the host starts the link
+    Then it cannot use a non-string report token or control credential
+    And a missing control credential keeps the link read-only
+
   Scenario: The desk development source shows each design state
     Given the desk runs its development frame source
     When the operator selects a Personal Agent state
@@ -59,7 +78,9 @@ Feature: Android Shell Host renders the shared Personal Agent
     Then each state shows its own caption and control availability
     And validated voice failure codes survive both frame projections independently of owner wording
     And unknown codes and codes outside error states are dropped
-    And a microphone action on this host starts no recording, because it captures no audio
+    And the phone keeps the text field and hides voice controls during a remote recording
+    And each busy state blocks submission
+    And the phone does not record audio
 
   Scenario: A narrow phone uses the compact rules
     Given the desk is 360 by 640 density-independent pixels
@@ -68,21 +89,25 @@ Feature: Android Shell Host renders the shared Personal Agent
     And the conversation keeps a usable scroll area
     And no checked element overflows the viewport
 
-  Scenario: Android and Electron agree per state
-    Given one desk development frame and the shared parity assertion script
-    When the Android WebView and Electron render that frame at the same viewport
-    Then geometry, copy and visibility agree within the recorded tolerance
-    And each host retains its capability and request-state control boundaries
-    And busy or unavailable requests cannot enable text submission
-    And recording replaces text controls with Cancel and Send only on a voice-capable host
-    And a text-only host keeps its editable keyboard and disables Send during recording
-    And the run stores one screenshot per state
+  Scenario: Android reports connectivity independently of the desk
+    Given Android has a network route and the phone has no link configuration
+    When the phone opens the Shell
+    Then the network indicator follows Android network changes
+    And the Personal Agent remains unavailable without a link
 
-  Scenario: An engine below the baseline cannot pass as acceptance
-    Given the compared WebView reports its own version
-    When that version predates the renderer's engine baseline
-    Then the acceptance run fails
-    And the recorded engines name what actually rendered
+  Scenario: The phone starts with the platform appearance
+    Given the phone has no saved appearance
+    When the native desk opens
+    Then the desk follows the Android system appearance
+    When the owner selects Pixel and restarts the app
+    Then the desk restores Pixel from app-private storage
+
+  Scenario: A background host releases its link
+    Given Android stops the foreground activity
+    When a new activity starts and opens another link
+    Then a status callback from the old link cannot change the new state
+    And a delayed status result cannot replace a newer push
+    And an owner turn from the old link is never replayed
 
   Scenario: Unreachable providers state their real condition
     Given the phone holds no Open DeskOS Data and no installed package store
@@ -91,16 +116,11 @@ Feature: Android Shell Host renders the shared Personal Agent
     And Shell composition completes
     And the host invents no message and no notification
 
-  Scenario: The Agent identity survives a restart
-    Given the owner saved an Agent name and icon on the device
-    When the app starts again
-    Then the conversation, composer and heading use that identity
-
-  Scenario: The renderer keeps its content security policy
-    Given the host serves renderer assets from its asset-loader origin
-    When the document loads
-    Then every script, style, font and image loads from that origin
-    And the app adds no script source
+  Scenario: The phone does not start a desktop service
+    Given the owner has not provisioned a link
+    When the native desk opens
+    Then the Personal Agent reports that the link is unavailable
+    And the host starts no local assistant or HTTP server
 
   Scenario: Both ends agree on the frame contract
     Given the shared Personal Agent frame fixtures
@@ -111,8 +131,14 @@ Feature: Android Shell Host renders the shared Personal Agent
   Scenario: Android acceptance stays separate
     Given only Android checks ran
     When the acceptance record is written
-    Then it names the tested Android device and WebView version
+    Then it names the tested Android device and installed package version
     And other Shell Host acceptance stays separate
+
+  Scenario: Android keeps link credentials private
+    Given the application stores its link configuration in the private files directory
+    When Android performs cloud backup or device transfer
+    Then the private files remain excluded
+    And the Shell requests no camera, microphone or notification permission
 
   Scenario: The Android host answers the HOME intent
     Given an operator selects the Android host as the default Home app
@@ -124,7 +150,7 @@ Feature: Android Shell Host renders the shared Personal Agent
   Scenario: The default Home app keeps a way back
     Given ShellActivity is the selected default Home app
     When the owner presses Back at the Shell root
-    Then the renderer receives an Escape key event
+    Then the shared desk handles Back
     And the host offers a system Home Settings control to restore another Home app
     And direct touch and keyboard input remain available without the desk link
 
@@ -133,14 +159,14 @@ Feature: Android Shell Host renders the shared Personal Agent
     When the system delivers a HOME intent through onNewIntent
     Then the host follows the current intent to show the Home Settings control
     And a launch without HOME keeps that control hidden
-    And the renderer geometry stays unchanged in both cases
 
   Scenario: The packaged HOME declaration is verified
     Given a built Android APK
     When the launcher declaration contract runs against the merged manifest and APK
-    Then the merged manifest declares one HOME activity with HOME and DEFAULT categories
-    And the APK declares the same activity as its launchable activity
+    Then the merged manifest declares one exported HOME alias for MyGoActivity with HOME and DEFAULT categories
+    And the APK declares the same alias as its launchable activity
     And the declaration check fails when HOME is absent
+
   Scenario: A phone keeps the central conversation and the exact reply reference
     Given CM5 owns a conversation with a bound reply and an owner turn identifier
     When the Android host receives the public frame and submits a reply
@@ -155,17 +181,17 @@ Feature: Android Shell Host renders the shared Personal Agent
     And a changed frame, extra submission field, expired nonce or replay is refused
     And Console control protocols keep their existing behavior
 
-  Scenario: Only the trusted main document can submit from the Android bridge
-    Given an App frame or an external document is not the Shell main document
-    When it tries to submit an owner request
-    Then the native bridge refuses it before any request reaches CM5
-    And a response for an old document cannot reach a new document
+  Scenario: The native plugin accepts only Shell operations
+    Given Android starts the MyGo desk
+    When the host connects the desk to the local plugin
+    Then only status, owner text and system Home Settings can reach the plugin
+    And a malformed request or a second pending turn cannot reach the desk
+    And neither status nor a failed request exposes a credential
 
-  Scenario: Network records and device verification stay within their owners
+  Scenario: Network records stay within their owners
     Given a peer sends an oversized or malformed UTF-8 record
     When Android reads the link
     Then it refuses the record before unbounded buffering
-    And device verification selects only this application and its own ADB forward
 
   Scenario: A refused read handshake keeps its bounded reason
     Given the desk refuses the phone before an owner turn exists
@@ -194,50 +220,28 @@ Feature: Android Shell Host renders the shared Personal Agent
     And feedback, recovery, and typed input keep their existing contracts
     And response and presentation authority remain unavailable
 
-  Scenario: Android checks require a selected device and development state
-    Given the operator did not select a device or a parity selection file
-    When an Android acceptance check starts
-    Then it stops before changing files or contacting ADB
-    And the gate passes each explicit selection to the device check
-    And the check can use ANDROID_SERIAL and ODK_LINK_PERSONAL_AGENT_SELECTED
-    And each check leaves other ADB forwards intact
-    And an unknown viewport or an oversized selection file stops the gate before it changes the device
+  Scenario: The Android device check reads the foreground native desk
+    Given the owner selected a serial and opened the installed Shell
+    When the operator runs the Android device check
+    Then the check reads the package version and the native accessibility tree on that device
+    And it rejects an unrelated foreground app, a browser surface or an absent desk
+    And it keeps the display, credentials, preferences and ADB forwards unchanged
+    And it emits no conversation text or screenshot
 
-  Scenario: Android parity reads the current Personal Agent frame
-    Given the Android host exposes the asynchronous Personal Agent bridge
-    When the desk publishes the selected state
-    Then the check awaits getStatus on that bridge
-    And each host compares the controls with its current request state
-    And a missing message or a missing child agent fails the comparison
+  Scenario: The device check requires an explicit target
+    Given no device serial was selected
+    When an Android device check starts
+    Then it stops before contacting ADB
 
-  Scenario: Parity keeps the device settings
-    Given the phone has display overrides and a saved Agent identity and theme
-    When the parity check completes or fails
-    Then the phone keeps its previous display overrides or system defaults
-    And each comparison uses the default Agent identity without changing the saved preferences
-    And the check releases only its allocated ADB forward
+  Scenario: Leave the desk with Android Back
+    Given the owner launched the Shell as a regular app
+    When the owner presses Back inside an App or Personal Agent
+    Then the desk returns to the previous surface
+    When the desk reaches its root and no dialog is open
+    Then Android owns the next Back action and can leave the Shell
 
-  Scenario: Parity selects a development frame temporarily
-    Given the desk reads the selected fixture key from a file
-    When a comparison completes or fails
-    Then the desk selection file has its previous content or remains absent
-    And a newer selection from the operator stays in place
-
-  Scenario: Parity needs two stable readings
-    Given two hosts render the requested frame
-    When a host has no Agent panel or its layout keeps changing
-    Then the gate rejects that comparison
-    And a conversation that fits exactly differs from a scrolling conversation
-
-  Scenario: Composition checks the disconnected renderer
-    Given the phone cannot reach the desk
-    When the shared renderer receives the unavailable state
-    Then the check requires a visible connection notice with the status action
-    And the check rejects missing feedback and invented messages
-
-  Scenario: Composition preserves the selected device configuration
-    Given a test needs to replace the app configuration temporarily
-    When it checks the device with a temporary configuration
-    Then a backup failure stops the test before the configuration changes
-    And a later test failure restores the original from app storage
-    And no configuration copy enters shared storage
+  Scenario: Run both acceptance commands on early Node 24 releases
+    Given Node does not provide import.meta.main
+    When an operator starts the APK check without an SDK or the device check without a serial
+    Then each command reports its missing input and fails
+    And importing either checker runs no command

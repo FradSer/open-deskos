@@ -67,7 +67,7 @@ function capturedModule(plugin) {
   return () => load(entry)
 }
 
-async function loadNativeSelections(config, { store, env = process.env, disabled = [], existingPlugins = [], report, host = 'electron-main', appearance = false } = {}) {
+async function loadNativeSelections(config, { store, env = process.env, disabled = [], existingPlugins = [], report, host = 'shell-service', appearance = false } = {}) {
   const excluded = new Set(disabled)
   const selected = Object.entries(config.plugins || {}).filter(([id, preference]) => preference.native?.host === host
     && id.startsWith('odk.theme.') === appearance
@@ -118,31 +118,8 @@ async function loadNativePlugins(config, options = {}) {
   })
 }
 
-async function loadNativeRendererPlugins(config, options = {}) {
-  const plugins = await loadNativeSelections(config, { ...options, host: 'electron-renderer' })
-  const entries = []
-  for (const plugin of plugins) {
-    try {
-      if ((options.existingPlugins?.length || 0) + entries.length >= 32) throw Error('Renderer startup entry limit exceeded')
-      entries.push(options.assets.publish(plugin))
-    } catch (error) {
-      if (!options.report) throw error
-      options.report(plugin.manifest.id, error)
-    }
-  }
-  return entries
-}
-
 async function loadNativeAppearancePlugins(config, options = {}) {
-  const plugins = await loadNativeSelections(config, { ...options, host: 'electron-renderer', appearance: true })
-  const entries = []
-  for (const plugin of plugins) {
-    try { entries.push(plugin.entry ? options.assets.publish(plugin) : { manifest: plugin.manifest }) } catch (error) {
-      if (!options.report) throw error
-      options.report(plugin.manifest.id, error)
-    }
-  }
-  return entries
+  return loadNativeSelections(config, { ...options, host: 'shell-ui', appearance: true })
 }
 
-module.exports = { loadNativePlugins, loadNativeRendererPlugins, loadNativeAppearancePlugins }
+module.exports = { loadNativePlugins, loadNativeAppearancePlugins }

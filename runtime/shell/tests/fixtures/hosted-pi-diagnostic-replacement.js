@@ -5,7 +5,7 @@ const { createRuntimeChannelProbe } = require('../../src/runtime-channel-probe')
 function independentHostedPiDiagnosis() {
   const port = 'odk:plugin-runtime/personal-agent/hosted-pi/v1'
   return {
-    manifest: { schemaVersion: 1, id: 'odk.system.hosted-pi-diagnostics', name: 'Independent Hosted Pi diagnosis', version: '2.0.0', host: 'electron-main', kind: 'system',
+    manifest: { schemaVersion: 1, id: 'odk.system.hosted-pi-diagnostics', name: 'Independent Hosted Pi diagnosis', version: '2.0.0', host: 'shell-service', kind: 'system',
       provides: [{ interface: port }], requires: [], permissions: ['system.hosted-pi-diagnostics'] },
     create(ctx) {
       const { endpoint } = ctx.capability('system.hosted-pi-diagnostics')

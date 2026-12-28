@@ -1,18 +1,27 @@
 # Open DeskOS
 
-Open DeskOS is a desk companion. One Electron Shell runs on Linux, 64-bit Windows, and macOS.
+Open DeskOS is a desk companion. The [MyGo Native UI](https://mygo.run/docs/ui) runs on Linux, Windows x64, macOS and Android.
+System follows the host appearance.
+Open **Appearance** to select Pixel, Instrument, Border Beam or Liquid Glass.
 The CM5/RK3588S Linux panel is the reference host.
 Each host and peripheral has separate acceptance results. Direct input works when a link or service is unavailable.
 
 ## Start
 
+Use the [Shell toolchain and Linux libraries](runtime/shell/README.md#development).
+Run these commands from a desktop checkout.
+
 ```sh
 cd runtime/shell
-pnpm install
-pnpm styles
-pnpm test
+pnpm install --frozen-lockfile
+pnpm run build
+./run.sh --smoke
 ./run.sh
 ```
+
+Use `pnpm run preview:home` for sample screens without a desktop session.
+See [Android setup](runtime/shell/docs/ANDROID_HOST.md) for APK builds.
+See [Windows operations](runtime/shell/docs/WINDOWS_HOST.md) for the PowerShell launcher.
 
 ## Documents
 

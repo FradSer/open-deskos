@@ -562,13 +562,13 @@ Feature: Owner controlled proactive Personal Agent proposals
     And an empty current coding task list clears its older generation failure
     And a superseded read cannot clear a failure before the current round runs
 
-  Scenario: Device E2E joins generation to the private channel and Electron panel
-    Given an isolated Hydra store, private voice channel and disposable Electron profile
+  Scenario: Generation reaches the native conversation over the private channel
+    Given an isolated Hydra store, private channel and temporary user state
     When a heartbeat generates no advice for ordinary soil and one for dry soil
     Then ordinary soil stays hidden and dry soil opens the nonmodal evidence panel
     And the Shell acknowledgement reaches the private checkpoint without another popup
     When an isolated Hydra message reports dry soil through the trusted source callback
-    Then a service-push generation reaches the same Electron panel
+    Then a service-push generation reaches the same conversation
     And a UI ignore records only the selected occurrence
     And failed inference cannot produce a proposal or action
 
@@ -1157,33 +1157,33 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the host binds approved actions, evidence, visible facts and freshness
     And no generated UI component can grant execution permission
 
-  Scenario: A malformed OpenUI document cannot reach the renderer
+  Scenario: A malformed OpenUI document cannot reach the native view
     Given the parser rejects an unknown component or a dangling reference
     When generation returns that document
     Then the round produces no candidate and leaves other topics usable
-    And the renderer receives no unvalidated structure
+    And the native view receives no unvalidated structure
 
   # --- OpenUI full replacement (pipeline contract) ------------------------
-  Scenario: The full parsed component tree reaches the renderer
+  Scenario: The full parsed component tree reaches the native view
     Given the parser returns a ui tree holding every emitted component node
     When the host admits a candidate and publishes it
     Then the proposal carries the full ui tree over IPC
-    And the renderer receives the tree without projection or node loss
+    And the native view receives the tree without projection or node loss
     And no generation code rebuilds the tree into preview items
 
-  Scenario: An unknown primitive is not dropped by the renderer
-    Given a published ui tree holds a type outside the renderer vocabulary
-    When the renderer mounts that tree
+  Scenario: An unknown primitive is not dropped by the native view
+    Given a published ui tree holds a type outside the native view vocabulary
+    When the native view mounts that tree
     Then the unknown type renders as plain text
-    And every other component node still reaches the shared DOM
+    And every other component node still reaches the native view
     And the unknown node never disappears silently
 
   Scenario: OpenUI needs no React runtime or remote asset
-    Given the Shell is a framework-free DOM renderer with a strict CSP
-    When the renderer builds the generic OpenUI structure
-    Then each type maps to an existing shared primitive class
+    Given the Shell is a native MyGo window
+    When the native view builds the generic OpenUI structure
+    Then each type maps to an existing shared native control
     And no React runtime, inline style, inline script or remote asset loads
-    And every text value is written with textContent
+    And the view uses plain text controls for every text value
 
   Scenario: Host authority survives the OpenUI contract
     Given OpenUI owns prompt generation, wire syntax, parsing and component structure
@@ -1275,9 +1275,9 @@ Feature: Owner controlled proactive Personal Agent proposals
   Scenario: Each shared primitive has a distinct rendered shape
     Given a composed tree holds Heading, Text, Badge, Reading, Metric, Stack, Row and Divider
     When the Shell renders that tree
-    Then each primitive produces its own DOM class and visual treatment
+    Then each primitive produces a distinct visual treatment
     And Reading and Metric no longer share one identical chip
-    And every visible text keeps the single 17-pixel reading size
+    And the controls use the shared reading and metric sizes
     And the tree still renders exactly one card surface without concentric frames
 
   # --- Default startup policy ---------------------------------------------

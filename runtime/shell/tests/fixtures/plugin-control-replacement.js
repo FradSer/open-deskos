@@ -8,7 +8,7 @@ const { listenOdkData } = require('../../src/odk-data-control')
 function independentPluginControl() {
   return {
     manifest: { schemaVersion: 1, id: 'odk.system.plugin-control', name: 'Selected plugin control', version: '2.0.0',
-      kind: 'system', host: 'electron-main', provides: [], requires: [], permissions: ['plugin.control'] },
+      kind: 'system', host: 'shell-service', provides: [], requires: [], permissions: ['plugin.control'] },
     create(ctx) {
       const options = ctx.capability('plugin.control')
       let listener

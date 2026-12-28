@@ -23,7 +23,7 @@ test('runtime ownership uses authenticated inventory and tolerates absent indepe
 
 test('duplicate ownership refuses runtime selection', async () => {
   await assert.rejects(resolveRuntimeManagement(host, id, async options => {
-    if (options.endpoint === 'plugin-control') return entry('electron-main')
+    if (options.endpoint === 'plugin-control') return entry('shell-service')
     if (options.endpoint === 'remote-plugin-control') return entry('remote-bridge')
     throw Error('connect ENOENT')
   }), /ambiguous/)
@@ -31,22 +31,22 @@ test('duplicate ownership refuses runtime selection', async () => {
 
 test('renderer identity ownership selects its independent management endpoint', async () => {
   const result = await resolveRuntimeManagement(host, id, async options => {
-    if (options.endpoint === 'renderer-plugin-control') return entry('electron-renderer')
+    if (options.endpoint === 'renderer-plugin-control') return entry('shell-ui')
     throw Error('connect ENOENT')
   })
-  assert.deepEqual(result, { scope: 'electron-renderer', endpoint: 'renderer-plugin-control' })
+  assert.deepEqual(result, { scope: 'shell-ui', endpoint: 'renderer-plugin-control' })
 })
 
 for (const malformed of [
-  { ...entry('remote-bridge'), scope: 'electron-main' },
-  { ...entry('remote-bridge'), plugins: [{ pluginId: id, host: 'electron-main' }] },
+  { ...entry('remote-bridge'), scope: 'shell-service' },
+  { ...entry('remote-bridge'), plugins: [{ pluginId: id, host: 'shell-service' }] },
   { ...entry('remote-bridge'), plugins: [entry('remote-bridge').plugins[0], entry('remote-bridge').plugins[0]] },
   { ...entry('remote-bridge'), plugins: [{ ...entry('remote-bridge').plugins[0], privateError: 'secret' }] },
   { ...entry('remote-bridge'), plugins: [] },
 ]) {
   test('invalid independent inventory prevents selection even when a valid owner exists', async () => {
     await assert.rejects(resolveRuntimeManagement(host, id, async options => {
-      if (options.endpoint === 'plugin-control') return entry('electron-main')
+      if (options.endpoint === 'plugin-control') return entry('shell-service')
       if (options.endpoint === 'remote-plugin-control') return malformed
       throw Error('connect ENOENT')
     }), /invalid management inventory/)
@@ -55,16 +55,16 @@ for (const malformed of [
 
 test('management inventory is read-only and excludes private component data', async () => {
   let mutations = 0
-  const control = createPluginControl({ snapshot: () => [{ manifest: { id, host: 'electron-main', name: 'private name' }, error: 'private failure', state: 'running' }],
+  const control = createPluginControl({ snapshot: () => [{ manifest: { id, host: 'shell-service', name: 'private name' }, error: 'private failure', state: 'running' }],
     setEnabled: () => { mutations++ } })
-  assert.deepEqual(await control.dispatch({ command: 'inventory' }), entry('electron-main'))
+  assert.deepEqual(await control.dispatch({ command: 'inventory' }), entry('shell-service'))
   assert.equal(mutations, 0)
   assert.equal((await control.dispatch({ command: 'inventory', pluginId: id })).error, 'invalid-command')
 })
 
 test('an oversized independent inventory prevents selection', async () => {
   await assert.rejects(resolveRuntimeManagement(host, id, async options => {
-    if (options.endpoint === 'plugin-control') return entry('electron-main')
+    if (options.endpoint === 'plugin-control') return entry('shell-service')
     if (options.endpoint === 'remote-plugin-control') throw Error('plugin management inventory response too large; operation outcome unknown')
     throw Error('connect ENOENT')
   }), /invalid management inventory/)
@@ -78,7 +78,7 @@ test('a rejected asynchronous inventory is consumed and refused', async () => {
 
 test('an online inventory failure prevents selection', async () => {
   await assert.rejects(resolveRuntimeManagement(host, id, async options => {
-    if (options.endpoint === 'plugin-control') return entry('electron-main')
+    if (options.endpoint === 'plugin-control') return entry('shell-service')
     if (options.endpoint === 'remote-plugin-control') throw Error('inventory-unavailable')
     throw Error('connect ENOENT')
   }), /invalid management inventory/)

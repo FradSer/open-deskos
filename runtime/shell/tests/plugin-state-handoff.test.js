@@ -6,7 +6,7 @@ const { createPluginHost } = require('../src/plugin-host')
 const id = 'odk.test.state'
 const port = 'odk:test/state/v1'
 const schema = 'odk:test/state-snapshot/v1'
-const manifest = { schemaVersion: 1, id, name: 'State handoff fixture', version: '1.0.0', kind: 'service', host: 'electron-main',
+const manifest = { schemaVersion: 1, id, name: 'State handoff fixture', version: '1.0.0', kind: 'service', host: 'shell-service',
   provides: [{ interface: port }], requires: [], permissions: [] }
 
 function definition({ version = '1.0.0', hooks = {}, cleanup, start, created = () => {} } = {}) {

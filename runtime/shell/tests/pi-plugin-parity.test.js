@@ -65,11 +65,6 @@ for (const preAborted of [false, true]) test(`Pi Events replacement constructs w
   } else assert.equal(result, local)
 })
 
-test('Main supplies the local event operation alongside the existing Pi Events constructor', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8')
-  assert.match(main, /'source\.pi-events':\s*\{\s*create:\s*createPiSessionEventsSource,\s*readLocal:\s*readSessionEvents\s*\}/)
-})
-
 for (const preAborted of [false, true]) test(`Pi Sessions replacement constructs without host factories or imports (${preAborted ? 'pre-aborted' : 'active'})`, async t => {
   const exported = {}
   vm.runInNewContext(fs.readFileSync(path.join(directories[0], 'entry.cjs'), 'utf8'), {
@@ -93,11 +88,6 @@ for (const preAborted of [false, true]) test(`Pi Sessions replacement constructs
   assert.equal(result.ok, !preAborted)
   if (preAborted) assert.equal(result.error, 'Pi source stopped.')
   else assert.equal(result.sessions[0].sessionId, 'fixture')
-})
-
-test('Main supplies configured session inspection alongside the existing constructor', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8')
-  assert.match(main, /'source\.pi-sessions':\s*\{\s*create:\s*createPiSessionsSource,\s*configured:\s*createConfiguredPiSessionReader\s*\}/)
 })
 
 async function fixture(t, replacement, options = {}) {

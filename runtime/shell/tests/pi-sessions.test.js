@@ -530,7 +530,7 @@ test('scanPiSessions parses sessions, deduplicates, and evaluates process livene
     updatedAt: 2000,
     status: 'running',
     latestGoal: 'Refactor desk UI layout for 1080P screen',
-    modifiedFiles: ['src/renderer/shell.js', 'src/renderer/uno.css'],
+    modifiedFiles: ['internal/desk/view.go', 'assets/layout.json'],
   }
   const session1Legacy = {
     sessionId: '01a062fe-a0a6-7922-a757-abb790ef9977',
@@ -579,7 +579,7 @@ test('scanPiSessions parses sessions, deduplicates, and evaluates process livene
   assert.equal(activeSession.isAlive, true)
   assert.equal(activeSession.workspaceName, 'odk')
   assert.equal(activeSession.latestGoal, 'Refactor desk UI layout for 1080P screen')
-  assert.deepEqual(activeSession.modifiedFiles, ['src/renderer/shell.js', 'src/renderer/uno.css'])
+  assert.deepEqual(activeSession.modifiedFiles, ['internal/desk/view.go', 'assets/layout.json'])
 
   const deadSession = result.sessions.find(s => s.pid === 99999)
   assert.ok(deadSession)
@@ -593,113 +593,6 @@ test('scanPiSessions parses sessions, deduplicates, and evaluates process livene
 
   // Cleanup
   fs.rmSync(tmpAgentDir, { recursive: true, force: true })
-})
-
-test('Agent Sessions widget reports scanner failure without fabricating zero sessions', async () => {
-  const pluginSrc = fs.readFileSync(path.join(__dirname, '../src/renderer/plugins/pi-sessions.js'), 'utf8')
-  const registered = []
-  const root = {
-    odkPlugins: {
-      register(def) { registered.push(def) },
-    },
-    odkPlatform: {
-      getPiSessions: async () => null,
-    },
-  }
-  const context = vm.createContext({ window: root, globalThis: root })
-  vm.runInContext(pluginSrc, context)
-
-  const nodes = {
-    '.pi-widget-count': { textContent: '' },
-    '.pi-indicator-dot': { className: '' },
-    '.pi-widget-tag-label': { textContent: '', className: '' },
-    '.pi-widget-summary': { textContent: '' },
-    '.w-state': { textContent: '' },
-  }
-  const fakeEl = {
-    innerHTML: '',
-    classList: { add() {}, remove() {} },
-    querySelector(selector) { return nodes[selector] || null },
-    // A tile measures the Cell it was given, so the double answers with the
-    // reference panel's cell.
-    getBoundingClientRect() { return { width: 724, height: 724, top: 0, bottom: 724 } },
-  }
-
-  registered.find((plugin) => plugin.id === 'odk.tile.pi-sessions').mount(fakeEl, { onTick() {} })
-  await new Promise((resolve) => setImmediate(resolve))
-
-  assert.equal(nodes['.pi-widget-count'].textContent, '--')
-  assert.equal(nodes['.pi-widget-tag-label'].textContent, 'Unavailable')
-  assert.equal(nodes['.pi-widget-summary'].textContent, 'Agent Sessions')
-  assert.doesNotMatch(fakeEl.innerHTML, /pi-widget-activity|class="w-state"/)
-})
-
-test('status-pi-sessions plugin satisfies Open DeskOS status contract and mounts interactive indicator', () => {
-  const pluginSrc = fs.readFileSync(path.join(__dirname, '../src/renderer/plugins/status-pi-sessions.js'), 'utf8')
-  const registered = []
-  const root = {
-    odkPlugins: {
-      register(def) { registered.push(def) },
-    },
-    odkPlatform: {
-      getPiSessions: async () => ({
-        ok: true,
-        summary: { running: 2, total: 5 },
-      }),
-    },
-  }
-  const context = vm.createContext({ window: root, globalThis: root })
-  vm.runInContext(pluginSrc, context)
-
-  assert.equal(registered.length, 1)
-  const plugin = registered[0]
-  assert.equal(plugin.id, 'odk.status.pi-sessions')
-  assert.equal(plugin.kind, 'status')
-  assert.equal(plugin.slot, 'left')
-  assert.equal(plugin.manifest.schemaVersion, 1)
-
-  const btnListeners = {}
-  const fakeEl = {
-    innerHTML: '',
-    querySelector(sel) {
-      if (sel === '#sb-pi-status') {
-        return {
-          classList: { add() {}, remove() {} },
-          setAttribute() {},
-          addEventListener(event, fn) { btnListeners[event] = fn },
-        }
-      }
-      if (sel === '.sb-pi-dot') return { className: '' }
-      if (sel === '#sb-pi-count') return { textContent: '' }
-      return null
-    },
-  }
-
-  let navigated = null
-  const contributions = []
-  const ctx = {
-    navigateToPage(pageId) { navigated = pageId },
-    onTick(fn) {},
-    briefing: { contribute(statement) { contributions.push(statement); return true } },
-  }
-
-  plugin.mount(fakeEl, ctx)
-  assert.ok(fakeEl.innerHTML.includes('sb-pi-status'))
-  assert.ok(fakeEl.innerHTML.includes('AGENTS'))
-  assert.equal(typeof btnListeners.click, 'function')
-  btnListeners.click()
-  assert.equal(navigated, 'home')
-
-  return new Promise((resolve) => setImmediate(() => {
-    const [statement] = contributions
-    assert.equal(statement.id, 'odk.briefing.pi-sessions')
-    assert.equal(statement.order, 20)
-    assert.equal(statement.parts[0].text, 'You have ')
-    assert.equal(statement.parts[1].text, '2 agent sessions')
-    assert.equal(statement.parts[1].emphasis, true)
-    assert.match(statement.parts[1].icon, /^<svg data-tabler="terminal-2"/)
-    resolve()
-  }))
 })
 
 test('scanPiSessions extracts model activity from session logs and metadata', async () => {
