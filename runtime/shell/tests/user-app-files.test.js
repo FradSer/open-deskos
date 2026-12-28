@@ -2,25 +2,24 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const os = require('node:os')
+const { temporaryDirectory } = require('./helpers/temporary-directory')
 const { readBoundedFile, ensureDirectory, writeExclusive } = require('../src/user-app-files')
 const { posixOnlyReason } = require('./not-ported')
 
-async function fixture() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-files-'))
-  return { root, outside: await fs.mkdtemp(path.join(os.tmpdir(), 'odk-outside-')) }
+function fixture(t) {
+  return { root: temporaryDirectory(t, 'odk-files-'), outside: temporaryDirectory(t, 'odk-outside-') }
 }
 
- test('reads regular files exactly and enforces bounds', async () => {
-  const { root } = await fixture()
+test('reads regular files exactly and enforces bounds', async t => {
+  const { root } = fixture(t)
   await fs.mkdir(path.join(root, 'nested'))
   await fs.writeFile(path.join(root, 'nested', 'ok'), 'hello')
   assert.deepEqual(await readBoundedFile(root, 'nested/ok', 5), Buffer.from('hello'))
   await assert.rejects(() => readBoundedFile(root, 'nested/ok', 4), /file-too-large/)
 })
 
-test('rejects traversal, symlink paths, nonregular files and root symlink', { skip: posixOnlyReason('symlinks') }, async () => {
-  const { root, outside } = await fixture()
+test('rejects traversal, symlink paths, nonregular files and root symlink', { skip: posixOnlyReason('symlinks') }, async t => {
+  const { root, outside } = fixture(t)
   await fs.writeFile(path.join(outside, 'secret'), 'secret')
   await fs.mkdir(path.join(root, 'dir'))
   await fs.symlink(outside, path.join(root, 'link-dir'))
@@ -34,8 +33,8 @@ test('rejects traversal, symlink paths, nonregular files and root symlink', { sk
   await assert.rejects(() => readBoundedFile(path.join(root, 'link-dir'), 'secret', 100), /unsafe-root/)
 })
 
-test('creates private directories and writes exclusively without escaping root', { skip: posixOnlyReason('posix-modes') }, async () => {
-  const { root, outside } = await fixture()
+test('creates private directories and writes exclusively without escaping root', { skip: posixOnlyReason('posix-modes') }, async t => {
+  const { root, outside } = fixture(t)
   const directory = await ensureDirectory(root, 'a/b')
   assert.equal(directory, path.join(root, 'a/b'))
   assert.equal((await fs.stat(directory)).mode & 0o777, 0o700)
