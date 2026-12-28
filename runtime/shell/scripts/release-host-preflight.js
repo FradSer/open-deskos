@@ -8,21 +8,22 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { shellLayout } = require('../src/shell-layout')
 
-const INTEGRATION_INPUTS = ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml']
-const DIGEST_INPUTS = [...INTEGRATION_INPUTS, 'uno.config.mjs', 'systemd', 'docs/CONFIGURATION.md']
-const SKIP = new Set(['node_modules', '.git', '__pycache__'])
+const INTEGRATION_INPUTS = ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']
+const DIGEST_INPUTS = [...INTEGRATION_INPUTS, 'uno.config.mjs', 'systemd', 'run.sh', 'run.ps1',
+  'CONTEXT.md', 'docs/ARCHITECTURE.md', 'docs/CONFIGURATION.md', 'docs/WINDOWS_HOST.md']
+const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv', '.DS_Store', '.pi', 'auth.json'])
 
-function walk(absolute, relative, files) {
+function walk(absolute, relative, files, pattern) {
   const stat = fs.lstatSync(absolute)
   if (stat.isSymbolicLink()) return
   if (stat.isDirectory()) {
     for (const entry of fs.readdirSync(absolute).sort()) {
-      if (SKIP.has(entry)) continue
-      walk(path.join(absolute, entry), relative ? `${relative}/${entry}` : entry, files)
+      if (SKIP.has(entry) || entry.startsWith('.env') || entry.endsWith('.env')) continue
+      walk(path.join(absolute, entry), `${relative}/${entry}`, files, pattern)
     }
     return
   }
-  if (stat.isFile()) files.set(relative, absolute)
+  if (stat.isFile() && (!pattern || pattern.test(relative))) files.set(relative, absolute)
 }
 
 /** One digest for every input that can change test behaviour. */
@@ -46,7 +47,7 @@ function contentDigest(root) {
   }
   const integrations = {
     'agent-gateway': INTEGRATION_INPUTS,
-    'personal-agent': [...INTEGRATION_INPUTS, 'systemd'],
+    'personal-agent': [...INTEGRATION_INPUTS, 'systemd', 'launchd', 'mem0/worker.py', 'features/browser.feature'],
     'remote-bridge': ['bin', 'lib', 'systemd'],
     'service-runtime': ['service_runtime.py', 'odk_service_runtime'],
   }
@@ -56,6 +57,14 @@ function contentDigest(root) {
       const absolute = path.join(base, relative)
       if (fs.existsSync(absolute)) walk(absolute, relative, files)
     }
+  }
+  // The configuration and naming tests also read these services. Only include
+  // source files and service templates, since local bindings can sit beside them.
+  for (const entry of ['futu-poller', 'local-stt-bridge', 'remote-bridge/test', 'gmail/src', 'gmail/scripts',
+    'xfce-agent/src', 'xfce-agent/scripts', 'xfce-agent/guest', 'xfce-agent/web']) {
+    const relative = `integrations/${entry}`
+    const absolute = path.join(base, relative)
+    if (fs.existsSync(absolute)) walk(absolute, relative, files, /\.(?:[cm]?js|py|ps1|sh|service|plist)$/)
   }
   const digest = createHash('sha256')
   for (const file of [...files.keys()].sort()) {

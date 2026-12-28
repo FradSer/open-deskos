@@ -145,6 +145,13 @@ Feature: Immutable runtime release deployment
     And a missing integration does not select an external copy
     And the recovery message names the installed preflight script
 
+  Scenario: The host receipt covers the launchers and the configuration inventory
+    Given a checkout and a flat release have the same host test inputs
+    When a Shell launcher, a Futu publisher, or a service template changes
+    Then preflight rejects the previous receipt in the changed layout
+    And the receipt stays valid for the unchanged layout
+    And private configuration files and generated caches do not change the digest
+
   Scenario: A host test cannot certify mixed versions
     Given the operator starts the host tests for one release
     When a tested file changes before the tests finish
