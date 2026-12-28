@@ -98,3 +98,14 @@ Feature: CM5 acceptance reports the active release and the configured session
     Given a host with a compatible GTK runtime but no WebKitGTK 6
     When I check the release libraries
     Then the report identifies the missing WebKitGTK shared object
+
+  Scenario: MyGo loads its desktop and WebKit libraries by name
+    Given a compatible GTK version
+    When a GLib, GObject, GIO, JavaScriptCore or libsoup library is missing
+    Then the library check fails and identifies the missing shared object
+
+  Scenario: Pixel packages use the bundled font
+    Given a sandboxed Pixel package with the Zpix face
+    When the document loads Zpix and an undeclared font
+    Then the browser loads one Zpix face
+    And fallback text cannot pass the font check

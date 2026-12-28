@@ -32,10 +32,26 @@ test('a package renders in a sandboxed document with a private origin and fixtur
   const verifier = createUserAppVerifier({ binaryPath })
   t.after(() => verifier.close())
   const result = await verifier.verify({ html: '<body><p>测试文本</p></body>' }, {
-    preview: { width: 320, height: 480, theme: 'pixel', readings: { 'desk.example':{ok:true,reading:{state:'live',value:3}} },
-      script: '(async()=>{await document.fonts.load("16px Zpix");const data=await odkPackageData.read("desk.example");return {origin:self.origin,theme:document.documentElement.dataset.theme,api:typeof window.odkPlatform,ready:document.fonts.check("16px Zpix"),width:innerWidth,height:innerHeight,value:data.reading.value}})()' },
+    preview: {
+      width: 320, height: 480, theme: 'pixel',
+      readings: { 'desk.example': { ok: true, reading: { state: 'live', value: 3 } } },
+      script: `(async () => {
+        async function loaded(font) {
+          const faces = await document.fonts.load(font)
+          return faces.length === 1 && faces[0].status === 'loaded'
+        }
+        const data = await odkPackageData.read('desk.example')
+        return {
+          origin: self.origin, theme: document.documentElement.dataset.theme, api: typeof window.odkPlatform,
+          zpixLoaded: await loaded('16px Zpix'), undeclaredLoaded: await loaded('16px OdkUndeclaredFace'),
+          width: innerWidth, height: innerHeight, value: data.reading.value,
+        }
+      })()`,
+    },
   })
   assert.equal(result.ok, true, JSON.stringify(result))
-  assert.deepEqual(result.preview, { origin:'null', theme:'pixel', api:'undefined', ready:true, width:320, height:480, value:3 })
-  assert.deepEqual(result.reads, {populated:1,unavailable:0})
+  assert.deepEqual(result.preview, {
+    origin: 'null', theme: 'pixel', api: 'undefined', zpixLoaded: true, undeclaredLoaded: false, width: 320, height: 480, value: 3,
+  })
+  assert.deepEqual(result.reads, { populated: 1, unavailable: 0 })
 })

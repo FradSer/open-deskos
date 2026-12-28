@@ -193,15 +193,19 @@ test('MyGo runtime checks the GTK API version and reports missing libraries', ()
   const old = run(8)
   assert.notEqual(old.status, 0)
   assert.match(old.stderr, /GTK 4\.8\.7.*4\.14/)
-  const missing = run(14, 'libepoxy.so.0')
-  assert.notEqual(missing.status, 0)
-  assert.match(missing.stderr, /libepoxy\.so\.0/)
-  const webkit = run(16, 'libwebkitgtk-6.0.so.4')
-  assert.notEqual(webkit.status, 0)
-  assert.match(webkit.stderr, /libwebkitgtk-6\.0\.so\.4/)
+  for (const library of [
+    'libglib-2.0.so.0', 'libgobject-2.0.so.0', 'libgio-2.0.so.0',
+    'libgtk-4.so.1', 'libepoxy.so.0', 'libpango-1.0.so.0', 'libpangocairo-1.0.so.0',
+    'libcairo.so.2', 'libgdk_pixbuf-2.0.so.0', 'libwebkitgtk-6.0.so.4',
+    'libjavascriptcoregtk-6.0.so.1', 'libsoup-3.0.so.0',
+  ]) {
+    const missing = run(14, library)
+    assert.notEqual(missing.status, 0, library)
+    assert.ok(missing.stderr.includes(library), missing.stderr)
+  }
   const valid = run(14)
   assert.equal(valid.status, 0, valid.stderr)
-  assert.match(valid.stdout, /GTK 4\.14\.7/)
+  assert.equal(valid.stdout, 'GTK 4.14.7\n')
 })
 
 test('CM5 acceptance keeps indented update state inside one JSON report', t => {
