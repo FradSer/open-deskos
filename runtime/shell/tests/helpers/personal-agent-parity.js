@@ -37,7 +37,8 @@ const STATES = [
 const PARITY_THEME = 'instrument'
 
 function parityScript() {
-  return `(() => {
+  return `(async () => {
+    const frame = await window.odkPersonalAgent.getStatus()
     const box = (node) => { if (!node) return null; const r = node.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } }
     const visible = (node) => { if (!node) return false; const r = node.getBoundingClientRect(); const s = getComputedStyle(node); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' }
     const text = (node) => (node && node.textContent ? node.textContent : '').trim()
@@ -47,7 +48,7 @@ function parityScript() {
     const identity = document.querySelector('.agent-identity .agent-capsule')
     const mic = document.querySelector('.agent-mic')
     const send = document.querySelector('.agent-send')
-    const status = document.getElementById('personal-agent-status')
+    const status = document.querySelector('.agent-input-notice')
     const overflow = [...document.querySelectorAll('.agent-panel, .agent-panel *')]
       .filter(visible)
       .filter((node) => { const r = node.getBoundingClientRect(); return r.left < -1 || r.right > innerWidth + 1 || r.top < -1 || r.bottom > innerHeight + 1 })
@@ -107,13 +108,13 @@ function parityScript() {
         placeholder: (document.querySelector('.agent-composer textarea') || {}).placeholder || '',
         insidePanel: !!panel && !!composer && composer.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom + 1,
       },
-      requestState: status ? status.dataset.state || 'unknown' : 'unknown',
+      requestState: frame.state,
       voiceInput: !!(window.odkPersonalAgent && window.odkPersonalAgent.supportsVoiceInput !== false),
       controls: {
         mic: { box: box(mic), hidden: !!(mic && mic.hidden), disabled: !!(mic && mic.disabled), label: (mic && mic.getAttribute('aria-label')) || '' },
         send: { box: box(send), hidden: !!(send && send.hidden), disabled: !!(send && send.disabled) },
       },
-      statusPanel: { visible: visible(status), box: box(status) },
+      statusPanel: { visible: visible(status), box: box(status), text: text(status) },
       overflow,
       theme: document.documentElement.getAttribute('data-theme') || '',
     })
@@ -121,9 +122,23 @@ function parityScript() {
 }
 
 /** Prepare one host for a comparison: same viewport, same theme, same state. */
-function parityPrepareScript(theme = PARITY_THEME) {
+function parityPrepareScript(theme = PARITY_THEME, isolatePreferences = false) {
   return `(async () => {
-    if (window.odkTheme && window.odkTheme.set) await window.odkTheme.set('${theme}')
+    // Android starts with an existing profile. Remount only when it has a saved name.
+    const isolate = ${isolatePreferences}
+    const saved = isolate && Object.getOwnPropertyDescriptor(window, 'localStorage')
+    const remount = isolate && window.localStorage.getItem('odk.agent.identity') !== null
+    if (isolate) Object.defineProperty(window, 'localStorage', { configurable: true, value: window.sessionStorage })
+    try {
+      if (remount) {
+        await window.odkRendererRuntime.setEnabled('odk.page.personal-agent', false)
+        await window.odkRendererRuntime.setEnabled('odk.page.personal-agent', true)
+      }
+      if (window.odkTheme && window.odkTheme.set) await window.odkTheme.set('${theme}')
+    } finally {
+      if (saved) Object.defineProperty(window, 'localStorage', saved)
+      else if (isolate) delete window.localStorage
+    }
     window.dispatchEvent(new Event('resize'))
     await document.fonts.ready
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -131,9 +146,22 @@ function parityPrepareScript(theme = PARITY_THEME) {
   })()`
 }
 
-function difference(label, a, b) {
+async function settledParity(evaluate) {
+  const deadline = Date.now() + 10000
+  const script = parityScript()
+  let previous
+  while (Date.now() < deadline) {
+    const current = await evaluate(script)
+    if (current === previous) return JSON.parse(current)
+    previous = current
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  throw Error('The Personal Agent document did not settle')
+}
+
+function difference(label, a, b, tolerance = TOLERANCE_PX) {
   if (a === b) return null
-  if (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= TOLERANCE_PX) return null
+  if (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= tolerance) return null
   return { label, electron: a, android: b }
 }
 
@@ -150,7 +178,9 @@ function compareParity(electron, android) {
   differences.push(difference('viewport.width', electron.viewport.width, android.viewport.width))
   differences.push(difference('viewport.height', electron.viewport.height, android.viewport.height))
   differences.push(difference('theme', electron.theme, android.theme))
-  differences.push(difference('agentPanelPresent', electron.agentPanelPresent, android.agentPanelPresent))
+  if (!electron.agentPanelPresent || !android.agentPanelPresent) {
+    differences.push({ label: 'agentPanelPresent', electron: electron.agentPanelPresent, android: android.agentPanelPresent })
+  }
   differences.push(...compareBoxes('panel', electron.panel, android.panel))
   differences.push(...compareBoxes('identity', electron.identity.box, android.identity.box))
   differences.push(difference('identity.name', electron.identity.name, android.identity.name))
@@ -187,7 +217,7 @@ function compareParity(electron, android) {
     differences.push(difference('controls.send.disabled.silentHost', silent.controls.send.disabled, true))
   }
   differences.push(difference('empty', electron.empty, android.empty))
-  differences.push(difference('messageCount', electron.messages.length, android.messages.length))
+  differences.push(difference('messageCount', electron.messages.length, android.messages.length, 0))
   const messageCount = Math.min(electron.messages.length, android.messages.length)
   for (let index = 0; index < messageCount; index += 1) {
     const one = electron.messages[index]
@@ -204,16 +234,17 @@ function compareParity(electron, android) {
     differences.push(difference('messages[' + index + '].box.h', one.box?.h, other.box?.h))
     differences.push(difference('messages[' + index + '].relativeTop', one.relativeTop, other.relativeTop))
   }
-  differences.push(difference('childCount', electron.children.length, android.children.length))
+  differences.push(difference('childCount', electron.children.length, android.children.length, 0))
   const childCount = Math.min(electron.children.length, android.children.length)
   for (let index = 0; index < childCount; index += 1) {
     differences.push(difference('children[' + index + '].name', electron.children[index].name, android.children[index].name))
     differences.push(difference('children[' + index + '].state', electron.children[index].state, android.children[index].state))
   }
   differences.push(difference('statusPanel.visible', electron.statusPanel.visible, android.statusPanel.visible))
+  differences.push(difference('statusPanel.text', electron.statusPanel.text, android.statusPanel.text))
   differences.push(difference('overflow', JSON.stringify(electron.overflow), JSON.stringify(android.overflow)))
-  differences.push(difference('conversation.scrollable', electron.conversation.scrollHeight >= electron.conversation.clientHeight, android.conversation.scrollHeight >= android.conversation.clientHeight))
+  differences.push(difference('conversation.scrollable', electron.conversation.scrollHeight > electron.conversation.clientHeight, android.conversation.scrollHeight > android.conversation.clientHeight))
   return differences.filter(Boolean)
 }
 
-module.exports = { VIEWPORTS, STATES, parityScript, parityPrepareScript, compareParity }
+module.exports = { VIEWPORTS, STATES, parityScript, parityPrepareScript, settledParity, compareParity }

@@ -14,7 +14,7 @@ const { createAppManagerEndpoint } = require('./app-manager-endpoint')
 const { createCameraSource, createCameraCaptureProvider } = require('./camera-source')
 const { createPiSessionsSource, createConfiguredPiSessionReader } = require('./pi-sessions-source')
 const { createOdkLinkClient, createOdkLinkTransport } = require('./odk-link-client')
-const { KIOSK_WINDOW_LOCK, enterPanel, resolvePanelBounds } = require('./panel')
+const { KIOSK_WINDOW_LOCK, enterPanel, matchesContentDimension, resolvePanelBounds } = require('./panel')
 const { createPiSessionEventsSource } = require('./pi-session-events-source')
 const { readAgentSessionEvents: readSessionEvents } = require('./agent-sessions-client')
 const { createHydraSource, connectHydraMqtt } = require('./hydra-mqtt')
@@ -164,7 +164,7 @@ function runSmokeCheck(win, expected, requestExit) {
     settled = true
     clearTimeout(timer)
     const actual = win.getContentBounds()
-    const ok = Math.abs(actual.width - expected.width) <= 1 && Math.abs(actual.height - expected.height) <= 1
+    const ok = matchesContentDimension(actual.width, expected.width) && matchesContentDimension(actual.height, expected.height)
     finishSmoke({ ok, width: actual.width, height: actual.height }, requestExit)
   })
 }

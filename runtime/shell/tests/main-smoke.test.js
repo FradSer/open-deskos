@@ -121,6 +121,7 @@ test('smoke settles once when load and deadline callbacks race', () => {
     let onLoad
     let onTimeout
     const context = vm.createContext({
+      matchesContentDimension: require('../src/panel').matchesContentDimension,
       setTimeout(callback, delay) { assert.equal(delay, 15000); onTimeout = callback; return 1 },
       clearTimeout() {},
       finishSmoke: result => results.push(result),

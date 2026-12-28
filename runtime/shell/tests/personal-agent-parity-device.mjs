@@ -10,7 +10,7 @@
 // development frame source publishes it, and the phone only receives it. This
 // host holds no fixture of its own.
 import { execFile } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, unlinkSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,7 +18,7 @@ import { promisify } from 'node:util'
 
 import { androidDevice, selectionFile } from './helpers/android-acceptance.mjs'
 import { connectShell, launchShell } from '../scripts/lib/android-webview-cdp.mjs'
-import { VIEWPORTS, parityScript, parityPrepareScript } from './helpers/personal-agent-parity.js'
+import { VIEWPORTS, settledParity, parityPrepareScript } from './helpers/personal-agent-parity.js'
 
 const run = promisify(execFile)
 const require = createRequire(import.meta.url)
@@ -41,8 +41,8 @@ const selectedFile = selectionFile(args)
 const nativeViewport = args.get('native-viewport') === 'true'
 const fixture = JSON.parse(readFileSync(path.join(here, 'fixtures', 'personal-agent-v1.json'), 'utf8'))
 const status = fixture.states[stateName]
-if (!status) throw new Error('unknown fixture state ' + stateName)
-if (!viewport) throw new Error('unknown viewport ' + viewportName)
+if (!Object.hasOwn(fixture.states, stateName)) throw new Error('unknown fixture state ' + stateName)
+if (!Object.hasOwn(VIEWPORTS, viewportName)) throw new Error('unknown viewport ' + viewportName)
 
 const adb = async (...list) => (await run('adb', ['-s', device, ...list], { maxBuffer: 32 * 1024 * 1024 })).stdout
 
@@ -68,14 +68,15 @@ const expected = projectPersonalAgentFrame(status)
 
 // The desk publishes the selected state; the phone restarts so the frame it shows
 // is the first one it received, exactly as a fresh launch sees it.
-writeFileSync(selectedFile, stateName + '\n')
-await new Promise((resolve) => setTimeout(resolve, 900))
-
-await launchShell(device)
-await waitForDevtools(Date.now() + 20000)
-
-const shell = await connectShell(device)
+const selection = stateName + '\n'
+const prior = statSync(selectedFile, { throwIfNoEntry: false }) ? readFileSync(selectedFile) : null
+let shell
+writeFileSync(selectedFile, selection, { flag: prior === null ? 'wx' : 'w' })
 try {
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  await launchShell(device)
+  await waitForDevtools(Date.now() + 20000)
+  shell = await connectShell(device)
   // Both hosts are measured at the same layout viewport, as the Electron harness
   // does. A device that rounds its density to a neighbouring pixel would
   // otherwise differ in the canvas math rather than in the design.
@@ -107,21 +108,21 @@ try {
   if (!sameJson(received, expected)) {
     throw new Error('the phone never showed state ' + stateName)
   }
-  await shell.evaluate(parityPrepareScript())
-  // Compare a settled document: a reading taken while the reply was still
-  // rendering reported a scroll position the same state does not hold a moment
-  // later, and the compared geometry moved with it.
-  let previous = null
-  let reading = null
-  const settleDeadline = Date.now() + 10000
-  while (Date.now() < settleDeadline) {
-    reading = JSON.parse(await shell.evaluate(parityScript()))
-    if (previous !== null && JSON.stringify(previous) === JSON.stringify(reading)) break
-    previous = reading
-    await new Promise((resolve) => setTimeout(resolve, 250))
-  }
+  await shell.evaluate(parityPrepareScript(undefined, true))
+  const reading = await settledParity(script => shell.evaluate(script))
   if (out) await shell.screenshot(out)
   console.log('PERSONAL_AGENT_PARITY ' + JSON.stringify({ host: 'android', state: stateName, viewport: viewportName, webView: browser.product, reading }))
 } finally {
-  await shell.close()
+  try {
+    // Leave any newer selection from the operator in place.
+    const current = statSync(selectedFile, { throwIfNoEntry: false })
+    if (current?.isFile() && current.size === Buffer.byteLength(selection) && readFileSync(selectedFile, 'utf8') === selection) {
+      if (prior === null) unlinkSync(selectedFile)
+      else writeFileSync(selectedFile, prior)
+    }
+  } finally {
+    if (shell) {
+      try { await shell.send('Page.reload') } finally { await shell.close() }
+    }
+  }
 }

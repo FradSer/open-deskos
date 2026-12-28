@@ -17,6 +17,17 @@ Feature: CM5 acceptance reports the active release and the configured session
     When the smoke test finishes after current changes
     Then the report rejects the kiosk from the previous release
 
+  Scenario: An installed command prints partial results before it fails
+    Given the active release has an Electron launcher and a smoke command
+    When the version, smoke or shared library command fails
+    Then the report rejects its output even if the command printed a result
+    And only a successful smoke command with a top-level JSON success flag passes
+
+  Scenario: Diagnostic text contains control characters
+    Given the release keeps a runtime state file with tab indentation
+    When the report includes the update state
+    Then the complete report remains valid JSON
+
   Scenario: The release pointers do not identify valid releases
     Given a release pointer resolves outside the release directory or has inconsistent metadata
     When the report inspects current and previous
@@ -28,6 +39,24 @@ Feature: CM5 acceptance reports the active release and the configured session
     When the report runs in a checkout
     Then checkout diagnostics remain available
     And the report cannot confirm an active release or kiosk
+
+  Scenario: An X11 session has no active connected output
+    Given the X11 desktop is 3840x2160 and the DisplayPort output is disconnected
+    When the operator runs the report through SSH
+    Then the report confirms the X11 session and gives the desktop size
+    And it does not confirm an active output or the panel resolution
+    And a marked mode on a disconnected output cannot confirm a panel
+
+  Scenario: The X11 desktop spans multiple outputs
+    Given the primary output is connected and active
+    When the report checks the panel resolution
+    Then it uses the dimensions of the primary output after rotation
+    And it uses the first active connected output if no primary output is active
+
+  Scenario: The display query fails after it prints a mode
+    Given xrandr reports an active panel and exits with an error
+    When the operator runs the report through SSH
+    Then the report rejects the incomplete output for the session and panel checks
 
   Scenario: A remote source is declared in runtime.env
     Given runtime.env declares ODK_PI_SSH_HOST

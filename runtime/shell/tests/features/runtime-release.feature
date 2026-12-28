@@ -10,6 +10,20 @@ Feature: Immutable runtime release deployment
     And it retains exactly one selected backup
     And it keeps private keys in host storage outside the backup directory
 
+  Scenario: A restrictive file creation mask applies during a Unix restore
+    Given a backup source contains an executable file with mode 0750
+    And the source contains a symbolic link
+    When the operator creates, verifies and restores the backup with a 0077 mask
+    Then the restored file keeps mode 0750
+    And the symbolic link keeps its original mode and target
+    And the restore destination stays private
+
+  Scenario: Linux cannot inspect all process references to old backups
+    Given a verified SSD backup and a separate directory of old backups
+    When the operator cannot read a process reference
+    Then cleanup fails and keeps the old backups
+    And cleanup ignores its own process when it can inspect all other processes
+
   Scenario: A backup failure preserves the previous snapshot
     Given the SSD is missing or the new archive fails its restore check
     When a deployment requests its required backup
@@ -144,6 +158,13 @@ Feature: Immutable runtime release deployment
     And unrelated integration files do not invalidate the receipt
     And a missing integration does not select an external copy
     And the recovery message names the installed preflight script
+
+  Scenario: The host receipt covers the launchers and the configuration inventory
+    Given a checkout and a flat release have the same host test inputs
+    When a Shell launcher, a Futu publisher, or a service template changes
+    Then preflight rejects the previous receipt in the changed layout
+    And the receipt stays valid for the unchanged layout
+    And private configuration files and generated caches do not change the digest
 
   Scenario: A host test cannot certify mixed versions
     Given the operator starts the host tests for one release

@@ -19,7 +19,7 @@ DETAILS=()
 FAILURES=0
 
 json_escape() {
-  printf '%s' "$1" | tr '\n' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
 check() { # name ok(bool) required(bool) class detail
@@ -270,18 +270,27 @@ fi
 
 SESSION="${XDG_SESSION_TYPE:-unknown}"
 SESSION_DETAIL="XDG_SESSION_TYPE=${SESSION}; DISPLAY=${DISPLAY:-unset}; WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset}"
-# The acceptance run itself is often started over SSH, where the session type is the SSH session's,
-# not the desk's. A display that answers is the fact being accepted, so a working X session is a
-# working X session however this report was launched; the type is only the fallback when nothing
-# answers.
+# An X11 desktop can answer over SSH even when all outputs are disconnected.
+# Output headers give the dimensions after rotation. Prefer the active primary.
+SCREEN_MODE=""
+OUTPUT=""
 MODE=""
-if command -v xrandr >/dev/null 2>&1; then
-  MODE="$(xrandr --current 2>/dev/null | grep '\*' | head -n1 | awk '{print $1}')"
+if command -v xrandr >/dev/null 2>&1 && RANDR="$(LC_ALL=C xrandr --current 2>/dev/null)"; then
+  screen_pattern='^Screen [0-9]+: .*current ([1-9][0-9]*) x ([1-9][0-9]*),'
+  output_pattern='^([^[:space:]]+) connected (primary )?([1-9][0-9]*x[1-9][0-9]*)([+]-?[0-9]+|-[0-9]+){2}([[:space:]]|$)'
+  while IFS= read -r line; do
+    if [[ "$line" =~ $screen_pattern ]]; then
+      SCREEN_MODE="${BASH_REMATCH[1]}x${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ $output_pattern ]] && [[ -z "$MODE" || -n "${BASH_REMATCH[2]:-}" ]]; then
+      OUTPUT="${BASH_REMATCH[1]}"
+      MODE="${BASH_REMATCH[3]}"
+    fi
+  done <<< "$RANDR"
 fi
-if [ "$SESSION" = "x11" ] || [ "$SESSION" = "wayland" ]; then
+if [ -n "$SCREEN_MODE" ]; then
+  check "session-type" "true" "true" "hardware" "$SESSION_DETAIL; an X display answered with mode ${SCREEN_MODE}"
+elif [ "$SESSION" = "x11" ] || [ "$SESSION" = "wayland" ]; then
   check "session-type" "true" "true" "hardware" "$SESSION_DETAIL"
-elif [ -n "$MODE" ]; then
-  check "session-type" "true" "true" "hardware" "$SESSION_DETAIL; an X display answered with mode ${MODE}"
 else
   check "session-type" "false" "true" "hardware" "$SESSION_DETAIL"
 fi
@@ -291,8 +300,11 @@ if [ -n "$MODE" ]; then
     1920x1080|1080x1920|1920x1280|1280x1920) PANEL_OK="true" ;;
     *) PANEL_OK="false" ;;
   esac
-  check "display-mode" "true" "true" "hardware" "active mode ${MODE}"
-  check "panel-resolution" "$PANEL_OK" "true" "hardware" "active mode ${MODE}; expected 1920x1080/1920x1280 or rotated"
+  check "display-mode" "true" "true" "hardware" "active mode ${MODE} on ${OUTPUT}"
+  check "panel-resolution" "$PANEL_OK" "true" "hardware" "active mode ${MODE} on ${OUTPUT}; expected 1920x1080/1920x1280 or rotated"
+elif [ -n "$SCREEN_MODE" ]; then
+  check "display-mode" "false" "true" "hardware" "X11 desktop ${SCREEN_MODE} has no active connected output"
+  check "panel-resolution" "false" "true" "hardware" "no active connected output"
 else
   check "display-mode" "false" "true" "hardware" "no active mode detected (needs X11 + xrandr; record manually on Wayland)"
   check "panel-resolution" "false" "true" "hardware" "undetected"
@@ -363,31 +375,33 @@ fi
 
 ELECTRON_BIN="./node_modules/.bin/electron"
 if [ -x "$ELECTRON_BIN" ]; then
-  EV="$("$ELECTRON_BIN" --version 2>/dev/null || true)"
-  if [ -n "$EV" ]; then
+  if EV="$("$ELECTRON_BIN" --version 2>/dev/null)" && [ -n "$EV" ]; then
     check "electron-version" "true" "true" "runtime" "$EV on $(uname -m)"
   else
     check "electron-version" "false" "true" "runtime" "electron binary did not report a version"
   fi
 
   if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    SMOKE_COMMAND=(env -u ODK_SMOKE_RESULT_FILE ODK_SKIP_STYLE_BUILD=1 ./run.sh --smoke)
     if command -v timeout >/dev/null 2>&1; then
-      SMOKE="$(timeout 60 env ODK_SKIP_STYLE_BUILD=1 ./run.sh --smoke 2>/dev/null | tail -n1 || true)"
-    else
-      SMOKE="$(env ODK_SKIP_STYLE_BUILD=1 ./run.sh --smoke 2>/dev/null | tail -n1 || true)"
+      SMOKE_COMMAND=(timeout 60 "${SMOKE_COMMAND[@]}")
     fi
-    case "$SMOKE" in
-      *'"ok":true'*) check "smoke-run" "true" "true" "runtime" "$SMOKE" ;;
-      *) check "smoke-run" "false" "true" "runtime" "${SMOKE:-no output}" ;;
-    esac
+    if ! SMOKE="$("${SMOKE_COMMAND[@]}" 2>/dev/null | tail -n1)"; then
+      check "smoke-run" "false" "true" "runtime" "smoke command failed"
+    elif node -e 'process.exitCode = JSON.parse(require("node:fs").readFileSync(0, "utf8"))?.ok === true ? 0 : 1' <<< "$SMOKE" 2>/dev/null; then
+      check "smoke-run" "true" "true" "runtime" "$SMOKE"
+    else
+      check "smoke-run" "false" "true" "runtime" "${SMOKE:-no output}"
+    fi
   else
     check "smoke-run" "false" "true" "runtime" "skipped: no display server in this session"
   fi
 
   ELECTRON_DIST="node_modules/electron/dist/electron"
   if [ -f "$ELECTRON_DIST" ]; then
-    MISSING_LIBS="$(ldd "$ELECTRON_DIST" 2>/dev/null | grep 'not found' | awk '{print $1}' | sort -u | paste -sd, -)"
-    if [ -z "$MISSING_LIBS" ]; then
+    if ! LIBRARIES="$(ldd "$ELECTRON_DIST" 2>/dev/null)" || [ -z "$LIBRARIES" ]; then
+      check "shared-libs-complete" "false" "true" "runtime" "ldd could not inspect Electron"
+    elif MISSING_LIBS="$(awk '/not found/ {print $1}' <<< "$LIBRARIES" | sort -u | paste -sd, -)" && [ -z "$MISSING_LIBS" ]; then
       check "shared-libs-complete" "true" "true" "runtime" "ldd resolves all shared libraries"
     else
       check "shared-libs-complete" "false" "true" "runtime" "unresolved shared libs: ${MISSING_LIBS}"

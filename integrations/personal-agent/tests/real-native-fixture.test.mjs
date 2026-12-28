@@ -38,7 +38,8 @@ test('Windows handoff cannot use a session-control launcher from a different pac
 test('native fixture plans inherited and explicit private endpoint directories without provider calls', {
   skip: process.platform === 'win32' && 'The native session host requires private Unix directories',
 }, async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-native-plan-')))
+  // A long TMPDIR can exceed the socket limit even in the positive control.
+  const root = await realpath(await mkdtemp('/tmp/odkn-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   for (const name of ['package', 'project', 'runtime', 'override', 'agent']) await mkdir(join(root, name), { mode: 0o700 })
   await writeFile(join(root, 'package', 'index.ts'), '// Not executed by read-only plan.\n', { mode: 0o600 })
@@ -82,6 +83,17 @@ test('native fixture plans inherited and explicit private endpoint directories w
   const xdg = await run({ ...defaults, XDG_RUNTIME_DIR: runtime })
   assert.equal(xdg.code, 0)
   assert.equal(xdg.rows.find(row => row.event === 'plan').runtimeDirectory, fromRuntime)
+  const maxBytes = process.platform === 'linux' ? 108 : 104
+  const socket = join(root, '会话', 'odk', 'sessions', '0'.repeat(36) + '.sock')
+  const longest = join(root, '会话' + 'a'.repeat(maxBytes - Buffer.byteLength(socket)))
+  const overlong = longest + 'b'
+  for (const dir of [longest, overlong]) await mkdir(join(dir, 'odk', 'sessions'), { recursive: true, mode: 0o700 })
+  const atLimit = await run({ ...defaults, XDG_RUNTIME_DIR: longest })
+  assert.equal(atLimit.code, 0)
+  const tooLong = await run({ ...defaults, XDG_RUNTIME_DIR: overlong })
+  assert.equal(tooLong.code, 1)
+  assert(!tooLong.rows.some(row => row.event === 'plan'))
+  await assert.rejects(checkedNativeAcceptancePaths({ ...env, ODK_REAL_NATIVE_RUNTIME_DIR: join(overlong, 'odk', 'sessions') }), /socket path/)
   for (const key of ['ODK_PI_PACKAGE_DIR', 'PI_ODK_PACKAGE']) {
     const alias = await run({ ODK_REAL_NATIVE_PACKAGE_DIR: undefined, [key]: env.ODK_REAL_NATIVE_PACKAGE_DIR })
     assert.equal(alias.code, 0)

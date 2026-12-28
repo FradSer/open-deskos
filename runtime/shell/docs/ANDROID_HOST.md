@@ -123,9 +123,18 @@ pnpm parity:android -- --viewport=redroid --device="$ANDROID_SERIAL" --selected=
 pnpm parity:android -- --viewport=sony --device="$ANDROID_SERIAL" --selected="$HOME/.local/state/odk-dev/selected"
 ```
 
-The gate renders one state per host and compares geometry, copy and visibility. It pins the layout viewport, theme, scrollbar metric and settled document. It saves screenshots and a report in a new temporary directory. Use `--report` to select a directory. The report names the engine of each host, and the run fails when the Android engine predates Chrome 111.
+The gate sets the display size and density before it starts the app.
+Each host must give two consecutive identical readings within ten seconds.
+The gate compares the layout, text, visibility and controls for each state.
+It checks the exact number of messages and child agents.
+It saves screenshots and a report in a new temporary directory.
+Use `--report` to select a directory.
+The report identifies both engines. The check fails if the Android engine predates Chrome 111.
 
-The gate sets the device display to the compared size before it starts the app. A viewport change after the Shell booted would re-compose the page, which the Electron reference never does. The gate resets the display afterwards.
+The check uses the default Agent name and the Instrument theme without changing saved preferences.
+It restores the previous display settings and the selection file after a comparison or a test failure.
+It keeps a new selection if the operator changes the file during the comparison.
+Check the display settings and the selection file manually if the device disconnects or the process stops unexpectedly.
 
 Run the composition check:
 
@@ -133,7 +142,10 @@ Run the composition check:
 cd runtime/shell && pnpm composition:android -- --device="$ANDROID_SERIAL"
 ```
 
-It points the phone at a closed port, so the desk cannot answer. It asserts that composition completes, that the Agent states the unavailable condition, and that the host shows no message and no notification. It restores the provisioned configuration from temporary storage inside the app.
+The check connects the phone to a closed port.
+The composer must show the connection notice and the `Check status` button.
+The host must show no messages or notifications.
+The check restores the previous configuration from temporary storage in the app.
 
 Prove the APK carries the shared renderer:
 

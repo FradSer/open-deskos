@@ -148,6 +148,38 @@ test('a linked source tree cannot borrow coding tools from another installation'
   assert.equal(await calls(), '')
 })
 
+test('preflight refuses a transport module linked to a previous release', async t => {
+  const { active, other, inspect, calls } = await setup(t)
+  const transport = root => join(root, 'integrations', 'personal-agent', 'src', 'ssh-environment.mjs')
+  await rm(transport(active.deskRoot))
+  try {
+    await symlink(transport(other.deskRoot), transport(active.deskRoot), 'file')
+  } catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('File links require Windows developer mode')
+    throw error
+  }
+  await assert.rejects(runWindowsProbe(preflight, inspect), /link/)
+  assert.equal(await calls(), '')
+})
+
+test('the probe tracks transport code and nested modules but ignores documentation', async t => {
+  const { active, inspect, prompt, calls } = await setup(t)
+  const src = join(active.deskRoot, 'integrations', 'personal-agent', 'src')
+  const nested = join(src, 'transport')
+  await mkdir(nested)
+  const module = join(nested, 'client.mjs')
+  await writeFile(module, '// transport')
+  const request = await prompt()
+  await writeFile(join(nested, 'README.md'), 'Notes')
+  assert.equal((await runWindowsProbe(preflight, inspect)).fingerprint, request.fingerprint)
+  await appendFile(join(src, 'ssh-environment.mjs'), '\n// updated environment')
+  await assert.rejects(runWindowsProbe(request, inspect), /changed/)
+  const updated = await prompt()
+  await appendFile(module, '\n// updated transport')
+  await assert.rejects(runWindowsProbe(updated, inspect), /changed/)
+  assert.doesNotMatch(await calls(), /coding_tasks_list|coding_task_prompt/)
+})
+
 test('the probe refuses a changed release before and during the list operation, without a retry', async t => {
   const { active, other, inspect, prompt, calls } = await setup(t)
   const request = await prompt()

@@ -41,12 +41,18 @@ async function adb(device, args, options = {}) {
  * the WebView process id, which changes on every launch, so the forward is
  * rebuilt from the running process rather than reused.
  */
-export async function forwardDevtools(device, localPort = 9229) {
-  if (!Number.isInteger(localPort) || localPort < 1024 || localPort > 65535) throw new Error('invalid owned devtools port')
+export async function forwardDevtools(device, localPort) {
+  const validPort = port => Number.isInteger(port) && port >= 1024 && port <= 65535
+  if (localPort !== undefined && !validPort(localPort)) throw new Error('invalid owned devtools port')
   const pid = (await adb(device, ['shell', 'pidof', 'com.odk.shell'])).trim()
   const unix = await adb(device, ['shell', 'cat', '/proc/net/unix'])
   const socket = ownedDevtoolsSocket(unix, pid)
-  await adb(device, ['forward', '--no-rebind', `tcp:${localPort}`, `localabstract:${socket}`])
+  // Let ADB allocate a free port atomically. Never rebind an existing forward.
+  const allocated = await adb(device, ['forward', '--no-rebind', `tcp:${localPort ?? 0}`, `localabstract:${socket}`])
+  if (localPort === undefined) {
+    localPort = Number(allocated.trim())
+    if (!validPort(localPort)) throw new Error('ADB did not report its allocated devtools port')
+  }
   return { localPort, socket, pid }
 }
 
@@ -66,11 +72,18 @@ async function listPages(localPort) {
 }
 
 /** Connect once and evaluate expressions against the Shell document. */
-export async function connectShell(device, localPort = 9229) {
-  const forward = await forwardDevtools(device, localPort)
+export async function connectShell(device, requestedPort) {
+  const forward = await forwardDevtools(device, requestedPort)
+  const { localPort } = forward
   const removeForward = () => adb(device, ['forward', '--remove', `tcp:${localPort}`])
-  const page = await listPages(localPort).catch(async error => { await removeForward(); throw error })
-  const socket = new WebSocket(page.webSocketDebuggerUrl)
+  let socket
+  try {
+    const page = await listPages(localPort)
+    socket = new WebSocket(page.webSocketDebuggerUrl)
+  } catch (error) {
+    await removeForward()
+    throw error
+  }
   const pending = new Map()
   let nextId = 1
   await new Promise((resolve, reject) => {

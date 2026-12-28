@@ -175,3 +175,10 @@ Feature: The voice control channel is a named pipe gated by the shared channel t
     And an incomplete inventory or a different project or session cannot authorize delivery
     And the inventory must explicitly report complete coverage and no unavailable endpoints
     And the test never resends an uncertain request
+
+  Scenario: The installed coding tools use the selected release throughout the probe
+    Given the active release includes the transport code and its dependencies
+    When a source file links to another installation
+    Then preflight stops before it loads the coding tools
+    And a change to a source file after preflight stops delivery
+    And changes to documentation do not stop the probe

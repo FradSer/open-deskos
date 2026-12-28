@@ -32,6 +32,34 @@ test('resolves a development checkout root from a nested start', () => {
   }
 })
 
+test('a partial checkout never borrows design tokens or integrations from a parent', t => {
+  const tree = makeTree(['runtime/shell/package.json', 'peripherals/esp32-p4-camera/README.md',
+    'candidate/runtime/shell/package.json', 'integrations/personal-agent/src/main.mjs'])
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
+  const root = path.join(tree, 'candidate')
+  const shell = path.join(root, 'runtime/shell')
+  for (const file of ['tests/check_tokens.mjs', 'tests/helpers/repo-root.js', 'src/shell-layout.js',
+    'src/renderer/shell.css', 'uno.config.mjs']) {
+    fs.cpSync(path.join(__dirname, '..', file), path.join(shell, file))
+  }
+  fs.writeFileSync(path.join(shell, 'package.json'), '{}')
+  fs.copyFileSync(path.join(findRepositoryRoot(), 'DESIGN.md'), path.join(tree, 'DESIGN.md'))
+  const check = () => spawnSync(process.execPath, ['tests/check_tokens.mjs'], { cwd: shell, encoding: 'utf8' })
+  assert.equal(check().status, 1)
+  fs.copyFileSync(path.join(tree, 'DESIGN.md'), path.join(root, 'DESIGN.md'))
+  assert.equal(check().status, 0)
+  assert.equal(findRepositoryRoot(shell), root)
+  assert.equal(fs.existsSync(integrationPath('personal-agent/src/main.mjs', shell)), false)
+})
+
+test('release checks reject a source directory linked to the parent checkout', t => {
+  const tree = makeTree(['integrations/personal-agent/src/main.mjs', 'release/package.json', 'release/release.json'])
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
+  const release = path.join(tree, 'release')
+  fs.symlinkSync(path.join(tree, 'integrations'), path.join(release, 'integrations'), 'junction')
+  assert.throws(() => integrationURL('personal-agent/src/main.mjs', release), /outside the release/)
+})
+
 test('resolves a sealed device release root from its tests directory', () => {
   const root = makeTree([
     'package.json',
@@ -253,7 +281,8 @@ test('voice status checks consume the flat release integration', { skip: posixOn
   const agent = path.join(release, 'integrations', 'personal-agent')
   fs.mkdirSync(agent, { recursive: true })
   fs.cpSync(integrationPath('personal-agent/src', __dirname), path.join(agent, 'src'), { recursive: true })
-  fs.symlinkSync(fs.realpathSync(integrationPath('personal-agent/node_modules', __dirname)), path.join(agent, 'node_modules'), 'dir')
+  const dependencies = path.join(integrationPath('personal-agent', __dirname), 'node_modules')
+  fs.symlinkSync(fs.realpathSync(dependencies), path.join(agent, 'node_modules'), 'dir')
   const ambient = path.join(root, 'integrations/personal-agent/src/service.mjs')
   fs.mkdirSync(path.dirname(ambient), { recursive: true })
   fs.writeFileSync(ambient, 'throw Error("Ambient resident service must not run")\n')

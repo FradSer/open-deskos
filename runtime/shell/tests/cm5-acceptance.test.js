@@ -50,6 +50,7 @@ function installed(t) {
   const home = fixture(t, {
     'bin/systemctl': '#!/bin/sh\necho active\n',
     'bin/pgrep': '#!/bin/sh\necho 42\n',
+    'bin/ldd': '#!/bin/sh\necho "libc.so => /lib/libc.so"\n',
     'bin/readlink': `#!/bin/sh
 case "$2" in
   /proc/42/exe) echo "$KIOSK_EXE" ;;
@@ -142,9 +143,37 @@ test('CM5 acceptance runs the installed GPU and Electron checks from the same re
   assert.equal(check('kiosk-process').ok, true)
   assert.match(check('electron-version').detail, /^live on /)
   assert.match(check('smoke-run').detail, /"release":"live"/)
+  assert.equal(check('shared-libs-complete').ok, true)
   assert.equal(check('xorg-bgra-module').detail, 'live')
   fs.unlinkSync(path.join(live, 'scripts/cm5-gpu-userspace.sh'))
   assert.equal(report()('xorg-bgra-module').ok, false)
+})
+
+test('CM5 acceptance rejects partial output from failed commands', t => {
+  const { root, live, report } = installed(t)
+  fs.appendFileSync(path.join(live, 'node_modules/.bin/electron'), 'exit 1\n')
+  fs.appendFileSync(path.join(live, 'run.sh'), 'exit 124\n')
+  fs.appendFileSync(path.join(root, '../bin/ldd'), 'exit 1\n')
+  const check = report()
+  const names = ['electron-version', 'smoke-run', 'shared-libs-complete']
+  assert.deepEqual(names.filter(name => check(name).ok), [])
+})
+
+test('CM5 acceptance requires top-level smoke success and reports unresolved libraries', t => {
+  const { root, live, report } = installed(t)
+  fs.writeFileSync(path.join(live, 'run.sh'), '#!/bin/sh\necho \'{"ok":false,"nested":{"ok":true}}\'\n')
+  fs.appendFileSync(path.join(root, '../bin/ldd'), 'echo "libabsent.so => not found"\n')
+  const check = report()
+  assert.equal(check('smoke-run').ok, false)
+  assert.equal(check('shared-libs-complete').ok, false)
+  assert.match(check('shared-libs-complete').detail, /libabsent\.so/)
+})
+
+test('CM5 acceptance keeps indented update state inside one JSON report', t => {
+  const { root, report } = installed(t)
+  fs.mkdirSync(path.join(root, 'state'))
+  fs.writeFileSync(path.join(root, 'state/runtime-state.json'), '{\r\n\t"active": "live"\r\n}\r\n')
+  assert.deepEqual(JSON.parse(report()('runtime-update-state').detail), { active: 'live' })
 })
 
 test('CM5 acceptance rejects a stale kiosk executable, working directory or launcher', t => {
@@ -333,6 +362,79 @@ test('CM5 acceptance accepts a display that answers even from a non-graphical se
   const unanswered = acceptance(silent, { XDG_SESSION_TYPE: 'tty' })
   assert.equal(unanswered('session-type').ok, false)
   assert.equal(unanswered('display-mode').ok, false)
+})
+
+function displayReport(t, size, outputs, status = 0) {
+  const home = fixture(t, {
+    'bin/xrandr': `#!/bin/sh
+[ "$1" = --current ] || exit 2
+cat <<'RANDR'
+Screen 0: minimum 320 x 200, current ${size}, maximum 16384 x 16384
+${outputs}
+RANDR
+exit ${status}
+`,
+  })
+  return acceptance(home, { XDG_SESSION_TYPE: 'tty', DISPLAY: ':0' })
+}
+
+test('CM5 acceptance reports a virtual X desktop without accepting a disconnected panel', t => {
+  const check = displayReport(t, '3840 x 2160', `DP-1 disconnected 3840x2160+0+0 (normal left inverted right x axis y axis)
+   3840x2160     60.00
+HDMI-1 disconnected (normal left inverted right x axis y axis)`)
+  assert.equal(check('active-release').ok, false)
+  assert.equal(check('session-type').ok, true)
+  assert.match(check('session-type').detail, /3840x2160/)
+  assert.equal(check('display-mode').ok, false)
+  assert.match(check('display-mode').detail, /no active connected output/)
+  assert.equal(check('panel-resolution').ok, false)
+})
+
+test('CM5 acceptance ignores a marked mode on a disconnected output and a disabled primary', t => {
+  const check = displayReport(t, '1920 x 1280', `DP-1 disconnected 1920x1280+0+0
+   1920x1280     60.00*+
+HDMI-1 connected primary (normal left inverted right x axis y axis)
+   1920x1080     60.00+`)
+  assert.equal(check('session-type').ok, true)
+  assert.equal(check('display-mode').ok, false)
+  assert.equal(check('panel-resolution').ok, false)
+})
+
+test('CM5 acceptance uses the rotated primary output instead of a secondary mode or the combined desktop', t => {
+  const check = displayReport(t, '5120 x 2160', `DP-1 connected 3840x2160+0+0
+   3840x2160     60.00*+
+HDMI-1 connected primary 1280x1920+3840+0 left (normal left inverted right x axis y axis) 222mm x 148mm
+   1920x1280     60.00*+`)
+  assert.match(check('session-type').detail, /5120x2160/)
+  assert.match(check('display-mode').detail, /active mode 1280x1920 on HDMI-1/)
+  assert.equal(check('panel-resolution').ok, true)
+})
+
+test('CM5 acceptance never substitutes a supported secondary output for an unsupported primary', t => {
+  const check = displayReport(t, '5760 x 2160', `HDMI-1 connected 1920x1080+3840+0
+   1920x1080     60.00*+
+DP-1 connected primary 3840x2160+0+0
+   3840x2160     60.00*+`)
+  assert.equal(check('display-mode').ok, true)
+  assert.equal(check('panel-resolution').ok, false)
+  assert.match(check('panel-resolution').detail, /3840x2160 on DP-1/)
+})
+
+test('CM5 acceptance uses the first active connected output without an active primary', t => {
+  const check = displayReport(t, '4480 x 1440', `DP-1 disconnected primary 3840x2160+0+0
+HDMI-1 connected (normal left inverted right x axis y axis)
+HDMI-2 connected 1920x1280+0+0
+   custom-panel  60.00
+DP-2 connected 2560x1440+1920+0
+   2560x1440     60.00*+`)
+  assert.match(check('display-mode').detail, /active mode 1920x1280 on HDMI-2/)
+  assert.equal(check('panel-resolution').ok, true)
+})
+
+test('CM5 acceptance rejects a failed xrandr query even after a valid active mode', t => {
+  const check = displayReport(t, '1920 x 1280', `HDMI-1 connected primary 1920x1280+0+0
+   1920x1280     60.00*+`, 1)
+  for (const name of ['session-type', 'display-mode', 'panel-resolution']) assert.equal(check(name).ok, false, name)
 })
 
 // A stale copy of runtime code beside the release once made the release's own preflight read the

@@ -60,7 +60,14 @@ try {
         composer: !!document.querySelector('.agent-composer'),
         conversation: !!document.querySelector('.agent-conversation'),
       },
-      caption: document.querySelector('.agent-state') ? document.querySelector('.agent-state').textContent : '',
+      unavailable: (() => {
+        const notice = document.querySelector('.agent-input-notice')
+        const action = notice?.querySelector('button')
+        const visibility = { checkOpacity: true, checkVisibilityCSS: true }
+        return notice?.checkVisibility(visibility) && action?.checkVisibility(visibility) && !action.disabled &&
+          notice.querySelector('span')?.textContent === 'Connection unavailable. Your draft is kept.' &&
+          action.textContent === 'Check status'
+      })(),
       empty: document.querySelector('.agent-empty') ? document.querySelector('.agent-empty').textContent : '',
       messages: document.querySelectorAll('.agent-message').length,
       notifications: document.querySelectorAll('.agent-notification').length,
@@ -69,7 +76,7 @@ try {
     for (const [name, present] of Object.entries(reading.composed)) {
       if (!present) findings.push('composition is missing ' + name)
     }
-    if (reading.caption !== 'Personal Agent unavailable') findings.push('the Agent states "' + reading.caption + '" instead of the unavailable condition')
+    if (!reading.unavailable) findings.push('the disconnected composer did not offer a status check')
     if (reading.messages !== 0) findings.push('the host showed ' + reading.messages + ' message(s) that no desk produced')
     if (reading.notifications !== 0) findings.push('the host showed ' + reading.notifications + ' notification(s) that no desk produced')
     if (!reading.empty) findings.push('the conversation does not state its empty condition')

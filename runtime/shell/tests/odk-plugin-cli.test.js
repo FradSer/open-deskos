@@ -157,6 +157,12 @@ test('CLI and Shell use only the packaged Service Runtime in a release', async t
   assert.equal(await f.main(['service', 'list']), 1)
   assert.equal(f.runs.length, 1)
   assert.equal(serviceRuntimeLauncher(f.shell), undefined)
+  const packaged = path.dirname(f.launchers[1])
+  fs.rmdirSync(packaged)
+  fs.symlinkSync(path.dirname(f.launchers[0]), packaged, 'junction')
+  assert.equal(serviceRuntimeLauncher(f.shell), undefined)
+  assert.equal(await f.main(['service', 'list']), 1)
+  assert.equal(f.runs.length, 1)
 })
 
 test('unified service commands work before plugin config reads in all three source/release layouts', async t => {

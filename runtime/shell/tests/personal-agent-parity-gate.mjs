@@ -16,7 +16,6 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { androidDevice, selectionFile } from './helpers/android-acceptance.mjs'
-import { connectShell, launchShell } from '../scripts/lib/android-webview-cdp.mjs'
 import { STATES, VIEWPORTS, compareParity } from './helpers/personal-agent-parity.js'
 
 const run = promisify(execFile)
@@ -29,7 +28,7 @@ const args = new Map(process.argv.slice(2).filter((value) => value.startsWith('-
 }))
 
 const viewportName = args.get('viewport') ?? 'redroid'
-if (!VIEWPORTS[viewportName]) throw new Error('unknown viewport ' + viewportName)
+if (!Object.hasOwn(VIEWPORTS, viewportName)) throw new Error('unknown viewport ' + viewportName)
 const device = androidDevice(args)
 const selectedFile = selectionFile(args)
 // A viewport the device does not have must be set on the display, so the Shell
@@ -62,27 +61,30 @@ let failed = 0
 const failures = []
 const native = NATIVE_VIEWPORTS[viewportName]
 const sh = async (...list) => (await run('adb', ['-s', device, ...list], { maxBuffer: 8 * 1024 * 1024 })).stdout
-await sh('shell', 'wm', 'size', native.size)
-await sh('shell', 'wm', 'density', String(native.density))
-const measured = await sh('shell', 'wm', 'size')
-console.log('PARITY device display ' + measured.trim().replace(/\s+/g, ' '))
 
-// Device state is pinned like the viewport: a saved Agent identity would change
-// the copy the two hosts are compared on, so the run starts from the default.
-// Each devtools connection removes only the forward it created.
-await launchShell(device)
-const devtoolsDeadline = Date.now() + 20000
-while (Date.now() < devtoolsDeadline && !(await sh('shell', 'cat', '/proc/net/unix')).includes('webview_devtools_remote_')) {
-  await new Promise((resolve) => setTimeout(resolve, 300))
+async function previousOverride(field) {
+  const output = (await sh('shell', 'wm', field)).trim()
+  const format = field === 'size'
+    ? /^Physical size: \d+x\d+(?:\r?\nOverride size: (\d+x\d+))?$/
+    : /^Physical density: \d+(?:\r?\nOverride density: (\d+))?$/
+  const match = output.match(format)
+  if (!match) throw Error('Cannot determine the original display ' + field)
+  return match[1] ?? 'reset'
 }
-const reset = await connectShell(device)
+
+const size = await previousOverride('size')
+const density = await previousOverride('density')
 try {
-  await reset.evaluate("localStorage.removeItem('odk.agent.identity'); 'cleared'")
+  await sh('shell', 'wm', 'size', native.size)
+  await sh('shell', 'wm', 'density', String(native.density))
+  const measured = await sh('shell', 'wm', 'size')
+  console.log('PARITY device display ' + measured.trim().replace(/\s+/g, ' '))
+  for (const state of STATES) await compareState(state)
 } finally {
-  await reset.close()
+  try { await sh('shell', 'wm', 'size', size) } finally { await sh('shell', 'wm', 'density', density) }
 }
-for (const state of STATES) {
-  let report
+
+async function compareState(state) {
   try {
     const electronReading = await reading('electron', state)
     const androidReading = await reading('android', state, ['--native-viewport=true'])
@@ -99,7 +101,6 @@ for (const state of STATES) {
       failed += 1
       failures.push({ state, differences })
     }
-    report = { state, verdict, differences: differences.length }
     console.log('PARITY ' + verdict + ' ' + state + ' differences=' + differences.length)
     for (const difference of differences.slice(0, 8)) {
       console.log('    ' + difference.label + ': electron=' + JSON.stringify(difference.electron) + ' android=' + JSON.stringify(difference.android))
@@ -122,7 +123,5 @@ const summary = {
   failures,
 }
 writeFileSync(path.join(reportDir, 'gate.json'), JSON.stringify(summary, null, 2))
-await sh('shell', 'wm', 'size', 'reset')
-await sh('shell', 'wm', 'density', 'reset')
 console.log('PARITY_SUMMARY ' + JSON.stringify({ viewport: viewportName, states: STATES.length, failed, report: path.join(reportDir, 'gate.json') }))
 process.exit(failed === 0 ? 0 : 1)

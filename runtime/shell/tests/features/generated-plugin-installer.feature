@@ -4,6 +4,7 @@ Feature: Concrete generated plugin installation
     When the CLI, Shell client or candidate check selects a launcher
     Then each uses the launcher inside the release
     And a missing launcher makes the release unavailable
+    And a link to the checkout cannot supply a launcher for the release
     And the CLI still supports all three source and package layouts
 
   Scenario: Install exact captured UI and Service revisions through existing owners

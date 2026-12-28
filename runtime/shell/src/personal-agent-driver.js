@@ -129,4 +129,4 @@ function createPersonalAgentDriver({ fixtureFile, selectedFile = null, intervalM
   }
 }
 
-module.exports = { createPersonalAgentDriver }
+module.exports = { createPersonalAgentDriver, MAX_SELECTED_BYTES }

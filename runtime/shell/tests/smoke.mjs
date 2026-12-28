@@ -4,13 +4,14 @@
 // here instead of keeping a second copy of the rules.
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { resolveShellHost } from '../src/platform/index.js'
+import { matchesContentDimension } from '../src/panel.js'
 
 const RUNTIME_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -146,20 +147,27 @@ export function runSmoke({
 } = {}) {
   const directory = mkdtempSync(path.join(tmpdir(), 'odk-smoke-'))
   const resultFile = path.join(directory, 'result.json')
-  const result = spawn(launcher.command, launcher.args, {
-    cwd: RUNTIME_ROOT,
-    encoding: 'utf8',
-    timeout: SMOKE_TIMEOUT_MS,
-    env: { ...process.env, ...env, ODK_SMOKE_RESULT_FILE: resultFile },
-  })
-  const line = readSmokeResult(resultFile, result.stdout)
+  let result, line
+  try {
+    result = spawn(launcher.command, launcher.args, {
+      cwd: RUNTIME_ROOT,
+      encoding: 'utf8',
+      timeout: SMOKE_TIMEOUT_MS,
+      env: { ...process.env, ...env, ODK_SMOKE_RESULT_FILE: resultFile },
+    })
+    line = readSmokeResult(resultFile, result.stdout)
+  } finally {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5 })
+  }
   console.log(`smoke: ${line || '(no result)'}`)
-  if (!line) {
+  if (result.status !== 0 || result.error || !line) {
     return fail(`smoke process did not finish successfully${result.stderr ? `: ${result.stderr.trim().split('\n').pop()}` : ''}`, logger)
   }
-  if (!line.includes('"ok":true')) return fail(`smoke reported not ok: ${line}`, logger)
-  if (!line.includes(`"width":${width}`)) return fail(`expected width ${width}, got: ${line}`, logger)
-  if (!line.includes(`"height":${height}`)) return fail(`expected height ${height}, got: ${line}`, logger)
+  let report
+  try { report = JSON.parse(line) } catch { return fail('invalid smoke result JSON', logger) }
+  if (report?.ok !== true) return fail(`smoke reported not ok: ${line}`, logger)
+  if (!matchesContentDimension(report.width, width)) return fail(`expected width ${width}, got: ${line}`, logger)
+  if (!matchesContentDimension(report.height, height)) return fail(`expected height ${height}, got: ${line}`, logger)
   return 0
 }
 

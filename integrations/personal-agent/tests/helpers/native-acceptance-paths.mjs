@@ -49,6 +49,10 @@ export async function checkedNativeAcceptancePaths(env = process.env) {
     if (!info.isDirectory() || info.uid !== process.getuid()) throw Error('Unexpected fixture directory owner')
     if ((info.mode & 0o777) !== 0o700) throw Error('Endpoint directory must already be private')
   }
+  const socketPath = join(runtimeDir, '0'.repeat(36) + '.sock')
+  if (Buffer.byteLength(socketPath) > (process.platform === 'linux' ? 108 : 104)) {
+    throw Error('Native session socket path exceeds the host byte limit')
+  }
   return paths
 }
 

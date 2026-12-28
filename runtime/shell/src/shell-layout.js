@@ -11,4 +11,15 @@ function shellLayout(shell) {
   return 'standalone'
 }
 
-module.exports = { shellLayout }
+// Resolve both sides so a link to the release itself works, but a linked
+// source from a different installation cannot supply a missing integration.
+function isPackagedIntegration(root, file) {
+  try {
+    const relative = path.relative(fs.realpathSync(root), fs.realpathSync(file))
+    return relative.startsWith('integrations' + path.sep)
+  } catch {
+    return false
+  }
+}
+
+module.exports = { shellLayout, isPackagedIntegration }
