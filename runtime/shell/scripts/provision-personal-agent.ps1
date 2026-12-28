@@ -27,13 +27,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$RuntimeRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RuntimeRoot)
 $personalAgentRoot = & (Join-Path $PSScriptRoot 'lib\windows-personal-agent-root.ps1') -RuntimeRoot $RuntimeRoot
 
 $configDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'odk' } else { $env:TEMP }
 $personalAgentEnv = Join-Path $configDir 'perosnal-agent.env'
 if (-not (Test-Path $personalAgentEnv)) { $personalAgentEnv = Join-Path $configDir 'voice-agent.env' }
 $runtimeEnv = Join-Path $configDir 'runtime.env'
-$launcher = Join-Path $PSScriptRoot 'windows-personal-agent.ps1'
+$launcher = Join-Path $RuntimeRoot 'scripts\windows-personal-agent.ps1'
 $entryPoint = Join-Path $personalAgentRoot 'src\display-client.mjs'
 $token = Join-Path $configDir 'local-channel.token'
 
@@ -45,8 +46,9 @@ $problems = @()
 
 if ($Prepare -and -not $Report) {
   $active = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  $separators = [char[]]'\/'
   if ($active -and $active.Actions[0].WorkingDirectory -and
-      [IO.Path]::GetFullPath($active.Actions[0].WorkingDirectory) -ieq [IO.Path]::GetFullPath($RuntimeRoot)) {
+      [IO.Path]::GetFullPath($active.Actions[0].WorkingDirectory).TrimEnd($separators) -ieq $RuntimeRoot.TrimEnd($separators)) {
     throw 'Install dependencies in an inactive candidate; do not modify the active release'
   }
   Push-Location -LiteralPath $personalAgentRoot
@@ -57,7 +59,7 @@ if ($Prepare -and -not $Report) {
 }
 
 if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) { $problems += "Personal Agent entry point missing: $entryPoint" }
-if (-not (Test-Path -LiteralPath $launcher)) { $problems += "Personal Agent launcher missing: $launcher" }
+if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { $problems += "Personal Agent launcher missing: $launcher" }
 if (-not (Test-Command 'ssh.exe')) { $problems += 'ssh.exe is required for the central Personal Agent' }
 if (-not (Test-Command 'node.exe')) { $problems += 'node.exe is not on PATH' }
 if (-not (Test-Command 'ffmpeg.exe')) { $problems += 'ffmpeg is not on PATH; Windows capture needs it for DirectShow input' }
@@ -109,7 +111,7 @@ if (-not (Test-Command 'ffmpeg.exe') -and $InstallFfmpeg) {
   'ffmpeg is missing; microphone capture is unavailable; display and keyboard input remain available'
 }
 
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`"" -WorkingDirectory ([IO.Path]::GetFullPath($RuntimeRoot))
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`"" -WorkingDirectory $RuntimeRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 # A handheld on battery suspends and drops Wi-Fi, which is what interrupts a long
 # capture; the same settings the panel task uses.

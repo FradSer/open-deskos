@@ -93,6 +93,18 @@ Feature: Independent CM5 Personal Agent service deployment
     And an explicit path cannot substitute a different release
     And a development checkout still uses its repository integration
 
+  Scenario: The Windows task uses the release that the operator selected
+    Given the operator runs the provisioner from a different checkout
+    When the operator selects a release with a relative path
+    Then the task uses the selected release as its working directory
+    And the task uses the launcher and display client from that release
+    And a missing launcher prevents registration
+
+  Scenario: Preparation checks the active Windows task directory
+    Given the active Windows task uses the selected release
+    When the operator runs preparation with a relative path and a final directory separator
+    Then the provisioner stops before it installs dependencies
+
   Scenario: Windows runs a display client for the central Personal Agent
     Given the operator has paired the dedicated odk-cm5-agent SSH alias
     When OdkPersonalAgent starts in the interactive Windows session

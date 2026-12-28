@@ -47,6 +47,83 @@ test('Windows status and provision reports never borrow an enclosing display cli
   assert.doesNotMatch(complete.stdout, /entry point missing/)
 })
 
+test('Windows provisions the same release for the display check and the scheduled task', t => {
+  const tree = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'odk task-')))
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true, maxRetries: 5 }))
+  const release = path.join(tree, 'releases', 'candidate one')
+  const client = path.join(release, 'integrations/personal-agent/src/display-client.mjs')
+  const selectedLauncher = path.join(release, 'scripts/windows-personal-agent.ps1')
+  fs.mkdirSync(path.dirname(client), { recursive: true })
+  fs.writeFileSync(client, '')
+  fs.writeFileSync(path.join(release, 'release.json'), '{"schemaVersion":1,"id":"candidate one"}')
+  fs.mkdirSync(path.join(tree, 'odk'))
+  fs.writeFileSync(path.join(tree, 'odk/runtime.env'), 'ODK_PERSONAL_AGENT_MAIN_SSH=odk-cm5-agent\n')
+  for (const name of ['windows-personal-agent.ps1', 'lib/windows-personal-agent-root.ps1']) {
+    fs.cpSync(path.join(scripts, name), path.join(release, 'scripts', name))
+  }
+  // Collect the real task arguments. Only run the launcher in status mode.
+  const fixture = path.join(tree, 'task.ps1')
+  fs.writeFileSync(fixture, String.raw`param([string]$Provisioner, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+function ssh.exe { throw 'No SSH requests' }
+function ffmpeg.exe { throw 'No audio capture' }
+function pnpm { throw 'No dependency installation' }
+function node.exe {
+  if ($args[1] -ne '--check-capture') { throw 'No client processes' }
+  "CHECKED=$($args[0])"
+  $global:LASTEXITCODE = 0
+}
+function Test-Path([string]$LiteralPath, [string]$PathType) {
+  if ($LiteralPath -eq '\\.\pipe\odk-personal-agent') { return $true }
+  Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
+}
+function New-ScheduledTaskAction($Execute, $Argument, $WorkingDirectory) {
+  [pscustomobject]@{ Arguments = $Argument; WorkingDirectory = $WorkingDirectory }
+}
+function New-ScheduledTaskTrigger {}
+function New-ScheduledTaskSettingsSet {}
+function New-ScheduledTaskPrincipal {}
+function Get-ScheduledTask {
+  if ($Mode -eq 'prepare') {
+    [pscustomobject]@{ Actions = @([pscustomobject]@{ WorkingDirectory = (Join-Path $PWD 'candidate one') }) }
+  }
+}
+function Register-ScheduledTask($Action) { $global:registered = $Action }
+function Start-ScheduledTask { throw 'No task starts' }
+Set-Location -LiteralPath 'releases'
+if ($Mode -eq 'prepare') {
+  & $Provisioner -RuntimeRoot 'candidate one/' -Prepare
+  throw 'Prepared the active release'
+}
+& $Provisioner -RuntimeRoot 'candidate one'
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($registered.Arguments -notmatch '-File "([^"]+)"$') { throw 'Missing launcher' }
+"WORKDIR=$($registered.WorkingDirectory)"
+"LAUNCHER=$($Matches[1])"
+& $Matches[1] -Status
+`)
+  const run = (mode = 'register') => spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', fixture, path.join(scripts, 'provision-personal-agent.ps1'), mode], {
+      windowsHide: true, encoding: 'utf8', timeout: 15000, cwd: tree,
+      env: { ...process.env, LOCALAPPDATA: tree, TEMP: tree, POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off' },
+    })
+  const result = run()
+  if (process.platform !== 'win32' && result.error?.code === 'ENOENT') return t.skip('PowerShell is unavailable')
+  assert.equal(result.status, 0, result.stderr)
+  for (const line of ['CHECKED=' + client, 'WORKDIR=' + release, 'LAUNCHER=' + selectedLauncher, 'entry=' + client + ' exists=True']) {
+    assert.ok(result.stdout.includes(line), result.stdout)
+  }
+  const active = run('prepare')
+  assert.equal(active.status, 1, active.stdout)
+  assert.match(active.stderr, /inactive candidate/)
+  fs.unlinkSync(selectedLauncher)
+  const missing = run()
+  assert.equal(missing.status, 1, missing.stdout)
+  assert.match(missing.stdout, /Personal Agent launcher missing/)
+  assert.doesNotMatch(missing.stdout, /registered OdkPersonalAgent/)
+})
+
 test('Windows release validation refuses missing native capture dependencies before activation', () => {
   const { main } = require('../scripts/validate-release')
   const calls = [], errors = []
