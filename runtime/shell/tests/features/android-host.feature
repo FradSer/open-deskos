@@ -263,3 +263,7 @@ Feature: Android uses the shared native MyGo desk
     And Page Down still scrolls the conversation
     When the keyboard closes
     Then the regular header returns without losing the draft
+    When the owner rotates the display with the keyboard open
+    Then the editor and actions stay above the keyboard inside the system bars
+    And the task has one focus target for the Back action
+    And the normal layout returns after the keyboard closes

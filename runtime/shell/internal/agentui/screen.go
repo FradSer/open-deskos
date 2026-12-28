@@ -204,10 +204,15 @@ func (a *Screen) caption() string {
 	return f.caption()
 }
 
-// Android resizes the surface when its input method opens. Collapse the
-// surrounding rows without remounting the editor or interrupting composition.
+// Android can either resize the window or reserve insets for the keyboard.
+func availableHeight() float32 {
+	c := ui.Current()
+	insets := c.SafeArea().Get()
+	return c.Size().Get().Height - insets.Top - insets.Bottom
+}
+
 func (a *Screen) compactLink() bool {
-	return a.link.Get() && ui.Current().Size().Get().Height < 360
+	return a.link.Get() && availableHeight() < 360
 }
 
 func (a *Screen) compactHeader() {
@@ -223,15 +228,15 @@ func (a *Screen) compactHeader() {
 	}).Role(ui.RoleStatus).Style(caption, s.NoShrink(true), s.MaxLines(1), s.Ellipsis("…"), s.TextAlign(s.Center))
 }
 
-func (a *Screen) threadBack() {
+func (a *Screen) threadBack(target string) {
 	ui.Show(func() bool { return a.thread.Get() != "" && a.reply.Get() == nil }, func() {
-		a.iconButton("chevron-left", "Back", "Back to conversation", false, func() { a.openThread("") }).FocusBind(a.focus, "back")
+		a.iconButton("chevron-left", "Back", "Back to conversation", false, func() { a.openThread("") }).FocusBind(a.focus, target)
 	})
 }
 
 func (a *Screen) header() {
 	ui.Row().Style(row, s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(56), s.Align(s.Start)).Children(a.threadBack)
+		ui.Box().Style(s.Width(56), s.Align(s.Start)).Children(func() { a.threadBack("back") })
 		ui.Column().Style(fill, s.Align(s.Center), s.Gap(4)).Children(func() {
 			if a.Avatar != nil {
 				ui.DynamicOn(a.phase, func(phase string) { a.Avatar(phase) })

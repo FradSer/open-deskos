@@ -53,10 +53,13 @@ func (a *Screen) openThread(id string) {
 	a.history.limit.Set(12)
 	a.thread.Set(id)
 	a.latest()
-	if id != "" {
-		a.focus.Set("back")
-	} else {
+	switch {
+	case id == "":
 		a.focus.Set("conversation")
+	case a.compactLink():
+		a.focus.Set("compact-back")
+	default:
+		a.focus.Set("back")
 	}
 }
 

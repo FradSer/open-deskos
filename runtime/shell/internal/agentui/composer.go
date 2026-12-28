@@ -328,7 +328,7 @@ func messageField(d *draft, send func()) *ui.TextAreaElement {
 	field.Style(fill, s.MinHeight(44), s.Padding(10), s.LineHeight(22.0/16),
 		s.FontSize(func() float32 { return max(16, ui.Current().Theme().FontSize) }),
 		s.MaxHeight(func() float32 {
-			if ui.Current().Size().Get().Height < 460 {
+			if availableHeight() < 460 {
 				return 64
 			}
 			return 112
@@ -366,7 +366,7 @@ func (a *Screen) composerDetails() {
 }
 
 func (a *Screen) compactActions() {
-	a.threadBack()
+	a.threadBack("compact-back")
 	ui.Show(func() bool { return a.reply.Get() != nil }, func() {
 		a.iconButton("x", "Cancel", "Cancel reply", false, a.clearReply).
 			Disabled(func() bool { return a.submission.Get() != nil })

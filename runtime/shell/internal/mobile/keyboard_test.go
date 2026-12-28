@@ -75,6 +75,11 @@ func TestShortKeyboard(t *testing.T) {
 			click("View task: Build release")
 			edit("保留 draft")
 			check(720, 220, "保留 draft", false, "Back to conversation")
+			// Edge-to-edge Android can keep the full window and reserve the
+			// keyboard in the safe area instead of resizing the window.
+			tt.SetInsets(24, 48, 214, 49)
+			check(851, 393, "保留 draft", false, "Back to conversation")
+			tt.SetInsets(0, 0, 0, 0)
 			click("Back to conversation")
 			tt.Resize(720, 540)
 			tt.Advance(100 * time.Millisecond)
@@ -86,6 +91,9 @@ func TestShortKeyboard(t *testing.T) {
 			tt.Compose("试", 1)
 			check(720, 220, draft, false, "Cancel reply")
 			tt.Compose("", 0)
+			tt.SetInsets(24, 48, 214, 49)
+			check(851, 393, draft, false, "Cancel reply")
+			tt.SetInsets(0, 0, 0, 0)
 			push([]byte(`{"revision":2,"frame":{"state":"unavailable"}}`))
 			check(720, 180, draft, true, "Cancel reply", "Check status")
 			if button, ok := tt.AccessNamed("Jump to latest"); ok {
@@ -104,6 +112,18 @@ func TestShortKeyboard(t *testing.T) {
 				t.Errorf("Page Down did not scroll the conversation: %v to %v", before, after)
 			}
 			click("Cancel reply")
+			tt.SetScale(2.75)
+			tt.SetInsets(49, 0, 332, 0)
+			check(393, 851, draft, true, "Check status")
+			tt.SetInsets(24, 48, 214, 49)
+			check(851, 393, draft, true, "Check status")
+			for _, label := range []string{field, "Send message", "Check status"} {
+				item, _ := tt.AccessNamed(label)
+				if b := item.Bounds; b.Y < 24 || b.Y+b.H > 393-214 {
+					t.Errorf("%s outside landscape safe area: %v", label, b)
+				}
+			}
+			tt.SetInsets(0, 0, 0, 0)
 			check(360, 640, draft, true, "Check status")
 			if _, ok := tt.AccessByRole(ui.RoleHeading, "Personal Agent"); !ok {
 				t.Error("missing regular header")
