@@ -146,7 +146,14 @@ function selected(backupRoot) {
 function restoreLink(row, root) {
   if (!row.name || row.name.split('/').some(part => !part || part === '.' || part === '..')) throw Error('Invalid backup link')
   const kind = row.directory ? process.platform === 'win32' && path.isAbsolute(row.target) ? 'junction' : 'dir' : 'file'
-  fs.symlinkSync(row.target, path.join(root, ...row.name.split('/')), kind)
+  const link = path.join(root, ...row.name.split('/'))
+  fs.symlinkSync(row.target, link, kind)
+  if (process.platform === 'darwin') fs.lchmodSync(link, row.mode)
+}
+
+function extractArchive(archive, destination) {
+  // Both restore paths use a private directory. Keep the source modes even under umask 0077.
+  command('tar', [process.platform === 'win32' ? '-xf' : '-xpf', archive, '-C', destination])
 }
 
 async function unpack(config, index, temp) {
@@ -157,7 +164,7 @@ async function unpack(config, index, temp) {
   const plain = path.join(temp, 'archive.tar'), restored = path.join(temp, 'restored')
   await pipeline(fs.createReadStream(archive), decipher, fs.createWriteStream(plain, { flags: 'wx', mode: 0o600 }))
   fs.mkdirSync(restored, { mode: 0o700 })
-  command('tar', ['-xf', plain, '-C', restored])
+  extractArchive(plain, restored)
   const snapshot = JSON.parse(fs.readFileSync(path.join(restored, 'snapshot', 'manifest.json'), 'utf8'))
   if (snapshot.owner !== OWNER || !Array.isArray(snapshot.rows) || !Array.isArray(snapshot.names)) throw Error('Invalid backup manifest')
   for (const row of snapshot.rows.filter(row => row.type === 'link')) restoreLink(row, restored)
@@ -263,7 +270,8 @@ async function restoreBackup(value, destination) {
   return withTemp(async temp => {
     const { restored } = await unpack(config, index, temp)
     fs.mkdirSync(destination, { mode: 0o700 })
-    try { command('tar', ['-xf', path.join(temp, 'archive.tar'), '-C', destination])
+    try {
+      extractArchive(path.join(temp, 'archive.tar'), destination)
       const snapshot = JSON.parse(fs.readFileSync(path.join(restored, 'snapshot', 'manifest.json')))
       for (const row of snapshot.rows.filter(row => row.type === 'link')) restoreLink(row, destination)
       return { ok: true, destination, archive: index.archive }

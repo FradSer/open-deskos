@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { posixOnlyReason } = require('./not-ported')
 const { createBackup, verifyBackup, restoreBackup, pruneLegacyBackups } = require('../scripts/lib/deployment-backup')
 
 function fixture(t) {
@@ -24,6 +25,12 @@ function fixture(t) {
 
 test('one SSD backup restores contents and executable mode before replacing its predecessor', async t => {
   const f = fixture(t)
+  const linkMode = fs.lstatSync(path.join(f.source, 'relative-library')).mode & 0o777
+  if (!posixOnlyReason('posix-modes')) {
+    fs.chmodSync(path.join(f.source, 'run.sh'), 0o750)
+    const previousMask = process.umask(0o077)
+    t.after(() => process.umask(previousMask))
+  }
   const first = await createBackup(f.config, f)
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.config.backupRoot, 'current.json'))).owner,
     'open-deskos-deployment-backup', 'Released archive authentication must remain recoverable')
@@ -40,7 +47,11 @@ test('one SSD backup restores contents and executable mode before replacing its 
   assert.equal(fs.readFileSync(path.join(destination, 'release', 'private.env'), 'utf8'), 'PRIVATE_FIXTURE=updated\n')
   assert.equal(fs.lstatSync(path.join(destination, 'release', 'linked-library')).isSymbolicLink(), true)
   assert.equal(fs.readlinkSync(path.join(destination, 'release', 'relative-library')), 'library')
-  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(destination, 'release', 'run.sh')).mode & 0o777, 0o750)
+  if (!posixOnlyReason('posix-modes')) {
+    assert.equal(fs.statSync(destination).mode & 0o777, 0o700)
+    assert.equal(fs.statSync(path.join(destination, 'release', 'run.sh')).mode & 0o777, 0o750)
+    assert.equal(fs.lstatSync(path.join(destination, 'release', 'relative-library')).mode & 0o777, linkMode)
+  }
   await assert.rejects(restoreBackup(f.config, destination), /destination exists/)
 })
 
@@ -96,6 +107,27 @@ test('native legacy reference inspection excludes its own inspection process', {
   const f = fixture(t), legacy = path.join(f.root, 'deployment-backups')
   fs.mkdirSync(legacy); fs.writeFileSync(path.join(legacy, 'old'), 'OLD')
   await createBackup(f.config, f)
-  const result = await pruneLegacyBackups(f.config, legacy, { verifyStorage: f.verifyStorage })
+  const prune = () => pruneLegacyBackups(f.config, legacy, { verifyStorage: f.verifyStorage })
+  if (process.platform === 'linux') {
+    // Keep a real reference in this process. Other users' processes and units are outside the fixture.
+    const fd = fs.openSync(legacy, 'r')
+    t.after(() => fs.closeSync(fd))
+    const pids = [String(process.pid), '99999999']
+    const { readdirSync, readFileSync, existsSync } = fs
+    t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+      if (dir === '/proc') return pids
+      if (dir === '/home') return []
+      return readdirSync(dir, ...args)
+    })
+    t.mock.method(fs, 'existsSync', file => file !== '/root/.config/systemd/user' && existsSync(file))
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (file === '/proc/99999999/cmdline') throw Object.assign(Error('unreadable process'), { code: 'EACCES' })
+      return readFileSync(file, ...args)
+    })
+    await assert.rejects(prune(), /Incomplete process references/)
+    assert.equal(fs.readFileSync(path.join(legacy, 'old'), 'utf8'), 'OLD')
+    pids.pop()
+  }
+  const result = await prune()
   assert.deepEqual(result.removed, ['old'])
 })
