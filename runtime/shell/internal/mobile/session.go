@@ -21,29 +21,30 @@ type snapshot struct {
 type session struct {
 	call    Call
 	post    func(func())
-	toolbar func(home, development bool)
+	publish func(snapshot)
 	latest  snapshot
 }
 
-func newSession(call Call, post func(func()), toolbar func(bool, bool)) *session {
-	return &session{call: call, post: post, toolbar: toolbar}
+func newSession(call Call, post func(func()), publish func(snapshot)) *session {
+	return &session{call: call, post: post, publish: publish}
 }
 
-func (s *session) apply(next snapshot) bool {
+// Both a status reply and a push publish the entire snapshot here.
+// Otherwise an intervening push can make the desk discard the newer
+// status reply after this session has already advanced its revision.
+func (s *session) apply(next snapshot) {
 	if next.Revision <= s.latest.Revision || next.Frame == nil {
-		return false
+		return
 	}
 	s.latest = next
-	s.toolbar(next.Home, next.Development)
-	return true
+	s.publish(next)
 }
 
-func (s *session) Push(data []byte) map[string]any {
+func (s *session) push(data []byte) {
 	var next snapshot
-	if json.Unmarshal(data, &next) != nil || !s.apply(next) {
-		return nil
+	if json.Unmarshal(data, &next) == nil {
+		s.apply(next)
 	}
-	return next.Frame
 }
 
 // A native call can wait for the control challenge and receipt. Keep all

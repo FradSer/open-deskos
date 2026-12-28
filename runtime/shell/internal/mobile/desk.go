@@ -9,21 +9,18 @@ import (
 // NewDesk binds the native desk to one Android application process.
 func NewDesk(stateDir string, call Call, post func(func())) (*desk.Desk, func([]byte)) {
 	home, development := ui.NewSignal(false), ui.NewSignal(false)
-	link := newSession(call, post, func(h, d bool) {
-		home.Set(h)
-		development.Set(d)
-	})
 	var d *desk.Desk
+	link := newSession(call, post, func(v snapshot) {
+		home.Set(v.Home)
+		development.Set(v.Development)
+		d.Event("odk-personal-agent-status", []any{v.Frame})
+	})
 	d = desk.New(desk.Options{
 		Mobile: true, StateDir: stateDir, Send: link.Send,
 		HomeVisible: home.Get, Development: development.Get,
 		HomeSettings: func() { link.HomeSettings(func() { d.Event("error", nil) }) },
 	})
-	return d, func(data []byte) {
-		if frame := link.Push(data); frame != nil {
-			d.Event("odk-personal-agent-status", []any{frame})
-		}
-	}
+	return d, link.push
 }
 
 // BindBars keeps Android's edge-to-edge status and navigation icons legible

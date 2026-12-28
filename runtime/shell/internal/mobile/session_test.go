@@ -21,13 +21,13 @@ func settle(t *testing.T, posted <-chan func()) {
 
 func TestStatusCannotReplaceNewerPush(t *testing.T) {
 	ui := make(chan func(), 1)
-	var home, dev bool
+	var events []snapshot
 	s := newSession(func(ctx context.Context, method string, args, result any) error {
 		if method != "status" || args != nil {
 			t.Errorf("unexpected request %s %v", method, args)
 		}
 		return json.Unmarshal([]byte(`{"revision":1,"home":true,"development":true,"frame":{"state":"thinking"}}`), result)
-	}, func(fn func()) { ui <- fn }, func(h, d bool) { home, dev = h, d })
+	}, func(fn func()) { ui <- fn }, func(v snapshot) { events = append(events, v) })
 	var status any
 	s.Send("odk-personal-agent-status", nil, func(v any, err error) {
 		if err != nil {
@@ -35,19 +35,19 @@ func TestStatusCannotReplaceNewerPush(t *testing.T) {
 		}
 		status = v
 	})
-	if frame := s.Push([]byte(`{"revision":2,"home":true,"frame":{"state":"idle"}}`)); frame["state"] != "idle" {
-		t.Fatal(frame)
-	}
+	s.push([]byte(`{"revision":2,"home":true,"frame":{"state":"idle"}}`))
 	settle(t, ui)
-	if !home || dev || status.(map[string]any)["state"] != "idle" {
-		t.Fatalf("stale state %v %v %v", home, dev, status)
+	if len(events) != 1 || !events[0].Home || events[0].Development || events[0].Frame["state"] != "idle" || status.(map[string]any)["state"] != "idle" {
+		t.Fatalf("stale state %v %v", events, status)
 	}
 	for _, v := range []string{`{}`, `{"revision":3}`, `{"revision":2,"frame":{"state":"old"}}`, "bad"} {
-		if s.Push([]byte(v)) != nil {
+		s.push([]byte(v))
+		if len(events) != 1 {
 			t.Fatalf("accepted bad event %s", v)
 		}
 	}
-	if frame := s.Push([]byte(`{"revision":3,"development":true,"frame":{"state":"recording"}}`)); home || !dev || frame["state"] != "recording" {
+	s.push([]byte(`{"revision":3,"development":true,"frame":{"state":"recording"}}`))
+	if len(events) != 2 || events[1].Home || !events[1].Development || events[1].Frame["state"] != "recording" {
 		t.Fatal("toolbar did not update")
 	}
 }
@@ -61,7 +61,7 @@ func TestOnlyOwnerTextAndStatusCanReachTheLink(t *testing.T) {
 			t.Errorf("unexpected call %s %#v", method, args)
 		}
 		return json.Unmarshal([]byte(`{"accepted":false,"delivery":"refused"}`), result)
-	}, func(fn func()) { ui <- fn }, func(bool, bool) {})
+	}, func(fn func()) { ui <- fn }, func(snapshot) {})
 	for _, cmd := range []struct {
 		op   string
 		args []any

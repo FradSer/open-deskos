@@ -245,3 +245,10 @@ Feature: Android uses the shared native MyGo desk
     When an operator starts the APK check without an SDK or the device check without a serial
     Then each command reports its missing input and fails
     And importing either checker runs no command
+
+  Scenario: A status request completes after an earlier push
+    Given Android requests status at startup or after the owner checks the link
+    When an update for a running turn arrives before a newer status reply
+    Then the conversation, Overview and toolbar show the newer revision
+    And the owner can send the next draft
+    And a duplicate or older push cannot restore the running turn
