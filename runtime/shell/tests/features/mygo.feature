@@ -200,3 +200,9 @@ Feature: One native Display Shell on each host
     And Latin and Chinese labels stay level on hosts with different font metrics
     And text and icons share a center in the toolbar, the catalog and weather readings
     And the touch targets and accessible names stay available
+
+  Scenario: A large Chinese briefing keeps its inline icon level on Windows
+    Given a Windows desk with a 384-unit Cell and a Chinese briefing
+    When each appearance shows an icon before the first character
+    Then the icon and the first character share a center within one logical unit
+    And the first two characters keep the same baseline at 100%, 125%, 150% and 200% display scales
