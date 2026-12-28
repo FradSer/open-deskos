@@ -107,3 +107,27 @@ test('the native verifier rejects blank documents and honors an explicit package
   const controlled = await verifier().verify({html:'<body><p>Preview</p><script>window.__odkUserAppError="Cannot initialize"</script></body>'})
   assert.deepEqual(controlled, {ok:false,error:'Cannot initialize'})
 })
+
+test('native verifier accepts visible descendants of a boxless body', async () => {
+  const result = await verifier().verify({html:'<style>body{display:contents}</style><body><p>Visible</p></body>'})
+  assert.deepEqual(result, {ok:true})
+})
+
+test('native verifier rejects a console error during startup', async () => {
+  const result = await verifier().verify({html:'<p>Loading</p><script>console.error("Initialization failed")</script>'})
+  assert.deepEqual(result, {ok:false, error:'Initialization failed'})
+})
+
+test('a hidden verifier runs the first rendering frame and respects cancellation', async () => {
+  const result = await verifier().verify({html: `<body><p id="time"></p><script>
+    const old = requestAnimationFrame(() => { throw Error('cancelled') })
+    cancelAnimationFrame(old)
+    let first
+    requestAnimationFrame(t => { first = t })
+    requestAnimationFrame(t => {
+      if (t !== first) throw Error('inconsistent timestamp')
+      document.querySelector('#time').textContent = '10:54'
+    })
+  </script></body>`})
+  assert.deepEqual(result, {ok:true})
+})

@@ -11,13 +11,40 @@ function verifyDocument(probe) {
     const later = window.setTimeout.bind(window)
     const body = Object.getOwnPropertyDescriptor(Document.prototype, 'body').get.bind(document)
     const innerText = Function.call.bind(Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText').get)
-    const bounds = Function.call.bind(Element.prototype.getClientRects)
+    const style = window.getComputedStyle.bind(window)
     const trim = Function.call.bind(String.prototype.trim)
     const fail = reason => report({ error: String(reason || 'script error').slice(0, 512) })
 
     // Leave the transfer event before any package script can run.
     later(() => {
       document.open()
+      const logError = console.error.bind(console)
+      console.error = (...args) => {
+        fail(args[0] || 'console error')
+        logError(...args)
+      }
+      // Hidden WebViews suspend animation frames even with active timers.
+      // Give callbacks one shared timestamp per tick in the verifier only.
+      if (document.hidden) {
+        let next = 0, scheduled = false
+        const callbacks = new Map()
+        const tick = () => {
+          scheduled = false
+          const time = performance.now()
+          for (const id of [...callbacks.keys()]) {
+            const callback = callbacks.get(id)
+            callbacks.delete(id)
+            if (callback) callback(time)
+          }
+        }
+        window.requestAnimationFrame = callback => {
+          if (!scheduled) later(tick, 1000 / 60)
+          scheduled = true
+          callbacks.set(++next, callback)
+          return next
+        }
+        window.cancelAnimationFrame = id => callbacks.delete(id)
+      }
       window.addEventListener('error', event => fail(event.message))
       window.addEventListener('unhandledrejection', event => fail(event.reason))
       document.addEventListener('securitypolicyviolation', () => fail('Content Security Policy blocked a request'))
@@ -29,7 +56,9 @@ function verifyDocument(probe) {
             try {
               if (window.__odkUserAppError) return fail(window.__odkUserAppError)
               const root = body()
-              const visible = !!(root && bounds(root).length && trim(innerText(root)))
+              const css = root && style(root)
+              const visible = !!(css && css.display !== 'none' && css.visibility !== 'hidden' &&
+                css.opacity !== '0' && trim(innerText(root)))
               report({ visible, preview })
             } catch (error) { fail(error) }
           }, 100)

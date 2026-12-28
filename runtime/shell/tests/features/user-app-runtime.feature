@@ -131,6 +131,8 @@ Feature: Sandboxed self-contained user applications
     Given a bundle with a JavaScript exception or no visible body content
     When the isolated verifier runs the exact bundle HTML
     Then verification fails without installing it
+    And the verifier rejects a script that reports an initialization error in the console
+    And visible text inside a body with display contents still passes
 
   Scenario: Bound hostile verification
     Given a bundle whose JavaScript never terminates
@@ -145,6 +147,8 @@ Feature: Sandboxed self-contained user applications
     And each document uses an ephemeral session
     And the macOS verifier hides its Dock entry before readiness
     And hidden verification windows do not throttle document processing
+    And a package can render its initial text in an animation frame
+    And cancelled callbacks do not run
     And every temporary bundle, result and profile directory is removed
 
   Scenario: Retry cleanup after a verifier releases its profile lock
