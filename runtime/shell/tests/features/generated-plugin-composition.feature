@@ -1,4 +1,10 @@
 Feature: Recover exact plugin compositions through existing lifecycle owners
+  Scenario: The Service test uses a short private socket path
+    Given the host temporary directory is too long for a Unix socket
+    When the fixture tests Service publication and grant revocation
+    Then it uses a private directory with a short socket path
+    And it removes that directory after the channel closes
+
   Scenario: Commit one verified selection before granting data access
     Given exact UI, Service, and data contract revisions have current operator approval
     When existing adapters prepare and activate those revisions

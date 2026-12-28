@@ -1,4 +1,11 @@
 Feature: Responsive summary widget interiors
+  Scenario: The Home scroll and WeRead probes use the selected Shell
+    Given the working directory belongs to a different checkout
+    When a probe starts without ODK_SHELL_ROOT
+    Then the probe loads the renderer beside its own tests
+    And an explicit ODK_SHELL_ROOT selects the renderer in that release
+    And a missing renderer fails the probe without loading a different checkout
+
   Scenario: Pomodoro readings stay centered in their dial
     Given Home uses a square Pomodoro Widget in any supported theme
     When the window changes between compact and widescreen sizes
