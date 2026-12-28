@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -323,10 +324,10 @@ func messageField(d *draft, send func()) *ui.TextAreaElement {
 			field.SetTextSelection(start, end)
 		}
 	})
-	// TextArea starts at its top inset. The 44-unit field leaves 22 for
-	// one line after padding and borders. Scale that line with its font.
-	field.Style(fill, s.MinHeight(44), s.Padding(10), s.LineHeight(22.0/16),
-		s.FontSize(func() float32 { return max(16, ui.Current().Theme().FontSize) }),
+	// Center one native line in the 44-unit touch target. Larger text
+	// expands the field without changing the system font size.
+	field.Style(fill, s.MinHeight(44), s.PaddingY(10),
+		s.LineHeight(func() float32 { return 22 / min(16, ui.Current().Theme().Rem(1)) }),
 		s.MaxHeight(func() float32 {
 			if availableHeight() < 460 {
 				return 64
@@ -346,34 +347,53 @@ func (a *Screen) composerDetails() {
 					}
 					return ""
 				}).Style(s.MaxLines(1))
-				ui.Text(func() string {
-					if target := a.reply.Get(); target != nil {
-						return target.preview
-					}
-					return ""
-				}).Style(caption, s.MaxLines(1))
+				ui.Show(roomForDetails, func() {
+					ui.Text(func() string {
+						if target := a.reply.Get(); target != nil {
+							return target.preview
+						}
+						return ""
+					}).Style(caption, s.MaxLines(1))
+				})
 			})
-			ui.Button("Cancel reply").Style(control, s.NoShrink(true)).OnClick(a.clearReply).
-				Disabled(func() bool { return a.submission.Get() != nil })
+			ui.Show(roomForDetails, func() {
+				ui.Button("Cancel reply").Style(control).OnClick(a.clearReply).
+					Disabled(func() bool { return a.submission.Get() != nil })
+			}, a.compactCancel)
 		})
 	})
 	ui.Show(func() bool { return a.notice.Get() != "" }, func() {
-		ui.Row().Style(row).Children(func() {
-			ui.Text(a.notice).Style(fill, s.FontSize(14), s.MaxLines(3)).Role(ui.RoleStatus)
-			ui.Button("Check status").Style(control, s.PaddingX(8), s.NoShrink(true)).OnClick(a.checkStatus)
+		notice := ui.Row().Style(row)
+		notice.Children(func() {
+			ui.Text(a.notice).Style(fill, assets.CustomStyle(s.FontSize(14)), s.MaxLines(4)).Role(ui.RoleStatus).Tooltip(a.notice)
+			a.checkButton(roomForActions(notice))
+		})
+	})
+}
+
+func (a *Screen) compactCancel() {
+	a.iconButton("x", "Cancel", "Cancel reply", false, a.clearReply).
+		Disabled(func() bool { return a.submission.Get() != nil })
+}
+
+// Keep the focused button mounted when only its label needs to change.
+func (a *Screen) checkButton(full func() bool) {
+	const label = "Check status"
+	ui.Button("").Style(control, assets.CustomStyle(s.PaddingX(8))).Label(label).Tooltip(label).OnClick(a.checkStatus).Children(func() {
+		ui.Show(full, func() { ui.Text(label).Style(s.SingleLine(true)) }, func() {
+			if a.Icon != nil {
+				a.Icon("refresh")
+			} else {
+				ui.Text("Check")
+			}
 		})
 	})
 }
 
 func (a *Screen) compactActions() {
 	a.threadBack("compact-back")
-	ui.Show(func() bool { return a.reply.Get() != nil }, func() {
-		a.iconButton("x", "Cancel", "Cancel reply", false, a.clearReply).
-			Disabled(func() bool { return a.submission.Get() != nil })
-	})
-	ui.Show(func() bool { return a.notice.Get() != "" }, func() {
-		a.iconButton("refresh", "Check", "Check status", false, a.checkStatus)
-	})
+	ui.Show(func() bool { return a.reply.Get() != nil }, a.compactCancel)
+	ui.Show(func() bool { return a.notice.Get() != "" }, func() { a.checkButton(func() bool { return false }) })
 }
 
 func (a *Screen) composerView() {
@@ -386,7 +406,7 @@ func (a *Screen) composerView() {
 			a.iconButton("x", "Cancel", "Cancel recording", false, a.cancelVoice).
 				Disabled(func() bool { return !a.frame.Get().CancelInput || waiting() }).FocusBind(a.focus, "cancel")
 			ui.Meter(func() float64 { return max(0, min(1, a.frame.Get().Level)) }, 0, 1, nil).
-				Label("Microphone input level").Style(fill, s.Height(12))
+				Label("Microphone input level").Style(fill, assets.CustomStyle(s.Height(12)))
 			a.iconButton("arrow-up", "Send", "Send voice request", true, a.Mic).Disabled(waiting).FocusBind(a.focus, "submit-voice")
 		}, func() {
 			ui.Show(a.keyboard, func() {

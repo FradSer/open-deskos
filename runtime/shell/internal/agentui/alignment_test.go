@@ -31,7 +31,7 @@ func alignmentDesk(t *testing.T, frame rec) (*desk, *ui.Context) {
 func pixelTheme() *ui.Theme {
 	theme := ui.DarkTheme()
 	theme.Font, theme.FontSize, theme.Radius = "Zpix", 16, 0
-	return theme
+	return assets.CustomAppearance.With(theme, "pixel")
 }
 
 func TestGeneratedMetricBaseline(t *testing.T) {
@@ -46,6 +46,11 @@ func TestGeneratedMetricBaseline(t *testing.T) {
 		if math.Abs(float64(label-value)) > 0.5 {
 			t.Errorf("%q metric baselines %.2f and %.2f", c.Theme().Font, label, value)
 		}
+	}
+	d.SetPreferences(ui.Preferences{TextScale: 2})
+	d.Frame()
+	if d.box("38 seconds").H <= d.box("Now").H {
+		t.Error("large text made the metric smaller than its label")
 	}
 	d.Resize(360, 680)
 	d.Frame()
@@ -104,5 +109,67 @@ func TestComposerLineAlignment(t *testing.T) {
 	check(false)
 	if draft := d.access(field).Value; draft != "Hello 世界\nLine two\nThird\n第四行\nLast" {
 		t.Errorf("lost draft: %q", draft)
+	}
+}
+
+func TestSystemStatusLabelsWrap(t *testing.T) {
+	const long = "A previous task is still running on another device"
+	d, c := alignmentDesk(t, ready(rec{"ownerTurnId": one, "message": "Fallback", "replyPresentation": rec{"ui": rec{"type": "Suggestion", "children": []rec{
+		{"type": "Badge", "value": "Checked"}, {"type": "Badge", "value": long},
+	}}}}))
+	minimum := c.ShapeText("Checked", s.FontSize(12), 0)
+	if short := d.box("Checked"); short.H < minimum.Height {
+		t.Errorf("status label below minimum size: %v, minimum height %v", short, minimum.Height)
+	}
+	d.Resize(320, 720)
+	d.SetPreferences(ui.Preferences{TextScale: 2})
+	d.Frame()
+	short, wrapped := d.box("Checked"), d.box(long)
+	if wrapped.H <= short.H || wrapped.X+wrapped.W > 320 {
+		t.Errorf("long status did not wrap: %v, short %v", wrapped, short)
+	}
+}
+
+func TestSystemMatchesMyGoControls(t *testing.T) {
+	a := agentui.New(nil)
+	a.Status(ready(rec{"state": "thinking"}))
+	d := &desk{t: t, agent: a}
+	var c *ui.Context
+	d.Tester = ui.NewTester(func() {
+		c = ui.Current()
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(a.View)
+			ui.Row().Children(func() {
+				ui.Text("Thinking…").Label("Native status")
+				ui.Button("Type").Label("Native button").Style(s.MinHeight(44), s.MinWidth(44))
+			})
+		})
+	}, 640, 720)
+	defer d.Close()
+	framed := func() bool {
+		title := d.box("Personal Agent")
+		image := d.Image()
+		y := int(title.Center().Y)
+		return image.RGBAAt(int(title.X)-4, y) != image.RGBAAt(1, y)
+	}
+	for _, scale := range []float32{1, 1.5} {
+		d.SetDark(scale > 1)
+		d.SetPreferences(ui.Preferences{TextScale: scale})
+		d.Frame()
+		if framed() || d.access("Thinking…").Role != ui.RoleStatus {
+			t.Error("System added a frame or lost the status")
+		}
+		for actual, reference := range map[string]string{"Thinking…": "Native status", "Switch to keyboard input": "Native button"} {
+			got, want := d.box(actual), d.box(reference)
+			if got.W != want.W || got.H != want.H {
+				t.Errorf("scale %.1f %s measures %v, MyGo measures %v", scale, actual, got, want)
+			}
+		}
+		c.SetTheme(pixelTheme())
+		d.Frame()
+		if !framed() {
+			t.Error("Pixel lost its frame")
+		}
+		c.SetThemes(nil, nil)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -58,9 +59,9 @@ func (a *Screen) commandMenu() {
 		if len(list) == 0 {
 			return
 		}
-		ui.Row().Style(row, s.Gap(6), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(row, s.Gap(6), s.NoShrink(true), s.Wrap(true)).Children(func() {
 			for _, command := range list {
-				ui.Button(command).Style(control, s.PaddingX(8)).OnClick(func() {
+				ui.Button(command).Style(control, assets.CustomStyle(s.PaddingX(8))).OnClick(func() {
 					if a.openConfig(command) {
 						a.composer.value.Set("")
 					}
