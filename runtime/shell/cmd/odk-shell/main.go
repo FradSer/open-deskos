@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -198,6 +199,13 @@ type host struct {
 	generation      uint64
 }
 
+// The browser and its desktop entry belong to the host's /usr.
+func openHostURL(launcher, url string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, launcher, "/usr/bin/gio", "open", url).Run()
+}
+
 func (h *host) configure() {
 	options := desk.Options{Send: h.send, Retry: h.connect, Theme: os.Getenv("ODK_THEME")}
 	if h.smoke {
@@ -220,7 +228,11 @@ func (h *host) configure() {
 		options.Package = h.mount
 		options.StateDir = stateDir()
 		options.ShowReasoning = os.Getenv("ODK_PI_REASONING") == "shown"
-		options.OpenURL = func(url string) { _ = mygo.Shell.OpenExternal(url) }
+		if launcher := service.HostLauncher(); launcher != "" {
+			options.OpenURL = func(url string) { go openHostURL(launcher, url) }
+		} else {
+			options.OpenURL = func(url string) { _ = mygo.Shell.OpenExternal(url) }
+		}
 	}
 	h.desk = desk.New(options)
 }

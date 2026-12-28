@@ -14,13 +14,21 @@ import (
 	"time"
 )
 
-func nodeCommand(ctx context.Context, node string, args ...string) *exec.Cmd {
-	// This helper exists only in the CM5 graphics mount namespace.
+// HostLauncher restores the board's tools from the private CM5 graphics mount.
+// Other desktop processes already see the host.
+func HostLauncher() string {
 	const host = "/usr/lib/odk/host"
 	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
 		if _, err := os.Stat(host); !os.IsNotExist(err) {
-			return exec.CommandContext(ctx, host, append([]string{node}, args...)...)
+			return host
 		}
+	}
+	return ""
+}
+
+func nodeCommand(ctx context.Context, node string, args ...string) *exec.Cmd {
+	if host := HostLauncher(); host != "" {
+		return exec.CommandContext(ctx, host, append([]string{node}, args...)...)
 	}
 	return exec.CommandContext(ctx, node, args...)
 }

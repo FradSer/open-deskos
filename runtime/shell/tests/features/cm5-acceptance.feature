@@ -133,6 +133,13 @@ Feature: CM5 acceptance reports the active release and the configured session
     Then Node sees the host tools, libraries and process list
     And the document acceptance test uses the same graphics runtime as the Shell
 
+  Scenario: The Shell uses the desktop browser on the CM5
+    Given an HTTPS handler that requires a program from the host
+    And the Shell uses a separate graphics runtime
+    When the Desk accepts an HTTPS link
+    Then the Shell sends the complete URL to the host desktop as one argument
+    And the Shell installer includes the host GIO tool
+
   Scenario: A package verifier times out on the CM5
     Given an isolated package with a script that cannot finish
     When the verifier reaches its deadline

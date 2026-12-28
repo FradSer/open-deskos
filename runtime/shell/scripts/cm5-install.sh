@@ -45,7 +45,7 @@ GRAPHICS=/opt/odk/graphics/current
 HOST_TOOLS=(rsync python3 fontconfig unclutter mesa-utils)
 if [ -e "$GRAPHICS" ] || [ -L "$GRAPHICS" ]; then
   "$GRAPHICS/run" /usr/bin/python3 -I scripts/check-mygo-libs.py
-  $SUDO apt-get install -y --no-upgrade "${HOST_TOOLS[@]}"
+  $SUDO apt-get install -y --no-upgrade "${HOST_TOOLS[@]}" libglib2.0-bin
 else
   $SUDO apt-get update || echo "apt-get update failed; using cached package indexes" >&2
   GTK_CANDIDATE="$(LC_ALL=C apt-cache policy libgtk-4-1 | awk '/Candidate:/ { print $2 }')"

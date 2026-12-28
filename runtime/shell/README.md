@@ -162,6 +162,7 @@ The [builder](scripts/cm5-build-graphics.sh) creates a new directory under `/opt
 It keeps the host packages, kernel, drivers, services and current selection.
 The Display Shell uses Debian 13 libraries in a private mount namespace.
 The local Node service uses the host libraries and tools.
+The Shell uses the host GIO tool to open approved HTTPS links in the desktop browser.
 
 Use a trusted `runtime/shell` directory on the CM5.
 Make sure `/opt/odk/graphics/current` is absent or a symbolic link.

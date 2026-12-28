@@ -42,6 +42,24 @@ func TestGraphicsLauncher(t *testing.T) {
 	check("", false)
 }
 
+func TestHostBrowser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("CM5 uses a Unix host launcher")
+	}
+	const link = "https://example.invalid/desk?note=a%20b&view=1#today"
+	t.Setenv("EXPECT_URL", link)
+	launcher := filepath.Join(t.TempDir(), "host")
+	const mock = `#!/bin/sh
+test "$#" = 3 && test "$1" = /usr/bin/gio && test "$2" = open && test "$3" = "$EXPECT_URL"
+`
+	if err := os.WriteFile(launcher, []byte(mock), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := openHostURL(launcher, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHostWindowModes(t *testing.T) {
 	screen := mygo.Display{
 		Bounds:   mygo.Rectangle{X: -1920, Y: 32, Width: 1920, Height: 1280},
