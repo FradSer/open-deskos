@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto')
 const { buildUserAppDocument } = require('./user-app-content')
+const inspector = require('./packages/verify')
 const { normalizeTheme } = require('./user-app-context')
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
@@ -46,8 +47,9 @@ function createUserAppVerifier({ binaryPath = process.env.ODK_SHELL_BINARY || pa
       if (signal?.aborted) return Promise.resolve({ ok: false, error: 'verification-aborted' })
       const token = randomUUID()
       const theme = normalizeTheme(preview?.theme)
-      const html = buildUserAppDocument(semanticBundle, { theme, token, verify: true, preview })
+      const html = buildUserAppDocument(semanticBundle, { theme, token, verify: true })
       serialized = JSON.stringify({ html, token, theme, width: preview?.width ?? 640, height: preview?.height ?? 480,
+        inspector: inspector(preview?.script), preview: !!preview?.script,
         readings: preview?.readings, api: preview?.api })
       if (Buffer.byteLength(serialized) > 2 * MAX_INPUT_BYTES) return Promise.resolve({ ok: false, error: 'bundle-too-large' })
       let directory

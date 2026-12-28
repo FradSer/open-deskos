@@ -117,8 +117,15 @@ Feature: Sandboxed self-contained user applications
   Scenario: Render a valid user document
     Given a bundle with inline HTML, CSS and JavaScript
     When the isolated frame reaches DOMContentLoaded with visible body content
-    Then its token-authenticated readiness promise succeeds
+    Then the host reads the isolated inspection result
     And the frame has only the allow-scripts sandbox capability
+
+  Scenario: Keep the package verdict outside the document
+    Given the verifier starts a private inspector before the candidate loads
+    When the package publishes messages through its normal runtime channel
+    Then those messages cannot complete the inspection or supply a preview
+    And only the host decides whether the measured document can be installed
+    And hidden body text does not count as visible content
 
   Scenario: Reject broken or blank documents
     Given a bundle with a JavaScript exception or no visible body content

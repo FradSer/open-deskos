@@ -30,7 +30,7 @@ window.addEventListener('message', async event => {
   const {type, requestId} = data
   const reply = Object.hasOwn(replies, type) && replies[type]
   if (type === 'odk-user-app-ready') appearance(config.theme, config.radius)
-  if (!reply && !['odk-user-app-ready','odk-user-app-error','odk-user-app-return-home','odk-user-app-data','odk-user-app-verified'].includes(type)) return
+  if (!reply && !['odk-user-app-ready','odk-user-app-error','odk-user-app-return-home','odk-user-app-data'].includes(type)) return
   if (reply && (!Number.isSafeInteger(requestId) || requestId < 1)) return
   if (pending.size >= 24) return
   pending.add(data)
@@ -55,6 +55,17 @@ if (config.width && config.height) {
   frame.style.width = config.width + 'px'
   frame.style.height = config.height + 'px'
 }
-frame.srcdoc = config.html
+if (config.inspector) {
+  // The top-level host reads this result directly. The message relay above
+  // has no reference to either end of the inspector's private channel.
+  const {port1, port2} = new MessageChannel()
+  window.odkInspection = new Promise(resolve => {
+    port1.onmessage = ({data}) => { port1.close(); resolve(data) }
+  })
+  frame.addEventListener('load', () => frame.contentWindow.postMessage(config.html, '*', [port2]), {once:true})
+  frame.srcdoc = config.inspector
+} else {
+  frame.srcdoc = config.html
+}
 document.body.appendChild(frame)
 </script>

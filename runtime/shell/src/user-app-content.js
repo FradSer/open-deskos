@@ -1,6 +1,5 @@
 'use strict'
 
-const verifyDocument = require('./packages/verify')
 const { bindPinch } = require('./packages/pinch')
 const installAppearanceGraphics = require('./packages/pixel-graphics')
 
@@ -148,7 +147,7 @@ function buildHandshake(token, theme, radius) {
   return `<script>/* Open DeskOS user-app readiness handshake */\n(()=>{const token=${escapeScriptValue(token)},theme0=${escapeScriptValue(theme)},radius0=${escapeScriptValue(tileRadius(radius) || '')},scope=typeof window!=='undefined'?window:globalThis;document.documentElement.dataset.theme=theme0;let returnHome=false;const events=new AbortController();(${bindPinch.toString()})({root:scope,owns:target=>document.documentElement.contains(target),enabled:()=>returnHome,onReturn:()=>parent.postMessage({type:'odk-user-app-return-home',token},'*'),signal:events.signal});scope.addEventListener('pagehide',()=>events.abort(),{once:true});let sent=false;const fail=(error)=>{if(sent)return;sent=true;try{parent.postMessage({type:'odk-user-app-error',token,error:String(error||'script error')},'*')}catch{}};scope.addEventListener('error',event=>fail(event.message||'script error'),{once:true});scope.addEventListener('unhandledrejection',event=>fail(event.reason||'unhandled rejection'),{once:true});scope.addEventListener('message',event=>{const data=event.data;if(event.source!==parent||!data||data.token!==token||data.type!=='odk-user-app-theme')return;returnHome=data.returnHome===true;if(returnHome)document.documentElement.style.touchAction='pan-x pan-y';document.documentElement.dataset.theme=typeof data.theme==='string'?data.theme:theme0;const measured=typeof data.radius==='string'&&/^\\d{1,3}(\\.\\d{1,2})?px$/.test(data.radius)?data.radius:radius0;if(measured)document.documentElement.style.setProperty('--odk-radius-tile',measured)});/* Declared Data: a package publishes what its manifest declared, and the Shell decides what of that is a reading. The document only carries it, so publishing grants no capability the package did not already have. */(${bindPackageApi.toString()})(scope,token);(${bindPackageDevices.toString()})(scope,token);(${bindPackageData.toString()})(scope,token);const ready=()=>{if(sent)return;sent=true;try{parent.postMessage({type:'odk-user-app-ready',token},'*')}catch{}};if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready,{once:true});else ready()})()\n</script>`
 }
 
-function buildUserAppDocument(bundle, { token = '', theme = DEFAULT_THEME, radius, appearancePlugins, verify = false, preview } = {}) {
+function buildUserAppDocument(bundle, { token = '', theme = DEFAULT_THEME, radius, appearancePlugins, verify = false } = {}) {
   const { html, manifest } = resolveBundle(bundle)
   const root = !verify && manifest?.kind === 'widget' ? '<html inert>' : '<html>'
   const appearance = normalizeTheme(theme, { appearancePlugins })
@@ -159,9 +158,7 @@ function buildUserAppDocument(bundle, { token = '', theme = DEFAULT_THEME, radiu
   // The parent separately restricts its own resources and the frame sandbox.
   const csp = USER_APP_CSP.split('; ').filter(rule => !rule.startsWith('frame-ancestors')).join('; ')
   const policy = '<meta http-equiv="Content-Security-Policy" content="' + csp + '">'
-  const check = preview?.script ? 'async () => (' + preview.script.replace(/<\/script/gi, '<\\/script') + ')' : 'null'
-  const audit = verify ? '<script>(' + verifyDocument.toString() + ')(' + escapeScriptValue(token) + ',' + check + ')</script>' : ''
-  return '<!doctype html>' + root + '<head><meta charset="utf-8">' + policy + audit + context + graphics + handshake + '</head>' + html
+  return '<!doctype html>' + root + '<head><meta charset="utf-8">' + policy + context + graphics + handshake + '</head>' + html
 }
 
 module.exports = { USER_APP_CSP, buildUserAppDocument }
