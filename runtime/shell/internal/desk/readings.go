@@ -121,7 +121,7 @@ func (d *Desk) widget(id string, cell float32, card ui.Element) {
 					}
 					ui.Spacer()
 					d.large(strconv.Itoa(len(live)), size*1.15)
-					ui.Text("Live sessions").Style(line, s.FontSize(15))
+					ui.Text("Live sessions").Style(line, s.FontSize(func() float32 { return d.dataSize(15) }))
 					ui.Spacer()
 					if r.obj("summary").flag("partial") {
 						d.compactText("Partial status")
@@ -161,7 +161,9 @@ func (d *Desk) widget(id string, cell float32, card ui.Element) {
 func (d *Desk) widgetHeading(name, icon string, cell float32) {
 	ui.Row().Style(row, s.Gap(6)).Children(func() {
 		d.icon(icon, min(24, cell*.105)).Style(s.TextColor(s.Palette.TextMuted))
-		ui.Text(name).Style(grow, line, iconLabel(min(20, max(14, cell*.074))), labelEdge(name), d.heading())
+		ui.Text(name).Style(grow, line, s.Dynamic(func() s.Attr {
+			return iconLabel(d.dataSize(min(20, max(14, cell*.074))))
+		}), labelEdge(name), d.heading())
 	})
 }
 
@@ -171,8 +173,8 @@ func (d *Desk) readingApp(id string) {
 		return
 	}
 	source := d.readings[id]
-	ui.Row().Style(row, s.Wrap(true)).Children(func() {
-		ui.Text(info(id).name).Role(ui.RoleHeading).Level(2).Style(grow, s.MinWidth(136), d.heading(), s.FontSize(21))
+	ui.Row().Style(splitRow).Children(func() {
+		ui.Text(info(id).name).Role(ui.RoleHeading).Level(2).Style(s.MaxWidth(s.Fill), d.heading(), d.titleSize(21))
 		refresh := "Refresh"
 		if id == "quota" {
 			refresh = "Refresh quotas"
@@ -212,7 +214,7 @@ func (d *Desk) readingApp(id string) {
 						ui.Row().Style(row, s.Wrap(true), s.MinHeight(44)).Children(func() {
 							d.icon("weather-"+day.text("sky"), 24)
 							ui.Text(date.Format("Mon, Jan 2")).Style(iconLabel(0))
-							ui.Text(day.text("condition")).Style(muted, iconLabel(14), labelEdge(day.text("condition")))
+							ui.Text(day.text("condition")).Style(iconLabel(0), muted, labelEdge(day.text("condition")))
 							ui.Spacer()
 							ui.Text(dailyRange(day)).Style(iconLabel(0))
 						})
@@ -365,15 +367,17 @@ func (d *Desk) holdingsView() {
 				d.hint("No matching holdings.")
 			}
 			for _, p := range positions {
-				ui.Row().Style(row, s.MinHeight(44)).Children(func() {
-					ui.Column().Style(grow).Children(func() {
+				ui.Row().Style(splitRow, s.MinHeight(44)).Children(func() {
+					ui.Column().Style(s.MaxWidth(s.Fill)).Children(func() {
 						ui.Text(p.text("code")).Style(d.heading(), line)
 						if p.text("name") != "" {
 							d.compactText(p.text("name"))
 						}
 					})
-					ui.Text(measurement(p["price"], 2, ""))
-					ui.Text(percent(p["dayRatio"])).Style(s.TextColor(changeColor(p["dayRatio"])))
+					ui.Row().Style(row, s.Wrap(true)).Children(func() {
+						ui.Text(measurement(p["price"], 2, ""))
+						ui.Text(percent(p["dayRatio"])).Style(s.TextColor(changeColor(p["dayRatio"])))
+					})
 				})
 			}
 		})

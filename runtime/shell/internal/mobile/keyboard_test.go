@@ -10,9 +10,12 @@ import (
 
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 )
 
 func TestShortKeyboard(t *testing.T) {
+	mobile.SetLook(mobile.Material)
+	defer mobile.SetLook(mobile.Automatic)
 	if err := assets.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +120,11 @@ func TestShortKeyboard(t *testing.T) {
 			check(393, 851, draft, true, "Check status")
 			tt.SetInsets(24, 48, 214, 49)
 			check(851, 393, draft, true, "Check status")
+			tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: true})
+			check(851, 393, draft, true, "Check status")
+			if _, ok := tt.Find("Desk controls"); ok {
+				t.Error("the top bar occupies the editor area")
+			}
 			for _, label := range []string{field, "Send message", "Check status"} {
 				item, _ := tt.AccessNamed(label)
 				if b := item.Bounds; b.Y < 24 || b.Y+b.H > 393-214 {
@@ -125,6 +133,9 @@ func TestShortKeyboard(t *testing.T) {
 			}
 			tt.SetInsets(0, 0, 0, 0)
 			check(360, 640, draft, true, "Check status")
+			if _, ok := tt.Find("Appearance"); !ok {
+				t.Error("the top bar did not return with the regular layout")
+			}
 			if _, ok := tt.AccessByRole(ui.RoleHeading, "Personal Agent"); !ok {
 				t.Error("missing regular header")
 			}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -36,6 +37,9 @@ func shorten(text string, limit int) string {
 
 func readingSize() float32 {
 	c := ui.Current()
+	if !assets.HasCustomAppearance() {
+		return c.Theme().FontSize
+	}
 	n := c.Size().Get()
 	size := float32(16)
 	if n.Width >= 700 && n.Height >= 520 {
@@ -57,16 +61,25 @@ func Prose(text string) {
 		return
 	}
 	type typography struct {
-		size float32
-		font string
+		size  float32
+		pixel bool
 	}
-	ui.DynamicOn(func() typography { return typography{readingSize(), ui.Current().Theme().Font} }, func(t typography) {
-		th := &markdown.Theme{FontSize: t.size, LineHeight: 1.35, BlockSpacing: 0.5}
-		if strings.Contains(strings.ToLower(t.font), "zpix") {
-			th.CodeFont = t.font
-			th.StrongWeight = s.Regular
-			for i := range th.Headings {
-				th.Headings[i].Weight = s.Regular
+	ui.DynamicOn(func() typography {
+		id, custom := assets.CustomAppearance.Lookup(ui.Current().Theme())
+		if !custom {
+			return typography{}
+		}
+		return typography{readingSize(), id == "pixel"}
+	}, func(t typography) {
+		var th *markdown.Theme
+		if t.size > 0 {
+			th = &markdown.Theme{FontSize: t.size, LineHeight: 1.35, BlockSpacing: 0.5}
+			if t.pixel {
+				th.CodeFont = "Zpix"
+				th.StrongWeight = s.Regular
+				for i := range th.Headings {
+					th.Headings[i].Weight = s.Regular
+				}
 			}
 		}
 		markdown.View(text, &markdown.Options{
@@ -151,6 +164,8 @@ func body(text string, p *presentation) {
 	drawContent(p.UI, 1)
 }
 
+var dataSize = s.FontSize(func() float32 { return max(14, ui.Current().Theme().FontSize) })
+
 func drawContent(node object, depth int) {
 	if depth > 8 {
 		return
@@ -172,8 +187,10 @@ func drawContent(node object, depth int) {
 	case "Text":
 		Prose(contentText(node))
 	case "Badge":
-		ui.Text(contentText(node)).Style(s.FontSize(14), s.AlignSelf(s.Start),
-			s.Background(color.Alpha(0.08)), s.Padding(4, 8), accent, s.Radius(func() float32 { return ui.Current().Theme().Radius }))
+		// Model-provided status text can wrap. MyGo sidebar badges cannot.
+		ui.Text(contentText(node)).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill), accent,
+			s.Background(color.Alpha(.08)), s.Padding(4, 8), s.Radius(func() float32 { return ui.Current().Theme().Radius }),
+			assets.CustomStyle(s.FontSize(14)))
 	case "Reading", "Metric", "Chip":
 		label := field(node, "label", "name", "key")
 		value := field(node, "value", "text", "reading", "metric")
@@ -186,11 +203,18 @@ func drawContent(node object, depth int) {
 			}
 			group().Style(s.Gap(6), s.Align(align), s.MinWidth(0)).Children(func() {
 				if label != "" {
-					ui.Text(label).Style(caption, s.When(!stacked, s.Width(s.Percent(34))))
+					ui.Text(label).Style(dataSize, caption, s.When(!stacked, s.Width(s.Percent(34))))
 				}
 				if value != "" {
-					ui.Text(value).Style(accent, s.FontSize(readingSize),
-						s.When(!stacked, fill), s.When(kind == "Metric", s.FontSize(24)))
+					ui.Text(value).Style(accent, s.When(!stacked, fill), s.FontSize(func() float32 {
+						if kind != "Metric" {
+							return max(14, readingSize())
+						}
+						if assets.HasCustomAppearance() {
+							return 24
+						}
+						return max(24, ui.Current().Theme().Rem(1.5))
+					}))
 				}
 			})
 		})
@@ -209,7 +233,7 @@ func drawContent(node object, depth int) {
 			drawContent(item, depth+1)
 		}
 	case "Divider":
-		ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
+		ui.Divider()
 	case "Suggestion", "Suggestions", "Row", "Stack", "Readings":
 		nodes := children(node)
 		if kind == "Row" || kind == "Stack" && field(node, "direction") == "horizontal" {

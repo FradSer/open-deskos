@@ -42,6 +42,17 @@ test('the context offers every appearance, so a switch needs no new document', (
   assert.match(style, /font-family:var\(--odk-font\)/)
 })
 
+test('System uses the host font and native corners without Pixel lettering', () => {
+  const tokens = contextTokens()
+  assert.match(tokens['--odk-font'], /^system-ui,/)
+  assert.doesNotMatch(tokens['--odk-font'], /Zpix|Montserrat/)
+  assert.equal(tokens['--odk-radius-card'], '6px')
+  assert.equal(tokens['--odk-accent-blue'], 'AccentColor')
+  assert.equal(tokens['--odk-accent-green'], 'light-dark(#16a34a, #22c55e)')
+  assert.equal(tokens['--odk-accent-red'], 'light-dark(#dc2626, #ef4444)')
+  assert.equal(tokens['--odk-primary'], 'CanvasText')
+})
+
 test('Pixel has square corners and one font', () => {
   const tokens = contextTokens('pixel')
   assert.equal(tokens['--odk-radius-card'], '0px')

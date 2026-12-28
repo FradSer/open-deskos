@@ -133,7 +133,7 @@ func (d *Desk) deviceApp() {
 			p.invalidateControl(true)
 		}
 	})
-	ui.Row().Style(row, s.Justify(s.SpaceBetween), s.NoShrink(true)).Children(func() {
+	ui.Row().Style(splitRow).Children(func() {
 		d.title("Devices")
 		deviceButton("Refresh", func() {
 			d.refresh("camera", true)

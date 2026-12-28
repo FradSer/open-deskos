@@ -14,9 +14,9 @@ let previous = ''
 async function report() {
   const theme = root.dataset.theme
   if (previous === theme || innerWidth < 1) return
-  previous = theme
-  if (theme === 'system') document.querySelector('#draft').value = 'unsent'
   const field = document.querySelector('#draft')
+  if (!previous) field.value = 'unsent'
+  previous = theme
   field.focus()
   const focused = document.activeElement === field
   const faces = theme === 'pixel' ? await document.fonts.load('16px Zpix') : []
@@ -24,7 +24,8 @@ async function report() {
   const denied = await odkPackageData.read('desk.private')
   odkPackageData.publish({
     draft: field.value, theme, focused, inert: root.inert, scheme: getComputedStyle(root).colorScheme,
-    radius: getComputedStyle(root).borderTopLeftRadius, pixelFont: faces.length === 1 && faces[0].status === 'loaded',
+    radius: getComputedStyle(root).borderTopLeftRadius, font: getComputedStyle(root).fontFamily,
+    pixelFont: faces.length === 1 && faces[0].status === 'loaded',
     allowed: allowed.reading?.value, denied: denied.error,
     isolated: self.origin === 'null' && !window.odkPlatform,
   })

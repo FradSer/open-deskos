@@ -63,10 +63,22 @@ Feature: Personal Agent in a native MyGo window
     And message controls wait for the current conversation before a manual retry
     And the Shell never replays an operation or applies a receipt from the previous connection
 
+  Scenario: System uses the MyGo controls and text size
+    Given the owner opens Personal Agent with the System appearance
+    When the host changes its text size or color scheme
+    Then the header status and composer controls match the MyGo controls
+    And the header has no extra border or background
+    And generated status labels follow the host size and wrap long text
+    When the owner selects Pixel and then System
+    Then the native styles return and the draft stays available
+
   Scenario: Native appearance and compact input
     Given a compact or wide Shell with default, Pixel, Instrument, Border Beam or Liquid Glass appearance
     When a long task title, multilingual message or unavailable state arrives
     Then the header and fixed composer stay inside the available space
+    And the Command Menu and recovery buttons fit at twice the system text size
+    And the disconnected status and draft notice stay readable at twice the system text size
+    And a short pane omits repeated status text to keep reply and recovery actions visible
     And voice, keyboard, navigation and recovery controls keep accessible names
     And reduced motion leaves status readable without animation
 
@@ -170,6 +182,7 @@ Feature: Personal Agent in a native MyGo window
     Given the label of a generated metric uses a smaller size than its value
     When the conversation presents both on one line
     Then the first lines share the same baseline
+    And the value stays larger than its label with enlarged system text
     And the label and value stay on separate lines in a narrow view
 
   Scenario: Align the message field and send icon

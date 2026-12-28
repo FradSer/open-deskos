@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -137,11 +138,12 @@ func (a *Screen) checkStatus() {
 }
 
 var (
-	control = s.Of(s.MinHeight(44), s.MinWidth(44), s.FontSize(15))
+	control = s.Of(s.MinHeight(44), s.MinWidth(44), assets.CustomStyle(s.FontSize(15)))
 	row     = s.Of(s.Align(s.Center), s.Gap(8), s.MinWidth(0))
 	fill    = s.Of(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
 	stack   = s.Of(s.Align(s.Stretch), s.Gap(8), s.MinWidth(0))
-	caption = s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+	caption = s.Of(s.TextColor(s.Palette.TextMuted), assets.CustomStyle(s.FontSize(14)))
+	heading = s.Of(s.FontWeight(s.Semibold), assets.CustomStyle(s.FontWeight(s.Regular), s.FontSize(18)))
 )
 
 func (a *Screen) iconButton(icon, fallback, label string, primary bool, click func()) ui.Element {
@@ -155,7 +157,7 @@ func (a *Screen) iconButton(icon, fallback, label string, primary bool, click fu
 	} else {
 		button = ui.Button(text)
 	}
-	button.Style(control, s.Padding(8), s.NoShrink(true)).Label(label).Tooltip(label).OnClick(click)
+	button.Style(control, assets.CustomStyle(s.Padding(8))).Label(label).Tooltip(label).OnClick(click)
 	if a.Icon != nil {
 		button.Children(func() { a.Icon(icon) })
 	}
@@ -211,6 +213,20 @@ func availableHeight() float32 {
 	return c.Size().Get().Height - insets.Top - insets.Bottom
 }
 
+// Reserve the height for controls and wrapped commands on short displays.
+func roomForDetails() bool {
+	return availableHeight() >= ui.Current().Theme().Rem(18)
+}
+
+// A wide desktop can still give the Agent a narrow pane.
+func roomForActions(row ui.Element) func() bool {
+	size := row.Size()
+	return func() bool {
+		w := size.Get().Width
+		return roomForDetails() && (w == 0 || w >= ui.Current().Theme().Rem(18))
+	}
+}
+
 func (a *Screen) compactLink() bool {
 	return a.link.Get() && availableHeight() < 360
 }
@@ -235,25 +251,32 @@ func (a *Screen) threadBack(target string) {
 }
 
 func (a *Screen) header() {
-	ui.Row().Style(row, s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(56), s.Align(s.Start)).Children(func() { a.threadBack("back") })
+	header := ui.Row().Style(row, s.Justify(s.Center), s.NoShrink(true))
+	side := s.When(roomForActions(header), s.MinWidth(56))
+	header.Children(func() {
+		ui.Box().Style(side, s.Align(s.Start)).Children(func() { a.threadBack("back") })
 		ui.Column().Style(fill, s.Align(s.Center), s.Gap(4)).Children(func() {
 			if a.Avatar != nil {
-				ui.DynamicOn(a.phase, func(phase string) { a.Avatar(phase) })
+				ui.Show(roomForDetails, func() {
+					ui.DynamicOn(a.phase, func(phase string) { a.Avatar(phase) })
+				})
 			}
-			ui.Column().Style(s.MaxWidth(s.Fill), s.MinHeight(44), s.Justify(s.Center), s.Align(s.Center), s.Padding(4, 8), s.Gap(2),
-				s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+			ui.Column().Style(s.MaxWidth(s.Fill), s.MinHeight(44), s.Justify(s.Center), s.Align(s.Center), s.Gap(2),
+				assets.CustomStyle(s.Padding(4, 8), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)),
 				s.Radius(func() float32 { return ui.Current().Theme().Radius })).Children(func() {
-				ui.Text(a.name).Role(ui.RoleHeading).Level(1).Style(s.FontSize(18), s.TextAlign(s.Center), s.MaxLines(1))
+				ui.Text(a.name).Role(ui.RoleHeading).Level(1).Style(heading, s.TextAlign(s.Center), s.MaxLines(1))
 				state := ui.NewMemo(a.caption)
-				ui.Show(func() bool { return state.Get() != "" }, func() {
-					ui.Text(state).Role(ui.RoleStatus).Style(caption, s.TextAlign(s.Center), s.MaxLines(1))
+				ui.Show(func() bool {
+					text := state.Get()
+					return text != "" && (roomForDetails() || !strings.HasPrefix(a.notice.Get(), text))
+				}, func() {
+					ui.Text(state).Role(ui.RoleStatus).Style(caption, s.TextAlign(s.Center), s.MaxLines(2))
 				})
 			})
 		})
-		ui.Box().Style(s.Width(56), s.Align(s.End)).Children(func() {
+		ui.Box().Style(side, s.Align(s.End)).Children(func() {
 			ui.Show(func() bool { f := a.frame.Get(); return f.botsAvailable() && f.State != "recording" }, func() {
-				ui.Button("Bots").Style(control, s.PaddingX(8)).Label(func() string {
+				ui.Button("Bots").Style(control, assets.CustomStyle(s.PaddingX(8))).Label(func() string {
 					if a.bots.unread.Get() > 0 {
 						return "Bots · New result"
 					}
@@ -286,7 +309,7 @@ func (a *Screen) View() {
 		OnKey(func(k ui.KeyEvent) bool { return k.Key == ui.KeyEscape && k.Mods == 0 && !k.Repeat && a.Back() }).
 		Children(func() {
 			ui.Column().Style(stack, s.Width(s.Fill), s.MaxWidth(1040), s.Height(s.Fill), s.MinHeight(0), s.Padding(8, 12),
-				s.When(a.compactLink, s.PaddingY(0), s.Gap(4))).Children(func() {
+				s.When(func() bool { return a.compactLink() || !roomForDetails() }, s.PaddingY(0), s.Gap(4))).Children(func() {
 				ui.Show(func() bool { return a.bots.mode.Get() != "" }, a.botsView, func() {
 					ui.Show(a.compactLink, a.compactHeader, a.header)
 					a.conversation()

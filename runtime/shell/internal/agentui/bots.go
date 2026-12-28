@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -341,7 +342,7 @@ func (a *Screen) botsView() {
 				default:
 					return "Bots"
 				}
-			}).Style(fill, s.FontSize(18), s.MaxLines(2)).Role(ui.RoleHeading)
+			}).Style(fill, heading, s.MaxLines(2)).Role(ui.RoleHeading)
 			if mode == "chat" && !strings.HasPrefix(key, "room:") {
 				ui.Button("Edit").Style(control).Disabled(func() bool {
 					r := b.detail.Get()
@@ -478,7 +479,7 @@ func (a *Screen) profileView(p *botProfile, room bool) {
 						label := bot.Name + " @" + bot.ID
 						ui.Checkbox(checked, "").Label(label).Style(control).
 							Disabled(func() bool { return p.saving.Get() || !checked.Get() && len(p.selected()) >= 4 })
-						ui.Text(label).Style(fill, s.FontSize(16))
+						ui.Text(label).Style(fill, assets.CustomStyle(s.FontSize(16)))
 					})
 				}
 			}
@@ -498,7 +499,7 @@ func (a *Screen) profileView(p *botProfile, room bool) {
 				}
 			}).Label("Avatar").Style(s.Direction(s.Horizontal), s.Wrap(true), s.Gap(8))
 			ui.Text("Role").Style(caption)
-			ui.TextArea(p.role).Lines(3, 6).Label("Bot role").Style(s.MinWidth(0), s.FontSize(16)).Disabled(p.saving)
+			ui.TextArea(p.role).Lines(3, 6).Label("Bot role").Style(s.MinWidth(0), assets.CustomStyle(s.FontSize(16))).Disabled(p.saving)
 		}
 		save := "Save"
 		if room {

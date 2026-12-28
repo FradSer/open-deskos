@@ -12,6 +12,90 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func checkFace(t *testing.T, tt *ui.Tester, name string, want s.Color) {
+	t.Helper()
+	r := touchArea(t, tt, name)
+	got := tt.Image().RGBAAt(int(r.X)+5, int(r.Center().Y))
+	if got.R != want.R || got.G != want.G || got.B != want.B {
+		t.Errorf("%s face %v, want %v", name, got, want)
+	}
+}
+
+func TestSystemUsesMyGoControls(t *testing.T) {
+	d, tt := newDeskTest(t, 1280, 776, "", true)
+	ref := ui.NewTester(func() {
+		ui.Column().Style(s.Align(s.Start)).Children(func() {
+			ui.Text("Open DeskOS")
+			ui.ProgressBar(.5).Label("Progress")
+		})
+	}, 320, 120)
+	defer ref.Close()
+	for _, dark := range []bool{false, true} {
+		d.selected.Set("pixel")
+		tt.Frame()
+		d.selected.Set("system")
+		prefs := ui.Preferences{TextScale: 1.4, Accent: s.Hex("#0562a1"), HighContrast: dark}
+		for _, view := range []*ui.Tester{tt, ref} {
+			view.SetDark(dark)
+			view.SetPreferences(prefs)
+			view.Frame()
+		}
+		want := ui.LightTheme()
+		if dark {
+			want = ui.DarkTheme()
+		}
+		want = want.WithPreferences(prefs)
+		if got, expected := touchArea(t, tt, "Open DeskOS").W, touchArea(t, ref, "Open DeskOS").W; got != expected {
+			t.Errorf("toolbar text width %v, MyGo text %v", got, expected)
+		}
+		if got, expected := touchArea(t, tt, "Year elapsed").H, touchArea(t, ref, "Progress").H; got != expected {
+			t.Errorf("progress height %v, MyGo progress %v", got, expected)
+		}
+		checkFace(t, tt, "Personal Agent", want.Background)
+		const tile = "Open Year progress"
+		checkFace(t, tt, tile, want.Surface)
+		if err := tt.Hover(tile); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		checkFace(t, tt, tile, want.SurfaceHover)
+		tt.MoveTo(ui.Point{})
+		tt.Frame()
+	}
+	checkUI(t, tt)
+}
+
+func TestSystemAppControls(t *testing.T) {
+	d, tt := newDeskTest(t, 1280, 776, "system", true)
+	heading := touchArea(t, tt, "Year progress")
+	tt.SetPreferences(ui.Preferences{TextScale: 1.5})
+	tt.Frame()
+	if got := touchArea(t, tt, "Year progress"); got.H <= heading.H {
+		t.Errorf("Widget heading did not grow: %v to %v", heading, got)
+	}
+	activate(t, tt, "Open Agent Sessions")
+	theme := ui.LightTheme()
+	for _, control := range []struct {
+		name string
+		face s.Color
+	}{{"Review the weekly report", theme.Surface}, {"Back", theme.Background}} {
+		label := control.name
+		button, ok := tt.AccessByRole(ui.RoleButton, label)
+		if !ok || !button.Focusable || button.Bounds.H < 44 {
+			t.Fatalf("missing control %q: %v", label, button.Bounds)
+		}
+		checkFace(t, tt, label, control.face)
+		tt.MoveTo(button.Bounds.Center())
+		tt.Frame()
+		checkFace(t, tt, label, theme.SurfaceHover)
+	}
+	fingerSwipe(tt, touchArea(t, tt, "Back").Center(), 0, -120, false)
+	if d.app.Peek() != "" || !tt.Focused("Open Agent Sessions") {
+		t.Fatal("Back did not restore focus")
+	}
+	checkUI(t, tt)
+}
+
 func TestAppearanceFollowsPlatformAndRemembersPixel(t *testing.T) {
 	if err := assets.Load(); err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/FradSer/open-deskos/runtime/shell/internal/desk"
 	"github.com/FradSer/open-deskos/runtime/shell/internal/packages"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -48,14 +49,7 @@ func (h *host) mount(id, revision string, theme ui.Reader[string], back func()) 
 	ctx, cancel := context.WithCancel(context.Background())
 	doc := packages.Object{"appId": id, "revision": revision, "token": token, "returnHome": back != nil, "displayOnly": back == nil}
 	radius := func() string {
-		v := c.Theme().Radius * 2
-		switch theme.Get() {
-		case "pixel":
-			v = 0
-		case "border-beam", "instrument", "liquid-glass":
-			v = 26
-		}
-		return fmt.Sprintf("%.2fpx", v)
+		return fmt.Sprintf("%gpx", desk.TileRadius(theme.Get(), c.Theme()))
 	}
 	var timeout func()
 	release := func() {

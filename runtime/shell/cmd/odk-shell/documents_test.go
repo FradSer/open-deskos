@@ -51,16 +51,16 @@ func checkDocument() error {
 		return err
 	}
 	h := &host{packages: server}
-	theme := ui.NewSignal("system")
+	sequence := []string{"system", "pixel", "system"}
+	step := 0
+	theme := ui.NewSignal(sequence[step])
 	visible := ui.NewSignal(false)
-	var phase string
 	widget := false
 	outcome := errors.New("did not receive package result")
 	finish := func(err error) { outcome = err; mygo.App.Quit() }
 	event := func(name string, args []any) {
 		h.ui.Post(func() {
 			if name == "ready" {
-				phase = "system"
 				visible.Set(true)
 				return
 			}
@@ -69,20 +69,21 @@ func checkDocument() error {
 				return
 			}
 			data, _ := args[0].(packages.Object)
-			if name == "released" && phase == "closing" && data["late"] == "frame-inactive" {
+			if name == "released" && step == len(sequence) && data["late"] == "frame-inactive" {
 				if widget && data["mounts"] == float64(2) {
 					finish(nil)
 					return
 				}
 				if !widget && data["mounts"] == float64(1) {
 					widget = true
-					phase = "system"
-					theme.Set(phase)
+					step = 0
+					theme.Set(sequence[step])
 					visible.Set(true)
 					return
 				}
 			}
-			if name != "report" || data["theme"] != phase || data["draft"] != "unsent" || data["allowed"] != float64(7) || data["denied"] != "data-not-granted" || data["isolated"] != true {
+			phase := theme.Peek()
+			if step == len(sequence) || name != "report" || data["theme"] != phase || data["draft"] != "unsent" || data["allowed"] != float64(7) || data["denied"] != "data-not-granted" || data["isolated"] != true {
 				finish(fmt.Errorf("unexpected %q in %q: %v", name, phase, data))
 				return
 			}
@@ -91,16 +92,21 @@ func checkDocument() error {
 				return
 			}
 			if phase == "system" {
-				phase = "pixel"
-				theme.Set(phase)
-				return
-			}
-			if data["radius"] != "0px" || data["pixelFont"] != true {
+				font, _ := data["font"].(string)
+				if data["radius"] != fmt.Sprintf("%gpx", h.ui.Theme().Radius) || !strings.HasPrefix(font, "system-ui") {
+					finish(fmt.Errorf("system radius %v, font %q", data["radius"], font))
+					return
+				}
+			} else if data["radius"] != "0px" || data["pixelFont"] != true {
 				finish(fmt.Errorf("pixel radius %v, font loaded %v", data["radius"], data["pixelFont"]))
 				return
 			}
-			phase = "closing"
-			visible.Set(false)
+			step++
+			if step == len(sequence) {
+				visible.Set(false)
+			} else {
+				theme.Set(sequence[step])
+			}
 		})
 	}
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
@@ -118,7 +124,7 @@ func checkDocument() error {
 				}
 				h.mount(id, strings.Repeat("a", 32), theme, back)
 			})
-			h.ui.After(12*time.Second, func() { finish(fmt.Errorf("document timeout during %q", phase)) })
+			h.ui.After(12*time.Second, func() { finish(fmt.Errorf("document timeout at step %d (%s)", step, theme.Peek())) })
 			h.client, err = service.Start("testdata", true, event)
 			if err != nil {
 				finish(err)

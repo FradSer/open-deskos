@@ -13,7 +13,76 @@ import (
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 )
+
+func TestAndroidSystemTopBar(t *testing.T) {
+	if err := assets.Load(); err != nil {
+		t.Fatal(err)
+	}
+	mobile.SetLook(mobile.Material)
+	defer mobile.SetLook(mobile.Automatic)
+	d, push := NewDesk(t.TempDir(), nil, nil)
+	tt := ui.NewTester(d.View, 320, 560)
+	defer tt.Close()
+	tt.SetWindowActive(true)
+	check := func(title string) {
+		t.Helper()
+		tt.Advance(150 * time.Millisecond)
+		bar, ok := tt.Find("Desk controls")
+		if !ok || bar.H != 56 || !tt.HasText(title) {
+			t.Fatalf("expected Material bar with %q, got %v %q", title, bar, tt.Texts())
+		}
+		for _, label := range []string{"Show desk", "Appearance"} {
+			button, ok := tt.AccessByRole(ui.RoleButton, label)
+			if !ok || button.Bounds.H < 44 || button.Bounds.W < 44 || button.Bounds != button.UnclippedBounds {
+				t.Errorf("missing or clipped %q: %v", label, button.Bounds)
+			}
+		}
+	}
+	check("Open DeskOS")
+	tt.Resize(396, 760)
+	tt.Advance(time.Second)
+	if tt.HasExactText(tt.Now().Format("15:04")) {
+		t.Error("top bar duplicates the Android clock")
+	}
+	press := func(label string, key ui.Key) {
+		t.Helper()
+		if err := tt.Focus(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, key)
+		tt.Advance(200 * time.Millisecond)
+	}
+	if err := tt.Focus("Appearance"); err != nil {
+		t.Fatal(err)
+	}
+	for _, theme := range []string{"Pixel", "System"} {
+		tt.Key(0, ui.KeyEnter)
+		tt.Advance(200 * time.Millisecond)
+		press(theme, ui.KeySpace)
+		press("Done", ui.KeyEnter)
+		if !tt.Focused("Appearance") {
+			t.Fatalf("lost keyboard focus after selecting %s", theme)
+		}
+	}
+	push([]byte(`{"revision":1,"home":true,"frame":{"state":"idle","textInput":true}}`))
+	check("Open DeskOS")
+	wide, _ := tt.Find("Open DeskOS")
+	tt.Resize(320, 560)
+	check("Open DeskOS")
+	if narrow, ok := tt.Find("Open DeskOS"); !ok || narrow.W < wide.W {
+		t.Errorf("truncated Material title: got %v, need %v", narrow, wide)
+	}
+	push([]byte(`{"revision":2,"home":true,"development":true,"frame":{"state":"idle","textInput":true}}`))
+	tt.SetPreferences(ui.Preferences{TextScale: 1.5})
+	check("Development")
+	tt.SetPreferences(ui.Preferences{TextScale: 2})
+	check("Development")
+	if got, ok := tt.Find("Home settings"); !ok || got.W < 44 || got.H < 44 {
+		t.Errorf("missing Home settings %v", got)
+	}
+}
 
 // Exercise the same mobile bindings that the Android entry point installs.
 // The in-memory surface runs without an attached device or a model.

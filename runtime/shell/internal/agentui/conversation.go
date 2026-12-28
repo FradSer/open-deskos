@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -96,10 +97,10 @@ func bubble(owner bool) ui.Element {
 	if owner {
 		background = s.Palette.Accent.Alpha(.12)
 	}
-	return ui.Column().Style(stack, s.MaxWidth(s.Percent(94)), s.Padding(12, 16),
-		s.Radius(func() float32 { return ui.Current().Theme().Radius }),
-		s.Background(background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-		s.AlignSelf(s.Start), s.When(owner, s.AlignSelf(s.End))).
+	return ui.Column().Style(stack, s.MaxWidth(s.Percent(94)), s.AlignSelf(s.Start),
+		s.When(owner, s.AlignSelf(s.End), s.Background(s.Palette.Surface), s.Padding(8, 12)),
+		assets.CustomStyle(s.Padding(12, 16), s.Background(background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)),
+		s.Radius(func() float32 { return ui.Current().Theme().Radius })).
 		Role(ui.RoleGroup)
 }
 
@@ -163,7 +164,7 @@ func (a *Screen) sourceRow(src source, ref reference, preview string) {
 			if a.Icon != nil {
 				a.Icon("terminal-2")
 			}
-			ui.Text(title).Style(fill, s.FontSize(15))
+			ui.Text(title).Style(fill, assets.CustomStyle(s.FontSize(15)))
 		})
 		if !ref.valid() {
 			return

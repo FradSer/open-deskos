@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
+	"github.com/FradSer/open-deskos/runtime/shell/internal/agentui"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,7 +45,8 @@ func TestNativeMissingReplyAuthority(t *testing.T) {
 
 func TestNativeCompactReplyAndSlashCommands(t *testing.T) {
 	d := makeDesk(t, 320, 340, ready(nil))
-	d.agent.Name("An unusually long Agent name, including 中文 characters")
+	const name = "An unusually long Agent name, including 中文 characters"
+	d.agent.Name(name)
 	source := taskUpdate("original")
 	task := strings.Repeat("Long title ", 7)
 	source["sources"].([]rec)[0]["sessionName"] = task
@@ -53,20 +57,23 @@ func TestNativeCompactReplyAndSlashCommands(t *testing.T) {
 	}
 	d.click("Reply to " + task)
 	d.Type("/")
-	for _, label := range []string{"/login", "/model", "/thinking", "Cancel reply", "Send message"} {
-		box := d.box(label)
-		if box.X < 0 || box.X+box.W > 321 || box.Y < 0 || box.Y+box.H > 341 || box.H < 44 {
-			t.Errorf("%s clipped %+v", label, box)
+	check := func(labels ...string) {
+		t.Helper()
+		for _, scale := range []float32{1, 2, 28 / ui.LightTheme().FontSize} {
+			d.SetPreferences(ui.Preferences{TextScale: scale})
+			d.Frame()
+			for _, label := range labels {
+				box := d.box(label)
+				if box.X < 0 || box.X+box.W > 321 || box.Y < 0 || box.Y+box.H > 341 || box.H < 44 {
+					t.Errorf("%s clipped at scale %.1f: %+v", label, scale, box)
+				}
+			}
 		}
 	}
+	check("/login", "/model", "/thinking", "Cancel reply", "Send message", "Message "+name)
 	d.status(rec{"state": "unavailable"})
 	d.expect("Check status")
-	for _, label := range []string{"Cancel reply", "Send message", "Check status"} {
-		box := d.box(label)
-		if box.X < 0 || box.X+box.W > 321 || box.Y < 0 || box.Y+box.H > 341 || box.H < 44 {
-			t.Errorf("%s offline clipped %+v", label, box)
-		}
-	}
+	check("Cancel reply", "Send message", "Check status", "Message "+name)
 }
 
 func TestNativeEarlierBatchesRetainPosition(t *testing.T) {
@@ -171,5 +178,66 @@ func TestNativeReadOnlyVoiceLink(t *testing.T) {
 		d.Frame()
 		d.click("Send message")
 		d.request("text", 0, "Private mobile draft")
+	}
+}
+
+func TestNativeOfflineStatusFitsPane(t *testing.T) {
+	if err := assets.Load(); err != nil {
+		t.Fatal(err)
+	}
+	normal, large := ui.LightTheme(), ui.LightTheme()
+	normal.FontSize, large.FontSize = 21, 28
+	for _, size := range []struct{ window, height, pane float32 }{{393, 851, 369}, {320, 480, 296}, {1280, 776, 338}} {
+		d := &desk{t: t, agent: agentui.New(nil)}
+		if size.window < 400 {
+			d.agent.UseDisplayLink()
+		}
+		d.agent.Status(ready(rec{"voiceInput": false}))
+		d.agent.Icon = func(name string) { ui.Icon(assets.Icon(name, false)).Style(s.Size(24)) }
+		d.agent.Avatar = func(string) { ui.Box().Style(s.Size(48)).Label("Avatar") }
+		var c *ui.Context
+		d.Tester = ui.NewTester(func() {
+			c = ui.Current()
+			ui.Column().Style(s.Width(size.pane), s.Height(s.Fill)).Children(d.agent.View)
+		}, size.window, size.height)
+		t.Cleanup(d.Close)
+		const field = "Message Personal Agent"
+		d.input(field, "Draft")
+		d.status(rec{"state": "unavailable", "voiceInput": false})
+		d.SetPreferences(ui.Preferences{TextScale: 2})
+		for _, theme := range []*ui.Theme{normal, large, pixelTheme().WithPreferences(c.Preferences()), nil} {
+			c.SetTheme(theme)
+			d.Frame()
+			d.Frame()
+			const notice = "Connection unavailable. Your draft is kept."
+			d.expect(notice, "Check status")
+			if size.height >= 700 {
+				d.expect("Avatar")
+			}
+			var style s.Attr
+			if c.Theme().Font == "Zpix" {
+				style = s.FontSize(14)
+			}
+			texts := []string{notice}
+			if size.height >= 700 || d.HasExactText("Connection unavailable") {
+				texts = append(texts, "Connection unavailable")
+			}
+			for _, text := range texts {
+				box := d.box(text)
+				want := c.ShapeText(text, style, box.W).Height
+				if box.H+0.5 < want {
+					t.Errorf("%q clipped in %.0f pane with %q: %v, need %.1f high", text, size.pane, c.Theme().Font, box, want)
+				}
+			}
+			if !d.Focused(field) || d.access(field).Value != "Draft" {
+				t.Error("lost the draft or input focus")
+			}
+		}
+		d.focus("Check status")
+		d.SetPreferences(ui.Preferences{TextScale: 1})
+		d.Frame()
+		if !d.Focused("Check status") {
+			t.Error("the recovery button lost keyboard focus after resizing")
+		}
 	}
 }

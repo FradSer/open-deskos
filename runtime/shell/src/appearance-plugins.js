@@ -11,8 +11,6 @@ const FONTS = {
 }
 
 const SHARED_TOKENS = {
-  ...colors.instrument,
-  '--odk-radius-card': '36px',
   '--odk-radius-pill': '999px',
   '--odk-status-control-h': '44px',
   '--odk-space-1': '4px',
@@ -45,13 +43,15 @@ const themes = {
     tokens: { '--odk-radius-card': '32px' } },
 }
 const systemAppearance = {
-  theme: DEFAULT_THEME, name: 'System', faces: ['noto-sans-sc', 'zpix'], extra: 'color-scheme:light dark;',
+  theme: DEFAULT_THEME, name: 'System', faces: ['noto-sans-sc'], extra: 'color-scheme:light dark;',
   tokens: {
-    ...SHARED_TOKENS, ...CELL_TOKENS, '--odk-font': 'system-ui, "Noto Sans SC", "Zpix", sans-serif',
+    ...SHARED_TOKENS, ...CELL_TOKENS, '--odk-font': 'system-ui, "Noto Sans SC", sans-serif',
     '--odk-primary': 'CanvasText', '--odk-bg': 'Canvas', '--odk-surface': 'Canvas',
     '--odk-elevated': 'ButtonFace', '--odk-button': 'ButtonFace', '--odk-stroke': 'ButtonBorder',
     '--odk-stroke-focus': 'Highlight', '--odk-secondary': 'GrayText', '--odk-secondary-strong': 'GrayText',
-    '--odk-accent-blue': 'AccentColor', '--odk-radius-card': '10px',
+    '--odk-accent-blue': 'AccentColor', '--odk-radius-card': '6px',
+    '--odk-accent-green': 'light-dark(#16a34a, #22c55e)',
+    '--odk-accent-red': 'light-dark(#dc2626, #ef4444)',
   },
 }
 
@@ -60,7 +60,8 @@ function createAppearancePlugins() {
     manifest: { schemaVersion: 1, id: 'odk.theme.' + theme, name: rule.name, version: '1.0.0', kind: 'surface',
       host: 'shell-ui', provides: [{ interface: 'odk:theme/' + theme + '/v1' }], requires: [], permissions: [] },
     appearance: { theme, extra: '', ...rule, faces: [...rule.faces],
-      tokens: { ...SHARED_TOKENS, ...CELL_TOKENS, '--odk-font': font, ...colors[theme], ...rule.tokens } },
+      tokens: { ...SHARED_TOKENS, ...CELL_TOKENS, '--odk-font': font, '--odk-radius-card': '36px',
+        ...colors.instrument, ...colors[theme], ...rule.tokens } },
   }))
 }
 
@@ -77,7 +78,7 @@ function validateAppearanceReplacement(raw) {
     || value.theme !== original.appearance.theme
     || JSON.stringify(value.faces) !== JSON.stringify(original.appearance.faces) || (value.extra || '') !== original.appearance.extra
     || !value.tokens || typeof value.tokens !== 'object' || Array.isArray(value.tokens)
-    || Object.entries(value.tokens).some(([key, color]) => !Object.hasOwn(SHARED_TOKENS, key) || !SHARED_TOKENS[key].startsWith('#')
+    || Object.entries(value.tokens).some(([key, color]) => !Object.hasOwn(colors.instrument, key)
       || typeof color !== 'string' || !/^#(?:[a-f0-9]{3}|[a-f0-9]{4}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(color))) throw Error('invalid appearance replacement contract')
   if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 128) throw Error('invalid appearance name')
   return manifest

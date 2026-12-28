@@ -3,6 +3,7 @@ package desk
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -166,6 +167,37 @@ func drawPixelDial(p *ui.Painter, r ui.Rect, t timer, color s.Color) {
 	}
 }
 
+func (d *Desk) focusDurations(controls s.Attr) {
+	minutes := []int{15, 25, 45}
+	labels := make([]string, len(minutes))
+	for i, m := range minutes {
+		labels[i] = fmt.Sprintf("%d min", m)
+	}
+	choose := func(m int) {
+		t := d.timer.Peek()
+		if t.mode == "idle" && t.focus != m*60 {
+			t.focus = m * 60
+			d.timer.Set(t.prepare("Focus"))
+		}
+	}
+	ui.Show(d.system, func() {
+		selected := ui.NewSignal(slices.Index(minutes, d.timer.Peek().focus/60))
+		group := ui.Segmented(selected, labels...)
+		group.Label("Focus duration").Style(s.Width(s.Fill), s.MaxWidth(330), s.Wrap(true))
+		ui.Watch(selected.Get, func(i, _ int) { choose(minutes[i]) })
+		for i := range minutes {
+			d.remoteTarget(group.Choice(i).Style(s.Grow(1), s.MinWidth(s.MaxContent), s.MinHeight(44), s.PaddingX(4)), func() { selected.Set(i) })
+		}
+	}, func() {
+		ui.Row().Style(controls).Label("Focus duration").Children(func() {
+			for i, m := range minutes {
+				d.button(labels[i], func() { choose(m) }).
+					Style(s.When(func() bool { return d.timer.Get().focus == m*60 }, s.BorderColor(s.Palette.Accent), s.BorderWidth(2)))
+			}
+		})
+	})
+}
+
 func (d *Desk) timerView() {
 	c := ui.Current()
 	d.title("Pomodoro")
@@ -186,17 +218,7 @@ func (d *Desk) timerView() {
 			t := d.timer.Peek()
 			controls := s.Of(row, s.Width(s.Fill), s.Wrap(true), s.Justify(s.Center))
 			if mode == "idle" {
-				ui.Row().Style(controls).Label("Focus duration").Children(func() {
-					for _, m := range []int{15, 25, 45} {
-						d.button(fmt.Sprintf("%d min", m), func() {
-							t := d.timer.Peek()
-							if t.mode == "idle" {
-								t.focus = m * 60
-								d.timer.Set(t.prepare("Focus"))
-							}
-						}).Style(s.When(func() bool { return d.timer.Get().focus == m*60 }, s.BorderColor(s.Palette.Accent), s.BorderWidth(2)))
-					}
-				})
+				d.focusDurations(controls)
 			}
 			ui.Row().Style(controls).Children(func() {
 				action := map[string]string{"idle": "Start", "running": "Pause", "paused": "Resume", "completed": "Continue"}[mode]
