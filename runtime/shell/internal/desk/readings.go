@@ -162,8 +162,8 @@ func (d *Desk) widgetHeading(name, icon string, cell float32) {
 	ui.Row().Style(row, s.Gap(6)).Children(func() {
 		d.icon(icon, min(24, cell*.105)).Style(s.TextColor(s.Palette.TextMuted))
 		ui.Text(name).Style(grow, line, s.Dynamic(func() s.Attr {
-			return iconLabel(d.dataSize(min(20, max(14, cell*.074))))
-		}), labelEdge(name), d.heading())
+			return iconText(name, d.dataSize(min(20, max(14, cell*.074))))
+		}), d.heading())
 	})
 }
 
@@ -214,7 +214,7 @@ func (d *Desk) readingApp(id string) {
 						ui.Row().Style(row, s.Wrap(true), s.MinHeight(44)).Children(func() {
 							d.icon("weather-"+day.text("sky"), 24)
 							ui.Text(date.Format("Mon, Jan 2")).Style(iconLabel(0))
-							ui.Text(day.text("condition")).Style(iconLabel(0), muted, labelEdge(day.text("condition")))
+							ui.Text(day.text("condition")).Style(iconText(day.text("condition"), 0), muted)
 							ui.Spacer()
 							ui.Text(dailyRange(day)).Style(iconLabel(0))
 						})

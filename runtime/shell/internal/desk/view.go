@@ -533,7 +533,7 @@ func (d *Desk) catalogView() {
 				count++
 				d.target(ui.Button("").Label("Open "+app.name).Style(row, s.MinHeight(48), s.Justify(s.Start)), func() { d.open(app.id) }).Children(func() {
 					d.icon(app.icon, 22)
-					ui.Text(app.name).Style(iconLabel(0), labelEdge(app.name))
+					ui.Text(app.name).Style(iconText(app.name, 0))
 					ui.Spacer()
 					if state != "" {
 						d.hint(state)

@@ -16,6 +16,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const customFont = "Noto Sans SC"
+
 var themes = []struct{ id, name string }{
 	{"system", "System"}, {"pixel", "Pixel"}, {"instrument", "Instrument"}, {"border-beam", "Border Beam"}, {"liquid-glass", "Liquid Glass"},
 }
@@ -88,7 +90,7 @@ func customTheme(id string, override map[string]string) *ui.Theme {
 	t.Border, t.BorderStrong = color("stroke"), color("stroke-focus")
 	t.Text, t.TextMuted = color("primary"), color("secondary-strong")
 	t.Danger, t.Success = color("accent-red"), color("accent-green")
-	t.Font, t.FontSize, t.Radius = "Noto Sans SC", 16, 12
+	t.Font, t.FontSize, t.Radius = customFont, 16, 12
 	t = t.WithAccent(color("accent-blue"))
 	if id == "pixel" {
 		t.Font, t.Radius, t.FontSize = "Zpix", 0, 16
@@ -195,23 +197,38 @@ func (a *appearance) numeral() s.Attr {
 	})
 }
 
-// Center capitals beside the icon. Core Text and Pango report different
-// cap heights for Zpix. Use its full twelve-unit grid and reserve the one
-// row that capitals and digits extend below the baseline.
 func iconLabel(size float32) s.Attr {
+	return iconText("", size)
+}
+
+func iconText(text string, size float32) s.Attr {
+	cjk := strings.ContainsFunc(text, ideographic)
 	return s.Of(s.FontSize(size), s.TextBoxTrim(s.TrimBoth), s.Dynamic(func() s.Attr {
 		theme := ui.Current().Theme()
+		em := cmp.Or(size, theme.FontSize)
 		if theme.Font == "Zpix" {
-			return s.Of(s.TextBoxEdge(s.EdgeText), s.PaddingBottom(cmp.Or(size, theme.FontSize)/12))
+			edge := s.TextBoxEdge(s.EdgeText)
+			if cjk {
+				edge = ideographicEdge()
+			}
+			// Reserve the row below the baseline in the twelve-unit grid.
+			return s.Of(edge, s.PaddingBottom(em/12))
 		}
-		return s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic)
+		// Noto Sans SC and Pango's system fonts center both scripts in
+		// the cap box. Other CJK fallbacks use the ideographic box.
+		if !cjk || theme.Font == customFont || runtime.GOOS == "linux" {
+			return s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic)
+		}
+		if runtime.GOOS == "windows" {
+			// DirectWrite's fallback ink sits about 1/28 em above center.
+			// A centered row moves the text by half the added padding.
+			return s.Of(ideographicEdge(), s.PaddingTop(em/14))
+		}
+		return ideographicEdge()
 	}))
 }
 
-func labelEdge(text string) s.Attr {
-	if !strings.ContainsFunc(text, ideographic) {
-		return s.Attr{}
-	}
+func ideographicEdge() s.Attr {
 	// Core Text gives the fallback em box less descent than the text line.
 	if runtime.GOOS == "darwin" {
 		return s.TextBoxEdge(s.EdgeIdeographic, s.EdgeText)

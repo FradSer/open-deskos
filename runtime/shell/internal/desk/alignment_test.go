@@ -38,7 +38,8 @@ func TestIconAlignment(t *testing.T) {
 		heading    bool
 		text, word string
 	}{
-		{false, "HHH HHH", "HHH"}, {false, "日日", "日"}, {true, "HHHH", "HHHH"}, {true, "日日", "日日"},
+		{false, "HHH HHH", "HHH"}, {false, "日日", "日"}, {false, "中中", "中"},
+		{true, "HHHH", "HHHH"}, {true, "日日", "日日"}, {true, "中中", "中中"},
 	} {
 		for _, cell := range []float32{164, 213, 384} {
 			t.Run(fmt.Sprintf("heading=%v-%s-%.0f", example.heading, example.text, cell), func(t *testing.T) {
@@ -56,7 +57,7 @@ func TestIconAlignment(t *testing.T) {
 				}, 420, 124)
 				defer tt.Close()
 				tt.SetDark(true)
-				for _, scale := range []float32{1, 2} {
+				for _, scale := range []float32{1, 1.25, 1.5, 2} {
 					tt.SetScale(scale)
 					for _, theme := range themes {
 						d.selected.Set(theme.id)
@@ -78,7 +79,7 @@ func TestIconAlignment(t *testing.T) {
 							jump = float64(tail.Max.Y-word.Max.Y) / float64(scale)
 						}
 						if math.Abs(center) > 1 || math.Abs(jump) > 0.5 {
-							t.Errorf("%s @%.0f: center=%.2f, jump=%.2f icon %v text %v", theme.id, scale, center, jump, icon, word)
+							t.Errorf("%s @%g: center=%.2f, jump=%.2f icon %v text %v", theme.id, scale, center, jump, icon, word)
 						}
 					}
 				}

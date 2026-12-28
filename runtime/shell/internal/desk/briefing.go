@@ -68,7 +68,7 @@ func (d *Desk) briefingText(items []record, plain string, g ui.Reader[gridSize])
 				// The first child supplies the baseline to RichText.
 				// Reverse the row so that the icon still precedes the word.
 				ui.Row().Style(s.Reverse(true), s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Text(word).Style(s.Dynamic(func() s.Attr { return iconLabel(size()) }), labelEdge(word))
+					ui.Text(word).Style(s.Dynamic(func() s.Attr { return iconText(word, size()) }))
 					ui.Icon(func() *ui.SVG { return assets.Icon(icon, d.active.Get() == "pixel") }).Style(s.Size(func() s.Length { return s.Px(size()) }), s.TextColor(s.Palette.TextMuted))
 				})
 				if rest != "" {
