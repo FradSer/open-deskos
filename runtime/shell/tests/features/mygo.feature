@@ -161,5 +161,6 @@ Feature: One native Display Shell on each host
     Given a desktop or phone with a normal or enlarged view
     When the owner changes between System, Pixel, Instrument, Border Beam and Liquid Glass
     Then each Widget heading centers its icon beside the visible label
+    And Latin and Chinese labels stay level on hosts with different font metrics
     And text and icons share a center in the toolbar, the catalog and weather readings
     And the touch targets and accessible names stay available

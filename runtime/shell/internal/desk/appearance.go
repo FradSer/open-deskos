@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -176,25 +177,28 @@ func (a *appearance) numeral() s.Attr {
 	})
 }
 
-// Center the visible capitals beside an icon. Zpix capitals and digits
-// extend one grid unit below the baseline in a twelve-unit em.
+// Center capitals beside the icon. Core Text and Pango report different
+// cap heights for Zpix. Use its full twelve-unit grid and reserve the one
+// row that capitals and digits extend below the baseline.
 func iconLabel(size float32) s.Attr {
-	return s.Of(s.FontSize(size), s.TextBoxTrim(s.TrimBoth), s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic),
-		s.PaddingBottom(func() float32 {
-			theme := ui.Current().Theme()
-			if theme.Font == "Zpix" {
-				return cmp.Or(size, theme.FontSize) / 12
-			}
-			return 0
-		}))
+	return s.Of(s.FontSize(size), s.TextBoxTrim(s.TrimBoth), s.Dynamic(func() s.Attr {
+		theme := ui.Current().Theme()
+		if theme.Font == "Zpix" {
+			return s.Of(s.TextBoxEdge(s.EdgeText), s.PaddingBottom(cmp.Or(size, theme.FontSize)/12))
+		}
+		return s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic)
+	}))
 }
 
-// Use the CJK font's em box and keep room for strokes below the baseline.
 func labelEdge(text string) s.Attr {
-	if strings.ContainsFunc(text, ideographic) {
+	if !strings.ContainsFunc(text, ideographic) {
+		return s.Attr{}
+	}
+	// Core Text gives the fallback em box less descent than the text line.
+	if runtime.GOOS == "darwin" {
 		return s.TextBoxEdge(s.EdgeIdeographic, s.EdgeText)
 	}
-	return s.Attr{}
+	return s.TextBoxEdge(s.EdgeIdeographic)
 }
 
 func (a *appearance) icon(id string, size float32) ui.Element {
