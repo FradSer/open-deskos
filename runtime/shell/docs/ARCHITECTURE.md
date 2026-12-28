@@ -227,12 +227,13 @@ The Rockchip 6.1 image has kbase `g21p0-01eac0`, no usable CSF firmware/blob and
 
 The MyGo Linux host needs GTK 4.14 or later.
 Check runtime libraries before staging.
+With a [separate graphics runtime](../README.md#separate-cm5-graphics-runtime), the Shell installer keeps the host graphics libraries and drivers.
 A virtual display can verify window creation, input logic and rendering.
 It cannot verify the Mali driver, display channel order or physical touch.
 
 GLES glamor must use BGRA for its 24-bit and 32-bit formats on this Mali stack.
 RGBA formats can make parts of the physical display blue while screenshots remain correct.
-The installer builds a local glamor module through `scripts/cm5-glamor-bgra.sh` and its checked-in patch.
+The [GPU installer](../scripts/cm5-gpu-userspace.sh) builds a local glamor module with `scripts/cm5-glamor-bgra.sh` and its patch.
 It pins Debian source `2:21.1.7-3+deb12u12` and verifies all source archive checksums.
 
 It applies the Debian security patches before the channel format patch.
@@ -245,7 +246,7 @@ Verify the module after the graphical session restarts.
 A version mismatch fails verification.
 
 User verification reads protected Xorg mappings through the root-owned host tool `/usr/local/libexec/odk-xorg-bgra-verify`.
-The installer permits `orangepi` to invoke only this tool without arguments through sudo.
+The GPU installer permits `orangepi` to invoke only this tool without arguments through sudo.
 The tool uses a fixed interpreter and environment, and checks the current executable, boot, process start, and module identity.
 An unavailable observation fails verification without diagnosing a required graphical restart.
 
@@ -254,7 +255,8 @@ A DPMS cycle clears stale color conversion before the launcher disables screen b
 Device acceptance requires Mali EGL, the loaded BGRA module, correct test colors, and physical display confirmation.
 Previous device color readbacks do not establish presentation quality for a new runtime.
 
-Use `scripts/cm5-acceptance.sh` to check the EGL vendor, Xorg glamor and the installed pair.
+Use `scripts/cm5-acceptance.sh` to check the host EGL vendor, Xorg glamor and the installed pair.
+Check the renderer inside the selected graphics runtime separately.
 Mesa GLX and llvmpipe alone cannot establish hardware acceleration.
 Pin both artifacts and their checksums again after a kernel or DDK change.
 The firmware interface is `0x1010000`.

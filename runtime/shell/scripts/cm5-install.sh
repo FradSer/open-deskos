@@ -41,20 +41,27 @@ if [ ! -x bin/odk-shell ] || [ -L bin/odk-shell ] || [ -L bin ]; then
 fi
 
 echo "== checking the native graphics requirements =="
-$SUDO apt-get update || echo "apt-get update failed; using cached package indexes" >&2
-GTK_CANDIDATE="$(LC_ALL=C apt-cache policy libgtk-4-1 | awk '/Candidate:/ { print $2 }')"
-if [ -z "$GTK_CANDIDATE" ] || [ "$GTK_CANDIDATE" = "(none)" ] || ! dpkg --compare-versions "$GTK_CANDIDATE" ge 4.14; then
-  echo "MyGo requires GTK 4.14 or later. This system offers ${GTK_CANDIDATE:-no candidate}." >&2
-  exit 1
-fi
-$SUDO apt-get install -y rsync python3 libgtk-4-1 libepoxy0 libwebkitgtk-6.0-4 fontconfig unclutter mesa-utils libgl1-mesa-dri libegl1 libgles2
-python3 -I scripts/check-mygo-libs.py
+GRAPHICS=/opt/odk/graphics/current
+HOST_TOOLS=(rsync python3 fontconfig unclutter mesa-utils)
+if [ -e "$GRAPHICS" ] || [ -L "$GRAPHICS" ]; then
+  "$GRAPHICS/run" /usr/bin/python3 -I scripts/check-mygo-libs.py
+  $SUDO apt-get install -y --no-upgrade "${HOST_TOOLS[@]}" libglib2.0-bin
+else
+  $SUDO apt-get update || echo "apt-get update failed; using cached package indexes" >&2
+  GTK_CANDIDATE="$(LC_ALL=C apt-cache policy libgtk-4-1 | awk '/Candidate:/ { print $2 }')"
+  if [ -z "$GTK_CANDIDATE" ] || [ "$GTK_CANDIDATE" = "(none)" ] || ! dpkg --compare-versions "$GTK_CANDIDATE" ge 4.14; then
+    echo "MyGo requires GTK 4.14 or later. This system offers ${GTK_CANDIDATE:-no candidate}." >&2
+    exit 1
+  fi
+  $SUDO apt-get install -y "${HOST_TOOLS[@]}" libgtk-4-1 libepoxy0 libwebkitgtk-6.0-4 libgl1-mesa-dri libegl1 libgles2
+  python3 -I scripts/check-mygo-libs.py
 
-echo "== installing Mali GPU userspace (firmware + libmali blob) =="
-if [ "${ODK_SKIP_GPU_USERSPACE:-0}" = "1" ]; then
-  echo "skipped (ODK_SKIP_GPU_USERSPACE=1); check the graphics path on this host"
-elif ! "${DIR}/scripts/cm5-gpu-userspace.sh" install; then
-  echo "warning: Mali userspace not installed; check the graphics path on this host" >&2
+  echo "== installing Mali GPU userspace (firmware + libmali blob) =="
+  if [ "${ODK_SKIP_GPU_USERSPACE:-0}" = "1" ]; then
+    echo "skipped (ODK_SKIP_GPU_USERSPACE=1); check the graphics path on this host"
+  elif ! "${DIR}/scripts/cm5-gpu-userspace.sh" install; then
+    echo "warning: Mali userspace not installed; check the graphics path on this host" >&2
+  fi
 fi
 
 echo "== installing the bundled CJK face for surfaces outside the Shell =="

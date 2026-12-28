@@ -57,6 +57,15 @@ if ! [[ "${FREE_MB}" =~ ^[0-9]+$ ]] || [ "${FREE_MB}" -lt "${MIN_FREE_MB}" ]; th
   exit 1
 fi
 
+# Check the candidate's library list before building or reserving a staging directory.
+# On a stock host, the installer can still install the distribution packages.
+ssh "${TARGET}" '
+  graphics=/opt/odk/graphics/current
+  if [ -e "$graphics" ] || [ -L "$graphics" ]; then
+    exec "$graphics/run" /usr/bin/python3 -I -
+  fi
+' < "${ROOT}/runtime/shell/scripts/check-mygo-libs.py"
+
 # The target never needs a Go compiler. Build in scratch space so a local desktop
 # executable cannot enter a CM5 release, even when the checkout has a bin folder.
 BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/odk-cm5.XXXXXXXX")"

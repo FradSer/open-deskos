@@ -43,6 +43,9 @@ func TestMain(m *testing.M) {
 }
 
 func checkDocument() error {
+	if err := enterGraphics(false); err != nil {
+		return err
+	}
 	server, err := packages.Register()
 	if err != nil {
 		return err

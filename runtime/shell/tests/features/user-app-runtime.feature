@@ -348,6 +348,14 @@ Feature: Sandboxed self-contained user applications
     When the draft moves visible text toward a card edge
     Then the report identifies each edge below its required inset
 
+  Scenario: Render a compact Widget with the host font
+    Given the System appearance uses DejaVu Sans or Noto Sans
+    And the portfolio fixture supplies a +1.93% day change and three positions
+    When the Widget renders in a 186 by 186 Cell
+    Then the heading stays inside the top inset
+    And the sign, value and percent sign fit on one line
+    And both visible positions stay inside the bottom inset
+
   Scenario: Reject ineffective typography evidence
     Given a package declares a data source and a preview case names a permanent heading
     When the populated case never receives a live fixture for a declared source

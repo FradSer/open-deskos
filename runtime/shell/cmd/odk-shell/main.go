@@ -11,10 +11,12 @@ import (
 	"image/png"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
@@ -34,6 +36,44 @@ func main() {
 	}
 }
 
+// A bind mount keeps the directory identity. A child, including the package
+// verifier, can therefore detect the selected runtime without an environment flag.
+func graphicsLauncher(root string) (string, error) {
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	selected, err := os.Stat(filepath.Join(root, "usr"))
+	if err != nil {
+		return "", err
+	}
+	active, err := os.Stat("/usr")
+	if err != nil || os.SameFile(active, selected) {
+		return "", err
+	}
+	return filepath.Join(root, "run"), nil
+}
+
+func enterGraphics(verify bool) error {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "arm64" {
+		return nil
+	}
+	launcher, err := graphicsLauncher("/opt/odk/graphics/current")
+	if err != nil || launcher == "" {
+		return err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := []string{launcher}
+	if verify {
+		args = append(args, "--verify")
+	}
+	return syscall.Exec(launcher, append(append(args, bin), os.Args[1:]...), os.Environ())
+}
+
 func run() error {
 	showVersion := flag.Bool("version", false, "print version and target")
 	kiosk := flag.Bool("kiosk", os.Getenv("ODK_SHELL_KIOSK") == "1", "fill the primary panel")
@@ -48,6 +88,9 @@ func run() error {
 	}
 	if flag.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	if err := enterGraphics(*verify != ""); err != nil {
+		return err
 	}
 	server, registerErr := packages.Register()
 	if registerErr != nil {
@@ -156,6 +199,13 @@ type host struct {
 	generation      uint64
 }
 
+// The browser and its desktop entry belong to the host's /usr.
+func openHostURL(launcher, url string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, launcher, "/usr/bin/gio", "open", url).Run()
+}
+
 func (h *host) configure() {
 	options := desk.Options{Send: h.send, Retry: h.connect, Theme: os.Getenv("ODK_THEME")}
 	if h.smoke {
@@ -178,7 +228,11 @@ func (h *host) configure() {
 		options.Package = h.mount
 		options.StateDir = stateDir()
 		options.ShowReasoning = os.Getenv("ODK_PI_REASONING") == "shown"
-		options.OpenURL = func(url string) { _ = mygo.Shell.OpenExternal(url) }
+		if launcher := service.HostLauncher(); launcher != "" {
+			options.OpenURL = func(url string) { go openHostURL(launcher, url) }
+		} else {
+			options.OpenURL = func(url string) { _ = mygo.Shell.OpenExternal(url) }
+		}
 	}
 	h.desk = desk.New(options)
 }

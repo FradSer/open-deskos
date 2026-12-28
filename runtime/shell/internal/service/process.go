@@ -8,10 +8,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
+
+// HostLauncher restores the board's tools from the private CM5 graphics mount.
+// Other desktop processes already see the host.
+func HostLauncher() string {
+	const host = "/usr/lib/odk/host"
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+		if _, err := os.Stat(host); !os.IsNotExist(err) {
+			return host
+		}
+	}
+	return ""
+}
+
+func nodeCommand(ctx context.Context, node string, args ...string) *exec.Cmd {
+	if host := HostLauncher(); host != "" {
+		return exec.CommandContext(ctx, host, append([]string{node}, args...)...)
+	}
+	return exec.CommandContext(ctx, node, args...)
+}
 
 // Start reserves stdout exclusively for the service protocol. Smoke never
 // receives caller credentials, state directories or a live runtime socket.
@@ -20,14 +40,14 @@ func Start(root string, smoke bool, onEvent EventHandler) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("node", "src/service.js")
+	cmd := nodeCommand(context.Background(), "node", "src/service.js")
 	cleanup := func() {}
 	if smoke {
 		// Resolve a version manager's shim before switching to a disposable
 		// profile. The service itself must never inherit the user's home.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		probe := exec.CommandContext(ctx, "node", "-p", "process.execPath")
+		probe := nodeCommand(ctx, "node", "-p", "process.execPath")
 		probe.Dir = root
 		probe.Env = selectedEnv("PATH", "HOME", "USERPROFILE", "SystemRoot", "ComSpec", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 		hideConsole(probe)
@@ -39,7 +59,7 @@ func Start(root string, smoke bool, onEvent EventHandler) (*Client, error) {
 		if !filepath.IsAbs(node) {
 			return nil, errors.New("invalid Node executable path")
 		}
-		cmd = exec.Command(node, "src/service.js", "--smoke")
+		cmd = nodeCommand(context.Background(), node, "src/service.js", "--smoke")
 		profile, err := os.MkdirTemp("", "odk-smoke-*")
 		if err != nil {
 			return nil, err

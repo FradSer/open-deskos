@@ -51,7 +51,7 @@ test('staging builds only the target Shell and copies the same manager allowlist
   for (const name of ['runtime/shell/scripts', 'runtime/shell/bin', 'runtime/shell/assets/fonts', 'runtime/android/app/src/main', 'experiments', 'peripherals', '.agents', 'tmp']) {
     fs.mkdirSync(path.join(repo, name), { recursive: true })
   }
-  for (const name of ['cm5-stage-release.sh', 'cm5-personal-agent.sh', 'build-shell.mjs']) {
+  for (const name of ['cm5-stage-release.sh', 'cm5-personal-agent.sh', 'build-shell.mjs', 'check-mygo-libs.py']) {
     fs.copyFileSync(path.join(scriptsDir, name), path.join(scripts, name))
   }
   fs.cpSync(f.source, path.join(repo, 'integrations'), { recursive: true })
@@ -81,7 +81,15 @@ test('staging builds only the target Shell and copies the same manager allowlist
   fs.mkdirSync(bin)
   const log = path.join(f.dir, 'commands')
   const stub = (name, body) => fs.writeFileSync(path.join(bin, name), '#!/bin/bash\n' + body + '\n', { mode: 0o700 })
-  stub('ssh', 'input="$(cat)"\nprintf "%s\\n" "$input" >> "$FIXTURE_LOG"\ncase "$input" in *"df -Pk"*) echo 9999999;; *"mkdir "*) [ "$BUSY" != 1 ];; esac')
+  stub('ssh', [
+    'input="$(cat)"',
+    'printf "%s\\n" "$input" >> "$FIXTURE_LOG"',
+    'case "$2" in *"/opt/odk/graphics/current"*)',
+    '  test "$input" = "$(cat "$PROBE")" || exit 81',
+    '  if [ "$FAIL_GRAPHICS" = 1 ]; then exit 82; fi ;;',
+    'esac',
+    'case "$input" in *"df -Pk"*) echo 9999999;; *"mkdir "*) [ "$BUSY" != 1 ];; esac',
+  ].join('\n'))
   stub('rsync', 'args=("$@"); last=$(($# - 1)); dest="${args[$last]}"; dest="${dest#*:}"; args[$last]="$dest"; mkdir -p "$dest"; exec /usr/bin/rsync "${args[@]}"')
   stub('go', [
     'echo "$PWD $GOOS/$GOARCH $CGO_ENABLED $GOWORK $*" >> "$FIXTURE_LOG"',
@@ -94,11 +102,15 @@ test('staging builds only the target Shell and copies the same manager allowlist
   for (const name of ['uv', 'docker', 'systemctl', 'apt-get', 'sudo']) stub(name, 'echo forbidden >> "$FIXTURE_LOG"; exit 91')
   const remote = path.join(f.dir, 'remote')
   const tmp = path.join(repo, 'tmp')
-  const stage = (fail, busy = false) => spawnSync('bash', [path.join(scripts, 'cm5-stage-release.sh')], {
+  const stage = (fail, busy = false, graphics = false) => spawnSync('bash', [path.join(scripts, 'cm5-stage-release.sh')], {
     encoding: 'utf8',
     env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: tmp, FIXTURE_LOG: log, ODK_CM5_TARGET: 'fixture-never-connected',
+      PROBE: path.join(scripts, 'check-mygo-libs.py'), FAIL_GRAPHICS: graphics ? '1' : '0',
       ODK_RUNTIME_ROOT: remote, ODK_STAGING_ID: 'fixture', ODK_SKIP_HOST_PREFLIGHT: '1', FAIL_BUILD: fail ? '1' : '0', BUSY: busy ? '1' : '0' },
   })
+  assert.equal(stage(false, false, true).status, 82)
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /linux\/arm64|mkdir /)
+  assert.equal(fs.existsSync(remote), false)
   assert.notEqual(stage(true).status, 0)
   assert.deepEqual(fs.readdirSync(tmp), [])
   assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /bash scripts\/cm5-install\.sh/)
