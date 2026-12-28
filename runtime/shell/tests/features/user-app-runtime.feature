@@ -348,6 +348,12 @@ Feature: Sandboxed self-contained user applications
     When the draft moves visible text toward a card edge
     Then the report identifies each edge below its required inset
 
+  Scenario: Keep the Widget heading and footer inside the Windows frame
+    Given the portfolio Widget has a live reading in a 340 by 340 Cell
+    When WebView2 displays each appearance at 96 DPI
+    Then the heading and footer fit inside the shared content insets
+    And the day change and all three positions remain visible
+
   Scenario: Render a compact Widget with the host font
     Given the System appearance uses DejaVu Sans or Noto Sans
     And the portfolio fixture supplies a +1.93% day change and three positions
