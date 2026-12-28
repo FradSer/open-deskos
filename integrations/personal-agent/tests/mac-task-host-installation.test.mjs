@@ -107,27 +107,27 @@ exports.create = async () => createTaskService(await loadTaskConfig(), {
 }
 
 async function stagedDaemon(f, t, extraArgs = []) {
+  let daemon, closed = false
+  t.after(async () => {
+    if (daemon && !closed) {
+      daemon.kill('SIGTERM')
+      await Promise.race([
+        new Promise(resolve => daemon.once('close', resolve)),
+        new Promise(resolve => setTimeout(resolve, 2000).unref()),
+      ])
+    }
+    rmSync(f.base, { recursive: true, force: true })
+  })
   const p = plan(run(f))
   const files = generated(f)
   const stderr = []
-  const daemon = spawn(process.execPath, [daemonEntry, ...extraArgs], {
+  daemon = spawn(process.execPath, [daemonEntry, ...extraArgs], {
     env: { ...process.env, ODK_TASK_CONFIG: files.config, XDG_RUNTIME_DIR: p.runtimeDir,
       XDG_STATE_HOME: join(f.home, '.local/state') },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   daemon.stderr.on('data', chunk => stderr.push(String(chunk)))
-  let closed = false
   daemon.once('close', () => { closed = true })
-  t.after(async () => {
-    if (!closed) {
-      daemon.kill('SIGTERM')
-      await Promise.race([
-        new Promise(resolve => daemon.once('close', resolve)),
-        new Promise(resolve => setTimeout(resolve, 2000)),
-      ])
-    }
-    rmSync(f.base, { recursive: true, force: true })
-  })
   const deadline = Date.now() + 15000
   while (!existsSync(p.socketPath) && Date.now() < deadline) {
     if (daemon.exitCode !== null) break
@@ -193,6 +193,18 @@ test('a staging plan writes no files and publishes a loadable CM5 target', { ski
     assert.equal(targets[0].executable, generated(f).helper)
     assert.deepEqual(targets[0].roots, [f.first, f.second])
   } finally { rmSync(f.base, { recursive: true, force: true }) }
+})
+
+test('Mac staging uses only a successful stat result for the selected home', { skip }, t => {
+  const f = fixture()
+  t.after(() => rmSync(f.base, { recursive: true, force: true }))
+  const stat = join(f.shim, 'stat')
+  for (const [fallback, ok] of [['id -u', true], ['echo 999999999', false], ['exit 1', false]]) {
+    writeFileSync(stat, '#!/bin/sh\nif [ "$1" = -f ]; then echo "File system"; exit 1; fi\n' + fallback + '\n', { mode: 0o700 })
+    const result = run(f, { args: ['--dry-run'] })
+    assert.equal(result.status === 0, ok, fallback)
+    assert.equal(existsSync(generated(f).config), false)
+  }
 })
 
 test('staging preserves an existing private configuration unless force is given', { skip }, () => {

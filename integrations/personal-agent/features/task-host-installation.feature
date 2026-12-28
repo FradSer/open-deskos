@@ -78,6 +78,12 @@ Feature: Managed Pi host installation
     Then the plan names every staged file and a loadable CM5 target
     And no file is written under the Mac home
 
+  Scenario: The Mac staging plan verifies the selected home with BSD or GNU stat
+    Given the first stat command prints partial output and fails
+    When the host checks the owner of the selected home
+    Then only a successful stat result identifies the owner
+    And an unknown or different owner stops staging before any file is written
+
   Scenario: Staging preserves an existing private configuration
     Given a Mac home with an existing private Hosted Pi configuration
     When an operator stages that home without force
