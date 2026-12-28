@@ -20,6 +20,12 @@ Feature: Test tiers keep local checks fast
     When a contributor runs the fast tier
     Then the fast tier uses more than two concurrent workers
 
+  Scenario: Node fixtures share the host temporary directory
+    Given the Futu, service socket and user file tests create temporary directories
+    When a test finishes or fails
+    Then it removes its own directories and their contents
+    And it leaves unrelated files in the host temporary directory unchanged
+
   Scenario: A new Electron test file joins the acceptance tier
     Given a new test file can start a graphical Electron process
     When a contributor classifies the tests

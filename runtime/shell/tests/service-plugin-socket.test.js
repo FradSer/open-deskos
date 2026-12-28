@@ -4,15 +4,13 @@ if (notPortedOnWindows(require("node:test").test, "unix-socket")) return
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
 const net = require('node:net')
-const os = require('node:os')
 const path = require('node:path')
+const { temporaryDirectory } = require('./helpers/temporary-directory')
 const { createServicePluginSocket } = require('../src/service-plugin-socket')
 
 test('concurrent service socket stops wait for one retained channel close', async t => {
-  const socketPath = endpoint()
-  t.after(() => fs.rmSync(path.dirname(socketPath), { recursive: true, force: true }))
+  const socketPath = endpoint(t)
   const service = createServicePluginSocket({ socketPath })
   const channel = await service.start()
   const close = channel.close.bind(channel)
@@ -33,12 +31,12 @@ test('concurrent service socket stops wait for one retained channel close', asyn
   assert.equal(closes, 1)
 })
 
-function endpoint() {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-sock-')), 'svc.sock')
+function endpoint(t) {
+  return path.join(temporaryDirectory(t, 'odk-sock-'), 'svc.sock')
 }
 
-async function seenServer() {
-  const sockPath = endpoint()
+async function seenServer(t) {
+  const sockPath = endpoint(t)
   const seen = []
   const server = createServicePluginSocket({
     socketPath: sockPath,
@@ -66,8 +64,8 @@ function clientSend(sockPath, records) {
   })
 }
 
-test('rejects unknown peers and data before hello', async () => {
-  const { sockPath, seen, server } = await seenServer()
+test('rejects unknown peers and data before hello', async t => {
+  const { sockPath, seen, server } = await seenServer(t)
   try {
     const stranger = await clientSend(sockPath, [
       { v: 1, type: 'hello', service: 'intruder', revision: 'x', proto: 1 },
@@ -83,8 +81,8 @@ test('rejects unknown peers and data before hello', async () => {
   }
 })
 
-test('reports disconnect when the service drops', async () => {
-  const sockPath = endpoint()
+test('reports disconnect when the service drops', async t => {
+  const sockPath = endpoint(t)
   const statuses = []
   const server = createServicePluginSocket({
     socketPath: sockPath,
@@ -103,8 +101,8 @@ test('reports disconnect when the service drops', async () => {
   }
 })
 
-test('accepts hello from a declared service and delivers its data snapshot', async () => {
-  const { sockPath, seen, server } = await seenServer()
+test('accepts hello from a declared service and delivers its data snapshot', async t => {
+  const { sockPath, seen, server } = await seenServer(t)
   try {
     const replies = await clientSend(sockPath, [
       { v: 1, type: 'hello', service: 'futu-poller', revision: 'abc123', proto: 1 },

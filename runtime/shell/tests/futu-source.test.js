@@ -6,8 +6,8 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const net = require('node:net')
-const os = require('node:os')
 const path = require('node:path')
+const { temporaryDirectory } = require('./helpers/temporary-directory')
 const { createFutuSource } = require('../src/futu-source')
 
 function futuSource(dir) {
@@ -46,9 +46,9 @@ function accepts(sockPath) {
 // The declared socket is either a name under the shell's own runtime directory or the absolute path
 // its binder already declared. Both have to land on the same socket, or the tile reports a service
 // that is not the one poller.py bound.
-test('an absolute declared socket is used as declared, a name resolves under the runtime dir', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
-  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-sock-'))
+test('an absolute declared socket is used as declared, a name resolves under the runtime dir', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
+  const elsewhere = temporaryDirectory(t, 'odk-futu-sock-')
   const absolute = path.join(elsewhere, 'futu-poller.sock')
   const source = createFutuSource({
     runtimeDir: dir,
@@ -73,8 +73,8 @@ test('an absolute declared socket is used as declared, a name resolves under the
   }
 })
 
-test('a declared service data record becomes a live snapshot', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
+test('a declared service data record becomes a live snapshot', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
   const updates = []
   const source = createFutuSource({
     onUpdate: id => updates.push(id),
@@ -102,8 +102,8 @@ test('a declared service data record becomes a live snapshot', async () => {
   }
 })
 
-test('an undeclared service reads unconfigured and auth-required surfaces needs-auth', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
+test('an undeclared service reads unconfigured and auth-required surfaces needs-auth', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
   const source = createFutuSource({
     runtimeDir: dir,
     services: () => ({ 'futu-poller': { revision: 'r1', socket: 'futu-poller.sock' } }),
@@ -138,8 +138,8 @@ test('BDD feature states the refresh contract of a Service Plugin', () => {
 // try again. A stale file left at the endpoint is the ordinary way this happens:
 // the tile then reads "syncing" for the life of the process, because the only
 // refresh is the one that was skipped.
-test('a service that could not bind is retried by the next refresh', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
+test('a service that could not bind is retried by the next refresh', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
   const endpoint = path.join(dir, 'futu-poller.sock')
   fs.writeFileSync(endpoint, 'left behind by a previous run')
   const refused = []
@@ -164,8 +164,8 @@ test('a service that could not bind is retried by the next refresh', async () =>
   }
 })
 
-test('a listener that is starting when stop runs cannot resurrect after stop', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-race-'))
+test('a listener that is starting when stop runs cannot resurrect after stop', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-race-')
   const { endpoint, source } = futuSource(dir)
   try {
     const refresh = source.refreshServices()
@@ -177,8 +177,8 @@ test('a listener that is starting when stop runs cannot resurrect after stop', a
   }
 })
 
-test('an explicit start after stop restarts the service listener', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-restart-'))
+test('an explicit start after stop restarts the service listener', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-restart-')
   const { endpoint, source } = futuSource(dir)
   try {
     await source.start()
@@ -193,8 +193,8 @@ test('an explicit start after stop restarts the service listener', async () => {
 
 // One unusable endpoint is one unavailable service. The other declared service
 // still has to answer, or a broken package takes the whole seam down with it.
-test('one service that cannot bind does not stop the other from listening', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
+test('one service that cannot bind does not stop the other from listening', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
   const blocked = path.join(dir, 'broken.sock')
   const healthy = path.join(dir, 'other.sock')
   fs.writeFileSync(blocked, 'not a socket')
@@ -221,8 +221,8 @@ test('one service that cannot bind does not stop the other from listening', asyn
 // A reinstalled package can declare a new endpoint. Keeping the old listener
 // answers for a service that no longer exists at that address and leaves the new
 // one with nothing listening.
-test('a declaration that moved is followed and the old endpoint is withdrawn', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
+test('a declaration that moved is followed and the old endpoint is withdrawn', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
   const first = path.join(dir, 'first.sock')
   const second = path.join(dir, 'second.sock')
   let endpoint = first
@@ -245,8 +245,8 @@ test('a declaration that moved is followed and the old endpoint is withdrawn', a
 // The shell knows the moment the plugin's connection closes. Reporting the last
 // snapshot as live for another freshness window is a number on a desk that no
 // longer means anything, and the tile draws live and stale differently.
-test('a plugin that dropped is stale, and is live again once it reconnects', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
+test('a plugin that dropped is stale, and is live again once it reconnects', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
   const { endpoint, source } = futuSource(dir)
   const connect = () => new Promise((resolve, reject) => {
     const socket = net.connect(endpoint, () => {
@@ -281,8 +281,8 @@ test('a plugin that dropped is stale, and is live again once it reconnects', asy
 // Reopening the socket is not a reading. A plugin that reconnects and then goes
 // quiet would otherwise put the snapshot from before its outage back on the desk
 // as live, which is the same claim the drop removed one moment earlier.
-test('a plugin that reconnects without publishing is still not live', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-futu-'))
+test('a plugin that reconnects without publishing is still not live', async t => {
+  const dir = temporaryDirectory(t, 'odk-futu-')
   const { endpoint, source } = futuSource(dir)
   const open = (records) => new Promise((resolve, reject) => {
     const socket = net.connect(endpoint, () => {

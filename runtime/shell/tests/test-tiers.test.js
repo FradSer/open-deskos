@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
 const { plan, concurrencyFor } = require('../scripts/test-tiers.cjs')
 
 const root = path.resolve(__dirname, '..')
@@ -44,6 +44,26 @@ test('the fast tier uses more workers than the acceptance tier', () => {
   assert.ok(fast.concurrency > 2)
   assert.ok(fast.files.length > 0)
   assert.ok(acceptance.files.length > 0)
+})
+
+test('a failed Node test removes its temporary directory and leaves siblings intact', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-test-tier-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(dir, 'keep'), 'unrelated')
+  const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir }
+  delete env.NODE_TEST_CONTEXT
+  const result = spawnSync(process.execPath, ['-e', `
+    const { temporaryDirectory } = require('./helpers/temporary-directory')
+    require('node:test').test('fixture', t => {
+      const directory = temporaryDirectory(t, 'odk-fixture-')
+      require('node:fs').writeFileSync(require('node:path').join(directory, 'data'), 'sample')
+      throw Error('expected fixture failure')
+    })
+  `], { cwd: testsDir, env, encoding: 'utf8' })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stdout, /expected fixture failure/)
+  assert.deepEqual(fs.readdirSync(dir), ['keep'])
+  assert.equal(fs.readFileSync(path.join(dir, 'keep'), 'utf8'), 'unrelated')
 })
 
 test('a new Electron test file joins the acceptance tier', () => {
