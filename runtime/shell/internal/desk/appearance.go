@@ -1,10 +1,12 @@
 package desk
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
@@ -169,6 +171,27 @@ func (a *appearance) numeral() s.Attr {
 			return s.FontWeight(s.Semibold)
 		}
 	})
+}
+
+// Center the visible capitals beside an icon. Zpix capitals and digits
+// extend one grid unit below the baseline in a twelve-unit em.
+func iconLabel(size float32) s.Attr {
+	return s.Of(s.FontSize(size), s.TextBoxTrim(s.TrimBoth), s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic),
+		s.PaddingBottom(func() float32 {
+			theme := ui.Current().Theme()
+			if theme.Font == "Zpix" {
+				return cmp.Or(size, theme.FontSize) / 12
+			}
+			return 0
+		}))
+}
+
+// Use the CJK font's em box and keep room for strokes below the baseline.
+func labelEdge(text string) s.Attr {
+	if strings.ContainsFunc(text, ideographic) {
+		return s.TextBoxEdge(s.EdgeIdeographic, s.EdgeText)
+	}
+	return s.Attr{}
 }
 
 func (a *appearance) icon(id string, size float32) ui.Element {

@@ -161,7 +161,7 @@ func (d *Desk) widget(id string, cell float32, card ui.Element) {
 func (d *Desk) widgetHeading(name, icon string, cell float32) {
 	ui.Row().Style(row, s.Gap(6)).Children(func() {
 		d.icon(icon, min(24, cell*.105)).Style(s.TextColor(s.Palette.TextMuted))
-		ui.Text(name).Style(grow, line, s.FontSize(min(20, max(14, cell*.074))), d.heading())
+		ui.Text(name).Style(grow, line, iconLabel(min(20, max(14, cell*.074))), labelEdge(name), d.heading())
 	})
 }
 
@@ -211,10 +211,10 @@ func (d *Desk) readingApp(id string) {
 						date, _ := time.Parse(time.DateOnly, day.text("date"))
 						ui.Row().Style(row, s.Wrap(true), s.MinHeight(44)).Children(func() {
 							d.icon("weather-"+day.text("sky"), 24)
-							ui.Text(date.Format("Mon, Jan 2"))
-							ui.Text(day.text("condition")).Style(muted)
+							ui.Text(date.Format("Mon, Jan 2")).Style(iconLabel(0))
+							ui.Text(day.text("condition")).Style(muted, iconLabel(14), labelEdge(day.text("condition")))
 							ui.Spacer()
-							ui.Text(dailyRange(day))
+							ui.Text(dailyRange(day)).Style(iconLabel(0))
 						})
 					}
 				} else {
@@ -246,7 +246,7 @@ func dailyRange(day record) string {
 func (d *Desk) conditions(r record, size float32) {
 	w := r.obj("current")
 	ui.Row().Style(row).Children(func() {
-		d.large(measurement(w["temperature"], 0, w.text("unit")), size)
+		ui.Text(measurement(w["temperature"], 0, w.text("unit"))).Style(line, d.numeral(), iconLabel(size))
 		ui.Spacer()
 		d.icon("weather-"+w.text("sky"), size*.85)
 	})

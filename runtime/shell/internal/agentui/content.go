@@ -180,11 +180,11 @@ func drawContent(node object, depth int) {
 		ui.DynamicOn(func() bool {
 			return ui.Current().Size().Get().Width < 540 || len(value) > 64 || strings.ContainsAny(value, "\r\n")
 		}, func(stacked bool) {
-			group := ui.Row
+			group, align := ui.Row, s.Baseline
 			if stacked {
-				group = ui.Column
+				group, align = ui.Column, s.Stretch
 			}
-			group().Style(s.Gap(6), s.Align(s.Stretch), s.MinWidth(0)).Children(func() {
+			group().Style(s.Gap(6), s.Align(align), s.MinWidth(0)).Children(func() {
 				if label != "" {
 					ui.Text(label).Style(caption, s.When(!stacked, s.Width(s.Percent(34))))
 				}

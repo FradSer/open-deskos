@@ -16,6 +16,10 @@ var factIcons = map[string]string{
 	"portfolio": "chart-line", "quota": "gauge", "apps": "apps", "status": "info-circle",
 }
 
+func ideographic(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hangul, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r)
+}
+
 // An inline box lets the icon wrap with the first word. For scripts that
 // need no word spaces, keep only the first character inside the box.
 func factPrefix(text string) (string, string) {
@@ -23,7 +27,7 @@ func factPrefix(text string) (string, string) {
 		if i > 0 && unicode.IsSpace(r) {
 			return text[:i], text[i:]
 		}
-		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hangul, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+		if ideographic(r) {
 			end := i + utf8.RuneLen(r)
 			return text[:end], text[end:]
 		}
@@ -61,9 +65,11 @@ func (d *Desk) briefingText(items []record, plain string, g ui.Reader[gridSize])
 				if strings.TrimLeftFunc(text, unicode.IsSpace) != text {
 					ui.Text(" ")
 				}
-				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Icon(func() *ui.SVG { return assets.Icon(icon, d.active.Get() == "pixel") }).Style(s.Width(func() s.Length { return s.Px(size()) }), s.Height(func() s.Length { return s.Px(size()) }), s.TextColor(s.Palette.TextMuted))
-					ui.Text(word)
+				// The first child supplies the baseline to RichText.
+				// Reverse the row so that the icon still precedes the word.
+				ui.Row().Style(s.Reverse(true), s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Text(word).Style(s.Dynamic(func() s.Attr { return iconLabel(size()) }), labelEdge(word))
+					ui.Icon(func() *ui.SVG { return assets.Icon(icon, d.active.Get() == "pixel") }).Style(s.Size(func() s.Length { return s.Px(size()) }), s.TextColor(s.Palette.TextMuted))
 				})
 				if rest != "" {
 					ui.Text(rest)

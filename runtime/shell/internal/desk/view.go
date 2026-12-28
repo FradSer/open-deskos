@@ -117,10 +117,10 @@ func (d *Desk) toolbar() {
 			})
 		})
 		ui.Show(func() bool { return !d.compact() }, func() {
-			ui.Text("Open DeskOS").Style(s.FontSize(16), d.heading(), s.PaddingX(8))
+			ui.Text("Open DeskOS").Style(iconLabel(16), d.heading(), s.PaddingX(8))
 		})
 		ui.Show(func() bool { return d.status.Get() != "" && d.viewport.Get().Width > 520 }, func() {
-			ui.Text(d.status).Style(muted, line).Role(ui.RoleStatus)
+			ui.Text(d.status).Style(muted, line, iconLabel(14)).Role(ui.RoleStatus)
 		})
 		ui.Show(func() bool { return d.status.Get() == "Service unavailable" && d.Retry != nil }, func() {
 			retry := func() {
@@ -141,7 +141,7 @@ func (d *Desk) toolbar() {
 			})
 		}
 		if d.Development != nil {
-			ui.Show(d.Development, func() { ui.Text("Development").Style(muted, line, s.MaxWidth(100)) })
+			ui.Show(d.Development, func() { ui.Text("Development").Style(muted, line, iconLabel(14), s.MaxWidth(100)) })
 		}
 		ui.Show(func() bool {
 			return !d.Mobile && !d.disabled.Get()["odk.status.pi-sessions"] && d.viewport.Get().Width > 680
@@ -160,7 +160,7 @@ func (d *Desk) toolbar() {
 						return "—"
 					}
 					return strconv.Itoa(len(liveSessions(r)))
-				})
+				}).Style(iconLabel(0))
 			})
 		})
 		ui.Show(func() bool { return d.gamepad.Get() && !d.disabled.Get()["odk.status.gamepad"] }, func() {
@@ -183,7 +183,7 @@ func (d *Desk) toolbar() {
 		}
 		iconButton("settings", "Appearance", func() { d.picker.Set(true) })
 		ui.Show(func() bool { return !d.disabled.Get()["odk.status.clock"] && d.viewport.Get().Width > 390 }, func() {
-			ui.Text(func() string { return d.now.Get().Format("15:04") }).Style(s.PaddingX(8), s.FontSize(16), d.numeral())
+			ui.Text(func() string { return d.now.Get().Format("15:04") }).Style(s.PaddingX(8), iconLabel(16), d.numeral())
 		})
 	}).Label("Desk controls").Style(s.Width(s.Fill), s.Height(52), s.Padding(4, 12), s.Gap(4))
 }
@@ -372,8 +372,8 @@ func (d *Desk) restoreFocus(id string) {
 func (d *Desk) title(value string) {
 	ui.Text(value).Role(ui.RoleHeading).Level(2).Style(s.FontSize(22), d.heading(), line)
 }
-func (d *Desk) section(value string) {
-	ui.Text(value).Role(ui.RoleHeading).Level(3).Style(s.FontSize(17), d.heading())
+func (d *Desk) section(value string) ui.Element {
+	return ui.Text(value).Role(ui.RoleHeading).Level(3).Style(s.FontSize(17), d.heading())
 }
 func (d *Desk) hint(label string) { ui.Text(label).Style(muted) }
 func (d *Desk) pair(label, value string) {
@@ -494,7 +494,7 @@ func (d *Desk) catalogView() {
 				count++
 				d.target(ui.Button("").Label("Open "+app.name).Style(row, s.MinHeight(48), s.Justify(s.Start)), func() { d.open(app.id) }).Children(func() {
 					d.icon(app.icon, 22)
-					ui.Text(app.name)
+					ui.Text(app.name).Style(iconLabel(0), labelEdge(app.name))
 					ui.Spacer()
 					if state != "" {
 						d.hint(state)

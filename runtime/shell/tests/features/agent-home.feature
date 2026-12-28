@@ -5,6 +5,8 @@ Feature: Personal Agent home briefing
     When I change between System and Pixel at a desktop or phone width
     Then each supported source uses the icon for that appearance
     And each icon wraps with the first word of its reading
+    And the first word shares a baseline with the next word in English and Chinese
+    And the icon stays vertically centered beside the text as the font size changes
     And assistive technology receives the full briefing without decorative marks
     And stale status remains explicit
 

@@ -156,3 +156,10 @@ Feature: One native Display Shell on each host
     Then it supports the host light and dark appearances
     When the owner selects Pixel
     Then the document uses dark controls on the Pixel surface
+
+  Scenario: Text and icons align in the native desk
+    Given a desktop or phone with a normal or enlarged view
+    When the owner changes between System, Pixel, Instrument, Border Beam and Liquid Glass
+    Then each Widget heading centers its icon beside the visible label
+    And text and icons share a center in the toolbar, the catalog and weather readings
+    And the touch targets and accessible names stay available

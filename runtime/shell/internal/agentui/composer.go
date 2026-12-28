@@ -306,12 +306,16 @@ func messageField(d *draft, send func()) *ui.TextAreaElement {
 		})
 	end := utf8.RuneCountInString(d.value.Peek())
 	field.SetTextSelection(end, end)
-	field.Style(fill, s.MinHeight(44), s.MaxHeight(func() float32 {
-		if ui.Current().Size().Get().Height < 460 {
-			return 64
-		}
-		return 112
-	}), s.FontSize(16), s.Padding(10))
+	// TextArea starts at its top inset. The 44-unit field leaves 22 for
+	// one line after padding and borders. Scale that line with its font.
+	field.Style(fill, s.MinHeight(44), s.Padding(10), s.LineHeight(22.0/16),
+		s.FontSize(func() float32 { return max(16, ui.Current().Theme().FontSize) }),
+		s.MaxHeight(func() float32 {
+			if ui.Current().Size().Get().Height < 460 {
+				return 64
+			}
+			return 112
+		}))
 	return field
 }
 

@@ -165,3 +165,17 @@ Feature: Personal Agent in a native MyGo window
     When the owner selects the same source again and edits the draft
     Then the earlier receipt cannot clear the new selection or draft
     And a source title change alone does not create a new selection
+
+  Scenario: A metric uses one text baseline
+    Given the label of a generated metric uses a smaller size than its value
+    When the conversation presents both on one line
+    Then the first lines share the same baseline
+    And the label and value stay on separate lines in a narrow view
+
+  Scenario: Align the message field and send icon
+    Given the owner uses the keyboard to compose a message
+    When the empty field or draft occupies one line
+    Then the line and send icon share a vertical center
+    When the owner adds more lines, changes themes or increases text size
+    Then the field keeps the draft and the caret in view
+    And the send icon stays centered beside the field with a 44-unit touch target

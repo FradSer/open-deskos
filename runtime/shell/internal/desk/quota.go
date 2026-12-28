@@ -223,7 +223,7 @@ func (d *Desk) quotaList(r record) {
 	for _, a := range accounts {
 		ui.Row().Style(row, s.Wrap(true)).Children(func() {
 			d.icon(first(map[string]string{"codex": "terminal-2", "antigravity": "brand-google"}[a.provider], "sparkles"), 22)
-			d.section(a.name())
+			d.section(a.name()).Style(iconLabel(17))
 			if a.plan != "" {
 				d.hint(a.plan)
 			}
