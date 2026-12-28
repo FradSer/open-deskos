@@ -30,6 +30,10 @@ Feature: Package appearance context
     When the Shell selects Pixel for an App or Widget
     Then the rendered corner radius is zero pixels
     And the browser loads Zpix from the local package host
+    When the user returns to System
+    Then the App and Widget use the MyGo window radius and the system font
+    And success and error colors follow the light or dark MyGo palette
+    And the draft and frame identity survive both changes
 
   Scenario: Installed Widgets and Apps show the selected card material
     Given a Widget and an App that declare black document backgrounds
