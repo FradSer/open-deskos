@@ -608,28 +608,31 @@ test('CM5 installation checks the selected runtime without replacing board graph
   assert.ok(block.length > 0)
   const current = path.join(dir, 'current')
   fs.symlinkSync('/usr/bin/awk', path.join(dir, 'awk'))
-  const run = status => spawnSync('/bin/bash', ['-s'], {
-    encoding: 'utf8', cwd: dir, env: { PATH: dir },
+  const run = (status = 0) => spawnSync('/bin/bash', ['-s'], {
+    encoding: 'utf8', cwd: dir, env: { PATH: dir, PROBE_STATUS: String(status) },
     input: `set -eu
       SUDO='' DIR="$PWD"
       apt-get() { echo "apt-get $*"; }
       apt-cache() { echo "Candidate: 4.8.3"; }
       dpkg() { return 1; }
-      python3() { echo "probe $*"; return ${status}; }
       ${block.replaceAll('/opt/odk/graphics/current', '"$PWD/current"')}`,
   })
-  const stock = run(0)
+  const stock = run()
   assert.notEqual(stock.status, 0)
   assert.match(stock.stderr, /GTK 4\.14.*4\.8\.3/)
   fs.symlinkSync('release', current)
-  const broken = run(9)
-  assert.equal(broken.status, 9)
+  const broken = run()
+  assert.notEqual(broken.status, 0)
   assert.doesNotMatch(broken.stdout, /apt-get/)
   fs.mkdirSync(path.join(dir, 'release'))
-  const ready = run(0)
+  fs.writeFileSync(path.join(current, 'run'), '#!/bin/sh\necho "probe $*"\nexit "$PROBE_STATUS"\n', { mode: 0o755 })
+  const ready = run()
   assert.equal(ready.status, 0, ready.stderr)
-  assert.match(ready.stdout, /probe -I scripts\/check-mygo-libs.py[\s\S]+apt-get install.*rsync/)
+  assert.match(ready.stdout, /probe \/usr\/bin\/python3 -I scripts\/check-mygo-libs\.py[\s\S]+apt-get install.*rsync python3/)
   assert.doesNotMatch(ready.stdout + ready.stderr, /libgtk|libwebkit|libgl|libegl|Mali/)
+  const failed = run(9)
+  assert.equal(failed.status, 9)
+  assert.doesNotMatch(failed.stdout, /apt-get/)
 })
 
 test('the device installer rechecks free space before dependency install', () => {

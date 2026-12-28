@@ -131,12 +131,21 @@ Check Node and Corepack on the kiosk.
 Check GTK 4.14 or later and WebKitGTK 6.0 before activation.
 On Debian 12, use the [separate CM5 graphics runtime](#separate-cm5-graphics-runtime).
 
-Run these commands from the repository root after deployment authorization.
+The staging script installs the release and can activate services.
+Get operator approval for deployment, service installation and activation.
+Run these commands from the repository root on the development host.
 
 ```sh
 node runtime/shell/scripts/release-host-preflight.js --run
 bash runtime/shell/scripts/cm5-stage-release.sh
-ssh cm5 'cd /opt/odk/current && bash scripts/cm5-acceptance.sh'
+```
+
+After activation, open a terminal in the CM5 desktop session as the kiosk user.
+The acceptance script checks the services, processes and display of that user.
+
+```sh
+cd /opt/odk/current
+bash scripts/cm5-acceptance.sh
 ```
 
 Get separate authorization for the P4 camera check in `runtime/shell/scripts/p4-camera-acceptance.sh`.

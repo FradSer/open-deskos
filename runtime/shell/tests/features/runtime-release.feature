@@ -4,8 +4,9 @@ Feature: Immutable runtime release deployment
 
   Scenario: The CM5 keeps its board graphics stack
     Given a Debian 12 CM5 with a separate graphics runtime
+    And the host does not have Python
     When the installer checks the graphics requirements
-    Then it checks the selected runtime before it installs host tools
+    Then it uses Python from the selected runtime before it installs host tools
     And it skips host GTK, WebKitGTK and GPU driver installation
 
   Scenario: The selected CM5 runtime cannot load a library

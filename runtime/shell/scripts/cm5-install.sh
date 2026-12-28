@@ -44,7 +44,7 @@ echo "== checking the native graphics requirements =="
 GRAPHICS=/opt/odk/graphics/current
 HOST_TOOLS=(rsync python3 fontconfig unclutter mesa-utils)
 if [ -e "$GRAPHICS" ] || [ -L "$GRAPHICS" ]; then
-  python3 -I scripts/check-mygo-libs.py
+  "$GRAPHICS/run" /usr/bin/python3 -I scripts/check-mygo-libs.py
   $SUDO apt-get install -y --no-upgrade "${HOST_TOOLS[@]}"
 else
   $SUDO apt-get update || echo "apt-get update failed; using cached package indexes" >&2
