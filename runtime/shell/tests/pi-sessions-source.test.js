@@ -99,6 +99,13 @@ test('a flat snapshot collector cannot run a Gateway from the enclosing checkout
   assert.notEqual(missing.status, 0)
   assert.match(missing.stderr, /Agent gateway client unavailable/)
   assert.equal(missing.stdout, '')
+  const source = path.dirname(path.join(release, gateway))
+  fs.rmdirSync(source)
+  fs.symlinkSync(path.dirname(path.join(tree, gateway)), source, 'junction')
+  const linked = collect(release)
+  assert.notEqual(linked.status, 0)
+  assert.match(linked.stderr, /Agent gateway client unavailable/)
+  assert.equal(linked.stdout, '')
 })
 
 test('deployed snapshot entry point reads the shared gateway and emits a snapshot accepted by SSH provider', { skip: posixOnlyReason('unix-socket') }, async t => {

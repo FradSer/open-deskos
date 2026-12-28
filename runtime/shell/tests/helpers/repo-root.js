@@ -4,15 +4,14 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { execFileSync } = require('node:child_process')
-const { shellLayout } = require('../../src/shell-layout')
+const { shellLayout, isPackagedIntegration } = require('../../src/shell-layout')
 
 function isRepositoryRoot(dir) {
-  const hasPeripherals = fs.existsSync(path.join(dir, 'peripherals', 'esp32-p4-camera'))
   if (shellLayout(dir) === 'release') {
-    if (hasPeripherals || fs.existsSync(path.join(dir, 'package.json'))) return true
+    if (fs.existsSync(path.join(dir, 'package.json')) || fs.existsSync(path.join(dir, 'peripherals', 'esp32-p4-camera'))) return true
     throw new Error('repository root not found in the release')
   }
-  return hasPeripherals && fs.existsSync(path.join(dir, 'runtime', 'shell', 'package.json'))
+  return fs.existsSync(path.join(dir, 'runtime', 'shell', 'package.json'))
 }
 
 function findRepositoryRoot(start = __dirname) {
@@ -26,7 +25,12 @@ function findRepositoryRoot(start = __dirname) {
 }
 
 function integrationPath(relative, start = __dirname) {
-  return path.join(findRepositoryRoot(start), 'integrations', relative)
+  const root = findRepositoryRoot(start)
+  const file = path.join(root, 'integrations', relative)
+  if (shellLayout(root) === 'release' && fs.existsSync(file) && !isPackagedIntegration(root, file)) {
+    throw Error('Integration source outside the release')
+  }
+  return file
 }
 
 function integrationURL(relative, start = __dirname) {

@@ -36,6 +36,17 @@ Feature: Open DeskOS repository architecture
     And an explicit native Pi package selects the Console fixture for comparison
     And a missing explicit fixture fails the check
 
+  Scenario: A partial checkout has its own sources
+    Given a nested checkout has runtime/shell/package.json without the camera sources
+    When the Shell runs the token and integration checks
+    Then the checks use that checkout and its design file
+    And a missing input cannot come from the parent checkout
+
+  Scenario: A release links its integration directory to another installation
+    Given a local release has valid metadata
+    When an integration source resolves outside the release
+    Then the check stops before it loads that source
+
   Scenario: No test harness activates a window on the desk
     Given the Electron test harnesses in the runtime
     When the repository layout is checked

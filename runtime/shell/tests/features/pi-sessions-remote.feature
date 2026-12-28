@@ -10,6 +10,7 @@ Feature: Optional authenticated Mac Pi monitoring
     Then the checkout uses its own Gateway
     And the release uses its packaged Gateway
     And the release reports a missing Gateway without loading the checkout copy
+    And the collector rejects a Gateway directory linked to the checkout
 
   Scenario: Mac-side process state is preserved
     Given an SSH Mac source with a trusted host key and key authentication
