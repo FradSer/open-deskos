@@ -116,3 +116,9 @@ Feature: Keyboard, gamepad and Remote input in a native window
     When I press Enter or Space
     Then the Shell requests a new highlight once
     And a different highlight starts at the top
+
+  Scenario: Select a theme in a short window
+    Given the owner opens Appearance in a landscape or narrow window
+    When the theme list needs more space
+    Then the owner can scroll to the last theme and select it
+    And the Done button stays visible and usable after a resize or text scale change

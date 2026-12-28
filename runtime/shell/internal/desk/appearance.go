@@ -138,14 +138,17 @@ func (a *appearance) bind() {
 
 func (a *appearance) dialog() {
 	ui.Dialog(a.picker, func(panel ui.Element) {
-		panel.Label("Appearance settings").Style(s.Width(342), s.Padding(20), s.Gap(12))
+		panel.Label("Appearance settings").Style(s.Width(342), s.MaxWidth(s.Fill), s.MaxHeight(s.Fill),
+			s.When(func() bool { return a.active.Get() == "pixel" }, s.Radius(0)))
 		ui.Text("Appearance").Style(s.FontSize(20), a.heading())
-		ui.RadioGroup(func() {
-			for _, theme := range themes {
-				ui.Radio(a.selected, theme.id, theme.name).Style(s.MinHeight(44)).
-					Disabled(func() bool { return theme.id != "system" && a.disabled.Get()["odk.theme."+theme.id] })
-			}
-		}).Label("Theme")
+		ui.ScrollView().Style(s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+			ui.RadioGroup(func() {
+				for _, theme := range themes {
+					ui.Radio(a.selected, theme.id, theme.name).Style(s.MinHeight(44)).
+						Disabled(func() bool { return theme.id != "system" && a.disabled.Get()["odk.theme."+theme.id] })
+				}
+			}).Label("Theme").Style(s.NoShrink(true))
+		})
 		ui.Show(a.failed.Get, func() { ui.Text("Could not save this appearance.").Style(s.TextColor(s.Palette.Danger)) })
 		ui.PrimaryButton("Done").Style(s.MinHeight(44), s.AlignSelf(s.End)).OnClick(func() { a.picker.Set(false) })
 	})
