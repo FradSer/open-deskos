@@ -79,9 +79,9 @@ func Start(root string, smoke bool, onEvent EventHandler) (*Client, error) {
 	stopped := make(chan struct{})
 	go func() {
 		<-c.Done()
-		// EOF asks the service to finish its in-flight work and release
-		// device handles. Bound shutdown even if a provider does not reply.
-		deadline := time.AfterFunc(5*time.Second, func() { cmd.Process.Kill() })
+		// Let the service enforce its own cleanup deadline first. A blocked
+		// Node event loop cannot run its timer, so the parent still needs one.
+		deadline := time.AfterFunc(15*time.Second, func() { cmd.Process.Kill() })
 		// A decoder failure can leave unread bytes. Closing our read end
 		// prevents a blocked stdout writer during shutdown.
 		out.Close()

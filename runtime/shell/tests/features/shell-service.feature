@@ -38,6 +38,12 @@ Feature: The native Display Shell owns one private service process
     And cancellation precedes cleanup
     And the child waits for plugin cleanup before it exits
 
+  Scenario: Closing the Shell lets an accepted package check finish
+    Given the service has started a package check with an eight-second deadline
+    When the Shell closes its input before the verifier exits
+    Then the service has time to receive the verdict and release the verifier
+    And the native parent waits for service cleanup before it enforces its own deadline
+
   Scenario: Only a mounted package has a frame identity
     Given the verified revision of an installed package
     When the native Shell mounts that revision with a unique frame token

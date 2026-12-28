@@ -208,11 +208,11 @@ if (require.main === module) {
   const bridge = createServiceBridge()
   process.once('SIGINT', bridge.close)
   process.once('SIGTERM', bridge.close)
-  // Pending promises alone do not keep Node alive. Hold the deadline until
-  // cleanup settles, then allow a clean exit but still bound leaked handles.
+  // Keep Node alive for the verifier's eight-second deadline, child exit
+  // and profile cleanup. Unref after shutdown to bound only leaked handles.
   let deadline
   bridge.signal.addEventListener('abort', () => {
-    deadline = setTimeout(() => { console.error('Service shutdown timed out'); process.exit(1) }, 5000)
+    deadline = setTimeout(() => { console.error('Service shutdown timed out'); process.exit(1) }, 12_000)
   }, { once: true })
   runService({ bridge, smokeMode: process.argv.includes('--smoke') }).catch(() => {
     console.error('Shell service failed')
