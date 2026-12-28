@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -14,11 +15,24 @@ func request(h http.HandlerFunc, method, path, body string) *httptest.ResponseRe
 	return w
 }
 
+func TestLocalResourcePolicy(t *testing.T) {
+	for platform, source := range map[string]string{
+		"windows": "http://app.odk-user-app.localhost",
+		"darwin":  "odk-user-app:",
+		"linux":   "odk-user-app:",
+	} {
+		policy := framePolicy(platform)
+		if !strings.Contains(policy, "font-src data: "+source+";") || !strings.Contains(policy, "connect-src "+source+";") {
+			t.Errorf("%s must use the local package host for fonts and messages: %q", platform, policy)
+		}
+	}
+}
+
 func TestDocumentResponse(t *testing.T) {
 	const id = "sampleDocumentKey/"
 	f := frame{token: strings.TrimSuffix(id, "/"), content: []byte("document")}
 	w := request(f.serve, "GET", id, "")
-	if w.Code != 200 || w.Body.String() != "document" || w.Header().Get("Content-Security-Policy") != policy || w.Header().Get("Cache-Control") != "no-store" {
+	if w.Code != 200 || w.Body.String() != "document" || w.Header().Get("Content-Security-Policy") != framePolicy(runtime.GOOS) || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("document response: %v", w)
 	}
 	for _, path := range []string{"", "another/", id + "message", "font/unknown"} {

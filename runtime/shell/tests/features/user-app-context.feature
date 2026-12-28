@@ -61,3 +61,16 @@ Feature: Package appearance context
     And a chart can supply a plot rectangle that excludes its axis labels
     When the active appearance changes
     Then the mounted graphics keep their layout and lose the Pixel filter
+
+  Scenario: Resolve local package resources on each desktop
+    Given MyGo uses a native scheme or the mapped WebView2 host
+    When an installed package requests fonts and sends its ready message
+    Then the wrapper contacts only its own origin
+    And the font URL resolves to the same local package host
+    And the isolated document cannot make direct data connections
+
+  Scenario: Measure each preview appearance without a stale update
+    Given the preview starts in System
+    When the typography check selects Instrument and then Pixel
+    Then both sizes use the font settings of the selected theme
+    And a delayed readiness message cannot reset the preview theme

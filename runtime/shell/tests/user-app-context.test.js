@@ -110,9 +110,24 @@ test('a package can fetch exactly the faces the context declares', async () => {
 test('every declared face is referenced by at least one appearance', () => {
   const style = buildContextStyle()
   for (const id of Object.keys(FONTS)) {
-    assert.match(style, new RegExp(`odk-user-app://app/font/${id}`), `${id} must be declared in the context`)
+    assert.ok(style.includes(`url("/font/${id}")`), `${id} must resolve against the package host`)
   }
   assert.match(style, /font-family:"Zpix"/)
   assert.match(style, /font-family:"Montserrat";font-style:normal;font-weight:700/)
   assert.match(style, /font-family:"Noto Sans SC";font-style:normal;font-weight:400/)
+})
+
+test('WebView2 maps the package font path and keeps direct connections disabled', () => {
+  const file = require.resolve('../src/user-app-content')
+  const module = {exports:{}}
+  require('node:vm').runInNewContext(fs.readFileSync(file, 'utf8'), {
+    module, require: require('node:module').createRequire(file), process: {platform:'win32'},
+  })
+  const {USER_APP_CSP, buildUserAppDocument} = module.exports
+  const base = 'http://app.odk-user-app.localhost/'
+  const html = buildUserAppDocument('<p>Clock</p>', {theme:'pixel'})
+  assert.ok(USER_APP_CSP.includes(`font-src data: ${base}font/;`))
+  assert.ok(USER_APP_CSP.includes("connect-src 'none'"))
+  const fonts = [...html.matchAll(/src:url\("([^"]+)"\) format/g)].map(m => new URL(m[1], base+'frame/').href)
+  assert.deepEqual(fonts.sort(), Object.keys(FONTS).map(id => base+'font/'+id).sort())
 })

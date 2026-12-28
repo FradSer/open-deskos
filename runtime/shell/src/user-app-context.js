@@ -25,7 +25,7 @@ function fontFace(fontId) {
   if (!font) return ''
   const { family, weight, format } = font
   return `@font-face{font-family:"${family}";font-style:normal;font-weight:${weight};font-display:block;`
-    + `src:url("odk-user-app://app/font/${fontId}") format("${format}")}`
+    + `src:url("/font/${fontId}") format("${format}")}`
 }
 
 function tokenBlock(selector, tokens, extra = '') {

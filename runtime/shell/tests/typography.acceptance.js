@@ -113,7 +113,7 @@ test('the native preview checks static drafts and exposes only declared API fixt
     return JSON.parse(stdout)
   }
   const manifest = { schemaVersion: 1, id: 'clock', kind: 'app', name: 'Clock', version: '1' }
-  const heading = '<style>h1{font-size:40px}[data-theme="pixel"] h1{font-size:44px}</style><h1>Time</h1>'
+  const heading = '<style>h1{font-size:40px}[data-theme="instrument"] h1{font-size:42px}[data-theme="pixel"] h1{font-size:44px}</style><h1>Time</h1>'
   const meta = path.join(directory, 'manifest.json')
   const file = path.join(directory, 'index.html')
   await writeFile(meta, JSON.stringify(manifest))
@@ -124,7 +124,7 @@ test('the native preview checks static drafts and exposes only declared API fixt
   assert.equal(result.cases.length, THEMES.length * 2)
   for (const item of result.cases) {
     assert.equal(item.state, 'initial')
-    assert.equal(item.minimums.title, item.theme === 'pixel' ? 44 : 40)
+    assert.equal(item.minimums.title, ({ instrument: 42, pixel: 44 })[item.theme] ?? 40, item.theme)
     assert.deepEqual(item.viewport, item.layout === 'reference' ? [1120, 750] : [480, 420])
   }
 

@@ -8,10 +8,9 @@ const USER_APP_CSP = [
   "script-src 'unsafe-inline'",
   "style-src 'unsafe-inline'",
   'img-src data:',
-  // Fonts come from this package's own inline data or from the Shell's own release
-  // through the odk-user-app://font/<id> route, which is an allowlist of the faces
-  // the appearance actually uses.
-  'font-src data: odk-user-app:',
+  // Opaque frames need an explicit font source. WebView2 serves the MyGo
+  // scheme on its mapped host, while WebKit uses the scheme directly.
+  process.platform === 'win32' ? 'font-src data: http://app.odk-user-app.localhost/font/' : 'font-src data: odk-user-app:',
   "connect-src 'none'",
   "media-src 'none'",
   "object-src 'none'",

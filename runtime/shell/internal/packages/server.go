@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -23,7 +24,16 @@ var wrapper []byte
 
 const origin = "odk-user-app://app/"
 const maxMessage = 128 << 10
-const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data: odk-user-app:; img-src data:; connect-src odk-user-app:; frame-src about:; object-src 'none'; form-action 'none'; base-uri 'none'"
+
+// WebKitGTK does not match 'self' against an application scheme.
+// WebView2 exposes the same handler at a mapped HTTP origin.
+func framePolicy(platform string) string {
+	local := "odk-user-app:"
+	if platform == "windows" {
+		local = "http://app.odk-user-app.localhost"
+	}
+	return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data: " + local + "; img-src data:; connect-src " + local + "; frame-src about:; object-src 'none'; form-action 'none'; base-uri 'none'"
+}
 
 type Object = map[string]any
 type Handler func(context.Context, Object) any
@@ -111,7 +121,7 @@ func (f *frame) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == path:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", policy)
+		w.Header().Set("Content-Security-Policy", framePolicy(runtime.GOOS))
 		w.Write(f.content)
 	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/font/"):
 		font(w, r)

@@ -29,7 +29,8 @@ window.addEventListener('message', async event => {
   if (event.source !== frame.contentWindow || !data || data.token !== token || event.origin !== 'null') return
   const {type, requestId} = data
   const reply = Object.hasOwn(replies, type) && replies[type]
-  if (type === 'odk-user-app-ready') appearance(config.theme, config.radius)
+  // The inspector sets the initial theme before measuring each appearance.
+  if (type === 'odk-user-app-ready' && !config.inspector) appearance(config.theme, config.radius)
   if (!reply && !['odk-user-app-ready','odk-user-app-error','odk-user-app-return-home','odk-user-app-data'].includes(type)) return
   if (reply && (!Number.isSafeInteger(requestId) || requestId < 1)) return
   if (pending.size >= 24) return
