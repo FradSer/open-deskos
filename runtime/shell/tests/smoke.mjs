@@ -11,6 +11,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { resolveShellHost } from '../src/platform/index.js'
+import { matchesContentDimension } from '../src/panel.js'
 
 const RUNTIME_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -165,8 +166,8 @@ export function runSmoke({
   let report
   try { report = JSON.parse(line) } catch { return fail('invalid smoke result JSON', logger) }
   if (report?.ok !== true) return fail(`smoke reported not ok: ${line}`, logger)
-  if (report.width !== width) return fail(`expected width ${width}, got: ${line}`, logger)
-  if (report.height !== height) return fail(`expected height ${height}, got: ${line}`, logger)
+  if (!matchesContentDimension(report.width, width)) return fail(`expected width ${width}, got: ${line}`, logger)
+  if (!matchesContentDimension(report.height, height)) return fail(`expected height ${height}, got: ${line}`, logger)
   return 0
 }
 

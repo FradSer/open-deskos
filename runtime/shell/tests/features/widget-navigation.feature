@@ -108,6 +108,13 @@ Feature: Widget continuations in the desk pane
     And the Pi button keeps its keyboard focus and 44 pixel target
     And reduced transparency and forced colors use solid readable surfaces
 
+  Scenario: A CM5 window has a one-pixel frame
+    Given the Shell requests a 1920 by 1280 window and the content area is 1919 by 1279
+    When the Home handle check changes the window size
+    Then the check waits for the grid to match the actual content area
+    And a size error larger than one pixel fails the check
+    And the handle must stay inside the content area
+
   Scenario: One bottom handle owns Widget App return
     Given a Widget has opened its App
     Then the App Back button is hidden

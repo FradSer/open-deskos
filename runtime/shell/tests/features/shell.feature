@@ -507,7 +507,9 @@ Feature: Open DeskOS 跨平台 Display Shell
   Scenario: Shared smoke requires a complete result from a successful process
     Given the Shell reports a smoke result for a configured window size
     When the acceptance script checks the result
-    Then only a successful exit and a valid JSON success with the exact dimensions pass
+    Then only a successful exit and a valid JSON success with integer dimensions pass
+    And each dimension must be within one pixel of the requested size
+    And the shared check uses the same tolerance as the Shell
     And the script removes the temporary result directory after success or failure
 
   Scenario: Shared smoke preserves the canonical generated stylesheet

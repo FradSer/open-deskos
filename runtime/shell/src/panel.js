@@ -6,7 +6,12 @@
 // window is short of it, and the panel window is not one the user can move.
 // The decision is recorded in docs/ARCHITECTURE.md#adr-0034.
 
-const electron = require('electron')
+// A hidden CM5 window can lose one pixel of content on each axis.
+// Kiosk coverage below still requires the exact display bounds.
+function matchesContentDimension(actual, expected) {
+  return Number.isSafeInteger(actual) && actual > 0 && Number.isSafeInteger(expected) && expected > 0 &&
+    Math.abs(actual - expected) <= 1
+}
 
 // The display bounds a Windows panel covers, or null everywhere else. A kiosk
 // window there is created for the display rather than for the configured content
@@ -14,7 +19,7 @@ const electron = require('electron')
 // size of the work area comes back maximized when it is shown, and only the
 // panel geometry puts the desk on the display. The reference host keeps the
 // configured size, and its kiosk mode is what holds the geometry there.
-function resolvePanelBounds(options, platform = process.platform, primaryDisplay = () => electron.screen.getPrimaryDisplay()) {
+function resolvePanelBounds(options, platform = process.platform, primaryDisplay = () => require('electron').screen.getPrimaryDisplay()) {
   return options.kiosk && platform === 'win32' ? primaryDisplay().bounds : null
 }
 
@@ -74,5 +79,6 @@ module.exports = {
   KIOSK_WINDOW_LOCK,
   coversDisplay,
   enterPanel,
+  matchesContentDimension,
   resolvePanelBounds,
 }

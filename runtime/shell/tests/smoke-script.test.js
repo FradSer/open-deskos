@@ -85,6 +85,18 @@ test('the acceptance script checks the reported result and the process exit', as
   assert.equal(run({ ok: true, width: 1920, height: 1280 }, { status: 1 }).code, 1)
 })
 
+test('shared smoke accepts one pixel of window chrome and rejects invalid dimensions', async () => {
+  const { runSmoke } = await load()
+  const check = (width, height) => runSmoke({
+    width: 1920, height: 1280, logger: { error() {} },
+    spawn: () => ({ status: 0, stdout: JSON.stringify({ ok: true, width, height }) }),
+  })
+  assert.equal(check(1919, 1279), 0)
+  assert.equal(check(1921, 1281), 0)
+  for (const width of [1918, 1922, 1919.5, '1920', null, undefined]) assert.equal(check(width, 1280), 1)
+  for (const height of [1278, 1282, 1280.5, '1280', null, undefined]) assert.equal(check(1920, height), 1)
+})
+
 test('shared smoke rejects partial JSON, nested successes and dimension prefixes', async () => {
   const { runSmoke } = await load()
   const check = stdout => runSmoke({
