@@ -107,7 +107,7 @@ try {
   if (!sameJson(received, expected)) {
     throw new Error('the phone never showed state ' + stateName)
   }
-  await shell.evaluate(parityPrepareScript())
+  await shell.evaluate(parityPrepareScript(undefined, true))
   // Compare a settled document: a reading taken while the reply was still
   // rendering reported a scroll position the same state does not hold a moment
   // later, and the compared geometry moved with it.
@@ -123,5 +123,6 @@ try {
   if (out) await shell.screenshot(out)
   console.log('PERSONAL_AGENT_PARITY ' + JSON.stringify({ host: 'android', state: stateName, viewport: viewportName, webView: browser.product, reading }))
 } finally {
-  await shell.close()
+  // Restore the running page from its own preferences as well as preserving storage.
+  try { await shell.send('Page.reload') } finally { await shell.close() }
 }
