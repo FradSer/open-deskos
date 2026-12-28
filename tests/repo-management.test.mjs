@@ -99,6 +99,11 @@ test('the native Shell inventory and CI use the package and module as their comm
   }
   const checks = await read('.github/workflows/repository-checks.yml')
   const nightly = await read('.github/workflows/nightly-matrix.yml')
+  const [inventoryJob, shellJob] = checks.split('\n  native-shell:')
+  assert.match(inventoryJob, /package-manager-cache: false/)
+  for (const job of [shellJob, nightly]) {
+    assert.match(job, /uses: pnpm\/action-setup@[\s\S]*uses: actions\/setup-node@[\s\S]*cache: pnpm/)
+  }
   for (const workflow of [checks, nightly]) {
     assert.match(workflow, /go-version-file: runtime\/shell\/go\.mod/)
     assert.match(workflow, /pnpm --dir runtime\/shell install --frozen-lockfile/)

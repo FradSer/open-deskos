@@ -32,3 +32,9 @@ Feature: Explicit repository project governance
     And it builds the native Shell and checks Go code
     And it runs the headless tests
     And it compiles the Shell for Windows x64 and Linux arm64
+
+  Scenario: Check inventory on a clean runner
+    Given a runner with Node.js and no package manager installation
+    When repository governance checks the inventory and dependency boundaries
+    Then the inventory job does not need the pnpm cache
+    And the Shell jobs install pnpm before they use its cache
