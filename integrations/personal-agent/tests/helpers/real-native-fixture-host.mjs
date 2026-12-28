@@ -1,19 +1,16 @@
 // Explicit operator acceptance process. This uses the real provider and a new
 // native Pi SDK session; it never creates a Hosted Pi or prompts an older session.
 import { access, lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve, relative, isAbsolute } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join, resolve, relative, isAbsolute } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
+import { checkedNativeAcceptancePaths } from './native-acceptance-paths.mjs'
 import { cleanupAcceptance } from './real-acceptance-support.mjs'
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, getAgentDir } from '@earendil-works/pi-coding-agent'
 
 if (process.env.ODK_REAL_NATIVE_ACCEPTANCE !== '1') throw Error('Explicit ODK_REAL_NATIVE_ACCEPTANCE=1 required')
 const modelSpec = process.env.ODK_REAL_NATIVE_MODEL
 if (typeof modelSpec !== 'string' || !modelSpec.includes('/')) throw Error('Explicit available provider/model required')
-const repository = fileURLToPath(new URL('../../../..', import.meta.url))
-const packageDir = process.env.ODK_REAL_NATIVE_PACKAGE_DIR || join(dirname(repository), 'pi-packages/packages/open-deskos')
-const root = process.env.ODK_REAL_NATIVE_PROJECT_ROOT || '/private/tmp/odk-session-demo'
-const runtimeDir = process.env.ODK_REAL_NATIVE_RUNTIME_DIR || process.env.ODK_SESSION_HOST_SOCKET || '/Users/FradSer/.local/run/odk/sessions'
 const planOnly = process.argv.length === 3 && process.argv[2] === '--plan'
 if (process.argv.length > 2 && !planOnly) throw Error('Only the read-only --plan option is supported')
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
@@ -92,15 +89,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
 })
 
 try {
-  if(!isAbsolute(packageDir) || resolve(packageDir)!==packageDir || await realpath(packageDir)!==packageDir)throw Error('Invalid fixture package path')
-  const packageInfo=await lstat(packageDir),entryInfo=await lstat(join(packageDir,'index.ts'))
-  if(!packageInfo.isDirectory() || !entryInfo.isFile() || entryInfo.isSymbolicLink() || packageInfo.uid!==process.getuid() || entryInfo.uid!==process.getuid() || ((packageInfo.mode|entryInfo.mode)&0o022))throw Error('Unexpected fixture package owner or mode')
-  for (const path of [root, runtimeDir]) {
-    if(!isAbsolute(path) || resolve(path)!==path || await realpath(path)!==path)throw Error('Invalid fixture directory path')
-    const info = await lstat(path)
-    if (!info.isDirectory() || info.uid !== process.getuid()) throw Error('Unexpected fixture directory owner')
-    if ((info.mode & 0o777) !== 0o700) throw Error('Endpoint directory must already be private')
-  }
+  const { packageDir, root, runtimeDir } = await checkedNativeAcceptancePaths()
   if (planOnly) {
     emit({ event: 'plan', runtimeDirectory: runtimeDir, providerCalls: 0, productionWrites: false })
   } else {

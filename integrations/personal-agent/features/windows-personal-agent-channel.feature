@@ -155,3 +155,23 @@ Feature: The voice control channel is a named pipe gated by the shared channel t
     When one display starts a native Pi login
     Then only that connection receives its login prompts
     And reconnect never replays a lost-receipt mutation
+
+  Scenario: Windows handoff uses the active installed tools
+    Given the operator enables the cross-host test and selects the Windows and Mac SSH destinations
+    And the Windows desk and Personal Agent tasks select one installed release
+    When the running display and the release metadata agree with that selection
+    Then the probe loads the coding tools from that release
+    And a source revision must be a full commit ID string when present
+    And it checks the configured Mac helper and the approved project root before fixture creation
+    And the executable Mac helper must belong to the selected package
+    And each exact instruction must occur once in the original session
+    And the evidence identifies the release without disclosing host paths
+
+  Scenario: A stale or ambiguous installation cannot deliver a prompt
+    Given a disposable Mac Pi session and a successful Windows preflight
+    When a task, the display, the release, or the configured target changes
+    Then the probe stops before delivery
+    And it checks the target again before the first remote inventory request
+    And an incomplete inventory or a different project or session cannot authorize delivery
+    And the inventory must explicitly report complete coverage and no unavailable endpoints
+    And the test never resends an uncertain request

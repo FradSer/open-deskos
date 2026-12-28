@@ -231,3 +231,51 @@ Run the zero-call contract checks with this command.
 ```sh
 node --test tests/agent-live-contract.test.mjs tests/agent-live-provider-bound.test.mjs tests/agent-live-relay.test.mjs tests/agent-live-plugin-evidence.test.mjs
 ```
+
+## Windows to Mac native Pi handoff
+
+This separate test uses installed Windows tools and one temporary Mac Pi session.
+It uses scripted model replies and no microphone.
+The [Windows display](../../../runtime/shell/docs/WINDOWS_HOST.md#personal-agent) continues to use the central Personal Agent.
+
+1. Obtain authorization for the two SSH connections and a disposable session.
+2. Verify both SSH host keys through a trusted channel.
+3. On the Mac, set `ODK_NATIVE_WINDOWS_HOST` to the Windows SSH destination.
+4. Set `ODK_NATIVE_MAC_HOST` to the Mac SSH destination in the Windows target file.
+5. In the Windows SSH login environment, set `ODK_TASK_TARGETS_FILE` to the absolute path of that private file.
+6. Check that the `mac` target uses the selected Pi package's `session-control` executable and the approved project root.
+7. On the Mac, run the following command from `integrations/personal-agent`.
+
+```sh
+ODK_NATIVE_WINDOWS_ACCEPTANCE=1 node --test tests/native-pi-windows-acceptance.test.mjs
+```
+
+The test accepts the native `current_session` endpoint, including targets that omit `endpointKind`.
+The Mac uses the sibling `pi-packages/packages/open-deskos` directory by default.
+Use `ODK_REAL_NATIVE_PACKAGE_DIR` to select a different package.
+If set, `ODK_PI_PACKAGE_DIR` and `PI_ODK_PACKAGE` must agree with that selection.
+The project root defaults to `/private/tmp/odk-session-demo`.
+Use `ODK_REAL_NATIVE_PROJECT_ROOT` to select another approved root.
+
+The session directory must match the directory that the Mac SSH login uses.
+The test checks `ODK_REAL_NATIVE_RUNTIME_DIR`, then an absolute `ODK_SESSION_HOST_SOCKET`, then `$XDG_RUNTIME_DIR/odk/sessions`, then `$HOME/.local/run/odk/sessions`.
+The project root and session directory must exist with mode `0700` under the Mac user's ownership.
+
+The preflight checks the running `OdkDesk` and `OdkPersonalAgent` tasks, the display process and `release.json` before session creation.
+Each request checks the same release and target configuration.
+Record the release ID and the verified source revision separately from the test result.
+If the release omits `sourceRevision`, verify the revision against the deployment record.
+Do not replay a request with unknown delivery.
+
+For an offline check, run `node --test tests/windows-native-probe.test.mjs`.
+The PowerShell check uses simulated tasks and processes.
+It requires Windows PowerShell or `pwsh`.
+
+## Linux resident and Mac native Pi handoff
+
+The separate provider test requires authorization for real model requests and a disposable native Pi session.
+Use the same `ODK_REAL_NATIVE_PROJECT_ROOT` on both hosts.
+The Linux helper checks `residentPid` against the main process of the user's `odk-personal-agent.service`.
+It verifies the process owner, working directory and entry point under `$ODK_RUNTIME_ROOT/current`.
+The runtime root defaults to `/opt/odk`.
+If the process or release changes during these checks, the helper stops before provider startup.

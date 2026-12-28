@@ -1,12 +1,13 @@
 // Authorized device fixture: real installed agent/model/Jev, real service and
 // authenticated socket protocol. Only recorder/transcription input is injected.
-import { access, mkdtemp, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { createConnection } from 'node:net'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { acceptanceEndpoint, acceptanceTools, assertResidentIdentity, cleanupAcceptance, observePersonalTurn } from './real-acceptance-support.mjs'
+import { isNativeFixtureProject } from './native-acceptance-paths.mjs'
+import { acceptanceEndpoint, acceptanceTools, cleanupAcceptance, linuxAcceptanceResident, observePersonalTurn } from './real-acceptance-support.mjs'
 
 if (process.env.ODK_REAL_PERSONAL_ACCEPTANCE !== '1') throw Error('Explicit ODK_REAL_PERSONAL_ACCEPTANCE=1 required')
 let input = ''
@@ -17,20 +18,18 @@ for await (const chunk of process.stdin) {
 }
 const request = JSON.parse(input)
 if (!request || typeof request.prompt !== 'string' || !request.prompt.trim() || request.prompt.length > 4096
-  || typeof request.project !== 'string' || !/^\/private\/tmp\/odk-session-demo\/real-native-[a-zA-Z0-9]+$/.test(request.project)
+  || !isNativeFixtureProject(request.project)
   || typeof request.taskId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.taskId)
   || request.taskId === '01a0f0ba-8e8b-750f-aaae-c29d6fd8e743') throw Error('Exact disposable native fixture required')
 
 let integrationDir = process.env.ODK_ACCEPTANCE_INTEGRATION_DIR
 if (process.platform === 'linux') {
-  if (!Number.isSafeInteger(request.residentPid) || request.residentPid < 1) throw Error('Current resident process ID required')
-  assertResidentIdentity((await stat(`/proc/${request.residentPid}`)).uid, process.getuid())
-  const liveEnv = (await readFile(`/proc/${request.residentPid}/environ`, 'utf8')).split('\0').filter(Boolean)
-  for (const entry of liveEnv) {
+  const resident = await linuxAcceptanceResident(request.residentPid)
+  integrationDir = resident.integrationDir
+  for (const entry of resident.liveEnv) {
     const separator = entry.indexOf('=')
     if (separator > 0) process.env[entry.slice(0, separator)] = entry.slice(separator + 1)
   }
-  integrationDir = await readlink(`/proc/${request.residentPid}/cwd`)
 }
 if (!integrationDir || !isAbsolute(integrationDir)) throw Error('Installed integration directory required')
 await access(join(integrationDir, 'src', 'agent.mjs'))
