@@ -10,11 +10,13 @@ const { shellLayout } = require('../src/shell-layout')
 
 const INTEGRATION_INPUTS = ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']
 const DIGEST_INPUTS = [...INTEGRATION_INPUTS, 'go.mod', 'go.sum', 'cmd', 'internal', 'assets',
-  'uno.config.mjs', 'systemd', 'run.sh', 'run.ps1',
+  'native/odk-process/binding.gyp', 'native/odk-process/src', 'systemd', 'run.sh', 'run.ps1',
   'CONTEXT.md', 'docs/ARCHITECTURE.md', 'docs/CONFIGURATION.md', 'docs/WINDOWS_HOST.md']
 const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv', '.DS_Store', '.pi', 'auth.json'])
 
 function walk(absolute, relative, files, pattern) {
+  // Old checkouts can retain generated desktop scripts after an upgrade.
+  if (relative === 'src/renderer') return
   const stat = fs.lstatSync(absolute)
   if (stat.isSymbolicLink()) return
   if (stat.isDirectory()) {
@@ -24,6 +26,9 @@ function walk(absolute, relative, files, pattern) {
     }
     return
   }
+  // A package-local go build or go test -c can leave executables beside the source.
+  if (/^(?:assets|cmd|internal)\/.*\.test(?:\.exe)?$/.test(relative)) return
+  if (/^cmd\/odk-shell\/odk-shell(?:\.exe)?$/.test(relative)) return
   if (stat.isFile() && (!pattern || pattern.test(relative))) files.set(relative, absolute)
 }
 

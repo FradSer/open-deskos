@@ -5,8 +5,12 @@ RELEASE_PRIVATE_EXCLUDES=(--exclude '.env*' --exclude '*.env' --exclude 'auth.js
 # Anchor these paths at the Shell root. Production dependencies can contain dist directories.
 SHELL_BUILD_EXCLUDES=(
   --exclude '/dist' --exclude '/coverage' --exclude '/.nyc_output' --exclude '/.artifacts'
-  --exclude '/build' --exclude '/native/odk-process/build' --exclude '/test-results'
+  --exclude '/build' --exclude '/native/odk-process/build' --exclude '/test-results' --exclude '/src/renderer'
   --exclude '/*.log' --exclude '/*.test' --exclude '/*.test.exe' --exclude '/odk-shell' --exclude '/odk-shell.exe'
+  --exclude '/cmd/odk-shell/odk-shell' --exclude '/cmd/odk-shell/odk-shell.exe'
+  --exclude '/cmd/**.test' --exclude '/cmd/**.test.exe'
+  --exclude '/internal/**.test' --exclude '/internal/**.test.exe'
+  --exclude '/assets/**.test' --exclude '/assets/**.test.exe'
 )
 
 # This optional manager uses only these standard-library source modules.

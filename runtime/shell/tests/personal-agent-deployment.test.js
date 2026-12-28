@@ -458,7 +458,8 @@ test('direct release copying excludes private inputs and preserves their source 
   const source = path.join(root, 'source')
   const release = path.join(root, 'release')
   const privatePaths = ['.env.local', 'auth.json', '.pi/session.json', 'src/private.env', 'src/.env.debug',
-    'dist/previews/pixel.png', 'coverage/summary.json', '.artifacts/data.json', 'session.log', 'odk-shell.test']
+    'dist/previews/pixel.png', 'coverage/summary.json', '.artifacts/data.json', 'src/renderer/avatars/old-sdk.js', 'session.log', 'odk-shell.test',
+    'cmd/odk-shell/odk-shell', 'cmd/odk-shell/odk-shell.test.exe', 'internal/service/service.test', 'assets/assets.test.exe']
   try {
     fs.mkdirSync(source)
     fs.mkdirSync(release)

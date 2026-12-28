@@ -58,7 +58,8 @@ test('staging builds only the target Shell and copies the same manager allowlist
   fs.writeFileSync(path.join(repo, 'DESIGN.md'), 'fixture')
   fs.writeFileSync(path.join(repo, 'runtime/shell/package.json'), JSON.stringify({ version: '9.4.7' }))
   const generated = ['dist/previews/pixel.png', 'coverage/index.html', '.nyc_output/raw.json', '.artifacts/previews/phone.png',
-    'build/old', 'native/odk-process/build/old', 'test-results/desktop.xml', 'debug.log', 'odk-shell', 'odk-shell.test', 'odk-shell.test.exe']
+    'src/renderer/avatars/old-sdk.js', 'build/old', 'native/odk-process/build/old', 'test-results/desktop.xml', 'debug.log', 'odk-shell', 'odk-shell.test', 'odk-shell.test.exe',
+    'cmd/odk-shell/odk-shell', 'cmd/odk-shell/odk-shell.exe', 'cmd/odk-shell/odk-shell.test', 'internal/desk/desk.test.exe', 'assets/assets.test']
   for (const name of generated) {
     const file = path.join(repo, 'runtime/shell', name)
     fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -66,8 +67,16 @@ test('staging builds only the target Shell and copies the same manager allowlist
   }
   fs.writeFileSync(path.join(repo, 'runtime/shell/bin/odk-shell'), 'unrelated local build')
   fs.writeFileSync(path.join(repo, 'runtime/shell/bin/local-only'), 'do not ship')
-  const assets = ['fonts/NotoSansSC-Regular.ttf', 'icons.json', 'layout.json', 'onee.json']
-  for (const name of assets) fs.writeFileSync(path.join(repo, 'runtime/shell/assets', name), name)
+  const inputs = ['go.mod', 'go.sum', 'cmd/odk-shell/main.go', 'internal/desk/state.go', 'internal/packages/frame.html',
+    'assets/assets.go', 'assets/icons.json', 'assets/layout.json', 'assets/appearance.json', 'assets/onee/onee.avatar.json',
+    'assets/onee/poses.json', 'assets/fonts/NotoSansSC-Regular.ttf', 'assets/fonts/Montserrat-Bold.ttf',
+    'assets/fonts/zpix.ttf', 'assets/fonts/zpix.woff2', 'native/odk-process/binding.gyp', 'native/odk-process/src/odk_process.cc']
+  for (const name of inputs) {
+    assert.ok(fs.statSync(path.join(scriptsDir, '..', name)).isFile(), name)
+    const file = path.join(repo, 'runtime/shell', name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, name)
+  }
   const bin = path.join(f.dir, 'bin')
   fs.mkdirSync(bin)
   const log = path.join(f.dir, 'commands')
@@ -101,7 +110,7 @@ test('staging builds only the target Shell and copies the same manager allowlist
   const staged = path.join(remote, 'staging/fixture/repo')
   assert.deepEqual(files(path.join(staged, 'integrations/service-runtime')), allowed.sort())
   assert.deepEqual(files(path.join(staged, 'runtime/shell/bin')), ['odk-shell'])
-  assert.deepEqual(files(path.join(staged, 'runtime/shell/assets')), assets)
+  for (const name of inputs) assert.equal(fs.readFileSync(path.join(staged, 'runtime/shell', name), 'utf8'), name)
   assert.match(fs.readFileSync(path.join(scriptsDir, 'cm5-install.sh'), 'utf8'), /assets\/fonts\/NotoSansSC-Regular\.ttf/)
   assert.equal(fs.readFileSync(path.join(staged, 'runtime/shell/bin/odk-shell'), 'utf8'), 'target\n')
   assert.equal(fs.readFileSync(path.join(repo, 'runtime/shell/bin/odk-shell'), 'utf8'), 'unrelated local build')

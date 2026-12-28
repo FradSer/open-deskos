@@ -213,6 +213,14 @@ Feature: Immutable runtime release deployment
     And any change to Go sources, embedded assets or module files invalidates the previous receipt
     And local build output does not change the digest
 
+  Scenario: Native build inputs stay separate from local executables
+    Given the checkout contains Go tests compiled in their package directories
+    And the source includes the package frame, Pixel fonts and avatar assets
+    When the host checks the receipt and stages a release
+    Then the receipt and the release include the native build inputs
+    And neither includes a local command or test executable
+    And the installer preserves the staged target binary and dependencies
+
   Scenario: The staging host builds only the target binary
     Given a checkout has an unrelated host executable and a valid receipt
     When the operator stages the release for CM5
@@ -224,8 +232,10 @@ Feature: Immutable runtime release deployment
 
   Scenario: Generated desktop output stays on the build host
     Given a checkout contains local previews, coverage, logs and test executables
+    And generated scripts from a previous desktop build remain in the retired renderer directory
     When the operator stages the checkout or copies the Shell into a release
     Then the release excludes that generated output
+    And those old scripts do not change the native host receipt
     And it keeps the candidate executable, dependencies and runtime assets
 
   Scenario: The kiosk user runs the installer
