@@ -3,7 +3,8 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
-const REPOSITORY_ROOT = path.resolve(__dirname, '..', '..', '..')
+const { findRepositoryRoot } = require('./helpers/repo-root')
+const REPOSITORY_ROOT = findRepositoryRoot(__dirname)
 const FEATURE = path.join(__dirname, 'features', 'repository-layout.feature')
 const GIT_AGENT_CONFIG = path.join(REPOSITORY_ROOT, '.git-agent', 'config.yml')
 const OBSOLETE_PATHS = ['firmware/linux', 'firmware/odk', 'app/apple', 'docs/odk']

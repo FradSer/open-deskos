@@ -4,10 +4,12 @@ const assert = require('node:assert/strict')
 const { createRequire } = require('node:module')
 const { EventEmitter } = require('node:events')
 const { createRemoteBridgeClient } = require('../src/remote-bridge-client')
+const { shellLayout } = require('../src/shell-layout')
 function fixtureBridgeEntry(filename = __filename) {
   const path = require('node:path'), fs = require('node:fs')
   const candidates = ['../integrations/remote-bridge/lib/remote-bridge.js', '../../../integrations/remote-bridge/lib/remote-bridge.js']
     .map(relative => path.resolve(path.dirname(filename), relative))
+  if (shellLayout(path.resolve(path.dirname(filename), '..')) === 'release') return candidates[0]
   return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0]
 }
 function loadFixtureBridge(filename = __filename) {
@@ -150,6 +152,9 @@ test('Bridge layout selection prefers the nearest release entry when both candid
   await fs.writeFile(outer, "module.exports={source:'stale-outer-copy'}\n")
   assert.equal(fixtureBridgeEntry(filename), nearest)
   assert.equal(loadFixtureBridge(filename).source, 'candidate-release')
+  await fs.writeFile(path.join(path.dirname(filename), '../release.json'), '{"schemaVersion":1,"id":"candidate"}')
+  await fs.unlink(nearest)
+  assert.equal(fixtureBridgeEntry(filename), nearest, 'a partial release cannot select the outer Bridge')
 })
 
 test('Bridge layout selection never hides a dependency missing inside the selected entry', async t => {

@@ -16,7 +16,7 @@ const script = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'cm5-accept
 // result rather than by the presence of their name in the script.
 function acceptance(home, extra = {}) {
   const result = spawnSync('bash', ['scripts/cm5-acceptance.sh'], {
-    cwd: path.join(__dirname, '..'),
+    cwd: path.join(home, 'checkout'),
     encoding: 'utf8',
     env: { PATH: `${path.join(home, 'bin')}:${process.env.PATH}`, HOME: home, XDG_RUNTIME_DIR: path.join(home, 'run'), ODK_RUNTIME_ROOT: path.join(home, 'no-such-runtime'), ...extra },
   })
@@ -25,20 +25,179 @@ function acceptance(home, extra = {}) {
 }
 
 function fixture(t, files) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-acceptance-'))
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-acceptance-')))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
-  for (const [relative, contents] of Object.entries(files)) {
+  const unavailable = '#!/bin/sh\nexit 1\n'
+  const entries = {
+    'checkout/scripts/cm5-acceptance.sh': script,
+    'checkout/scripts/lib/runtime-release.js': fs.readFileSync(path.join(__dirname, '..', 'scripts/lib/runtime-release.js')),
+    'checkout/scripts/cm5-gpu-userspace.sh': 'echo checkout\n',
+    'bin/timeout': '#!/bin/sh\nshift\nexec "$@"\n',
+    ...Object.fromEntries(['systemctl', 'pgrep', 'ssh', 'xrandr', 'glxinfo', 'es2_info', 'ss', 'ldd']
+      .map(name => [`bin/${name}`, unavailable])),
+    ...files,
+  }
+  for (const [relative, contents] of Object.entries(entries)) {
     const file = path.join(home, relative)
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, contents, { mode: relative.startsWith('bin/') ? 0o755 : 0o600 })
+    const executable = relative.startsWith('bin/') || relative.endsWith('/electron') || relative.endsWith('.sh')
+    fs.writeFileSync(file, contents, { mode: executable ? 0o755 : 0o600 })
   }
   return home
 }
 
+function installed(t) {
+  const home = fixture(t, {
+    'bin/systemctl': '#!/bin/sh\necho active\n',
+    'bin/pgrep': '#!/bin/sh\necho 42\n',
+    'bin/readlink': `#!/bin/sh
+case "$2" in
+  /proc/42/exe) echo "$KIOSK_EXE" ;;
+  /proc/42/cwd) echo "$KIOSK_DIR" ;;
+  *) command -p readlink "$@" ;;
+esac
+`,
+    'runtime/releases/live/release.json': '{"id":"live","schemaVersion":1}',
+    'runtime/releases/live/package.json': '{}',
+    'runtime/releases/live/scripts/start-kiosk.sh': '#!/bin/sh\n',
+    'runtime/releases/live/scripts/cm5-gpu-userspace.sh': 'test "$1" = verify && echo live\n',
+    'runtime/releases/live/node_modules/.bin/electron': '#!/bin/sh\necho live\n',
+    'runtime/releases/live/node_modules/.pnpm/electron@1/node_modules/electron/dist/electron': '',
+    'runtime/releases/live/run.sh': '#!/bin/sh\necho \'{"ok":true,"release":"live"}\'\n',
+    'runtime/releases/old/release.json': '{"id":"old","schemaVersion":1}',
+    'runtime/releases/old/package.json': '{}',
+    'runtime/releases/old/node_modules/electron/dist/electron': '',
+    'runtime/releases/old/scripts/cm5-gpu-userspace.sh': 'echo old\n',
+    '.config/systemd/user/odk-shell.service': '',
+  })
+  const root = path.join(home, 'runtime')
+  const live = path.join(root, 'releases/live')
+  const old = path.join(root, 'releases/old')
+  fs.symlinkSync('releases/live', path.join(root, 'current'))
+  fs.symlinkSync('releases/old', path.join(root, 'previous'))
+  fs.symlinkSync('.pnpm/electron@1/node_modules/electron', path.join(live, 'node_modules/electron'))
+  const unit = path.join(home, '.config/systemd/user/odk-shell.service')
+  fs.writeFileSync(unit, `ExecStart=${root}/current/scripts/start-kiosk.sh\n`)
+  const exe = fs.realpathSync(path.join(live, 'node_modules/electron/dist/electron'))
+  const report = extra => acceptance(home, { ODK_RUNTIME_ROOT: root, DISPLAY: ':fixture', KIOSK_EXE: exe, KIOSK_DIR: live, ...extra })
+  return { root, live, old, unit, report }
+}
+
+test('CM5 acceptance matches the exact local STT listener in a complete socket report', t => {
+  const home = fixture(t, {
+    '.config/odk/runtime.env': 'ODK_STT_PORT=1784\n',
+    'bin/ss': `#!/bin/sh
+echo 'LISTEN 0 128 127.0.0.1:17840 0.0.0.0:*'
+echo 'LISTEN 0 128 127.0.0.2:1784 127.0.0.1:1784'
+if [ -n "$MATCH" ]; then
+  echo 'LISTEN 0 128 127.0.0.1:1784 0.0.0.0:*'
+  [ "$MATCH" = partial ] && exit 1
+  exec awk 'BEGIN { for (i = 0; i < 20000; i++) print "LISTEN 0 128 127.0.0.1:80 0.0.0.0:*" }'
+fi
+`,
+  })
+  assert.equal(acceptance(home)('stt-bridge-listening').ok, false)
+  assert.equal(acceptance(home, { MATCH: 'complete' })('stt-bridge-listening').ok, true)
+  assert.equal(acceptance(home, { MATCH: 'partial' })('stt-bridge-listening').ok, false)
+})
+
+test('CM5 acceptance reads the OS name without importing other os-release settings', t => {
+  const home = fixture(t, {
+    'checkout/scripts/cm5-acceptance.sh': script.replaceAll('/etc/os-release', './os-release'),
+    'checkout/os-release': 'PRETTY_NAME="Desk = \\"Edge\\""\nNAME=Base\nXDG_SESSION_TYPE=x11\n',
+  })
+  const check = acceptance(home, { XDG_SESSION_TYPE: 'tty' })
+  assert.equal(check('os-release').detail, 'Desk = "Edge"')
+  assert.equal(check('session-type').ok, false)
+  fs.writeFileSync(path.join(home, 'checkout/os-release'), "NAME='Desk OS'\n")
+  assert.equal(acceptance(home, { PRETTY_NAME: 'unrelated' })('os-release').detail, 'Desk OS')
+})
+
+test('CM5 acceptance preserves distinct Mali library names in JSON', t => {
+  const home = fixture(t, {
+    'checkout/scripts/cm5-acceptance.sh': script
+      .replaceAll('/lib/firmware/mali_csffw.bin', './mali_csffw.bin')
+      .replaceAll('/usr/lib/aarch64-linux-gnu/libmali', './libmali'),
+    'bin/sha256sum': '#!/bin/sh\necho 1234567890abcdef\n',
+    'checkout/mali_csffw.bin': '',
+    'checkout/libmali/.hidden': '',
+    'checkout/libmali/lib one.so': '',
+    'checkout/libmali/lib\ttwo.so': '',
+  })
+  const evidence = () => acceptance(home)('mali-userspace').detail
+  const detail = evidence()
+  assert.ok(detail.includes(" $'lib\\ttwo.so'"))
+  assert.ok(detail.includes(' lib\\ one.so'))
+  fs.unlinkSync(path.join(home, 'checkout/libmali/lib one.so'))
+  fs.unlinkSync(path.join(home, 'checkout/libmali/lib\ttwo.so'))
+  assert.equal(evidence(), 'firmware 1234567890ab;')
+})
+
+test('CM5 acceptance runs the installed GPU and Electron checks from the same release', t => {
+  const { live, report } = installed(t)
+  const check = report()
+  assert.equal(check('active-release').ok, true)
+  assert.equal(check('rollback-release').ok, true)
+  assert.equal(check('kiosk-release-launcher').ok, true)
+  assert.equal(check('kiosk-process').ok, true)
+  assert.match(check('electron-version').detail, /^live on /)
+  assert.match(check('smoke-run').detail, /"release":"live"/)
+  assert.equal(check('xorg-bgra-module').detail, 'live')
+  fs.unlinkSync(path.join(live, 'scripts/cm5-gpu-userspace.sh'))
+  assert.equal(report()('xorg-bgra-module').ok, false)
+})
+
+test('CM5 acceptance rejects a stale kiosk executable, working directory or launcher', t => {
+  const { root, old, unit, report } = installed(t)
+  fs.writeFileSync(unit, `# ExecStart=${root}/current/scripts/start-kiosk.sh\nExecStart=${old}/scripts/start-kiosk.sh\n`)
+  const stale = report({ KIOSK_EXE: path.join(old, 'node_modules/electron/dist/electron') })
+  assert.equal(stale('kiosk-process').ok, false)
+  assert.equal(stale('kiosk-release-launcher').ok, false)
+  assert.equal(report({ KIOSK_DIR: old })('kiosk-process').ok, false)
+})
+
+test('CM5 acceptance rejects the old kiosk when current changes during the smoke test', t => {
+  const { live, report } = installed(t)
+  fs.writeFileSync(path.join(live, 'run.sh'), `#!/bin/sh
+ln -sfn releases/old "$ODK_RUNTIME_ROOT/current" || exit 1
+echo '{"ok":true}'
+`)
+  const check = report()
+  assert.equal(check('smoke-run').ok, true)
+  assert.equal(check('kiosk-process').ok, false)
+  assert.match(check('kiosk-process').detail, /release changed/)
+})
+
+test('CM5 acceptance rejects inconsistent release metadata, external links and duplicate rollback targets', t => {
+  const { root, live, old, report } = installed(t)
+  fs.writeFileSync(path.join(live, 'release.json'), '{"id":"old","schemaVersion":1}')
+  fs.writeFileSync(path.join(old, 'release.json'), '{"id":"old","schemaVersion":2}')
+  const invalid = report()
+  assert.equal(invalid('active-release').ok, false)
+  assert.equal(invalid('kiosk-process').ok, false)
+  assert.equal(invalid('rollback-release').ok, false)
+  fs.writeFileSync(path.join(live, 'release.json'), '{"id":"live","schemaVersion":1}')
+  fs.unlinkSync(path.join(root, 'previous'))
+  fs.symlinkSync(live, path.join(root, 'previous'))
+  assert.equal(report()('rollback-release').ok, false)
+  const external = path.join(root, 'live')
+  fs.renameSync(live, external)
+  fs.unlinkSync(path.join(root, 'current'))
+  fs.symlinkSync(external, path.join(root, 'current'))
+  assert.equal(report()('active-release').ok, false)
+})
+
+test('CM5 checkout diagnostics ignore inherited release paths without an installed current link', t => {
+  const { root, old, report } = installed(t)
+  fs.unlinkSync(path.join(root, 'current'))
+  const check = report({ ACTIVE_RUNTIME_DIR: old })
+  assert.equal(check('active-release').ok, false)
+  assert.equal(check('kiosk-process').ok, false)
+  assert.equal(check('xorg-bgra-module').detail, 'checkout')
+})
+
 test('CM5 acceptance reports release, migration, service, runtime, and hardware evidence in one JSON contract', () => {
   assert.match(script, /SOURCE_DIR=/)
-  assert.match(script, /ACTIVE_RUNTIME_DIR="\$\(readlink -f "\$current"\)"/)
-  assert.match(script, /DIR="\$ACTIVE_RUNTIME_DIR"/)
   assert.match(script, /"active-release"/)
   assert.match(script, /"rollback-release"/)
   assert.match(script, /"kiosk-release-launcher"/)
@@ -51,7 +210,6 @@ test('CM5 acceptance reports release, migration, service, runtime, and hardware 
   assert.match(script, /import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY/)
   assert.match(script, /service_evidence "odk-shell\.service" "true" "runtime"/)
   assert.match(script, /"kiosk-process"/)
-  assert.match(script, /node_modules\/\.pnpm\/electron/)
   assert.doesNotMatch(script, /autostart-entry/)
   assert.match(script, /"smoke-run"/)
   assert.match(script, /"display-mode"/)

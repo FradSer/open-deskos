@@ -28,6 +28,21 @@ Feature: Continue the original native Pi session
     Then it uses a separate short private socket directory
     And it removes only its own temporary directories
 
+  Scenario: Native acceptance uses the selected Pi package and session directory
+    Given the operator configures the Open DeskOS Pi package for a checkout
+    When the acceptance helpers select the package and the Mac session directory
+    Then they use that package or reject conflicting package settings
+    And an explicit fixture directory takes precedence over the session host directory
+    And the helpers ignore an empty or relative session host directory
+    And otherwise the session directory follows the current runtime directory or home directory
+    And the read-only plan rejects missing or shared directories before any provider call
+
+  Scenario: Both ends of a native handoff use the approved project root
+    Given the operator configures a private Mac project root on both hosts
+    When a request identifies a disposable project
+    Then only a direct child with the correct fixture prefix and random suffix is accepted
+    And the request cannot substitute a different root or another fixture type
+
   Scenario: An explicitly enabled Windows transport acceptance controls a disposable Mac session
     Given the operator explicitly enables the Windows acceptance fixture
     And read-only preflight confirms the existing Mac target and private endpoint directory
@@ -96,6 +111,13 @@ Feature: Continue the original native Pi session
     When the acceptance runner checks process identity before provider imports
     Then it refuses startup before it reads private provider credentials
     And an explicit service-user launch can use the existing owner files
+
+  Scenario: Linux acceptance follows the active Personal Agent release
+    Given the current release can change while an older process still runs
+    When the operator supplies a resident process ID
+    Then the ID must match the main process of the Personal Agent user service
+    And its working directory and entry point must match the current release before reading its environment
+    And the runner rejects a restart or release change during this check
 
   Scenario: Ordinary Pi CLI publishes its original native session
     Given an approved isolated project has private settings and no reporting targets

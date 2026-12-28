@@ -1,11 +1,12 @@
 import { nodeExecutable } from './helpers/node-executable.mjs'
+import { nativeAcceptancePaths, nativePackageOverride } from './helpers/native-acceptance-paths.mjs'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { loadCapabilities } from '../src/capabilities.mjs'
 import { createToolTurn, guardTurnTools } from '../src/turn-tools.mjs'
 
@@ -69,9 +70,9 @@ test('an incomplete native inventory retains unavailable endpoints and cannot pr
 })
 // Real published helper and SessionHost sockets; only the Pi message receiver is mocked.
 test('coordinator discovers native sessions by root and continues the exact Chinese task identity', { skip: process.platform === 'win32' ? 'Unix external Pi SessionHost fixture; Windows native client contracts run separately' : false }, async t => {
-  const packageRoot = process.env.ODK_PI_PACKAGE_DIR ?? fileURLToPath(new URL('../../../../pi-packages/packages/open-deskos/', import.meta.url))
+  const { packageDir: packageRoot } = nativeAcceptancePaths()
   try { await access(join(packageRoot, 'src/session-host.ts')) } catch (error) {
-    if (process.env.ODK_PI_PACKAGE_DIR || error.code !== 'ENOENT') throw error
+    if (nativePackageOverride() || error.code !== 'ENOENT') throw error
     return t.skip('Set ODK_PI_PACKAGE_DIR to exercise the native Pi package helper')
   }
   const { SessionHost } = await import(pathToFileURL(join(packageRoot, 'src/session-host.ts')).href)

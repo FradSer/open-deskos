@@ -6,8 +6,7 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { posixOnlyReason } = require('./not-ported')
 
-const { findRepositoryRoot } = require('./helpers/repo-root')
-const { integrationPath, integrationURL, androidPath } = require('./helpers/repo-root')
+const { findRepositoryRoot, integrationPath, integrationURL, androidPath, reportSource } = require('./helpers/repo-root')
 
 function makeTree(layout) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-repo-root-'))
@@ -58,6 +57,110 @@ test('fails closed instead of resolving an ambient directory without sealed sour
   }
 })
 
+test('a nested release loads its own integrations and records its own source', async t => {
+  const checkout = makeTree([
+    'runtime/shell/package.json', 'peripherals/esp32-p4-camera/README.md',
+    'releases/candidate/scripts/cm5-install.sh', 'releases/candidate/peripherals/esp32-p4-camera/README.md',
+  ])
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }))
+  const release = path.join(checkout, 'releases', 'candidate')
+  fs.writeFileSync(path.join(release, 'release.json'), JSON.stringify({ schemaVersion: 1, id: 'candidate' }))
+  for (const [base, name] of [[checkout, 'checkout'], [release, 'candidate']]) {
+    for (const [file, prefix] of [['personal-agent/home.mjs', 'export default '], ['agent-gateway/server.cjs', 'module.exports = ']]) {
+      const target = path.join(base, 'integrations', file)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, prefix + JSON.stringify(name))
+    }
+  }
+  for (const [start, name] of [[path.join(checkout, 'runtime/shell/tests'), 'checkout'], [path.join(release, 'tests'), 'candidate']]) {
+    assert.equal((await import(integrationURL('personal-agent/home.mjs', start))).default, name)
+    assert.equal(require(integrationPath('agent-gateway/server.cjs', start)), name)
+  }
+  assert.deepEqual(reportSource(path.join(release, 'tests')), { base: null, releaseId: 'candidate' })
+  const sourceRevision = 'a'.repeat(40)
+  fs.writeFileSync(path.join(release, 'release.json'), JSON.stringify({ schemaVersion: 1, id: 'candidate', sourceRevision }))
+  assert.deepEqual(reportSource(path.join(release, 'tests')), { base: sourceRevision, releaseId: 'candidate' })
+  fs.writeFileSync(path.join(release, 'release.json'), JSON.stringify({ schemaVersion: 1, id: 'another', sourceRevision }))
+  assert.throws(() => reportSource(path.join(release, 'tests')), /Invalid release metadata/)
+  fs.rmSync(path.join(release, 'peripherals'), { recursive: true })
+  assert.throws(() => integrationPath('agent-gateway/server.cjs', path.join(release, 'tests')), /repository root not found/)
+})
+
+test('the smoke, configuration and matrix checks ignore the working directory and outer checkout', t => {
+  const tree = makeTree(['.github/workflows/nightly-matrix.yml', 'releases/candidate/runtime/shell/package.json',
+    'releases/candidate/runtime/android/app/old.js', 'releases/candidate/android/app/bridge.js'])
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
+  const release = path.join(tree, 'releases/candidate')
+  fs.writeFileSync(path.join(release, 'release.json'), '{"schemaVersion":1,"id":"candidate"}')
+  for (const name of ['tests/check_tokens.mjs', 'tests/config-inventory.test.js', 'tests/surface-matrix.test.js',
+    'tests/helpers/surface-matrix.js', 'tests/helpers/repo-root.js', 'src/shell-layout.js', 'src/renderer/shell.css',
+    'package.json', 'uno.config.mjs', 'docs/CONFIGURATION.md']) {
+    fs.cpSync(path.join(__dirname, '..', name), path.join(release, name))
+  }
+  const design = path.join(release, 'DESIGN.md')
+  fs.copyFileSync(path.join(findRepositoryRoot(), 'DESIGN.md'), design)
+  const run = (...args) => {
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    return spawnSync(process.execPath, args, { cwd: tree, env, encoding: 'utf8', timeout: 15000 })
+  }
+  const smoke = path.join(release, 'tests/check_tokens.mjs')
+  fs.writeFileSync(path.join(tree, 'DESIGN.md'), 'stale design')
+  const tokens = run(smoke)
+  assert.equal(tokens.status, 0, tokens.stdout + tokens.stderr)
+  assert.equal(androidPath('app/bridge.js', release), fs.realpathSync(path.join(release, 'android/app/bridge.js')))
+  assert.throws(() => androidPath('app/old.js', release), /ENOENT/)
+  fs.renameSync(design, path.join(tree, 'DESIGN.md'))
+  assert.equal(run(smoke).status, 1)
+  const result = run('--test', '--test-name-pattern=the package and workflow|inventory marks the values',
+    path.join(release, 'tests/surface-matrix.test.js'), path.join(release, 'tests/config-inventory.test.js'))
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+})
+
+test('a flat release ignores the outer Git tree, Console fixture and Widget assembler', t => {
+  const tree = makeTree(['repo/.git/HEAD', 'repo/releases/candidate/src/main.js', 'repo/releases/candidate/package.json',
+    'repo/releases/candidate/peripherals/esp32-p4-camera/README.md', 'repo/releases/candidate/tests/entry.cjs',
+    'repo/releases/candidate/src/plugins/readings/futu.js', 'pi-packages/packages/open-deskos/fixtures/control-v2.json'])
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
+  const release = path.join(tree, 'repo/releases/candidate')
+  fs.writeFileSync(path.join(release, 'package.json'), '{}')
+  fs.writeFileSync(path.join(release, 'release.json'), '{"schemaVersion":1,"id":"candidate"}')
+  for (const file of ['tests/repository-layout.test.js', 'tests/control-contract-fixture.test.js', 'tests/fixtures/control-v2.json',
+    'tests/fixtures/generated-portfolio', 'src/shell-layout.js', 'tests/helpers/repo-root.js']) {
+    fs.cpSync(path.join(__dirname, '..', file), path.join(release, file), { recursive: true })
+  }
+  const helper = 'personal-agent/tests/helpers/native-acceptance-paths.mjs'
+  fs.cpSync(integrationPath(helper), path.join(release, 'integrations', helper))
+  const env = { ...process.env }
+  for (const key of ['NODE_TEST_CONTEXT', 'ODK_PI_PACKAGE_DIR', 'PI_ODK_PACKAGE', 'ODK_REAL_NATIVE_PACKAGE_DIR']) delete env[key]
+  const run = () => spawnSync(process.execPath, ['--test', 'tests/repository-layout.test.js', 'tests/control-contract-fixture.test.js'],
+    { cwd: release, env, encoding: 'utf8', timeout: 15000 })
+  const standalone = run()
+  assert.equal(standalone.status, 0, standalone.stdout + standalone.stderr)
+  env.ODK_PI_PACKAGE_DIR = path.join(tree, 'selected package')
+  assert.equal(run().status, 1, 'a missing explicit Console fixture must not be skipped')
+  fs.cpSync(path.join(release, 'tests/fixtures/control-v2.json'), path.join(env.ODK_PI_PACKAGE_DIR, 'fixtures/control-v2.json'))
+  const configured = run()
+  assert.equal(configured.status, 0, configured.stdout + configured.stderr)
+  for (const [base, source] of [[path.join(tree, 'repo'), 'outer'], [release, 'release']]) {
+    const dir = path.join(base, '.agents/skills/odk-widget/components')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'inline.cjs'), `exports.assemble = () => '${source}'`)
+  }
+  const { buildPortfolioDrafts } = require(path.join(release, 'tests/fixtures/generated-portfolio/drafts.cjs'))
+  assert.deepEqual(buildPortfolioDrafts().map(draft => draft.html), ['release', 'release'])
+})
+
+for (const file of ['agent-home.cjs', 'agent-task-pipeline.cjs', 'futu-service-electron.cjs', 'hydra-espnow-main.cjs',
+  'hydra-espnow.test.js', 'hydra-overview-parity.test.js', 'pi-sessions-source.test.js']) {
+  test(`${file} resolves acceptance inputs from its own artifact`, () => {
+    const source = fs.readFileSync(path.join(__dirname, file), 'utf8')
+    assert.doesNotMatch(source, /['"](?:\.\.\/){2,}(?:integrations|peripherals)\//)
+    assert.match(source, /integration(?:URL|Path)\(['"](?:personal-agent|agent-gateway|remote-bridge)\//)
+    if (file === 'agent-home.cjs') assert.match(source, /reportSource\(__dirname\)/)
+  })
+}
+
 for (const sealed of [false, true]) test(`integration paths stay inside the ${sealed ? 'sealed release' : 'checkout'}`, () => {
   const root = makeTree([
     sealed ? 'scripts/cm5-install.sh' : 'runtime/shell/package.json',
@@ -78,7 +181,7 @@ test('browser provisioning checks consume the flat release integration', { skip:
   const release = path.join(root, 'releases', 'candidate')
   const runtime = path.resolve(__dirname, '..')
   for (const relative of ['tests/agent-browser-provisioning.test.js', 'tests/not-ported.js',
-    'tests/helpers/repo-root.js', 'scripts/cm5-agent-browser.sh', 'scripts/cm5-install.sh']) {
+    'tests/helpers/repo-root.js', 'src/shell-layout.js', 'scripts/cm5-agent-browser.sh', 'scripts/cm5-install.sh']) {
     const destination = path.join(release, relative)
     fs.mkdirSync(path.dirname(destination), { recursive: true })
     fs.copyFileSync(path.join(runtime, relative), destination)
@@ -135,7 +238,7 @@ test('voice status checks consume the flat release integration', { skip: posixOn
     fs.copyFileSync(path.join(runtime, relative), target)
   }
   for (const relative of ['tests/personal-agent-client.test.js', 'tests/not-ported.js',
-    'tests/helpers/repo-root.js', 'scripts/cm5-install.sh']) copy(relative)
+    'tests/helpers/repo-root.js', 'src/shell-layout.js', 'scripts/cm5-install.sh']) copy(relative)
   const modules = new Set()
   function copyModule(module) {
     if (modules.has(module.filename) || !module.filename.startsWith(path.join(runtime, 'src') + path.sep)) return

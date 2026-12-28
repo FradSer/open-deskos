@@ -10,6 +10,7 @@ const { resolveRuntimeManagement } = require('../src/plugin-runtime-management')
 const { validatePluginManifest } = require('../src/plugin-host')
 const { readDevelopmentPlugin, loadDevelopmentPlugins } = require('../src/development-plugins')
 const { createMainPlugins } = require('../src/plugins/main-composition')
+const { serviceRuntimeLauncher } = require('../src/service-runtime-client')
 
 function showHelp() {
   console.log(`Open DeskOS Plugin CLI
@@ -117,11 +118,7 @@ function validateManifest(manifestPath) {
 }
 
 async function manageService(args, { env, spawn = require('node:child_process').spawn }) {
-  const launcher = [
-    path.resolve(__dirname, '../../../integrations/service-runtime/service_runtime.py'),
-    path.resolve(__dirname, '../integrations/service-runtime/service_runtime.py'),
-    path.resolve(__dirname, '../../integrations/service-runtime/service_runtime.py'),
-  ].find(candidate => fs.existsSync(candidate))
+  const launcher = serviceRuntimeLauncher(path.resolve(__dirname, '..'))
   if (!launcher) {
     console.error('Service runtime is unavailable in this installation.')
     return 1

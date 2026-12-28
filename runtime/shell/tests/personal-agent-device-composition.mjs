@@ -6,14 +6,14 @@
 // host invents nothing. That is the honest unavailable path, which the parity
 // gate cannot cover because every parity state comes from a live desk.
 //
-// The provisioned configuration is read out through adb and written back the same
-// way, so the check cannot leave a device pointed at a dead desk.
+// The configuration stays in app-private storage during backup and restoration.
 //
 // Usage: node tests/personal-agent-device-composition.mjs [--device=<adb serial>]
 import { execFile } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 
+import { androidDevice } from './helpers/android-acceptance.mjs'
 import { connectShell, launchShell } from '../scripts/lib/android-webview-cdp.mjs'
 
 const run = promisify(execFile)
@@ -21,27 +21,16 @@ const args = new Map(process.argv.slice(2).filter((value) => value.startsWith('-
   const [key, ...rest] = value.replace(/^--/, '').split('=')
   return [key, rest.join('=')]
 }))
-const device = args.get('device') ?? '10.10.0.195:5555'
+const device = androidDevice(args)
 const CONFIG = 'files/odk-link.json'
-const UPLOAD = '/data/local/tmp/odk-link.composition-restore.json'
+const backup = CONFIG + '.' + randomUUID()
 const DEAD_DESK = JSON.stringify({ host: '127.0.0.1', port: 9, reportToken: 'composition-check' })
 
 const adb = async (...list) => (await run('adb', ['-s', device, ...list], { maxBuffer: 32 * 1024 * 1024 })).stdout
 
-/** Run inside the app's own private storage. A failure here is reported, never swallowed. */
+// Only fixed commands and the disposable filename enter this app-private shell.
 async function runAs(command) {
-  try {
-    return await adb('shell', `run-as com.odk.shell sh -c "${command}"`)
-  } catch (error) {
-    throw new Error('run-as failed for "' + command + '": ' + (error.stderr || error.message).toString().trim())
-  }
-}
-
-async function writeConfig(text) {
-  const local = `/tmp/odk-composition-config-${process.pid}.json`
-  writeFileSync(local, text)
-  await adb('push', local, UPLOAD)
-  await runAs(`cat ${UPLOAD} > ${CONFIG}`)
+  return adb('shell', `run-as com.odk.shell sh -c '${command.replaceAll("'", "'\\''")}'`)
 }
 
 async function waitForDevtools(deadline) {
@@ -53,11 +42,11 @@ async function waitForDevtools(deadline) {
 }
 
 const findings = []
-const previous = await adb('exec-out', 'run-as', 'com.odk.shell', 'cat', CONFIG).catch(() => '')
+const previous = (await runAs(`if [ -e ${CONFIG} ]; then cp ${CONFIG} ${backup} && echo saved; else echo absent; fi`)).trim()
+if (!['saved', 'absent'].includes(previous)) throw Error('Cannot confirm the Android configuration backup')
 
 try {
-  await writeConfig(DEAD_DESK)
-  await adb('forward', '--remove-all')
+  await runAs(`printf %s '${DEAD_DESK}' > ${CONFIG}`)
   await launchShell(device)
   await waitForDevtools(Date.now() + 20000)
   const shell = await connectShell(device)
@@ -89,13 +78,10 @@ try {
   }
 } finally {
   // Restore what the device had, whatever happened above.
-  if (previous.trim().length > 0) await writeConfig(previous)
-  else await runAs(`rm -f ${CONFIG}`)
-  // The uploaded copy belongs to the adb user, so it is removed as that user.
-  await adb('shell', `rm -f ${UPLOAD}`)
+  await runAs(previous === 'saved' ? `mv ${backup} ${CONFIG}` : `rm -f ${CONFIG}`)
   await launchShell(device)
 }
 
 for (const finding of findings) console.log('FAIL ' + finding)
-console.log('DEVICE_COMPOSITION findings=' + findings.length + ' restored=' + (previous.trim().length > 0))
+console.log('DEVICE_COMPOSITION findings=' + findings.length + ' restored=' + (previous === 'saved'))
 process.exit(findings.length === 0 ? 0 : 1)

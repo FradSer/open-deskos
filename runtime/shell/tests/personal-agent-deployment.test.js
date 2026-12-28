@@ -8,22 +8,39 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { integrationPath } = require('./helpers/repo-root')
 
-const installer = fs.readFileSync('scripts/cm5-install.sh', 'utf8')
-const stage = fs.readFileSync('scripts/cm5-stage-release.sh', 'utf8')
-const helperPath = path.resolve('scripts/cm5-personal-agent.sh')
+const scripts = path.resolve(__dirname, '../scripts')
+const readScript = name => fs.readFileSync(path.join(scripts, name), 'utf8')
+const installer = readScript('cm5-install.sh')
+const stage = readScript('cm5-stage-release.sh')
+const helperPath = path.join(scripts, 'cm5-personal-agent.sh')
 
-// A development checkout keeps integrations beside runtime/shell; a release flattens runtime/shell
-// and seals integrations at its own root, while the runtime root may hold an unrelated integrations
-// tree. Resolve the one that actually carries the integration under test instead of assuming depth.
-function integrationTree() {
-  for (const base of ['integrations', '../../integrations']) {
-    const candidate = path.join(base, 'personal-agent')
-    if (fs.existsSync(path.join(candidate, 'package.json')) &&
-      fs.existsSync(path.join(candidate, 'systemd/odk-pi-tasks.service'))) return candidate
-  }
-  throw new Error(`personal-agent integration tree not found from ${process.cwd()}`)
+function integrationTree(start = __dirname) {
+  const candidate = integrationPath('personal-agent', start)
+  if (fs.existsSync(path.join(candidate, 'package.json')) &&
+    fs.existsSync(path.join(candidate, 'systemd/odk-pi-tasks.service'))) return candidate
+  throw new Error(`personal-agent integration tree not found at ${candidate}`)
 }
+
+test('a partial release never borrows the Personal Agent from an enclosing checkout', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-deployment-tree-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const release = path.join(root, 'releases', 'candidate')
+  const integration = 'integrations/personal-agent'
+  const unit = 'systemd/odk-pi-tasks.service'
+  for (const base of [root, release]) {
+    fs.mkdirSync(path.join(base, integration, 'systemd'), { recursive: true })
+    fs.writeFileSync(path.join(base, integration, 'package.json'), '{}')
+  }
+  fs.mkdirSync(path.join(release, 'peripherals/esp32-p4-camera'), { recursive: true })
+  fs.writeFileSync(path.join(release, 'release.json'), JSON.stringify({ schemaVersion: 1, id: 'candidate' }))
+  fs.writeFileSync(path.join(root, integration, unit), 'external')
+  const start = path.join(release, 'tests')
+  assert.throws(() => integrationTree(start), /personal-agent integration tree not found/)
+  fs.writeFileSync(path.join(release, integration, unit), 'candidate')
+  assert.equal(integrationTree(start), path.join(release, integration))
+})
 
 test('integration staging excludes host dependencies and private auth/config', () => {
   const integrations = stage.split('\n').filter((line, index, lines) =>
@@ -155,7 +172,7 @@ test('required units are staged from the candidate on the stable runtime path', 
     }
     // Open DeskOS Link is templated at the release root, not inside the voice integration.
     fs.mkdirSync(path.join(releaseRoot, 'systemd'), { recursive: true })
-    fs.copyFileSync('systemd/odk-link.service', path.join(releaseRoot, 'systemd/odk-link.service'))
+    fs.copyFileSync(path.resolve(__dirname, '../systemd/odk-link.service'), path.join(releaseRoot, 'systemd/odk-link.service'))
     fs.symlinkSync(releaseRoot, path.join(dir, 'runtime/current'))
     const staged = spawnSync('bash', ['-c', `
       set -euo pipefail
@@ -355,16 +372,17 @@ test('run_as_target_user forwards its command through the kiosk environment', ()
 test('Personal Agent upgrade reads existing configuration and retires old services', () => {
   const unit = fs.readFileSync(path.join(integrationTree(), 'systemd/odk-personal-agent.service'), 'utf8')
   assert.match(unit, /EnvironmentFile=-%h\/\.config\/odk\/voice-agent\.env/)
-  assert.match(fs.readFileSync('scripts/windows-personal-agent.ps1', 'utf8'), /'voice-agent\.env'.*'perosnal-agent\.env'/)
-  assert.match(fs.readFileSync('scripts/cm5-personal-agent.sh', 'utf8'), /disable --now odk-voice-agent\.service/)
-  const windows = fs.readFileSync('scripts/provision-personal-agent.ps1', 'utf8')
+  assert.match(readScript('windows-personal-agent.ps1'), /'voice-agent\.env'.*'perosnal-agent\.env'/)
+  const helper = readScript('cm5-personal-agent.sh')
+  assert.match(helper, /disable --now odk-voice-agent\.service/)
+  const windows = readScript('provision-personal-agent.ps1')
   assert.match(windows, /Disable-ScheduledTask -TaskName OdkVoice/)
   assert.match(windows, /Disable-ScheduledTask -TaskName OdkPersonalBot/)
-  assert.match(fs.readFileSync('scripts/cm5-personal-agent.sh','utf8'), /odk-personal-bot\.service open-deskos-personal-bot\.service/)
-  assert.match(fs.readFileSync('scripts/cm5-personal-agent.sh','utf8'), /disable --now "\$legacy"/)
+  assert.match(helper, /odk-personal-bot\.service open-deskos-personal-bot\.service/)
+  assert.match(helper, /disable --now "\$legacy"/)
   assert.doesNotMatch(windows, /migrate-personal-agent\.mjs/)
   assert.match(windows, /src\\display-client\.mjs/)
-  assert.match(fs.readFileSync('scripts/cm5-personal-agent.sh', 'utf8'), /migrate-personal-agent\.mjs/)
+  assert.match(helper, /migrate-personal-agent\.mjs/)
 })
 
 

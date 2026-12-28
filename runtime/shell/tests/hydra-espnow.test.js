@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
+const { integrationURL } = require('./helpers/repo-root')
 const { createHydraEspNowSource, decodeHydraTelemetry } = require('../src/hydra-espnow')
 const { createHydraPeerStore } = require('../src/hydra-peer-store')
 const A = '02:11:22:33:44:55', B = '02:11:22:33:44:66', REMOTE = 'f0:9e:9e:11:23:cc'
@@ -43,8 +44,8 @@ test('existing snapshot values, units, statuses and measurement ages survive the
 })
 test('a fresh plant remains available to Overview when the greenhouse is stale', async t => {
   const { createHydraReadings } = require('../src/plugins/readings/hydra')
-  const { HomeBriefing } = await import('../../../integrations/personal-agent/src/home-briefing.mjs')
-  const { homeFactVariables, compileHomeSelection } = await import('../../../integrations/personal-agent/src/home-template.mjs')
+  const { HomeBriefing } = await import(integrationURL('personal-agent/src/home-briefing.mjs', __dirname))
+  const { homeFactVariables, compileHomeSelection } = await import(integrationURL('personal-agent/src/home-template.mjs', __dirname))
   const f = fixture(); t.after(() => f.source.stop())
   f.emit(hello()); f.emit(env(2, 300001)); f.emit({ ...node(3), soil: 15 })
   const [entry] = createHydraReadings(f.source)

@@ -76,7 +76,8 @@ test('the matrix gate lists six tests in full mode', () => {
   }
 })
 
-const workflowFile = path.join(root, '..', '..', '.github', 'workflows', 'nightly-matrix.yml')
+const { findRepositoryRoot } = require('./helpers/repo-root')
+const workflowFile = path.join(findRepositoryRoot(__dirname), '.github', 'workflows', 'nightly-matrix.yml')
 
 function assertMatrixGate(scripts, io, file) {
   assert.match(scripts['test:matrix'], /node scripts\/test-matrix\.cjs/)

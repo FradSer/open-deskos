@@ -4,6 +4,13 @@ Feature: Optional authenticated Mac Pi monitoring
     When the shell requests Pi sessions
     Then the local collector is used and the source is Local
 
+  Scenario: The collector uses the Gateway from its own release
+    Given a checkout contains an older Gateway and a flat release contains its own Gateway
+    When each Shell starts its Pi Sessions collector
+    Then the checkout uses its own Gateway
+    And the release uses its packaged Gateway
+    And the release reports a missing Gateway without loading the checkout copy
+
   Scenario: Mac-side process state is preserved
     Given an SSH Mac source with a trusted host key and key authentication
     When its deployed collector returns a valid snapshot

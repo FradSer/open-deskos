@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { findRepositoryRoot } from './helpers/repo-root.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -24,9 +25,8 @@ function parseCssVars(css) {
   return vars
 }
 
-const designRoot = [path.resolve(root, '../../DESIGN.md'), path.resolve(root, 'DESIGN.md')]
-  .find((candidate) => existsSync(candidate))
-if (!designRoot) {
+const designRoot = path.join(findRepositoryRoot(root), 'DESIGN.md')
+if (!existsSync(designRoot)) {
   console.error('FAIL: DESIGN.md not found (repo root or deployed slice root)')
   process.exit(1)
 }

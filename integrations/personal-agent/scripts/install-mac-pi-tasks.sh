@@ -64,8 +64,6 @@ valid_absolute() {
 
 check_dir() { [ -d "$1" ] || fail "$2 is not a directory: $1"; }
 
-owner_of() { stat -f %u "$1" 2>/dev/null || stat -c %u "$1" 2>/dev/null || printf ''; }
-
 ROOTS_LIST=''
 ROOT_COUNT=0
 
@@ -137,8 +135,11 @@ check_dir "$NODE_BIN" 'Node bin directory'
 # A LaunchAgent outlives the shell that installed it. A per-shell version
 # manager path disappears on the next login and leaves an agent that cannot start.
 case "$NODE_BIN" in *fnm_multishells*) fail "Node bin is unstable across login shells: $NODE_BIN" ;; esac
-owner="$(owner_of "$HOME_DIR")"
-if [ -n "$owner" ] && [ "$owner" != "$(id -u)" ]; then fail "home is owned by another user: $HOME_DIR"; fi
+# GNU stat can print filesystem details before rejecting the BSD format.
+owner="$(stat -f %u "$HOME_DIR" 2>/dev/null)" ||
+  owner="$(stat -c %u "$HOME_DIR" 2>/dev/null)" ||
+  fail 'cannot verify home owner'
+[ "$owner" = "$(id -u)" ] || fail "home is owned by another user: $HOME_DIR"
 if ! printf '%s' "$SSH_HOST" | grep -Eq '^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*$'; then
   fail "invalid --ssh-host: $SSH_HOST"
 fi

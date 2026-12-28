@@ -1,4 +1,12 @@
 Feature: Independent CM5 Personal Agent service deployment
+  Scenario: Deployment checks do not borrow a Personal Agent from another tree
+    Given a candidate lacks a required Personal Agent service unit
+    And an enclosing checkout contains a complete Personal Agent
+    When the deployment checks read the candidate from another working directory
+    Then they report the incomplete integration
+    And they read deployment scripts from the candidate
+    And the Link service template comes from the same candidate
+
   Scenario: Browser provisioning checks use the packaged integration
     Given a flat CM5 release with its browser feature and peripheral sources
     And an unrelated integration tree exists outside the release
@@ -76,6 +84,14 @@ Feature: Independent CM5 Personal Agent service deployment
     And the Personal Agent reports its needs-configuration or unavailable state truthfully
     And voice configuration is read only from a device-local environment file
     And coding uses an explicitly provisioned writable checkout outside immutable releases
+
+  Scenario: Windows display reports stay inside their selected release
+    Given a Windows release has no display client
+    And its enclosing checkout has a working display client
+    When the operator checks the launch status and the provision report
+    Then both checks report the missing release entry
+    And an explicit path cannot substitute a different release
+    And a development checkout still uses its repository integration
 
   Scenario: Windows runs a display client for the central Personal Agent
     Given the operator has paired the dedicated odk-cm5-agent SSH alias

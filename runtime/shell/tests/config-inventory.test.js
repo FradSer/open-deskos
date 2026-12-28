@@ -3,13 +3,10 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
-// The runtime runs from a development checkout (runtime/shell beside integrations) or from a release
-// (runtime/shell flattened to the release root, integrations sealed beside it). The layout is decided
-// by what this directory holds, never by walking up: a stale integrations tree elsewhere on the host
-// must not become the tree this test reads.
-const RUNTIME = process.cwd()
-const RELEASE_LAYOUT = fs.existsSync(path.join(RUNTIME, 'integrations'))
-const REPO_ROOT = RELEASE_LAYOUT ? RUNTIME : path.resolve(RUNTIME, '..', '..')
+const { findRepositoryRoot } = require('./helpers/repo-root')
+const RUNTIME = path.resolve(__dirname, '..')
+const REPO_ROOT = findRepositoryRoot(__dirname)
+const RELEASE_LAYOUT = REPO_ROOT === RUNTIME
 const DOC = path.join(RUNTIME, 'docs/CONFIGURATION.md')
 
 const CODE = /\.(mjs|cjs|js|py)$/
@@ -50,10 +47,8 @@ function readersByFile() {
   }
   tree(path.join(RUNTIME, 'src'), CODE, visit)
   tree(path.join(RUNTIME, 'scripts'), CODE, visit)
-  tree(path.join(RUNTIME, 'integrations'), CODE, visit)
   tree(path.join(REPO_ROOT, 'integrations'), CODE, visit)
   tree(path.join(RUNTIME, 'scripts'), SHELL, visit)
-  tree(path.join(RUNTIME, 'integrations'), SHELL, visit)
   tree(path.join(REPO_ROOT, 'integrations'), SHELL, visit)
   return found
 }
@@ -63,7 +58,6 @@ function readersByFile() {
 function declaredByUnits() {
   const files = []
   tree(path.join(RUNTIME, 'systemd'), /\.service$/, file => files.push(file))
-  tree(path.join(RUNTIME, 'integrations'), /\.service$/, file => files.push(file))
   tree(path.join(REPO_ROOT, 'integrations'), /\.service$/, file => files.push(file))
   tree(path.join(REPO_ROOT, 'integrations'), /\.plist$/, file => files.push(file))
   const declared = new Map()

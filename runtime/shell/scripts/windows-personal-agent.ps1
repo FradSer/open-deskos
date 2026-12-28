@@ -26,21 +26,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# The voice package is not inside the runtime tree in both layouts. A release
-# flattens runtime/shell to the release root and keeps integrations/ beside it; a
-# development checkout keeps runtime/shell as a directory and integrations/ at the
-# repository root, two levels up. Both are probed and the one that actually holds
-# the entry point is used, rather than one layout being assumed.
-$personalAgentCandidates = @(
-  (Join-Path $RuntimeRoot 'integrations\personal-agent'),
-  (Join-Path (Join-Path (Join-Path $RuntimeRoot '..') '..') 'integrations\personal-agent')
-)
-if (-not $PersonalAgentRoot) {
-  foreach ($candidate in $personalAgentCandidates) {
-    if (Test-Path -LiteralPath (Join-Path $candidate 'src\display-client.mjs')) { $PersonalAgentRoot = $candidate; break }
-  }
-  if (-not $PersonalAgentRoot) { $PersonalAgentRoot = $personalAgentCandidates[0] }
-}
+$PersonalAgentRoot = & (Join-Path $PSScriptRoot 'lib\windows-personal-agent-root.ps1') -RuntimeRoot $RuntimeRoot -PersonalAgentRoot $PersonalAgentRoot
 
 $configDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'odk' } else { $env:TEMP }
 $log = Join-Path $configDir 'personal-agent.log'

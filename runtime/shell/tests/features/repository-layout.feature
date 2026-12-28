@@ -29,6 +29,13 @@ Feature: Open DeskOS repository architecture
     And it does not retain scopes for the removed app or firmware roots
     But a deployed runtime slice does not require preserved research source trees or Git metadata
 
+  Scenario: A released Shell runs inside a development checkout
+    Given a release sits inside a checkout with different topology and Console fixtures
+    When the operator runs release checks
+    Then the release ignores the enclosing Git worktree and its sibling Console
+    And an explicit native Pi package selects the Console fixture for comparison
+    And a missing explicit fixture fails the check
+
   Scenario: No test harness activates a window on the desk
     Given the Electron test harnesses in the runtime
     When the repository layout is checked

@@ -2,7 +2,8 @@
 
 const { mkdirSync, readFileSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
-const { assemble } = require('../../../../../.agents/skills/odk-widget/components/inline.cjs')
+const { findRepositoryRoot } = require('../../helpers/repo-root')
+const { assemble } = require(join(findRepositoryRoot(__dirname), '.agents/skills/odk-widget/components/inline.cjs'))
 const { FUTU_DISPLAY_READING } = require('../../../src/plugins/readings/futu')
 
 const readingId = 'odk.e2e.portfolio.summary'

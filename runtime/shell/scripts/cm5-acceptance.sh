@@ -4,9 +4,12 @@
 # Exit code is non-zero when a required base-shell check fails.
 set -uo pipefail
 
-SOURCE_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
+SOURCE_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)" || exit 1
 DIR="$SOURCE_DIR"
-cd "$DIR"
+ACTIVE_RUNTIME_DIR=""
+cd "$DIR" || exit 1
+RUNTIME_ROOT="${ODK_RUNTIME_ROOT:-/opt/odk}"
+if [[ "$RUNTIME_ROOT" != /* ]]; then RUNTIME_ROOT="$SOURCE_DIR/$RUNTIME_ROOT"; fi
 
 NAMES=()
 OKS=()
@@ -30,24 +33,47 @@ check() { # name ok(bool) required(bool) class detail
   fi
 }
 
+# Use the activation metadata checks without running an install or build.
+release_target() {
+  local link="$1" root target
+  [ -L "$link" ] && [ -d "$link" ] || return 1
+  root="$(readlink -f "${link%/*}")" || return 1
+  target="$(readlink -f "$link")" || return 1
+  [ "${target%/*}" = "${root}/releases" ] || return 1
+  node -e '
+    const fs = require("node:fs")
+    const path = require("node:path")
+    const { preflightRelease } = require("./scripts/lib/runtime-release")
+    const result = preflightRelease(process.argv[1], {
+      run: dir => ({ status: fs.statSync(path.join(dir, "package.json")).isFile() ? 0 : 1 }),
+    })
+    if (!result.ok) process.exitCode = 1
+  ' "$target" || return 1
+  printf '%s\n' "$target"
+}
+
 release_evidence() {
-  local root="${ODK_RUNTIME_ROOT:-/opt/odk}"
+  local root="$RUNTIME_ROOT"
   local current="${root}/current"
   local previous="${root}/previous"
   local state_file="${root}/state/runtime-state.json"
-  if [ -L "$current" ] && [ -d "$current" ]; then
-    ACTIVE_RUNTIME_DIR="$(readlink -f "$current")"
-    local active
-    active="$(basename "$ACTIVE_RUNTIME_DIR")"
-    check "active-release" "true" "true" "runtime" "${active} via ${current}"
+  local active rollback
+  active="$(release_target "$current")" || active=""
+  rollback="$(release_target "$previous")" || rollback=""
+  if [ -n "$active" ] && cd "$active"; then
+    ACTIVE_RUNTIME_DIR="$active"
+    DIR="$active"
+    check "active-release" "true" "true" "runtime" "${active##*/} via ${current}"
   else
-    check "active-release" "false" "true" "runtime" "no active release pointer at ${current}"
+    check "active-release" "false" "true" "runtime" "missing or invalid release at ${current}; diagnostics use ${SOURCE_DIR}"
   fi
   if command -v systemctl >/dev/null 2>&1; then
     local kiosk_state kiosk_unit
     kiosk_state="$(systemctl --user is-active odk-shell.service 2>/dev/null || true)"
     kiosk_unit="${HOME}/.config/systemd/user/odk-shell.service"
-    if [ "$kiosk_state" = "active" ] && [ -r "$kiosk_unit" ] && grep -q "${current}/scripts/start-kiosk.sh" "$kiosk_unit"; then
+    if [ "$kiosk_state" = "active" ] && [ -n "$ACTIVE_RUNTIME_DIR" ] &&
+       [ -x "$ACTIVE_RUNTIME_DIR/scripts/start-kiosk.sh" ] && [ -r "$kiosk_unit" ] &&
+       grep -Fxq "ExecStart=${current}/scripts/start-kiosk.sh" "$kiosk_unit"; then
       check "kiosk-release-launcher" "true" "true" "runtime" "odk-shell.service is active and resolves ${current} on restart"
     else
       check "kiosk-release-launcher" "false" "true" "runtime" "service=${kiosk_state:-unknown}; unit=${kiosk_unit}"
@@ -55,10 +81,10 @@ release_evidence() {
   else
     check "kiosk-release-launcher" "false" "true" "runtime" "systemctl is unavailable"
   fi
-  if [ -L "$previous" ] && [ -d "$previous" ]; then
-    check "rollback-release" "true" "false" "runtime" "$(basename "$(readlink -f "$previous")") via ${previous}"
+  if [ -n "$rollback" ] && [ "$rollback" != "$ACTIVE_RUNTIME_DIR" ]; then
+    check "rollback-release" "true" "false" "runtime" "${rollback##*/} via ${previous}"
   else
-    check "rollback-release" "false" "false" "runtime" "no rollback release recorded"
+    check "rollback-release" "false" "false" "runtime" "no distinct valid rollback release at ${previous}"
   fi
   if [ -r "$state_file" ]; then
     check "runtime-update-state" "true" "false" "runtime" "$(tr '\n' ' ' < "$state_file")"
@@ -72,6 +98,20 @@ release_evidence() {
   else
     check "runtime-migrations" "false" "false" "runtime" "no runtime migration markers"
   fi
+}
+
+kiosk_running() {
+  local electron pid
+  [ -n "$ACTIVE_RUNTIME_DIR" ] || return 1
+  electron="$(readlink -f "$ACTIVE_RUNTIME_DIR/node_modules/electron/dist/electron" 2>/dev/null)" || return 1
+  [[ "$electron" == "$ACTIVE_RUNTIME_DIR/"* ]] && [ -x "$electron" ] || return 1
+  # pnpm resolves Electron through symlinks. The launcher also runs the app from ".".
+  while IFS= read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    [ "$(readlink -f "/proc/$pid/exe" 2>/dev/null)" = "$electron" ] || continue
+    [ "$(readlink -f "/proc/$pid/cwd" 2>/dev/null)" = "$ACTIVE_RUNTIME_DIR" ] && return 0
+  done < <(pgrep -u "$(id -u)" -f '[[:space:]]--kiosk([[:space:]]|$)' 2>/dev/null)
+  return 1
 }
 
 service_evidence() {
@@ -113,7 +153,8 @@ configuration_evidence() {
   else
     check "stt-endpoint-consistency" "false" "true" "runtime" "ODK_PERSONAL_AGENT_STT_URL declares port ${declared} while the bridge declares ${stt_port}"
   fi
-  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q "127.0.0.1:${stt_port}"; then
+  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null |
+      awk -v endpoint="127.0.0.1:${stt_port}" '$4 == endpoint { found = 1 } END { exit !found }'; then
     check "stt-bridge-listening" "true" "false" "runtime" "the device-local bridge listens on 127.0.0.1:${stt_port}"
   else
     check "stt-bridge-listening" "false" "false" "runtime" "nothing listens on 127.0.0.1:${stt_port}"
@@ -146,7 +187,7 @@ configuration_evidence() {
   else
     check "single-bot-installation" "true" "false" "runtime" "runtime code exists only under the active release"
   fi
-  local root="${ODK_RUNTIME_ROOT:-/opt/odk}"
+  local root="$RUNTIME_ROOT"
   local strays="" candidate
   for candidate in "$root"/integrations "$root"/src "$root"/scripts; do
     [ -e "$candidate" ] && strays="${strays} ${candidate}"
@@ -195,18 +236,34 @@ configuration_evidence() {
   fi
 }
 
+# Read the display name without importing unrelated variables into the session checks.
+os_release_name() {
+  local line value pretty="" name=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      NAME=*|PRETTY_NAME=*) value="${line#*=}" ;;
+      *) continue ;;
+    esac
+    case "$value" in
+      \"*\") value="$(printf '%s' "${value:1:${#value}-2}" | sed -E 's/\\(["$`\\])/\1/g')" ;;
+      \'*\') value="${value:1:${#value}-2}" ;;
+    esac
+    if [[ "$line" == PRETTY_NAME=* ]]; then
+      pretty="$value"
+    else
+      name="$value"
+    fi
+  done < "$1"
+  printf '%s' "${pretty:-${name:-unknown}}"
+}
+
 release_evidence
-if [ -n "${ACTIVE_RUNTIME_DIR:-}" ]; then
-  DIR="$ACTIVE_RUNTIME_DIR"
-  cd "$DIR"
-fi
 
 ARCH="$(uname -m)"
 check "arch" "$([ "$ARCH" = "aarch64" ] && echo true || echo false)" "true" "hardware" "uname -m: ${ARCH}"
 
 if [ -r /etc/os-release ]; then
-  . /etc/os-release
-  check "os-release" "true" "true" "hardware" "${PRETTY_NAME:-${NAME:-unknown}}"
+  check "os-release" "true" "true" "hardware" "$(os_release_name /etc/os-release)"
 else
   check "os-release" "false" "true" "hardware" "/etc/os-release not readable"
 fi
@@ -271,7 +328,13 @@ fi
 MALI_FIRMWARE="/lib/firmware/mali_csffw.bin"
 MALI_BLOB_DIR="/usr/lib/aarch64-linux-gnu/libmali"
 if [ -r "$MALI_FIRMWARE" ] && [ -d "$MALI_BLOB_DIR" ]; then
-  check "mali-userspace" "true" "false" "hardware" "firmware $(sha256sum "$MALI_FIRMWARE" | cut -c1-12); $(ls "$MALI_BLOB_DIR" | tr '\n' ' ')"
+  mali_blobs=""
+  for blob in "$MALI_BLOB_DIR"/*; do
+    [ -e "$blob" ] || [ -L "$blob" ] || continue
+    printf -v blob_name '%q' "${blob##*/}"
+    mali_blobs+=" $blob_name"
+  done
+  check "mali-userspace" "true" "false" "hardware" "firmware $(sha256sum "$MALI_FIRMWARE" | cut -c1-12);${mali_blobs}"
 else
   check "mali-userspace" "false" "false" "hardware" "no /lib/firmware/mali_csffw.bin or ${MALI_BLOB_DIR}; the shell renders through llvmpipe"
 fi
@@ -285,7 +348,7 @@ if [ -r /var/log/Xorg.0.log ]; then
   fi
 fi
 
-if BGRA_DETAIL="$(bash "${SOURCE_DIR}/scripts/cm5-gpu-userspace.sh" verify 2>&1)"; then
+if BGRA_DETAIL="$(bash "${DIR}/scripts/cm5-gpu-userspace.sh" verify 2>&1)"; then
   check "xorg-bgra-module" "true" "false" "hardware" "$BGRA_DETAIL"
 else
   check "xorg-bgra-module" "false" "false" "hardware" "$BGRA_DETAIL"
@@ -346,7 +409,9 @@ else
 fi
 
 service_evidence "odk-shell.service" "true" "runtime"
-if pgrep -u "$(id -u)" -f 'node_modules/.pnpm/electron.*--kiosk' >/dev/null 2>&1; then
+if [ -n "$ACTIVE_RUNTIME_DIR" ] && [ "$(readlink -f "$RUNTIME_ROOT/current" 2>/dev/null)" != "$ACTIVE_RUNTIME_DIR" ]; then
+  check "kiosk-process" "false" "true" "runtime" "active release changed during acceptance; repeat the report"
+elif kiosk_running; then
   check "kiosk-process" "true" "true" "runtime" "active release Electron kiosk process is running"
 else
   check "kiosk-process" "false" "true" "runtime" "no active Electron kiosk process found"
@@ -360,7 +425,7 @@ check "memory-mb" "true" "false" "informational" "total ${MEM_TOTAL:-unknown} MB
 
 # Report root headroom and retained artifacts. A full root blocks the next
 # release even when every service is healthy, so the count is explicit.
-DISK_ROOT="${ODK_RUNTIME_ROOT:-/opt/odk}"
+DISK_ROOT="$RUNTIME_ROOT"
 DISK_FREE_MB="$(df -Pk "$DISK_ROOT" | awk 'NR==2 { print int($4 / 1024) }' 2>/dev/null)"
 DISK_RELEASES="$(find "$DISK_ROOT/releases" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
 DISK_STATE_MB="$(du -sm "$DISK_ROOT/state" 2>/dev/null | awk '{ print $1 }')"

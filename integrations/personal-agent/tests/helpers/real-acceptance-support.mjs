@@ -1,7 +1,38 @@
-import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { basename, isAbsolute, join } from 'node:path'
+import { promisify } from 'node:util'
 
 export function assertResidentIdentity(residentUid, currentUid) {
   if (residentUid !== currentUid) throw Error('Resident service user required before provider startup')
+}
+
+async function personalAgentMainPid() {
+  const { stdout } = await promisify(execFile)('systemctl',
+    ['--user', 'show', '--property=MainPID', '--value', 'odk-personal-agent.service'], { timeout: 5000 })
+  return Number(stdout.trim())
+}
+
+export async function linuxAcceptanceResident(pid, {
+  runtimeRoot = process.env.ODK_RUNTIME_ROOT || '/opt/odk', procRoot = '/proc', readMainPid = personalAgentMainPid,
+} = {}) {
+  if (!Number.isSafeInteger(pid) || pid < 1) throw Error('Current resident process ID required')
+  if (!isAbsolute(runtimeRoot)) throw Error('Absolute runtime root required')
+  const proc = join(procRoot, String(pid))
+  assertResidentIdentity((await stat(proc)).uid, process.getuid())
+  if (await readMainPid() !== pid) throw Error('Personal Agent main process required')
+  // The current link can switch while the previous process retains its original working directory.
+  const current = join(runtimeRoot, 'current')
+  const release = await realpath(current)
+  const integrationDir = join(release, 'integrations', 'personal-agent')
+  if (await realpath(join(proc, 'cwd')) !== integrationDir) throw Error('Unexpected resident working directory')
+  const [node, entry] = (await readFile(join(proc, 'cmdline'), 'utf8')).split('\0')
+  if (basename(node) !== 'node' || !entry || !isAbsolute(entry) || await realpath(entry) !== join(integrationDir, 'src', 'main.mjs')) {
+    throw Error('Unexpected resident entry point')
+  }
+  const liveEnv = (await readFile(join(proc, 'environ'), 'utf8')).split('\0').filter(Boolean)
+  if (await readMainPid() !== pid || await realpath(current) !== release) throw Error('Resident or release changed during acceptance')
+  return { integrationDir, liveEnv }
 }
 
 const ALLOWED = new Set(['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'coding_task_prompt'])

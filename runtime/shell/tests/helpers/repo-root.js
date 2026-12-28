@@ -3,12 +3,16 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { execFileSync } = require('node:child_process')
+const { shellLayout } = require('../../src/shell-layout')
 
 function isRepositoryRoot(dir) {
   const hasPeripherals = fs.existsSync(path.join(dir, 'peripherals', 'esp32-p4-camera'))
-  const hasCheckoutRuntime = fs.existsSync(path.join(dir, 'runtime', 'shell', 'package.json'))
-  const hasSealedRuntime = fs.existsSync(path.join(dir, 'scripts', 'cm5-install.sh'))
-  return hasPeripherals && (hasCheckoutRuntime || hasSealedRuntime)
+  if (shellLayout(dir) === 'release') {
+    if (hasPeripherals || fs.existsSync(path.join(dir, 'package.json'))) return true
+    throw new Error('repository root not found in the release')
+  }
+  return hasPeripherals && fs.existsSync(path.join(dir, 'runtime', 'shell', 'package.json'))
 }
 
 function findRepositoryRoot(start = __dirname) {
@@ -29,10 +33,24 @@ function integrationURL(relative, start = __dirname) {
   return pathToFileURL(integrationPath(relative, start)).href
 }
 
+function reportSource(start = __dirname) {
+  const root = findRepositoryRoot(start)
+  const metadata = path.join(root, 'release.json')
+  if (fs.existsSync(metadata)) {
+    const { schemaVersion, id, sourceRevision } = JSON.parse(fs.readFileSync(metadata, 'utf8'))
+    if (schemaVersion !== 1 || !id || id !== path.basename(root) ||
+        (sourceRevision !== undefined && (typeof sourceRevision !== 'string' || !/^[0-9a-f]{40}$/i.test(sourceRevision)))) {
+      throw new Error('Invalid release metadata')
+    }
+    return { base: sourceRevision ?? null, releaseId: id }
+  }
+  const git = path.join(root, '.git')
+  return { base: fs.existsSync(git) ? execFileSync('git', ['--git-dir', git, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() : null }
+}
+
 function androidPath(relative, start = __dirname) {
   const root = fs.realpathSync(findRepositoryRoot(start))
-  const checkout = fs.existsSync(path.join(root, 'runtime', 'shell', 'package.json'))
-  const source = path.join(root, ...(checkout ? ['runtime', 'android'] : ['android']))
+  const source = path.join(root, shellLayout(root) === 'release' ? 'android' : 'runtime/android')
   const boundary = fs.realpathSync(source)
   const target = fs.realpathSync(path.resolve(source, relative))
   if (boundary !== source || !target.startsWith(boundary + path.sep)) {
@@ -41,4 +59,4 @@ function androidPath(relative, start = __dirname) {
   return target
 }
 
-module.exports = { findRepositoryRoot, integrationPath, integrationURL, androidPath }
+module.exports = { findRepositoryRoot, integrationPath, integrationURL, androidPath, reportSource }

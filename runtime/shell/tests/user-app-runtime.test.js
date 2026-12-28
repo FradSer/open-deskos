@@ -5,6 +5,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
+const { findRepositoryRoot } = require('./helpers/repo-root')
 const { buildUserAppDocument, USER_APP_CSP } = require('../src/user-app-content')
 const { createUserAppVerifier } = require('../src/user-app-verifier')
 
@@ -464,7 +465,7 @@ for (const [name, html, expectedCode] of [
 }
 
 test('authoring kit emits exact single-file ODK components and opts into uPlot', () => {
-  const { assemble } = require('../../../.agents/skills/odk-widget/components/inline.cjs')
+  const { assemble } = require(path.join(findRepositoryRoot(__dirname), '.agents/skills/odk-widget/components/inline.cjs'))
   const draft = `<!doctype html><html><head><meta charset="utf-8"><!-- odk:components --></head><body><main>Reading</main></body></html>`
   const appDraft = draft.replace('<!-- odk:components -->', '<!-- odk:basecoat --><!-- odk:components --><!-- odk:trend -->')
   const widget = assemble(draft)

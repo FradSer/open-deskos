@@ -1,12 +1,57 @@
-Feature: CM5 acceptance reports the configured Pi Sessions source
+Feature: CM5 acceptance reports the active release and the configured session
 
-  The report inspects the environment that the kiosk service loads.
+  Scenario: The report starts from another checkout
+    Given current links to an installed release with matching metadata
+    When the CM5 acceptance report runs from a different checkout
+    Then the GPU verifier, Electron version and smoke test use that release
+    And a missing release verifier cannot pass with the checkout verifier
+
+  Scenario: An old kiosk continues to run after activation
+    Given a kiosk process uses an older release executable or working directory
+    When the report checks the kiosk
+    Then only a kiosk with the current executable and working directory passes
+    And a commented launcher for current cannot pass the service check
+
+  Scenario: The active release changes during the smoke test
+    Given current links to a valid release when the report starts
+    When the smoke test finishes after current changes
+    Then the report rejects the kiosk from the previous release
+
+  Scenario: The release pointers do not identify valid releases
+    Given a release pointer resolves outside the release directory or has inconsistent metadata
+    When the report inspects current and previous
+    Then it rejects the invalid release
+    And it does not count the current release as a rollback option
+
+  Scenario: A developer runs the report without an installed release
+    Given there is no current link
+    When the report runs in a checkout
+    Then checkout diagnostics remain available
+    And the report cannot confirm an active release or kiosk
 
   Scenario: A remote source is declared in runtime.env
     Given runtime.env declares ODK_PI_SSH_HOST
     And systemd does not repeat the variable in Environment
     When the CM5 acceptance report checks the remote source
     Then it reports whether that host answers SSH
+
+  Scenario: The STT bridge shares a port prefix with another listener
+    Given runtime.env declares the STT port
+    When the report reads a long list of TCP listeners
+    Then only the exact local loopback address and port match
+    And the report rejects incomplete output from a failed socket query
+
+  Scenario: The report reads the operating system name
+    Given the operating system provides an os-release file
+    When the report reads the file
+    Then it uses PRETTY_NAME or falls back to NAME
+    And the file cannot change the report environment
+
+  Scenario: Mali library names contain whitespace
+    Given the firmware and Mali library directory exist
+    When the report lists the installed libraries
+    Then each visible name remains distinct in the JSON report
+    And an empty directory adds no file names
 
   Scenario: CM5 isolated graphics checks retain Mali rendering
     Given the CM5 graphical session uses the Mali backend

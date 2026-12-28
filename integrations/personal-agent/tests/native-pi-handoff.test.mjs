@@ -1,10 +1,11 @@
 import { externalPiSession } from './helpers/external-pi.mjs'
+import { nativeAcceptancePaths } from './helpers/native-acceptance-paths.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { createPersonalAgent } from '../src/agent.mjs'
 
@@ -17,10 +18,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 // This uses the Durable coordinator, Pi SDK native session, extension API and persisted
 // messages. Model replies and intent judgments are scripted offline; this is not
 // natural model routing, TUI, device SSH or microphone acceptance.
-const repository = fileURLToPath(new URL('../../..', import.meta.url))
-const packageDir = process.env.PI_ODK_PACKAGE || join(dirname(repository), 'pi-packages/packages/open-deskos')
-
 test('Personal Agent idle, followUp and normal Enter instructions execute in the original native Pi session', { timeout: 60_000, skip: process.platform === 'win32' ? 'Native Pi private endpoint requires a Unix target' : false }, async t => {
+  const { packageDir } = nativeAcceptancePaths()
   await access(join(packageDir, 'index.ts'))
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-native-handoff-')))
   let bot, worker, socketDir, release, releaseSteer

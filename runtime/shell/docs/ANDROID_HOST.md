@@ -87,15 +87,16 @@ The link bounds raw record bytes before decoding and refuses malformed UTF-8. Th
 
 The desk marks a frame that its development frame source produced. The phone shows `Development state from the desk` as its own chrome in the corner. The renderer never draws that mark, and a page screenshot cannot contain it.
 
-Select a state on the desk, not on the phone:
+Select the state on the desk.
+Use the same absolute selection file path for the desk service and the parity gate.
+Set `ODK_LINK_TOKEN` and `ODK_LINK_CONTROL_CREDENTIAL` in the service environment.
 
 ```sh
 cd runtime/shell
-ODK_LINK_TOKEN=<report token> \
-ODK_LINK_CONTROL_CREDENTIAL=<control credential> \
+export ODK_LINK_PERSONAL_AGENT_SELECTED="$HOME/.local/state/odk-dev/selected"
+mkdir -p -m 700 "$(dirname "$ODK_LINK_PERSONAL_AGENT_SELECTED")"
 ODK_LINK_PERSONAL_AGENT_DRIVER=$PWD/tests/fixtures/personal-agent-v1.json \
-ODK_LINK_PERSONAL_AGENT_SELECTED=/tmp/odk-dev/selected \
-ODK_LINK_SOCKET=/tmp/odk-dev/service.sock \
+ODK_LINK_SOCKET="$HOME/.local/state/odk-dev/service.sock" \
 node scripts/odk-link-service.js
 ```
 
@@ -111,24 +112,28 @@ cd runtime/android && ./gradlew :app:testDebugUnitTest
 
 They read the shared fixture `runtime/shell/tests/fixtures/personal-agent-v1.json`, so a desk contract change fails on the phone.
 
-Run the parity gate:
+Use `--device` or set `ANDROID_SERIAL` for each Android check.
+Supply the selection file with `--selected` or set `ODK_LINK_PERSONAL_AGENT_SELECTED` in the gate environment.
+Command arguments take precedence.
+Run the parity gate for each viewport.
 
 ```sh
-cd runtime/shell && pnpm parity:android -- --viewport=redroid --device=<serial>
-cd runtime/shell && pnpm parity:android -- --viewport=sony --device=<serial>
+cd runtime/shell
+pnpm parity:android -- --viewport=redroid --device="$ANDROID_SERIAL" --selected="$HOME/.local/state/odk-dev/selected"
+pnpm parity:android -- --viewport=sony --device="$ANDROID_SERIAL" --selected="$HOME/.local/state/odk-dev/selected"
 ```
 
-The gate renders one state per host and compares geometry, copy and visibility. It pins the layout viewport, theme, scrollbar metric and settled document. It writes one screenshot per host and state, and a report, under `/tmp/odk-parity`. The report names the engine of each host, and the run fails when the Android engine predates Chrome 111.
+The gate renders one state per host and compares geometry, copy and visibility. It pins the layout viewport, theme, scrollbar metric and settled document. It saves screenshots and a report in a new temporary directory. Use `--report` to select a directory. The report names the engine of each host, and the run fails when the Android engine predates Chrome 111.
 
 The gate sets the device display to the compared size before it starts the app. A viewport change after the Shell booted would re-compose the page, which the Electron reference never does. The gate resets the display afterwards.
 
 Run the composition check:
 
 ```sh
-cd runtime/shell && pnpm composition:android -- --device=<serial>
+cd runtime/shell && pnpm composition:android -- --device="$ANDROID_SERIAL"
 ```
 
-It points the phone at a closed port, so the desk cannot answer. It asserts that composition completes, that the Agent states the unavailable condition, and that the host shows no message and no notification. It restores the provisioned configuration afterwards.
+It points the phone at a closed port, so the desk cannot answer. It asserts that composition completes, that the Agent states the unavailable condition, and that the host shows no message and no notification. It restores the provisioned configuration from temporary storage inside the app.
 
 Prove the APK carries the shared renderer:
 

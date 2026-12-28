@@ -1,12 +1,15 @@
 'use strict'
 
 const path = require('node:path')
+const { shellLayout } = require('./shell-layout')
 
 function loadGatewayModule(name = 'client.cjs') {
   if (!['client.cjs', 'snapshot-cli.cjs'].includes(name)) throw Error('Unknown gateway module')
-  for (const directory of ['../../../integrations/agent-gateway/src', '../integrations/agent-gateway/src']) {
+  const shell = path.resolve(__dirname, '..')
+  const roots = shellLayout(shell) === 'release' ? [shell] : [path.resolve(shell, '../..'), shell]
+  for (const root of roots) {
     let entry
-    try { entry = require.resolve(path.resolve(__dirname, directory, name)) } catch (error) { if (error.code === 'MODULE_NOT_FOUND') continue; throw error }
+    try { entry = require.resolve(path.join(root, 'integrations', 'agent-gateway', 'src', name)) } catch (error) { if (error.code === 'MODULE_NOT_FOUND') continue; throw error }
     return require(entry)
   }
   throw Error('Agent gateway client unavailable')

@@ -9,10 +9,19 @@ const { once } = require('node:events')
 const { createOdkDataRegistry } = require('../src/odk-data-registry')
 const { createGeneratedServicePlatform } = require('../src/generated-service-platform')
 
-test('an approved portfolio publishes only directions and availability and loses access on revocation', async t => {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'odk-platform-')))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
+test('an approved portfolio publishes only directions and availability and loses access on revocation', {
+  skip: require('./not-ported').posixOnlyReason('unix-socket'),
+}, async t => {
+  // macOS can assign a TMPDIR that exceeds the Unix socket limit once the generation is appended.
+  const root = await fs.realpath(await fs.mkdtemp('/tmp/odk-platform-'))
+  let platform, socket
+  t.after(async () => {
+    socket?.destroy()
+    try { await platform?.close() } finally { await fs.rm(root, { recursive: true, force: true }) }
+  })
   const ipcDirectory = path.join(root, 'generation-1234567890')
+  const endpoint = path.join(ipcDirectory, 'data.sock')
+  assert.ok(Buffer.byteLength(endpoint) < 104)
   await fs.mkdir(ipcDirectory, { mode: 0o700 })
   const configFile = path.join(root, 'generated.json')
   const record = { serviceId: 'odk.portfolio', revision: 'a'.repeat(64), generation: 'generation-1234567890', ipcDirectory,
@@ -26,13 +35,11 @@ test('an approved portfolio publishes only directions and availability and loses
   await fs.writeFile(configFile, JSON.stringify(config), { mode: 0o600 })
   const registry = createOdkDataRegistry()
   let approved = true
-  const platform = createGeneratedServicePlatform({ registry, configFile, authorize: async () => approved })
-  t.after(() => platform.close())
+  platform = createGeneratedServicePlatform({ registry, configFile, authorize: async () => approved })
   await platform.refresh()
   assert.equal((await platform.dataGrants()).length, 1)
   const grant = JSON.parse(await fs.readFile(path.join(ipcDirectory, 'grant.json')))
-  const socket = net.connect(path.join(ipcDirectory, 'data.sock'))
-  t.after(() => socket.destroy())
+  socket = net.connect(endpoint)
   await once(socket, 'connect')
   socket.write(JSON.stringify({ v: 1, token: grant.token }) + '\n')
   await once(socket, 'data')

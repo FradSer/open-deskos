@@ -3,10 +3,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
+import { sshEnvironment } from '../src/ssh-environment.mjs'
+import { taskCommand } from '../src/task-client.mjs'
+import { checkedNativeAcceptancePaths, checkedSessionControl, isNativeFixtureProject } from './helpers/native-acceptance-paths.mjs'
+import { cleanupAcceptance } from './helpers/real-acceptance-support.mjs'
 import { assistant, until } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { observeAcceptanceFrame } from './helpers/acceptance-frame.mjs'
@@ -14,47 +18,36 @@ import { observeAcceptanceFrame } from './helpers/acceptance-frame.mjs'
 // Explicit opt-in only. Installed Windows tools and OpenSSH carry requests to a
 // new isolated native Mac Pi. No provider, microphone, service or config writes.
 const enabled = process.env.ODK_NATIVE_WINDOWS_ACCEPTANCE === '1'
-const repository = fileURLToPath(new URL('../../..', import.meta.url))
-const packageDir = join(dirname(repository), 'pi-packages/packages/open-deskos')
-const root = '/private/tmp/odk-session-demo'
-const runtimeDir = '/Users/FradSer/.local/run/odk/sessions'
-const existingDemoId = '01a0f0ba-8e8b-750f-aaae-c29d6fd8e743'
-const helper = join(packageDir, 'session-control')
-const windowsSource = 'odk/personal-agent-releases/20261003-v6/integrations/personal-agent/src'
-const sshArgs = ['-i', '/Users/FradSer/.ssh/id_ed25519', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR', 'frads@100.82.50.70', 'node', '-']
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 
-async function windowsRequest(request) {
+async function windowsRequest(destination, request) {
   const acceptanceId = randomUUID()
-  const script = `const {join}=require('node:path'); const {pathToFileURL}=require('node:url');
-(async()=>{const base=join(process.env.LOCALAPPDATA,${JSON.stringify(windowsSource)});
-process.env.ODK_TASK_TARGETS_FILE=join(process.env.LOCALAPPDATA,'odk','pi-tasks.json');
-const {loadTargets}=await import(pathToFileURL(join(base,'task-client.mjs')).href);
-const targets=await loadTargets(); const target=targets.find(t=>t.id==='mac');
-if(!target||target.host!=='FradSer@100.89.103.122'||target.executable!==${JSON.stringify(helper)}||!target.roots.includes(${JSON.stringify(root)}))throw Error('Unexpected installed Mac target');
-const {loadCapabilities}=await import(pathToFileURL(join(base,'capabilities.mjs')).href);
-const tools=await loadCapabilities(); const req=${JSON.stringify({ ...request, acceptanceId })};
-const reply=result=>console.log(JSON.stringify({version:1,acceptanceId:req.acceptanceId,command:req.command,result}));
-const invoke=async(name,args)=>{const tool=tools.find(t=>t.name===name);if(!tool)throw Error('Installed coding tool missing');return (await tool.execute('isolated-windows-acceptance',args)).structuredContent};
-const listedTargets=await invoke('coding_targets',{});
-if(req.command==='preflight'){reply({ok:true,platform:process.platform,targetConfigured:listedTargets.targets.some(t=>t.id==='mac'),source:${JSON.stringify(windowsSource)}});return;}
-if(!req.project.startsWith(${JSON.stringify(root + '/windows-native-')})||req.taskId===${JSON.stringify(existingDemoId)})throw Error('Fixture identity required');
-const tasks=await invoke('coding_tasks_list',{target:'mac',project:req.project});
-if(tasks.tasks.length!==1||tasks.tasks[0].taskId!==req.taskId||tasks.tasks[0].project!==req.project)throw Error('Exact fixture session not uniquely listed');
-const result=await invoke(req.command==='prompt'?'coding_task_prompt':'coding_task_status',{target:'mac',project:req.project,taskId:req.taskId,...(req.command==='prompt'?{prompt:req.prompt,...(req.streamingBehavior?{streamingBehavior:req.streamingBehavior}:{})}:{})});
-reply(result);})().catch(()=>{console.error('Isolated Windows acceptance request failed');process.exitCode=1});`
-  const child = spawn('ssh', sshArgs, { stdio: ['pipe', 'pipe', 'pipe'] })
+  const probe = await readFile(new URL('./helpers/windows-native-probe.mjs', import.meta.url), 'utf8')
+  const script = probe + `
+const request = ${JSON.stringify({ ...request, acceptanceId })}
+const frame = { version: 1, acceptanceId: request.acceptanceId, command: request.command }
+try { frame.result = await runWindowsProbe(request) }
+catch { frame.error = 'Windows acceptance failed' }
+process.stdout.write(JSON.stringify(frame) + '\\n')
+`
+  const child = spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
+    '-o', 'LogLevel=ERROR', '--', destination, 'node', '--input-type=module', '-'], { env: sshEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] })
   child.stdin.on('error', () => {})
   child.stderr.resume()
   const response = observeAcceptanceFrame(child, { acceptanceId, validate: frame => {
     assert.equal(frame.version, 1)
     assert.equal(frame.command, request.command)
+    if (frame.error) throw Error('Windows ' + request.command + ' failed. Check the active release and Mac target. Do not replay.')
     if (request.command === 'preflight') {
-      assert.deepEqual(frame.result, { ok: true, platform: 'win32', targetConfigured: true, source: windowsSource })
+      assert.equal(frame.result.ok, true)
+      assert.equal(frame.result.platform, 'win32')
+      assert.ok(frame.result.releaseId)
+      assert.match(frame.result.fingerprint, /^[a-f0-9]{64}$/)
       return
     }
     assert.equal(frame.result.version, 1)
     assert.equal(frame.result.ok, true)
-    assert.match(frame.result.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+    assert.match(frame.result.requestId, uuid)
     assert.equal(frame.result.task.taskId, request.taskId)
     assert.equal(frame.result.task.project, request.project)
   } })
@@ -67,30 +60,35 @@ test('OPTIONAL installed Windows coding tools continue an isolated original Mac 
   skip: !enabled ? 'Set ODK_NATIVE_WINDOWS_ACCEPTANCE=1 for authorized disposable Windows SSH acceptance' : process.platform !== 'darwin' ? 'This acceptance requires the configured Mac target host' : false,
 }, async t => {
   // All deployment/configuration and ownership checks precede fixture writes.
-  await access(join(packageDir, 'index.ts')); await access(helper)
-  const rootInfo = await stat(root), runtimeInfo = await stat(runtimeDir)
-  assert.ok(rootInfo.isDirectory() && runtimeInfo.isDirectory())
-  assert.equal(rootInfo.uid, process.getuid())
-  assert.equal(runtimeInfo.uid, process.getuid())
-  assert.equal(runtimeInfo.mode & 0o777, 0o700)
+  const { packageDir, root, runtimeDir } = await checkedNativeAcceptancePaths()
+  const helper = await checkedSessionControl(packageDir)
   assert.ok(Buffer.byteLength(join(runtimeDir, `${'0'.repeat(36)}.sock`)) < 104)
-  const preflight = await windowsRequest({ command: 'preflight' })
-  assert.deepEqual(preflight, { ok: true, platform: 'win32', targetConfigured: true, source: windowsSource })
-
+  const destination = process.env.ODK_NATIVE_WINDOWS_HOST
+  const macHost = process.env.ODK_NATIVE_MAC_HOST
+  assert.ok(destination && macHost, 'Set ODK_NATIVE_WINDOWS_HOST and ODK_NATIVE_MAC_HOST to authorized SSH destinations')
+  // Use the same host validation as the installed task client.
+  taskCommand(helper, destination)
+  taskCommand(helper, macHost)
+  const expected = { root, helper, macHost }
+  const { releaseId, sourceRevision, fingerprint } = await windowsRequest(destination, { command: 'preflight', ...expected })
   const project = await mkdtemp(join(root, 'windows-native-'))
   let worker
   const releases = []
   const savedEnv = new Map()
   t.after(async () => {
     for (const release of releases) release()
-    if (worker) {
-      await worker.session.abort()
-      await worker.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' })
-      worker.session.dispose()
-    }
-    for (const [key, value] of savedEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
-    await rm(project, { recursive: true, force: true })
+    const failures = await cleanupAcceptance([
+      { name: 'abort', run: () => worker?.session.abort() },
+      { name: 'endpoint', run: () => worker?.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' }) },
+      { name: 'dispose', run: () => worker?.session.dispose() },
+      { name: 'environment', run: () => {
+        for (const [key, value] of savedEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
+      } },
+      { name: 'project', run: () => rm(project, { recursive: true, force: true }) },
+    ])
+    assert.deepEqual(failures, [])
   })
+  assert.ok(isNativeFixtureProject(project, 'windows-native-'))
   const agentDir = await isolateAgentDirectory(t, project)
   const desks = join(project, 'desks.json')
   await writeFile(desks, JSON.stringify({ desks: [] }))
@@ -120,7 +118,8 @@ test('OPTIONAL installed Windows coding tools continue an isolated original Mac 
   worker.session.setActiveToolsByName(['write'])
   await worker.session.prompt('Initialize only this disposable task.')
   const sessionId = worker.session.sessionManager.getSessionId(), sessionFile = worker.session.sessionManager.getSessionFile()
-  assert.notEqual(sessionId, existingDemoId)
+  assert.match(sessionId, uuid)
+  const fixture = { ...expected, fingerprint, project, taskId: sessionId }
   await access(join(runtimeDir, `${sessionId}.json`))
   const receipts = []
   for (const mode of ['idle', 'followUp', 'steer']) {
@@ -134,7 +133,7 @@ test('OPTIONAL installed Windows coding tools continue an isolated original Mac 
       pending.catch(() => {})
       await entered
     }
-    const receipt = await windowsRequest({ command: 'prompt', project, taskId: sessionId, prompt: prompts[mode], ...(mode === 'followUp' ? { streamingBehavior: 'followUp' } : {}) })
+    const receipt = await windowsRequest(destination, { command: 'prompt', ...fixture, prompt: prompts[mode], ...(mode === 'followUp' ? { streamingBehavior: 'followUp' } : {}) })
     receipts.push(receipt)
     assert.equal(receipt.task.taskId, sessionId); assert.equal(receipt.task.project, project)
     assert.equal(receipt.submitted, true); assert.equal(receipt.accepted, false); assert.equal(receipt.delivery, 'unknown')
@@ -145,16 +144,18 @@ test('OPTIONAL installed Windows coding tools continue an isolated original Mac 
   }
   assert.equal(worker.session.sessionManager.getSessionId(), sessionId); assert.equal(worker.session.sessionManager.getSessionFile(), sessionFile)
   const messages = (await readFile(sessionFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(entry => entry.type === 'message')
-  for (const prompt of Object.values(prompts)) assert.equal(messages.filter(entry => entry.message.role === 'user' && JSON.stringify(entry.message.content).includes(prompt)).length, 1)
-  const status = await windowsRequest({ command: 'status', project, taskId: sessionId })
+  const userMessages = messages.filter(entry => entry.message.role === 'user').map(({ message: { content } }) =>
+    typeof content === 'string' ? content : content.filter(part => part.type === 'text').map(part => part.text).join('\n'))
+  for (const prompt of Object.values(prompts)) assert.equal(userMessages.filter(text => text === prompt).length, 1)
+  const status = await windowsRequest(destination, { command: 'status', ...fixture })
   const mutationIds = receipts.map(receipt => receipt.mutationId)
   assert.equal(new Set(mutationIds).size, 3)
   for (const mutationId of mutationIds) {
-    assert.match(mutationId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+    assert.match(mutationId, uuid)
     assert.ok(status.task.deliveries.some(delivery => delivery.mutationId === mutationId && delivery.submitted && delivery.state === 'unknown'))
   }
   assert.equal(status.task.prompt, prompts.steer); assert.equal(status.task.activity, 'idle')
   assert.equal(status.task.response, 'Fixture marker written in the original session.')
-  t.diagnostic(JSON.stringify({ evidence: 'windows-openssh-original-native-pi', installedWindowsSource: windowsSource, model: 'offline-scripted', realProvider: false,
-    microphone: false, originalSessionId: sessionId, identityPreserved: true, exactPersistedPrompts: 3, markerWrites: 3, receipts: 'submitted-unknown', mutationIds, replacementStarts: 0 }))
+  t.diagnostic(JSON.stringify({ evidence: 'windows-openssh-original-native-pi', releaseId, sourceRevision, model: 'offline-scripted', realProvider: false,
+    microphone: false, identityPreserved: true, exactPersistedPrompts: 3, markerWrites: 3, receipts: 'submitted-unknown', mutations: mutationIds.length, replacementStarts: 0 }))
 })
