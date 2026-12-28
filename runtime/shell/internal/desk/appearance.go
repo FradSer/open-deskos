@@ -94,7 +94,25 @@ func customTheme(id string, override map[string]string) *ui.Theme {
 		t.Font, t.Radius, t.FontSize = "Zpix", 0, 16
 		t.Focus = t.Success
 	}
-	return t
+	return assets.CustomAppearance.With(t, id)
+}
+
+func (a *appearance) system() bool { return a.active.Get() == "system" }
+
+func (a *appearance) dataSize(custom float32) float32 {
+	if a.system() {
+		return max(14, ui.Current().Theme().FontSize)
+	}
+	return custom
+}
+
+func (a *appearance) titleSize(custom float32) s.Attr {
+	return s.FontSize(func() float32 {
+		if a.system() {
+			return ui.Current().Theme().Rem(1.5)
+		}
+		return custom
+	})
 }
 
 func (a *appearance) bind() {
@@ -141,7 +159,7 @@ func (a *appearance) dialog() {
 	ui.Dialog(a.picker, func(panel ui.Element) {
 		panel.Label("Appearance settings").Style(s.Width(342), s.MaxWidth(s.Fill), s.MaxHeight(s.Fill),
 			s.When(func() bool { return a.active.Get() == "pixel" }, s.Radius(0)))
-		ui.Text("Appearance").Style(s.FontSize(20), a.heading())
+		ui.Text("Appearance").Role(ui.RoleHeading).Style(a.heading(), assets.CustomStyle(s.FontSize(20)))
 		ui.ScrollView().Style(s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 			ui.RadioGroup(func() {
 				for _, theme := range themes {
@@ -243,19 +261,41 @@ var beamStops = []ui.GradientStop{
 	{At: .95, Color: s.Palette.BorderStrong}, {At: .98, Color: s.Palette.Text}, {At: 1, Color: s.Palette.Border},
 }
 
+// TileRadius keeps a mounted document in step with its native container.
+func TileRadius(id string, theme *ui.Theme) float32 {
+	switch id {
+	case "pixel":
+		return 0
+	case "instrument", "border-beam", "liquid-glass":
+		return 26
+	default:
+		return theme.Radius
+	}
+}
+
+// A document needs a backing surface even in System. It has no button behavior.
+func (a *appearance) documentFrame() ui.Element {
+	return a.surface(ui.Column().Style(s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border),
+		s.BorderWidth(1), s.Radius(func() float32 { return ui.Current().Theme().Radius })))
+}
+
 func (a *appearance) surface(el ui.Element) ui.Element {
 	c := ui.Current()
-	return el.Style(s.Overflow(s.Clip), s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border), s.BorderWidth(1),
+	return el.Style(s.Overflow(s.Clip),
+		assets.CustomStyle(s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border), s.BorderWidth(1)),
 		s.Dynamic(func() s.Attr {
-			switch a.active.Get() {
+			id := a.active.Get()
+			if id == "system" {
+				return s.Attr{}
+			}
+			radius := s.Radius(TileRadius(id, c.Theme()))
+			switch id {
 			case "pixel":
-				return s.Of(s.Radius(0), s.BorderWidth(2))
+				return s.Of(radius, s.BorderWidth(2))
 			case "border-beam":
-				return s.Of(s.Radius(26), ui.BorderGradient(ui.ConicGradient{Stops: beamStops, Angle: a.angle.Get()}))
-			case "instrument", "liquid-glass":
-				return s.Radius(26)
+				return s.Of(radius, ui.BorderGradient(ui.ConicGradient{Stops: beamStops, Angle: a.angle.Get()}))
 			default:
-				return s.Radius(c.Theme().Radius * 2)
+				return radius
 			}
 		})).MaterialFunc(func() ui.Material {
 		if a.active.Get() == "liquid-glass" && !c.Preferences().ReduceTransparency {
@@ -281,7 +321,10 @@ func (a *appearance) backdrop() s.Attr {
 // toolkit's round fill with a square, pixel-aligned edge.
 func (a *appearance) progress(label string, height float32, color s.Color, value func() float64) {
 	ui.DynamicOn(func() bool { return a.active.Get() == "pixel" }, func(pixel bool) {
-		bar := ui.ProgressBar(value).Label(label).Style(s.Width(s.Fill), s.Height(height), s.TextColor(color))
+		bar := ui.ProgressBar(value).Label(label).Style(s.Width(s.Fill), assets.CustomStyle(s.Height(height)))
+		if color != s.Palette.Accent {
+			bar.Style(s.TextColor(color))
+		}
 		if pixel {
 			bar.Style(s.Radius(0)).Draw(func(p *ui.Painter, r ui.Rect) {
 				r.W *= float32(max(0, min(1, value())))

@@ -181,7 +181,7 @@ func (d *Desk) quotaWidget(cell float32, card ui.Element) {
 		index := chosen(accounts, active.Get())
 		a := accounts[index]
 		ui.Row().Style(row).Children(func() {
-			ui.Text(a.name()).Style(grow, line, d.heading(), s.FontSize(max(14, min(20, cell*.075))))
+			ui.Text(a.name()).Style(grow, line, d.heading(), s.FontSize(func() float32 { return d.dataSize(max(14, min(20, cell*.075))) }))
 			if len(accounts) > 1 {
 				d.compactText(fmt.Sprintf("%d/%d", index+1, len(accounts)))
 			}
@@ -223,7 +223,7 @@ func (d *Desk) quotaList(r record) {
 	for _, a := range accounts {
 		ui.Row().Style(row, s.Wrap(true)).Children(func() {
 			d.icon(first(map[string]string{"codex": "terminal-2", "antigravity": "brand-google"}[a.provider], "sparkles"), 22)
-			d.section(a.name()).Style(iconLabel(17))
+			d.section(a.name()).Style(s.Dynamic(func() s.Attr { return iconLabel(d.dataSize(17)) }))
 			if a.plan != "" {
 				d.hint(a.plan)
 			}

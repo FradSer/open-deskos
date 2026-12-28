@@ -99,6 +99,11 @@ Feature: Android uses the shared native MyGo desk
     Given the phone has no saved appearance
     When the native desk opens
     Then the desk follows the Android system appearance
+    And the MyGo Material top bar keeps navigation and Appearance available
+    And only the Android status bar shows the clock
+    And a development session shows Development in the bar
+    When the owner changes themes with the keyboard and closes the dialog
+    Then Appearance has keyboard focus again
     When the owner selects Pixel and restarts the app
     Then the desk restores Pixel from app-private storage
 

@@ -10,6 +10,7 @@ import (
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 )
 
 type appInfo struct{ id, name, icon string }
@@ -201,12 +202,17 @@ type target struct {
 }
 
 func (d *Desk) target(el ui.Element, run func()) ui.Element {
+	d.remoteTarget(el, run)
+	return el.OnClick(run)
+}
+
+// Keep a native control's own click handler when it already edits its selection.
+func (d *Desk) remoteTarget(el ui.Element, run func()) {
 	item := &target{element: el, run: run}
 	d.targets = append(d.targets, item)
 	ui.OnCleanup(func() {
 		d.targets = slices.DeleteFunc(d.targets, func(t *target) bool { return t == item })
 	})
-	return el.OnClick(run)
 }
 
 func (d *Desk) button(label string, run func()) ui.Element {
@@ -409,9 +415,6 @@ func (d *Desk) handle(g *deskGestures) {
 		ui.Shortcut(0, ui.KeyDown, func() { d.input("down", "") })
 		ui.Shortcut(0, ui.KeyUp, func() { d.input("up", "") })
 	}
-	el := ui.Row().Style(s.Height(44), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).
-		Focusable().Role(ui.RoleButton)
-	g.bindHandle(el)
 	activate := func() {
 		switch {
 		case app:
@@ -422,26 +425,35 @@ func (d *Desk) handle(g *deskGestures) {
 			d.move(1)
 		}
 	}
-	el.OnClick(func() {
-		if g.tap() {
-			activate()
-		}
-	}).OnKey(func(e ui.KeyEvent) bool {
-		if (!app && !d.installedPage()) || e.Mods != 0 || e.Key != ui.KeyUp && e.Key != ui.KeyEnter && e.Key != ui.KeySpace {
-			return false
-		}
-		if !e.Repeat && g.enabled() {
-			activate()
-		}
-		return true
-	})
+	handle := func(el ui.Element) ui.Element {
+		g.bindHandle(el)
+		return el.Style(s.MinHeight(44), s.Width(s.Fill)).OnClick(func() {
+			if g.tap() {
+				activate()
+			}
+		}).OnKey(func(e ui.KeyEvent) bool {
+			if (!app && !d.installedPage()) || e.Mods != 0 || e.Key != ui.KeyUp && e.Key != ui.KeyEnter && e.Key != ui.KeySpace {
+				return false
+			}
+			if !e.Repeat && g.enabled() {
+				activate()
+			}
+			return true
+		})
+	}
 	if app {
-		el.Label("Back").Description("Tap or swipe up to return").Children(func() {
-			ui.Box().Style(s.Width(98), s.Height(5), s.Radius(func() float32 { return min(3, c.Theme().Radius) }), s.Background(s.Palette.TextMuted))
+		const help = "Tap or swipe up to return"
+		ui.Show(d.system, func() {
+			ui.Toolbar(func() { handle(ui.Button("Back")).Description(help) }).
+				Label("App navigation").Style(s.Width(s.Fill), s.Padding(0))
+		}, func() {
+			handle(ui.ButtonBase()).Label("Back").Description(help).Children(func() {
+				ui.Box().Style(s.Width(98), s.Height(5), s.Radius(func() float32 { return min(3, c.Theme().Radius) }), s.Background(s.Palette.TextMuted))
+			})
 		})
 		return
 	}
-	el.Label(func() string {
+	handle(ui.ButtonBase()).Style(s.Gap(8)).Label(func() string {
 		pages := d.desktop.Get()
 		return fmt.Sprintf("%s, page %d of %d", pages[d.index()].Name, d.index()+1, len(pages))
 	}).Description(func() string {
@@ -451,6 +463,10 @@ func (d *Desk) handle(g *deskGestures) {
 		return "Swipe left or right to change pages"
 	}).Children(func() {
 		ui.Dynamic(func() {
+			if d.system() {
+				mobile.PageDots(ui.NewSignal(d.index()), len(d.desktop.Get()))
+				return
+			}
 			for _, p := range d.desktop.Get() {
 				ui.Box().Style(s.Width(8), s.Height(6), s.Radius(func() float32 { return min(3, c.Theme().Radius) }),
 					s.When(func() bool { return d.page.Get() == p.ID }, s.Width(32)), s.Background(func() s.Color {

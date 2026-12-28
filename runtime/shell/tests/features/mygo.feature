@@ -9,6 +9,42 @@ Feature: One native Display Shell on each host
     And the Shell builds and starts without a browser runtime or a CSS build
     And it starts no WebView for a built-in view
 
+  Scenario: System uses MyGo controls without the custom theme treatment
+    Given the desktop or phone shows Home with System selected
+    When the host changes text size, contrast or appearance
+    Then toolbar text and status labels follow the MyGo font
+    And each built-in Widget uses the MyGo button face, corners, hover and focus
+    And progress bars use the MyGo height and accent
+    And the page handle shows the MyGo page indicator
+    And the Agent and App content have no extra rounded frames
+    And the Overview, icons, readings and units stay in their measured Cells
+    And Widget headings and App labels follow the host text scale
+    When the user opens Agent Sessions
+    Then session entries and Back use MyGo buttons with keyboard focus and hover feedback
+    And the Back button still accepts the upward swipe
+    When the user selects Pixel and returns to System
+    Then the native controls return without losing the page, draft or accessible App entries
+
+  Scenario: Large system text fits the desk
+    Given System shows six Widgets on a small desktop
+    When the user doubles the host text size
+    Then the desk uses fewer columns and scrolls vertically
+    And the usage figures and both quota bars stay inside their Widget
+    When the user opens an App with a title and a filter or refresh action
+    Then its title wraps at word boundaries and its action stays visible
+    And values wrap below session names or holding symbols when they do not fit side by side
+    And a short screen still shows a usable session list
+    When the user restores the normal text size
+    Then the desk uses three columns again
+
+  Scenario: System presents the Pomodoro duration as one native choice
+    Given Pomodoro is idle with a selected duration
+    When the owner changes the choice by touch, keyboard or Remote
+    Then the duration and the checked segment agree
+    And a theme change keeps the duration
+    When the user doubles the system text size on a narrow display
+    Then the choices keep the complete minute labels and wrap as needed
+
   Scenario Outline: The user changes the appearance without changing the desk
     Given the Desk page is active and the user has typed a draft
     When the user selects <theme> in Appearance

@@ -11,15 +11,17 @@ import (
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 )
 
 var (
-	grow  = s.Of(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
-	row   = s.Of(s.Gap(8), s.Align(s.Center), s.MinWidth(0))
-	stack = s.Of(s.Gap(12), s.Align(s.Stretch), s.MinWidth(0))
-	muted = s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
-	line  = s.Of(s.NoWrap(true), s.Ellipsis("…"), s.MinWidth(0))
-	whole = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	grow     = s.Of(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
+	row      = s.Of(s.Gap(8), s.Align(s.Center), s.MinWidth(0))
+	splitRow = s.Of(row, s.Wrap(true), s.Justify(s.SpaceBetween), s.NoShrink(true))
+	stack    = s.Of(s.Gap(12), s.Align(s.Stretch), s.MinWidth(0))
+	muted    = s.Of(s.TextColor(s.Palette.TextMuted), assets.CustomStyle(s.FontSize(14)))
+	line     = s.Of(s.NoWrap(true), s.Ellipsis("…"), s.MinWidth(0))
+	whole    = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 )
 
 func (d *Desk) View() {
@@ -56,9 +58,10 @@ func (d *Desk) View() {
 				ui.Button("Dismiss").OnClick(func() { d.notice.Set("") })
 			})
 		})
-		ui.Row().Style(grow, s.Basis(0), s.Align(s.Stretch), s.Gap(12), s.Padding(0, 12, 8)).Children(func() {
+		ui.Row().Style(grow, s.Basis(0), s.Align(s.Stretch), s.Gap(12), s.When(d.system, s.Gap(6)), s.Padding(0, 12, 8)).Children(func() {
 			ui.Show(d.showAgent, func() {
 				d.surface(ui.Column()).Style(s.Width(func() s.Length { return s.Px(d.agentWidth()) }), s.MinWidth(0), s.MinHeight(0)).Label("Personal Agent").Children(d.agent.View)
+				ui.Show(func() bool { return d.system() && d.showDesk() }, func() { ui.Divider() })
 			})
 			ui.Show(d.showDesk, func() {
 				ui.Column().Style(grow, s.Basis(0), s.Align(s.Stretch), s.Overflow(s.Clip)).Children(func() {
@@ -104,9 +107,17 @@ func (d *Desk) agentWidth() float32 {
 func (d *Desk) toolbar() {
 	c := ui.Current()
 	iconButton := func(id, label string, action func()) ui.Element {
-		return ui.Button("").Style(s.Width(44), s.Height(44), s.Padding(8)).Label(label).Tooltip(label).OnClick(action).Children(func() { d.icon(id, 22) })
+		return ui.Button("").Style(s.MinWidth(44), s.MinHeight(44), assets.CustomStyle(s.Padding(8))).Label(label).Tooltip(label).OnClick(action).Children(func() { d.icon(id, 22) })
 	}
-	ui.Toolbar(func() {
+	label := func(font s.Attr) s.Attr {
+		return s.Dynamic(func() s.Attr {
+			if d.system() {
+				return iconLabel(0)
+			}
+			return s.Of(s.PaddingX(8), iconLabel(16), font)
+		})
+	}
+	navigation := func() {
 		ui.Show(func() bool { return d.compact() && !d.disabled.Get()["odk.page.personal-agent"] }, func() {
 			ui.DynamicOn(d.agentOnly.Get, func(agent bool) {
 				if agent {
@@ -116,11 +127,10 @@ func (d *Desk) toolbar() {
 				}
 			})
 		})
-		ui.Show(func() bool { return !d.compact() }, func() {
-			ui.Text("Open DeskOS").Style(iconLabel(16), d.heading(), s.PaddingX(8))
-		})
+	}
+	connection := func() {
 		ui.Show(func() bool { return d.status.Get() != "" && d.viewport.Get().Width > 520 }, func() {
-			ui.Text(d.status).Style(muted, line, iconLabel(14)).Role(ui.RoleStatus)
+			ui.Text(d.status).Style(line, iconLabel(0), muted).Role(ui.RoleStatus)
 		})
 		ui.Show(func() bool { return d.status.Get() == "Service unavailable" && d.Retry != nil }, func() {
 			retry := func() {
@@ -134,14 +144,12 @@ func (d *Desk) toolbar() {
 				ui.Button("Reconnect").Style(s.MinHeight(44)).OnClick(retry)
 			}, func() { iconButton("refresh", "Reconnect", retry) })
 		})
-		ui.Spacer()
+	}
+	actions := func() {
 		if d.HomeSettings != nil {
 			ui.Show(func() bool { return d.HomeVisible == nil || d.HomeVisible() }, func() {
 				iconButton("server", "Home settings", d.HomeSettings)
 			})
-		}
-		if d.Development != nil {
-			ui.Show(d.Development, func() { ui.Text("Development").Style(muted, line, iconLabel(14), s.MaxWidth(100)) })
 		}
 		ui.Show(func() bool {
 			return !d.Mobile && !d.disabled.Get()["odk.status.pi-sessions"] && d.viewport.Get().Width > 680
@@ -182,10 +190,38 @@ func (d *Desk) toolbar() {
 			iconButton("apps", "Built-in views", func() { d.open("app-manager") })
 		}
 		iconButton("settings", "Appearance", func() { d.picker.Set(true) })
-		ui.Show(func() bool { return !d.disabled.Get()["odk.status.clock"] && d.viewport.Get().Width > 390 }, func() {
-			ui.Text(func() string { return d.now.Get().Format("15:04") }).Style(s.PaddingX(8), iconLabel(16), d.numeral())
-		})
-	}).Label("Desk controls").Style(s.Width(s.Fill), s.Height(52), s.Padding(4, 12), s.Gap(4))
+	}
+	if !d.Mobile {
+		ui.Toolbar(func() {
+			navigation()
+			ui.Show(func() bool { return !d.compact() }, func() {
+				ui.Text("Open DeskOS").Style(label(d.heading()))
+			})
+			connection()
+			ui.Spacer()
+			if d.Development != nil {
+				ui.Show(d.Development, func() { ui.Text("Development").Style(line, iconLabel(0), muted, s.MaxWidth(100)) })
+			}
+			actions()
+			ui.Show(func() bool { return !d.disabled.Get()["odk.status.clock"] && d.viewport.Get().Width > 390 }, func() {
+				ui.Text(func() string { return d.now.Get().Format("15:04") }).Style(label(d.numeral()))
+			})
+		}).Label("Desk controls").Style(s.Width(s.Fill), s.MinHeight(52), s.PaddingX(12))
+		return
+	}
+	ui.DynamicOn(func() bool { return d.Development != nil && d.Development() }, func(development bool) {
+		title := "Open DeskOS"
+		if development {
+			title = "Development"
+		}
+		mobile.TopBar(mobile.TopBarOptions{
+			Title:   title,
+			Leading: func() { ui.Toolbar(navigation).Style(s.Padding(0)) },
+			Trailing: func() {
+				ui.Toolbar(func() { connection(); actions() }).Style(s.Padding(0))
+			},
+		}).Label("Desk controls")
+	})
 }
 
 func (d *Desk) home(gestures *deskGestures) {
@@ -193,7 +229,7 @@ func (d *Desk) home(gestures *deskGestures) {
 	body := ui.ScrollView().Style(grow, s.Basis(0), s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(4))
 	gestures.bindPages(body)
 	size := body.Size()
-	metric := ui.NewMemo(func() gridSize { return fitGrid(size.Get()) })
+	metric := ui.NewMemo(func() gridSize { return fitGrid(size.Get(), d.dataSize(14)) })
 	body.Children(func() {
 		d.packageFeedback(s.Width(func() s.Length { return s.Px(metric.Get().width()) }))
 		ui.Show(func() bool { return !d.disabled.Get()["odk.page.dashboard"] }, func() {
@@ -212,24 +248,23 @@ type gridSize struct {
 }
 
 func (g gridSize) width() float32 { return g.cell*float32(g.columns) + 12*float32(g.columns-1) }
-func fitGrid(size ui.Size) gridSize {
+func fitGrid(size ui.Size, fontSize float32) gridSize {
 	w, h := size.Width-8, size.Height-8
-	cols := 3
-	if w < 514 {
-		cols = 2
-	}
-	if w < 336 {
-		cols = 1
-	}
+	// Reserve room for the heading, readings and units when host text grows.
+	minCell := max(164, 9.5*fontSize)
+	cols := min(3, max(1, int((w+12)/(minCell+12))))
 	cell := (w - 12*float32(cols-1)) / float32(cols)
 	if cols == 3 {
-		cell = min(cell, max(164, (h-24)/3))
+		cell = min(cell, max(minCell, (h-24)/3))
 	}
 	cell = max(0, float32(math.Floor(float64(cell))))
 	header := cell
 	switch cols {
 	case 1:
 		header = min(cell, 132)
+		cell = min(cell, max(minCell, h-12-header))
+	case 2:
+		header = min(cell, max(116, h-12-cell))
 	case 3:
 		header = min(cell, max(116, h-24-cell*2))
 	}
@@ -255,7 +290,7 @@ func (d *Desk) grid(id string, metric ui.Reader[gridSize], gestures *deskGesture
 	name := func() string { return page().Name }
 	if strings.HasPrefix(id, "installed:") {
 		height := s.Height(func() s.Length { return s.Px(metric.Get().cell*2 + 12) })
-		d.surface(ui.Column()).Style(width, height, s.Align(s.Stretch)).Label(name).Children(func() { d.renderPackage(id) })
+		d.documentFrame().Style(width, height, s.Align(s.Stretch)).Label(name).Children(func() { d.renderPackage(id) })
 		return
 	}
 	ordered := func() []assets.Widget {
@@ -289,16 +324,15 @@ func (d *Desk) grid(id string, metric ui.Reader[gridSize], gestures *deskGesture
 				}
 				return size
 			})
-			card := d.surface(ui.Column()).Style(place, s.Align(s.Stretch), s.Justify(s.Center))
 			if w.OpensApp == "" {
-				card.Children(func() { d.renderPackage(w.ID) })
+				d.documentFrame().Style(place, s.Align(s.Stretch), s.Justify(s.Center)).Children(func() { d.renderPackage(w.ID) })
 				return
 			}
 			id := w.OpensApp
-			card.Label("Open "+info(id).name).Role(ui.RoleButton).Focusable().Style(
-				s.Hover(s.BorderColor(s.Palette.BorderStrong)), s.Pressed(s.Background(s.Palette.SurfacePressed))).
+			card := d.surface(ui.Button("")).Key(id).Label("Open "+info(id).name).
+				Style(place, s.Direction(s.Vertical), s.Align(s.Stretch), s.Padding(0), s.MinWidth(0),
+					assets.CustomStyle(s.Hover(s.Background(s.Palette.Surface), s.BorderColor(s.Palette.BorderStrong)))).
 				Disabled(func() bool { return d.disabled.Get()["odk.app."+id] })
-			card.Key(id)
 			d.target(card, func() {
 				if !d.disabled.Peek()["odk.app."+id] {
 					d.open(id)
@@ -370,16 +404,16 @@ func (d *Desk) restoreFocus(id string) {
 }
 
 func (d *Desk) title(value string) {
-	ui.Text(value).Role(ui.RoleHeading).Level(2).Style(s.FontSize(22), d.heading(), line)
+	ui.Text(value).Role(ui.RoleHeading).Level(2).Style(d.titleSize(22), d.heading(), s.MaxWidth(s.Fill))
 }
 func (d *Desk) section(value string) ui.Element {
-	return ui.Text(value).Role(ui.RoleHeading).Level(3).Style(s.FontSize(17), d.heading())
+	return ui.Text(value).Role(ui.RoleHeading).Level(3).Style(assets.CustomStyle(s.FontSize(17)), d.heading())
 }
 func (d *Desk) hint(label string) { ui.Text(label).Style(muted) }
 func (d *Desk) pair(label, value string) {
-	ui.Row().Style(row, s.Justify(s.SpaceBetween)).Children(func() {
+	ui.Row().Style(splitRow).Children(func() {
 		ui.Text(label).Style(muted)
-		ui.Text(first(value, "—")).Style(s.MinWidth(0), s.FontSize(15), s.TextAlign(s.End)).Selectable()
+		ui.Text(first(value, "—")).Style(s.MinWidth(0), s.FontSize(func() float32 { return d.dataSize(15) }), s.TextAlign(s.End)).Selectable()
 	})
 }
 

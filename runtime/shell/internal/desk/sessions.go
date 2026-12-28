@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	"github.com/FradSer/open-deskos/runtime/shell/internal/agentui"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -139,39 +140,39 @@ func (d *Desk) sessionApp() {
 			d.sessionDetail(key)
 			return
 		}
-		ui.Row().Style(row, s.Justify(s.SpaceBetween)).Children(func() {
-			d.title("Agent Sessions")
-			ui.Button(func() string { return sessionFilters[v.filter.Get()] }).Style(s.MinHeight(44)).Label("Filter sessions").OnClick(func() {
-				d.input("action", "pi-session-filter")
-			})
-		})
-		ui.SearchField(&v.search).Label("Search sessions").Placeholder("Search sessions").Style(s.MinHeight(44))
-		ui.Text(func() string {
-			r := scan.Get()
-			source := first(r.obj("source").text("label"), "Agent Sessions")
-			if r == nil && d.online.Get() {
-				return "Reading sessions…"
-			}
-			if !validScan(r) {
-				return source + " unavailable"
-			}
-			count := len(d.matching())
-			if count == 0 {
-				return "No matching sessions · " + source
-			}
-			return fmt.Sprintf("%d sessions · %s", count, source)
-		}).Role(ui.RoleStatus).Style(muted, line)
 		ui.ScrollView().Style(grow, stack, s.Padding(3)).TrackScroll(v.list).Children(func() {
+			ui.Row().Style(splitRow).Children(func() {
+				d.title("Agent Sessions")
+				ui.Button(func() string { return sessionFilters[v.filter.Get()] }).Style(s.MinHeight(44)).Label("Filter sessions").OnClick(func() {
+					d.input("action", "pi-session-filter")
+				})
+			})
+			ui.SearchField(&v.search).Label("Search sessions").Placeholder("Search sessions").Style(s.MinHeight(44))
+			ui.Text(func() string {
+				r := scan.Get()
+				source := first(r.obj("source").text("label"), "Agent Sessions")
+				if r == nil && d.online.Get() {
+					return "Reading sessions…"
+				}
+				if !validScan(r) {
+					return source + " unavailable"
+				}
+				count := len(d.matching())
+				if count == 0 {
+					return "No matching sessions · " + source
+				}
+				return fmt.Sprintf("%d sessions · %s", count, source)
+			}).Role(ui.RoleStatus).Style(muted, line)
 			ui.For(d.matching, sessionKey, func(item record) {
 				key := sessionKey(item)
-				cell := ui.Column().Style(stack, s.Gap(5), s.Padding(12), s.MinHeight(68), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
-					s.Hover(s.Background(s.Palette.SurfaceHover))).Role(ui.RoleButton).Focusable().Label(sessionTitle(item))
+				cell := ui.Button("").Label(sessionTitle(item)).Style(stack, s.Direction(s.Vertical), s.Gap(5), s.MinHeight(68),
+					assets.CustomStyle(s.Padding(12), s.Radius(0), s.BorderWidth(0, 0, 1, 0), s.Background(s.Transparent)))
 				d.target(cell, func() {
 					v.key.Set(key)
 					d.publishPage()
 				}).Children(func() {
-					ui.Row().Style(row).Children(func() {
-						ui.Text(sessionTitle(item)).Style(grow, d.heading(), s.MaxLines(2), s.Ellipsis("…"))
+					ui.Row().Style(splitRow).Children(func() {
+						ui.Text(sessionTitle(item)).Style(s.MaxWidth(s.Fill), d.heading(), s.MaxLines(2), s.Ellipsis("…"))
 						ui.Text(sessionLabel(item)).Style(muted)
 					})
 					ui.Text(sessionPath(item)).Style(line, muted)
@@ -237,7 +238,7 @@ func (d *Desk) sessionDetail(key string) {
 	}
 	cancel = c.After(0, load)
 	ui.Row().Style(row).Children(func() {
-		ui.Text(func() string { return sessionLabel(current()) }).Style(d.heading(), s.FontSize(18), line)
+		ui.Text(func() string { return sessionLabel(current()) }).Style(d.heading(), assets.CustomStyle(s.FontSize(18)), line)
 		ui.Spacer()
 		ui.Text(func() string { return elapsedLabel(start["startedAt"], d.now.Get()) }).Style(muted, line)
 	})
