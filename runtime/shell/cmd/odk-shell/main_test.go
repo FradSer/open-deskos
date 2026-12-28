@@ -3,9 +3,44 @@
 package main
 
 import (
-	"github.com/egoist/mygo"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
+
+	"github.com/egoist/mygo"
 )
+
+func TestGraphicsLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("CM5 uses Unix bind mounts")
+	}
+	parent := t.TempDir()
+	current := filepath.Join(parent, "current")
+	check := func(want string, wantError bool) {
+		t.Helper()
+		launcher, err := graphicsLauncher(current)
+		if launcher != want || (err != nil) != wantError {
+			t.Fatalf("launcher %q, error %v, want %q, error=%v", launcher, err, want, wantError)
+		}
+	}
+	check("", false)
+	if err := os.Symlink("missing", current); err != nil {
+		t.Fatal(err)
+	}
+	check("", true)
+	if err := os.MkdirAll(filepath.Join(parent, "missing", "usr"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check(filepath.Join(current, "run"), false)
+	if err := os.Remove(filepath.Join(current, "usr")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr", filepath.Join(current, "usr")); err != nil {
+		t.Fatal(err)
+	}
+	check("", false)
+}
 
 func TestHostWindowModes(t *testing.T) {
 	screen := mygo.Display{

@@ -57,7 +57,7 @@ See [Android](docs/ANDROID_HOST.md) for the shared mobile build.
 
 Linux requires GTK 4.14 or later.
 WebKitGTK 6.0 supplies the system web view for HTML packages.
-A host with GTK 4.8 cannot start this MyGo release.
+The Display Shell cannot use GTK 4.8.
 Check the version on the target before deployment.
 
 ## Themes and geometry
@@ -129,8 +129,7 @@ They do not reserve capacity or authorize deployment. Legacy execution has not m
 Staging uses `rsync` on both hosts before the installer can run.
 Check Node and Corepack on the kiosk.
 Check GTK 4.14 or later and WebKitGTK 6.0 before activation.
-The stock Debian 12 GTK 4.8 packages cannot run this release.
-Use a compatible host image for a normal installation.
+On Debian 12, use the [separate CM5 graphics runtime](#separate-cm5-graphics-runtime).
 
 Run these commands from the repository root after deployment authorization.
 
@@ -145,6 +144,47 @@ Get separate authorization for the P4 camera check in `runtime/shell/scripts/p4-
 The graphical session starts `odk-shell.service` with the display variables.
 The service resolves the active release and restarts the Shell after exit.
 The launcher writes `~/.local/state/odk-shell/launcher.log`.
+
+### Separate CM5 graphics runtime
+
+Get operator approval before you build, select or restore a graphics runtime.
+Get separate approval for Shell deployment or activation.
+The [builder](scripts/cm5-build-graphics.sh) creates a new directory under `/opt/odk/graphics`.
+It keeps the host packages, kernel, drivers, services and current selection.
+The Display Shell uses Debian 13 libraries in a private mount namespace.
+The local Node service uses the host libraries and tools.
+
+Use a trusted `runtime/shell` directory on the CM5.
+Make sure `/opt/odk/graphics/current` is absent or a symbolic link.
+If the link exists, record its target with `readlink /opt/odk/graphics/current`.
+Keep the previous directory for rollback.
+Check that the Debian archive keyring contains the Debian 13 keys.
+Check that the desktop user can create user namespaces.
+Supply Debian 12 `bwrap`, `getcap`, `setcap` and backports `mmdebstrap` 1.5.6 in the root user's `PATH`.
+Use the optional `ustc` argument for the USTC mirror.
+Run the candidate check as the desktop user.
+The direct call to `check` prevents an existing selection from changing the test.
+
+```sh
+candidate=$(sudo bash scripts/cm5-build-graphics.sh)
+"$candidate/run" /usr/bin/python3 -I -c 'import runpy; runpy.run_path("scripts/check-mygo-libs.py")["check"]()'
+```
+
+Stop if the check fails.
+Record the versions from `$candidate/packages`.
+Select the candidate before staging.
+Run the checks from the staged Shell in the normal desktop session.
+
+```sh
+sudo ln -sfnT "$candidate" /opt/odk/graphics/current
+python3 -I scripts/check-mygo-libs.py
+bash scripts/verify-release.sh
+```
+
+For an approved rollback, repeat the link command with the previous target.
+If no link existed, run `sudo unlink /opt/odk/graphics/current`.
+The next launch uses the host libraries if the link is absent.
+Keep each directory until all processes that use it stop.
 
 ## Controlled runtime update
 

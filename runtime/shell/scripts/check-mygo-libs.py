@@ -1,6 +1,18 @@
 """Check the libraries MyGo opens at runtime. They do not appear in ldd."""
 
+import os
+import sys
 from ctypes import CDLL
+
+
+def enter_graphics(root):
+    try:
+        os.lstat(root)
+    except FileNotFoundError:
+        return
+    if not os.path.samefile("/usr", os.path.join(root, "usr")):
+        launcher = os.path.join(root, "run")
+        os.execv(launcher, [launcher, "/usr/bin/python3", "-I", os.path.abspath(__file__)])
 
 
 def check():
@@ -20,6 +32,8 @@ def check():
 
 if __name__ == "__main__":
     try:
+        if sys.platform == "linux" and os.uname().machine == "aarch64":
+            enter_graphics("/opt/odk/graphics/current")
         check()
     except (OSError, AttributeError) as error:
         raise SystemExit(f"MyGo library check failed: {error}") from None

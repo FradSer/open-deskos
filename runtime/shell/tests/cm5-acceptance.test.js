@@ -179,6 +179,56 @@ test('CM5 refuses the wrong architecture and external native executables', t => 
   for (const name of ['shell-version', 'smoke-run', 'kiosk-process']) assert.equal(check(name).ok, false, name)
 })
 
+test('CM5 graphics launcher resolves its release and preserves the caller arguments', t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-graphics-')))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const release = path.join(dir, 'release')
+  fs.mkdirSync(release)
+  fs.symlinkSync('release', path.join(dir, 'current'))
+  fs.copyFileSync(path.join(__dirname, '../scripts/cm5-graphics-run.sh'), path.join(release, 'run'))
+  fs.writeFileSync(path.join(release, 'enter'), '#!/bin/sh\nprintf "%s\\n" "$DISPLAY" "$@"\nexit 37\n', { mode: 0o755 })
+  const args = ['/path with spaces/odk-shell', '--verify-package', 'file *', '--result', 'out']
+  const run = (...prefix) => spawnSync('/bin/sh', ['current/run', ...prefix, ...args], {
+    cwd: dir, env: { PATH: '/usr/bin:/bin', DISPLAY: ':23' }, encoding: 'utf8',
+  })
+  const result = run()
+  assert.equal(result.status, 37, result.stderr)
+  const lines = result.stdout.trim().split('\n')
+  assert.equal(lines[0], ':23')
+  assert.ok(!lines.includes('--unshare-pid'), 'the service must see the host processes')
+  assert.deepEqual(lines.slice(lines.indexOf('--ro-bind')), [
+    '--ro-bind', path.join(release, 'usr'), '/usr', '--ro-bind', '/usr/local', '/usr/local',
+    '--ro-bind', '/usr', '/usr/lib/odk/usr', '--ro-bind', '/etc/ld.so.cache', '/usr/lib/odk/ld.so.cache',
+    '--ro-bind', path.join(release, 'ld.so.cache'), '/etc/ld.so.cache', '--', ...args,
+  ])
+  const verify = run('--verify')
+  assert.equal(verify.status, 37, verify.stderr)
+  assert.deepEqual(verify.stdout.trim().split('\n').slice(-args.length - 4), ['--unshare-pid', '--proc', '/proc', '--', ...args])
+})
+
+test('CM5 library probe enters the selected runtime once and rejects incomplete selections', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-graphics-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const current = path.join(dir, 'current')
+  const checker = path.join(__dirname, '../scripts/check-mygo-libs.py')
+  const run = () => spawnSync('python3', ['-I', '-c',
+    'import runpy, sys; runpy.run_path(sys.argv[1])["enter_graphics"](sys.argv[2])',
+    checker, current,
+  ], { encoding: 'utf8' })
+  assert.equal(run().status, 0)
+  fs.symlinkSync('release', current)
+  assert.notEqual(run().status, 0)
+  fs.mkdirSync(path.join(dir, 'release', 'usr'), { recursive: true })
+  assert.notEqual(run().status, 0)
+  fs.writeFileSync(path.join(current, 'run'), '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 27\n', { mode: 0o755 })
+  const selected = run()
+  assert.equal(selected.status, 27, selected.stderr)
+  assert.equal(selected.stdout, `/usr/bin/python3\n-I\n${checker}\n`)
+  fs.rmdirSync(path.join(current, 'usr'))
+  fs.symlinkSync('/usr', path.join(current, 'usr'))
+  assert.equal(run().status, 0)
+})
+
 test('MyGo runtime checks the GTK API version and reports missing libraries', () => {
   const checker = path.join(__dirname, '../scripts/check-mygo-libs.py')
   const run = (minor, absent = '') => spawnSync('python3', ['-I', '-c', [
@@ -188,7 +238,7 @@ test('MyGo runtime checks the GTK API version and reports missing libraries', ()
     '    if name == sys.argv[3]: raise OSError(name + " is missing")',
     '    return SimpleNamespace(gtk_get_major_version=lambda: 4, gtk_get_minor_version=lambda: int(sys.argv[2]), gtk_get_micro_version=lambda: 7)',
     'ctypes.CDLL = load',
-    'runpy.run_path(sys.argv[1], run_name="__main__")',
+    'runpy.run_path(sys.argv[1])["check"]()',
   ].join('\n'), checker, String(minor), absent], { encoding: 'utf8' })
   const old = run(8)
   assert.notEqual(old.status, 0)
@@ -547,6 +597,39 @@ test('CM5 staging gates on reserved root space and always cleans its own staging
   assert.match(stage, /rm -rf -- '\$\{STAGING_DIR\}'/, 'cleanup removes only this run\'s staging directory')
   // The space check must run before any source transfer.
   assert.ok(stage.indexOf('ODK_STAGE_MIN_FREE_MB') < stage.indexOf('rsync -a'), 'space check precedes rsync')
+})
+
+test('CM5 installation checks the selected runtime without replacing board graphics libraries', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-install-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const installer = fs.readFileSync(path.join(__dirname, '../scripts/cm5-install.sh'), 'utf8')
+  const block = installer.slice(installer.indexOf('echo "== checking the native graphics'),
+    installer.indexOf('echo "== installing the bundled CJK'))
+  assert.ok(block.length > 0)
+  const current = path.join(dir, 'current')
+  fs.symlinkSync('/usr/bin/awk', path.join(dir, 'awk'))
+  const run = status => spawnSync('/bin/bash', ['-s'], {
+    encoding: 'utf8', cwd: dir, env: { PATH: dir },
+    input: `set -eu
+      SUDO='' DIR="$PWD"
+      apt-get() { echo "apt-get $*"; }
+      apt-cache() { echo "Candidate: 4.8.3"; }
+      dpkg() { return 1; }
+      python3() { echo "probe $*"; return ${status}; }
+      ${block.replaceAll('/opt/odk/graphics/current', '"$PWD/current"')}`,
+  })
+  const stock = run(0)
+  assert.notEqual(stock.status, 0)
+  assert.match(stock.stderr, /GTK 4\.14.*4\.8\.3/)
+  fs.symlinkSync('release', current)
+  const broken = run(9)
+  assert.equal(broken.status, 9)
+  assert.doesNotMatch(broken.stdout, /apt-get/)
+  fs.mkdirSync(path.join(dir, 'release'))
+  const ready = run(0)
+  assert.equal(ready.status, 0, ready.stderr)
+  assert.match(ready.stdout, /probe -I scripts\/check-mygo-libs.py[\s\S]+apt-get install.*rsync/)
+  assert.doesNotMatch(ready.stdout + ready.stderr, /libgtk|libwebkit|libgl|libegl|Mali/)
 })
 
 test('the device installer rechecks free space before dependency install', () => {

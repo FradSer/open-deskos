@@ -50,6 +50,9 @@ test('native verifier kills an infinite bundle by deadline', async () => {
   assert.ok(Date.now() - started < 5000)
   await owned.close()
   assert.equal(childClosed, true, 'release requires actual hostile child closure')
+  if (process.platform === 'linux' && process.arch === 'arm64' && require('node:fs').existsSync('/opt/odk/graphics/current')) {
+    assert.ok(Date.now() - started < 5000, 'the CM5 runtime must also close the WebKit pipes by the deadline')
+  }
 })
 
 test('native verifier blocks hostile navigation without crashing', async () => {

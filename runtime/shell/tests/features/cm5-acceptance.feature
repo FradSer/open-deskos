@@ -109,3 +109,32 @@ Feature: CM5 acceptance reports the active release and the configured session
     When the document loads Zpix and an undeclared font
     Then the browser loads one Zpix face
     And fallback text cannot pass the font check
+
+  Scenario: The CM5 uses a separate graphics runtime
+    Given a Linux arm64 host with a selected graphics runtime
+    When I check the libraries or start the Shell or package verifier
+    Then the process uses the selected libraries once
+    And the process keeps its arguments and the desktop session
+    And the mount namespace uses the host tools in /usr/local
+
+  Scenario: The CM5 has no separate graphics runtime
+    Given no graphics runtime selection
+    When I start the Shell or check the libraries
+    Then the process uses the host libraries
+
+  Scenario: The selected graphics runtime is incomplete
+    Given a broken graphics runtime link or a missing launcher
+    When I start the Shell or check the libraries
+    Then startup fails before the process can use the host libraries
+
+  Scenario: The Shell keeps the CM5 service on the host
+    Given the Shell uses separate graphics libraries
+    When it starts the local service
+    Then Node sees the host tools, libraries and process list
+    And the document acceptance test uses the same graphics runtime as the Shell
+
+  Scenario: A package verifier times out on the CM5
+    Given an isolated package with a script that cannot finish
+    When the verifier reaches its deadline
+    Then the verifier stops all WebKit processes for that package
+    And it closes the pipes within five seconds of the start

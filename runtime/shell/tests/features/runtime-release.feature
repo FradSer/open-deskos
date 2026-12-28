@@ -2,6 +2,23 @@ Feature: Immutable runtime release deployment
   Device preflight must validate a staged candidate exactly as the kiosk
   session will run it, without depending on ambient installer environment.
 
+  Scenario: The CM5 keeps its board graphics stack
+    Given a Debian 12 CM5 with a separate graphics runtime
+    When the installer checks the graphics requirements
+    Then it checks the selected runtime before it installs host tools
+    And it skips host GTK, WebKitGTK and GPU driver installation
+
+  Scenario: The selected CM5 runtime cannot load a library
+    Given a CM5 with a selected graphics runtime
+    When the library check from the candidate fails on that host
+    Then staging stops before it builds or transfers a release
+
+  Scenario: I prepare a separate CM5 graphics runtime
+    Given a new runtime directory and the Debian archive keys
+    When I prepare a Debian 13 graphics runtime
+    Then the directory contains the read-only mount launcher and a package inventory
+    And the preparation leaves the selected runtime and the host packages unchanged
+
   Scenario: SSD deployment backups retain one verified snapshot
     Given the configured backup volume is an available SSD
     And a previous deployment backup exists

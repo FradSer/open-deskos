@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
@@ -34,6 +35,44 @@ func main() {
 	}
 }
 
+// A bind mount keeps the directory identity. A child, including the package
+// verifier, can therefore detect the selected runtime without an environment flag.
+func graphicsLauncher(root string) (string, error) {
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	selected, err := os.Stat(filepath.Join(root, "usr"))
+	if err != nil {
+		return "", err
+	}
+	active, err := os.Stat("/usr")
+	if err != nil || os.SameFile(active, selected) {
+		return "", err
+	}
+	return filepath.Join(root, "run"), nil
+}
+
+func enterGraphics(verify bool) error {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "arm64" {
+		return nil
+	}
+	launcher, err := graphicsLauncher("/opt/odk/graphics/current")
+	if err != nil || launcher == "" {
+		return err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := []string{launcher}
+	if verify {
+		args = append(args, "--verify")
+	}
+	return syscall.Exec(launcher, append(append(args, bin), os.Args[1:]...), os.Environ())
+}
+
 func run() error {
 	showVersion := flag.Bool("version", false, "print version and target")
 	kiosk := flag.Bool("kiosk", os.Getenv("ODK_SHELL_KIOSK") == "1", "fill the primary panel")
@@ -48,6 +87,9 @@ func run() error {
 	}
 	if flag.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	if err := enterGraphics(*verify != ""); err != nil {
+		return err
 	}
 	server, registerErr := packages.Register()
 	if registerErr != nil {
