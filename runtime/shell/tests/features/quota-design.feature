@@ -79,12 +79,6 @@ Feature: Read AI quotas with clear provenance and recovery
     And a reported short window retains its own 6px track
     And the bar width and accessible reading match the displayed percentage
 
-  Scenario: Hidden consumer acceptance uses its private profile on every host
-    Given the parent supplies a private Electron profile
-    When Electron includes command-line flags in its argument list
-    Then the fixture uses the supplied profile for user and session data
-    And its hidden window can advance animation frames without showing or taking focus
-
   Scenario: Decide which subscription needs attention at a glance
     Given subscriptions with healthy, low, exhausted and unknown quota windows
     When I open the AI usage App from its Home Widget
@@ -114,13 +108,6 @@ Feature: Read AI quotas with clear provenance and recovery
     When the AI usage App renders it
     Then it says Unavailable and does not expose a numeric meter
     And a real zero remains a numeric exhausted quota
-
-  Scenario: Rendered quota bars retain the numeric reading under the Shell policy
-    Given the Shell enforces its existing Content Security Policy
-    When the default App or an independent page displays a known quota percentage
-    Then the actual bar width matches that percentage
-    And a zero reading has no filled width
-    And the policy does not require unsafe-inline
 
   Scenario: Refresh and recover
     Given previously retrieved accounts
@@ -162,13 +149,6 @@ Feature: Read AI quotas with clear provenance and recovery
     And its meter stays empty
     When no account returns a usable window
     Then it states the account count and invents no percentage
-
-  Scenario: The shared Tick preserves current quota readings
-    Given the Home Widget has a current quota reading
-    When the shared Tick supplies its current Date
-    Then the Widget reads the subscription service again
-    And failed accounts cannot supply current percentages
-    And a reading below 25 percent remains low after display rounding
 
   Scenario: The Home Widget names the service that owns its quota
     Given a Codex account and an Antigravity account return quota windows

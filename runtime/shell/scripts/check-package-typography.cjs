@@ -1,21 +1,14 @@
 'use strict'
 
-const { app, BrowserWindow, protocol, session } = require('electron')
 const { createHash } = require('node:crypto')
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
-const { tmpdir } = require('node:os')
+const { writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { parseArgs } = require('node:util')
 const { readBoundedFile } = require('../src/user-app-files')
-const { MAX_HTML_BYTES } = require('../src/user-app-store')
-const { buildUserAppDocument, USER_APP_CSP } = require('../src/user-app-content')
-const { createUserAppResponse } = require('../src/user-app-protocol')
+const { createUserAppVerifier, MAX_HTML_BYTES } = require('../src/user-app-verifier')
 const { THEMES, contextTokens } = require('../src/user-app-context')
-const { registerUserAppScheme } = require('../src/user-app-system')
 const { FUTU_DISPLAY_READING } = require('../src/plugins/readings/futu')
 
-const runtimeRoot = path.resolve(__dirname, '..')
-const host = 'odk-user-app://app/preview'
 const futuPrimaryFloor = 64
 const layouts = {
   widget: {
@@ -143,8 +136,32 @@ async function measure({ theme, ready, kind, viewport, floors, widgetInset }) {
   return result()
 }
 
-async function run(window, [directory, fixtureFile, ...extra]) {
-  if (!directory || extra.length) throw Error('Usage: electron check-package-typography.cjs <package-directory> [preview.json] [--report result.json]')
+// Change only the public theme in the isolated document. Each size and data case
+// gets a fresh verifier process. No package script runs in the authoring CLI.
+async function measureThemes(measure, specs) {
+  const cases = []
+  for (const spec of specs) {
+    document.documentElement.dataset.theme = spec.theme
+    document.documentElement.getBoundingClientRect()
+    const metrics = await measure(spec)
+    cases.push(metrics)
+    if (metrics.violations.some(issue => issue.type === 'preview-not-ready')) break
+  }
+  return { zoom: window.visualViewport?.scale ?? 1, cases }
+}
+
+// Supply explicit failures for absent declared sources. An undeclared read
+// cannot count toward either the populated or unavailable case.
+function responses(sources, fixtures) {
+  return Object.fromEntries(sources.map(id => {
+    const value = fixtures && Object.hasOwn(fixtures, id) && fixtures[id]
+    return [id, value && typeof value === 'object' && !Array.isArray(value)
+      ? value : { ok: false, state: 'unavailable', error: 'reading-unavailable' }]
+  }))
+}
+
+async function run(verifier, signal, [directory, fixtureFile, ...extra]) {
+  if (!directory || extra.length) throw Error('Usage: node check-package-typography.cjs <package-directory> [preview.json] [--report result.json]')
   const root = path.resolve(directory)
   const [manifestBytes, htmlBytes] = await Promise.all([
     readBoundedFile(root, 'manifest.json', 8192), readBoundedFile(root, 'index.html', MAX_HTML_BYTES),
@@ -152,7 +169,6 @@ async function run(window, [directory, fixtureFile, ...extra]) {
   const manifest = JSON.parse(manifestBytes)
   if (!Object.hasOwn(layouts, manifest?.kind) || !/^[a-z][a-z0-9-]{0,63}$/.test(manifest.id || '')) throw Error('Expected a Widget or App manifest')
   const revision = createHash('sha256').update(manifestBytes).update(htmlBytes).digest('hex').slice(0, 32)
-  const url = `odk-user-app://app/${manifest.id}/${revision}`
   const fixturePath = fixtureFile && path.resolve(fixtureFile)
   const fixtures = fixturePath ? JSON.parse(await readBoundedFile(path.dirname(fixturePath), path.basename(fixturePath), MAX_HTML_BYTES)) : { initial: {} }
   const cases = Object.entries(fixtures ?? {})
@@ -167,71 +183,40 @@ async function run(window, [directory, fixtureFile, ...extra]) {
     throw Error('Data-backed drafts require populated and unavailable preview cases with ready selectors')
   }
 
-  const preview = window.webContents.session
-  const store = { getContent: async id => ({ ok: id === manifest.id, app: { id, revision }, html: htmlBytes.toString('utf8') }) }
-  preview.protocol.handle('odk-user-app', request => request.url === host
-    ? new Response('<!doctype html><div id="preview"></div>', { headers: { 'Content-Type': 'text/html' } })
-    : createUserAppResponse(request.url, store, buildUserAppDocument, USER_APP_CSP, { runtimeRoot }))
-  preview.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  preview.setPermissionCheckHandler(() => false)
-  preview.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !/^(odk-user-app:|data:)/.test(details.url) }))
-  preview.on('will-download', event => event.preventDefault())
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  window.webContents.on('will-navigate', event => event.preventDefault())
-  window.webContents.on('will-frame-navigate', event => {
-    if (event.url.split('?')[0] !== url) event.preventDefault()
-  })
-
-  await window.loadURL(host)
-  const parent = code => window.webContents.executeJavaScript(code)
-  await parent(readFileSync(path.join(runtimeRoot, 'src/renderer/core/user-app-frame.js'), 'utf8'))
   const reports = []
+  const html = htmlBytes.toString('utf8')
+  let zoom
   previewCase: for (const [state, fixture] of cases) {
     const futu = fixture.readings?.[FUTU_DISPLAY_READING]
     const ratio = futu?.reading?.value?.todayRatio
     const shortFutuRatio = futuWidget && futu?.ok === true && futu.reading?.state === 'live'
       && Number.isFinite(ratio) && Math.abs(ratio) < 0.1
-    const frameUrl = await parent(`(async () => {
-      window.packagePreview?.dispose();
-      const fixture = ${JSON.stringify(fixture)};
-      const sources = ${JSON.stringify(sources)};
-      const reads = window.packagePreviewReads = { populated: 0, unavailable: 0 };
-      const read = (kind, name) => {
-        if (!sources[kind].includes(name)) return undefined;
-        const values = fixture[kind];
-        const response = values && Object.hasOwn(values, name) ? values[name] : undefined;
-        const live = response?.ok === true && (response.reading?.state ?? response.state) === 'live';
-        reads[live ? 'populated' : 'unavailable']++;
-        return response;
-      };
-      window.odkUserApps = {
-        readData: (_id, _revision, _token, name) => read('readings', name),
-        readApi: (_id, _revision, name) => read('api', name),
-      };
-      const root = document.getElementById('preview');
-      window.packagePreview = window.odkUserAppFrame.mount(root, ${JSON.stringify({ url, id: manifest.id, revision })});
-      window.packagePreview.frame.style.border = '0';
-      await window.packagePreview.ready;
-      return window.packagePreview.frame.src;
-    })()`)
-    const frame = window.webContents.mainFrame.frames.find(item => item.url === frameUrl)
-    if (!frame) throw Error('Preview frame unavailable')
+    const readings = responses(sources.readings, fixture.readings)
+    const api = responses(sources.api, fixture.api)
     for (const [layout, { viewport, floors }] of Object.entries(layouts[manifest.kind])) {
       const [width, height] = viewport
       const needsLargePrimary = shortFutuRatio && layout === 'reference'
       const checkedFloors = needsLargePrimary ? { ...floors, primary: futuPrimaryFloor } : floors
-      await parent(`Object.assign(window.packagePreview.frame.style, {width:'${width}px',height:'${height}px'}); true`)
-      for (const theme of THEMES) {
-        await parent(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`)
-        const widgetInset = manifest.kind === 'widget' ? contextTokens(theme)['--odk-widget-inset'] : undefined
-        const metrics = await frame.executeJavaScript(`(${measure})(${JSON.stringify({ theme, ready: fixture.ready, kind: manifest.kind, viewport, floors: checkedFloors, widgetInset })})`)
-        reports.push({ state, layout, theme, ...metrics })
+      const specs = THEMES.map(theme => ({
+        theme, ready: fixture.ready, kind: manifest.kind, viewport, floors: checkedFloors,
+        widgetInset: manifest.kind === 'widget' ? contextTokens(theme)['--odk-widget-inset'] : undefined,
+      }))
+      const script = `(${measureThemes})(${measure},${JSON.stringify(specs)})`
+      const { ok, error, preview, reads } = await verifier.verify({ html }, {
+        signal, preview: { theme: THEMES[0], width, height, readings, api, script },
+      })
+      if (!ok) throw Error(signal.aborted ? 'Preview timed out' : error)
+      if (!Array.isArray(preview?.cases) || !Number.isFinite(preview.zoom)) throw Error('Missing preview measurements')
+      zoom = preview.zoom
+      for (const [index, theme] of THEMES.entries()) {
+        const metrics = preview.cases[index]
+        if (!Array.isArray(metrics?.violations) || !metrics.minimums) throw Error('Incomplete preview measurements')
+        reports.push({ ...metrics, state, layout, theme })
         if (metrics.violations.some(issue => issue.type === 'preview-not-ready')) continue previewCase
         if (needsLargePrimary && metrics.minimums.primary === undefined) {
           metrics.violations.push({ type: 'missing-primary-reading', minimum: futuPrimaryFloor })
         }
-        if (dataBacked && ['populated', 'unavailable'].includes(state) &&
-            !(await parent(`window.packagePreviewReads[${JSON.stringify(state)}] > 0`))) {
+        if (dataBacked && ['populated', 'unavailable'].includes(state) && !(reads?.[state] > 0)) {
           metrics.violations.push({ type: 'preview-data-not-read' })
           continue previewCase
         }
@@ -239,43 +224,27 @@ async function run(window, [directory, fixtureFile, ...extra]) {
     }
   }
   return { ok: reports.every(report => !report.violations.length), kind: manifest.kind, revision,
-    source: fixturePath ? 'synthetic-fixture' : 'static-draft', zoom: window.webContents.getZoomFactor(), cases: reports }
+    source: fixturePath ? 'synthetic-fixture' : 'static-draft', zoom, cases: reports }
 }
 
-const { positionals, values } = parseArgs({ args: process.argv.slice(2), allowPositionals: true, options: { report: { type: 'string' } } })
-const profile = mkdtempSync(path.join(tmpdir(), 'odk-package-typography-'))
-app.setPath('userData', profile)
-app.setPath('sessionData', profile)
-app.dock?.hide()
-app.disableHardwareAcceleration()
-registerUserAppScheme(protocol)
-app.on('window-all-closed', () => {})
-process.once('exit', () => { try { rmSync(profile, { recursive: true, force: true }) } catch {} })
-
-let finished = false
-const deadline = setTimeout(() => finish({ ok: false, error: 'Preview timed out' }), 25000)
-function finish(result) {
-  if (finished) return
-  finished = true
-  clearTimeout(deadline)
-  const output = JSON.stringify(result) + '\n'
-  if (values.report) {
-    try { writeFileSync(values.report, output, { flag: 'wx' }) } catch (error) {
-      console.error(error.message)
-      app.exit(1)
-      return
-    }
-    app.exit(result.ok ? 0 : 1)
-    return
+async function main() {
+  const { positionals, values } = parseArgs({ allowPositionals: true, options: { report: { type: 'string' } } })
+  const verifier = createUserAppVerifier()
+  let result
+  try {
+    result = await run(verifier, AbortSignal.timeout(25000), positionals)
+  } catch (error) {
+    result = { ok: false, error: error.message }
+  } finally {
+    await verifier.close()
   }
-  process.stdout.write(output, () => app.exit(result.ok ? 0 : 1))
+  const output = JSON.stringify(result) + '\n'
+  if (values.report) writeFileSync(values.report, output, { flag: 'wx', mode: 0o600 })
+  else process.stdout.write(output)
+  process.exitCode = result.ok ? 0 : 1
 }
 
-app.whenReady().then(async () => {
-  if (app.commandLine.hasSwitch('no-sandbox')) throw Error('The package preview requires Electron sandboxing')
-  const window = new BrowserWindow({ show: false, width: 1120, height: 750, webPreferences: {
-    contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
-    session: session.fromPartition('odk-package-typography', { cache: false }),
-  } })
-  try { finish(await run(window, positionals)) } finally { if (!window.isDestroyed()) window.destroy() }
-}).catch(error => finish({ ok: false, error: error.message }))
+main().catch(error => {
+  console.error(error.message)
+  process.exitCode = 1
+})

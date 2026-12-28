@@ -1,9 +1,9 @@
 ---
 name: odk-widget
 description: >-
-  Design and develop Open DeskOS Widgets and Apps in the shared Linux, Windows, and macOS Electron Shell. Use whenever a request creates,
+  Develop Open DeskOS Widgets and Apps for the MyGo desk on Linux, Windows, macOS and Android. Use when a request creates,
   redesigns, styles, refactors, debugs, or verifies a built-in tile/page/app/status plugin or an installable user Widget/App,
-  including responsive layout, typography, icons, themes, truthful states, accessibility, density, and renderer interaction.
+  including responsive layout, typography, icons, themes, truthful states, accessibility, density, native input and desktop package interaction.
 metadata:
   short-description: Open DeskOS Widget and App design-development workflow
 ---
@@ -16,8 +16,8 @@ Use separate workflows for commits, worktree recovery, release staging, service 
 
 | Surface | Required guide | Implementation |
 | --- | --- | --- |
-| Shell-owned tile, page, status, or App | `runtime/shell/docs/AI_PLUGIN_GUIDE.md` | `runtime/shell/src/renderer/plugins/`; register with `odkPlugins`; place through `config/desktop_layout.js` |
-| Installable user Widget or App | `runtime/shell/docs/USER_APPLICATIONS.md` | `ODK_WORKSPACE/apps/<id>/manifest.json` and self-contained `index.html` |
+| Shell-owned tile, page, status, or App | `runtime/shell/docs/AI_PLUGIN_GUIDE.md` | Use MyGo views in `runtime/shell/internal/desk/` and `internal/agentui/`. Use `runtime/shell/assets/layout.json` for placement. |
+| Installable desktop Widget or App | `runtime/shell/docs/USER_APPLICATIONS.md` | `ODK_WORKSPACE/apps/<id>/manifest.json` and self-contained `index.html` |
 
 Read the selected guide in full before implementation.
 Prefer an installable package for standalone user-created features.
@@ -25,9 +25,10 @@ Use a built-in plugin when the trusted Shell must own the capability or privileg
 Widgets are display-only.
 An App is interactive.
 Put controls and multi-step tasks in an App/page.
-Built-ins access privileges through main/preload/application interfaces.
-Renderer plugins must not read disk or call remote services directly.
-Installable packages have no network, Node, filesystem, parent/preload, external assets, background service, or persistent app-data access.
+Use the existing desktop service client or Android host for privileged operations.
+Keep provider calls and credentials in their owning services.
+Desktop packages use opaque frames with no direct network, Node, filesystem, native host or external asset access.
+Closing a frame discards its in-memory state.
 Draft files are not installation.
 Use the supported installation lifecycle.
 
@@ -41,7 +42,8 @@ Use its ownership and evidence gates when a source change affects a Widget or Ap
 
 - Keep the desk interface calm and precise.
 - Render truthful loading, empty, unavailable, unauthorized, stale, malformed, and error states. Never present them as live data.
-- Built-in plugins use only `DESIGN.md` semantic `--odk-*` tokens.
+- Built-in views use the MyGo palette and shared appearance rules.
+- Default to System and respect platform preferences. Keep explicit custom theme selections across restarts.
 - Installable packages use the documented Appearance Context tokens inside their frames.
 - Use color for functional state. Follow the selected theme material, including Liquid Glass, with a readable fallback.
 - For theme changes, include controls and composite inputs in the [surface-family contract](references/design.md#surface-family-consistency).
@@ -52,7 +54,7 @@ Use its ownership and evidence gates when a source change affects a Widget or Ap
 - Pixel icons must use upstream [Pixelarticons](https://github.com/halfmage/pixelarticons) artwork. Retain MIT attribution: Copyright (c) 2019 Gerrit Halfmann.
 - Do not substitute stroked fallback icons, another pixel set, handmade approximations, or raster icons.
 - Preserve direct touch and keyboard use when optional services/peripherals fail.
-- Keep failed built-ins inside registry and shared-service failure boundaries.
+- Isolate service failures. Preserve the active draft and local controls when the service disconnects.
 
 ## 3. Shape behavior with BDD
 
@@ -65,7 +67,8 @@ For a bug, describe the failed visible state and add a failing test through a pu
 Then implement, pass the test, and refactor.
 
 Cover reachable success, loading, empty, unavailable, unauthorized, stale, malformed, and recoverable error states.
-Include long English/CJK, compact/widescreen sizes, and Instrument/Pixel/Border Beam/Liquid Glass themes where inherited.
+Include long English and CJK text at compact and wide sizes.
+Check System in light and dark mode, then Pixel, Instrument, Border Beam and Liquid Glass where available.
 Interactive Apps also cover keyboard, touch, reduced motion, and screen-reader feedback.
 State the available action and what remains usable when a dependency fails.
 
@@ -100,7 +103,7 @@ Use the documented `--odk-*` tokens for text, controls, and inner surfaces.
 
 ### Phase B: Test difficult states
 
-Read [verification](references/verification.md) for stress states, density, font settling, IPC fixtures, safety, and evidence limits.
+Read [verification](references/verification.md) for stress states, density, font loading, service fixtures, safety, and evidence limits.
 Run deterministic assertions against the final candidate.
 For generated interfaces, verify the [actual message paths](references/verification.md#generated-content-evidence).
 For shared appearance changes, apply the [interaction coverage gate](references/verification.md#theme-interaction-coverage).
@@ -110,7 +113,9 @@ Apply the preview consistency and capability checks in the verification referenc
 ## 5. Verification
 
 Follow [verification](references/verification.md) for the applicable commands and isolation rules.
-Built-ins require `tests/widget-app-styles.cjs` and `tests/widget-density.cjs` where applicable.
+For built-ins, run `pnpm --dir runtime/shell run geometry`.
+Check the affected MyGo captures at the target sizes.
+For desktop drafts, follow `runtime/shell/docs/USER_APPLICATIONS.md#check-desk-readability` in the checkout.
 Run affected tests before applicable shared gates.
 Use the verification tiers to avoid repeated unrelated checks.
 Freeze gate inputs through the [verification sequence](references/verification.md#verification-commands) before costly final checks.

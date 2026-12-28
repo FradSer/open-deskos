@@ -1,31 +1,24 @@
-# Pomodoro surface contract
+# Pomodoro
 
-Read this when replacing `odk.tile.pomodoro`.
-The [built-in guide](AI_PLUGIN_GUIDE.md) owns registration and supplied context.
-The [runtime contract](RUNTIME_PLUGIN_REPLACEMENT.md) owns selection and recovery.
+`odk.tile.pomodoro` and `odk.app.pomodoro` are [built-in views](INSTALLED_DESKTOP_PLUGIN_CONTRACT.md#built-in-views).
+Both read the [same timer](../internal/desk/focus.go).
+The desk owns the timer for the life of the window.
+An App close, page change or service disconnect leaves the session intact.
 
-## Preserved behavior
+## Timing
 
-| Identity | App | State | Displayed content | Minimum Readable Cell |
-| --- | --- | --- | --- | --- |
-| `odk.tile.pomodoro` | `Pomodoro` | App session state; `App timer` without a session | live countdown, state word, `Focus`; `--:--` without a session | `186` |
+The default focus period is 25 minutes.
+The idle timer also offers 15 and 45 minutes.
+Start and Resume set a deadline.
+Pause retains the remaining seconds.
+A timer update uses the deadline to allow for delayed ticks.
+Only a completed focus period adds a block and its duration to the totals.
 
-The surface is display-only. It shows the App timer and state but owns no session or timer controls.
-The Widget does not acquire provider, connection, or input authority.
-The dial shows the App timer. The App state word appears above the dial.
-An idle session has no state word instead of a `Ready` label.
-The Widget has no header that repeats the App name. The App entry keeps its accessible name.
+A short break lasts five minutes.
+The fourth completed block makes a 15-minute break available.
+After completion, the Start button names the next phase.
+Skip break starts a focus period.
+Reset returns to an idle focus period and retains the totals.
 
-## Replacement and recovery
-
-A replacement constructs its own surface without calling the built-in factory.
-It retains the identity, kind, interaction, and Minimum Readable Cell contract.
-Replacement and recovery preserve the desktop and comparison containers.
-Disable and enable use the public runtime controller.
-Other page containers retain their owners.
-Shutdown releases active surfaces before discovery and signed assets close.
-
-The [scenario](../tests/features/desk-tool-surface-replacement.feature) defines the preserved state and lifecycle.
-The [browser checks](../tests/desk-tool-surface-electron.test.js) use actual preload, trusted development links, signed bundles, and the public Renderer controller.
-The [feature matrix](PLUGIN_FEATURE_MATRIX.md) owns remaining gaps.
-The [coverage record](PLUGIN_COVERAGE.md) owns measured results and limits.
+The [native checks](../internal/desk/surface_test.go) exercise pause, resume, completion and the four-block cycle.
+The [navigation checks](../internal/desk/view_test.go) cover a running timer after the App closes.

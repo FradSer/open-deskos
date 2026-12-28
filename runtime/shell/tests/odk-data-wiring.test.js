@@ -9,10 +9,10 @@ const path = require('node:path')
 const vm = require('node:vm')
 const { createRequire } = require('node:module')
 const { createShellOdkData } = require('../src/odk-data')
-const mainRequire = createRequire(path.resolve(__dirname, '../src/main.js'))
+const serviceRequire = createRequire(path.resolve(__dirname, '../src/service.js'))
 const userAppRequire = createRequire(path.resolve(__dirname, '../src/user-app-system.js'))
 
-// The wired main process is the seam where the tile, the installed packages and
+// The service is the seam where the tile, the installed packages and
 // the Personal Agent meet. Only the launcher, the display and the store's bytes are
 // stood in for: the user-application system that owns the publish handler and
 // the catalog hook runs for real, or this file would test nothing.
@@ -20,47 +20,25 @@ const userAppRequire = createRequire(path.resolve(__dirname, '../src/user-app-sy
 function wireShell({ installed = [], host: hostOverride, env = {}, startupError = null, holdCatalogList = false, holdUserAppListen = false, holdOdkDataListen = false, holdNativeDiscovery = false } = {}) {
   env = { ODK_CONFIG_DIR: '/fixture/absent-plugin-config', ...env }
   const handlers = new Map()
-  const frameEvents = new Map()
   const frameMessages = []
   const servicePushes = []
-  const windowLoaded = deferred()
+  const ready = deferred()
   let onHydraUpdate
   let mainCapabilities
   const hydraConnector = () => { throw Error('Controlled connector must not run during wiring inspection') }
   const odkLinkTransport = () => { throw Error('Controlled transport must not run during wiring inspection') }
-  const win = { webContents: { setWindowOpenHandler() {}, on() {}, once: (event, callback) => frameEvents.set(event, callback), send: (...args) => frameMessages.push(args) }, loadFile(file, options) { win.loaded = true; win.loadOptions = options; windowLoaded.resolve() }, once() {} }
-  const appListeners = new Map()
-  const listen = (event, handler, once = false) => {
-    const listeners = appListeners.get(event) || []
-    listeners.push({ handler, once })
-    appListeners.set(event, listeners)
-  }
-  const emit = (event, ...args) => {
-    if (event === 'before-quit' && args.length === 0) args.push({ preventDefault() {} })
-    const listeners = appListeners.get(event) || []
-    appListeners.set(event, listeners.filter(listener => !listener.once))
-    for (const listener of listeners) listener.handler(...args)
-  }
-  let appExitCode = null
-  let startupCatchAttached = false
-  const app = {
-    on: (event, handler) => listen(event, handler),
-    once: (event, handler) => listen(event, handler, true),
-    removeListener: (event, handler) => appListeners.set(event, (appListeners.get(event) || []).filter(listener => listener.handler !== handler)),
-    quit: () => emit('before-quit'),
-    emit,
-    commandLine: { appendSwitch() {} }, getPath: () => '/test',
-    requestSingleInstanceLock: () => true,
-    whenReady: startupError
-      ? () => ({ then: handler => {
-        const promise = Promise.resolve().then(handler)
-        // Keep the RED fixture from producing an unrelated process-level
-        // unhandled rejection before the lifecycle assertion observes it.
-        promise.catch(() => {})
-        return { catch: onRejected => { startupCatchAttached = true; promise.catch(onRejected) } }
-      } })
-      : () => Promise.resolve(),
-    exit: code => { appExitCode = code },
+  const lifetime = new AbortController()
+  let running = false
+  const bridge = {
+    ipc: { handle: (id, handler) => handlers.set(id, handler), removeHandler: id => handlers.delete(id) },
+    ready() {
+      if (startupError) throw startupError
+      running = true
+      ready.resolve()
+    },
+    signal: lifetime.signal, close: () => lifetime.abort(),
+    send(...args) { if (running && !lifetime.signal.aborted) frameMessages.push(args) },
+    isClient: () => running && !lifetime.signal.aborted,
   }
   const catalog = [...installed]
   let catalogError = null
@@ -90,7 +68,9 @@ function wireShell({ installed = [], host: hostOverride, env = {}, startupError 
     rollback: async appId => ({ ok: true, app: { id: appId } }),
     remove: async appId => { const index = catalog.findIndex(entry => entry.id === appId); if (index >= 0) catalog.splice(index, 1); return { ok: true } },
     place: async appId => ({ ok: true, app: { id: appId } }),
-    getContent: async () => ({ ok: false, error: 'not-found' }),
+    getContent: async id => ({ ok: true, app: catalog.find(entry => entry.id === id), html: '<p>Fixture</p>' }),
+    withCurrentRevision: async (id, revision, admit) => catalog.some(app => app.id === id && app.revision === revision)
+      ? admit() : { ok: false, error: 'revision-changed' },
   }
   const hydraSnapshot = { configured: true, connected: true, updatedAt: 1_700_000_000_000, env: { tempC: 21.4, stale: false }, nodes: [{ id: 1, soilPercent: 30, soilUpdatedAt: 1_700_000_000_000, stale: false }] }
   const wired = []
@@ -109,15 +89,6 @@ function wireShell({ installed = [], host: hostOverride, env = {}, startupError 
   let futuServices
   const storeOptions = []
   const modules = {
-    electron: {
-      app, BrowserWindow: Object.assign(function () { return win }, { getAllWindows: () => [win] }),
-      ipcMain: { on() {}, removeListener() {}, handle: (id, handler) => handlers.set(id, handler), removeHandler: id => handlers.delete(id) },
-      session: { defaultSession: {
-        setPermissionRequestHandler() { if (startupError) throw startupError },
-        setPermissionCheckHandler() {},
-      } },
-      protocol: { handle() {}, unhandle() {}, registerSchemesAsPrivileged() {} },
-    },
     './platform': { resolveShellHost: () => host },
     './plugin-host': { ...require('../src/plugin-host'), createPluginHost(options) {
       mainCapabilities = options.capabilities
@@ -125,15 +96,12 @@ function wireShell({ installed = [], host: hostOverride, env = {}, startupError 
     } },
     './frame-ready': require('../src/frame-ready'),
     './plugin-config': require('../src/plugin-config'),
-    './native-renderer-assets': require('../src/native-renderer-assets'),
     './native-runtime-activation': require('../src/native-runtime-activation'),
-    './native-renderer-activation': require('../src/native-renderer-activation'),
     './native-plugin-loader': nativeGate ? { ...require('../src/native-plugin-loader'), loadNativePlugins: async () => { nativeWaiting = true; await nativeGate.promise; return [] } } : require('../src/native-plugin-loader'),
     './development-plugins': require('../src/development-plugins'),
-    './renderer/core/appearance-plugins': require('../src/renderer/core/appearance-plugins'),
+    './appearance-plugins': require('../src/appearance-plugins'),
     './plugins/main-composition': require('../src/plugins/main-composition'),
     './plugin-diagnostics': require('../src/plugin-diagnostics'),
-    './plugin-shutdown': require('../src/plugin-shutdown'),
     './plugins/data-sources': require('../src/plugins/data-sources'),
     './plugins/system-channels': require('../src/plugins/system-channels'),
     './plugins/desk-runtime': require('../src/plugins/desk-runtime'),
@@ -144,7 +112,6 @@ function wireShell({ installed = [], host: hostOverride, env = {}, startupError 
     './user-app-protocol': require('../src/user-app-protocol'),
     './user-app-content': require('../src/user-app-content'),
     './local-channel': require('../src/local-channel'),
-    './panel': { KIOSK_WINDOW_LOCK: {}, enterPanel() {}, resolvePanelBounds: () => null },
     './remote-bridge-client': { resolveRemoteBridgeSocketPath: () => null, createRemoteBridgeClient: () => ({ onLinkState: () => () => {}, onNavigation: () => () => {}, onInput: () => () => {}, start() {}, stop() { remoteStopCount += 1 }, getLinkState: () => 'disconnected' }) },
     './personal-agent-client': { resolvePersonalAgentSocketPath: () => null, createPersonalAgentClient: () => ({ subscribe: () => () => {}, start() {}, stop() {}, servicePush: ids => servicePushes.push(ids), toggle: () => false, snapshot: () => ({ state: 'unavailable' }) }) },
     './odk-data-control': { listenOdkData: async () => {
@@ -159,7 +126,7 @@ function wireShell({ installed = [], host: hostOverride, env = {}, startupError 
     // The verifier is a construct-only dependency here: nothing is verified
     // because the store decides what is installed.
     './user-app-verifier': { createUserAppVerifier: () => ({ verify: () => true, close: async () => {} }) },
-    './pi-sessions-source': { createPiSessionsSource: () => async () => ({ ok: true, sessions: [] }) },
+    './pi-sessions-source': { createPiSessionsSource: () => async () => ({ ok: true, sessions: [] }), createConfiguredPiSessionReader: () => {} },
     './pi-session-events-source': { createPiSessionEventsSource: () => async () => ({ ok: false }) },
     './pi-sessions': { readSessionEvents: () => ({ ok: false }) },
     './odk-link-client': { createOdkLinkClient: () => ({ machines: async () => [] }), createOdkLinkTransport: odkLinkTransport },
@@ -195,33 +162,33 @@ function wireShell({ installed = [], host: hostOverride, env = {}, startupError 
   vm.runInNewContext(fs.readFileSync('src/user-app-system.js', 'utf8'), {
     require: (id) => modules[id] || userAppRequire(id),
     process: { env },
-    module: userAppSystem, exports: userAppSystem.exports, __dirname: '/test', console,
+    module: userAppSystem, exports: userAppSystem.exports, __dirname: '/test', console, URL,
   })
   modules['./user-app-system'] = userAppSystem.exports
-  vm.runInNewContext(fs.readFileSync('src/main.js', 'utf8'), {
-    require: (id) => modules[id] || mainRequire(id),
+  const service = { exports: {} }
+  vm.runInNewContext(fs.readFileSync('src/service.js', 'utf8'), {
+    require: (id) => modules[id] || serviceRequire(id),
     process: { argv: [], env },
-    module: { exports: {} }, __dirname: '/test', console, URLSearchParams,
+    module: service, __dirname: '/test', console,
     setInterval: (fn) => { const handle = { fn, unref() {} }; intervals.push(fn); timerHandles.push(handle); return handle },
     clearInterval: handle => { if (timerHandles.includes(handle)) intervalClearCount += 1 },
   })
+  const completion = service.exports.runService({ bridge, env, shellHost: host })
   return {
+    close: bridge.close, completion,
     frameMessages, servicePushes,
     hydraConnector, hydraCapability: () => mainCapabilities['source.hydra'],
+    sessionCapabilities: () => [mainCapabilities['source.pi-sessions'], mainCapabilities['source.pi-events']],
     odkLinkTransport, odkLinkCapability: () => mainCapabilities['source.odk-link'],
-    finishFrame: () => frameEvents.get('did-finish-load')(),
     notifyHydra: () => onHydraUpdate(),
     handlers,
     catalog,
     setCatalogError: error => { catalogError = error },
     hydraSnapshot,
-    app,
     intervals,
     futuServices: () => futuServices(),
     getCounts: () => ({ remote: remoteStopCount, hydra: hydraStopCount, futu: futuStopCount, futuRefresh: futuRefreshCount, intervalClear: intervalClearCount }),
-    startupStatus: () => ({ catchAttached: startupCatchAttached, exitCode: appExitCode }),
-    windowLoaded: () => win.loaded === true,
-    windowOptions: () => win.loadOptions,
+    isReady: () => running,
     intervalCount: () => intervals.length,
     waiting: () => ({ catalog: catalogListWaiting, userApp: userAppListenWaiting, odkData: odkDataListenWaiting }),
     nativeWaiting: () => nativeWaiting,
@@ -239,17 +206,15 @@ function wireShell({ installed = [], host: hostOverride, env = {}, startupError 
       for (const interval of intervals) interval()
       for (let tick = 0; tick < 4; tick += 1) await new Promise(resolve => setTimeout(resolve, 0))
     },
-    // The window is created after the registry is registered and the installed
-    // catalog is read, so its load is what says the boot sequence finished.
     ready: async () => {
       let deadline
       try {
-        await Promise.race([windowLoaded.promise, new Promise((_, reject) => {
-          deadline = setTimeout(() => reject(Error('wired Shell did not load its window')), 10000)
+        await Promise.race([ready.promise, new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(Error('Shell service did not start')), 10000)
         })])
       } finally { clearTimeout(deadline) }
       assert.equal(wired.length, 1, 'the wired shell must own one Open DeskOS Data registry')
-      assert.equal(win.loaded, true, 'the desk window must be created after the readings are registered')
+      assert.equal(running, true)
       return wired[0]
     },
   }
@@ -292,16 +257,19 @@ test('a package publishes through the shell handler, and only what it declared',
     installed: [{ id: 'pomodoro', name: 'Pomodoro', version: '1', kind: 'widget', revision: 'a'.repeat(32), data: { fields: { remaining_seconds: { type: 'number' } } } }],
   })
   const odkData = await shell.ready()
-  const publish = shell.handlers.get('odk-user-apps-publish')
+  const client = {}
+  const identity = { appId: 'pomodoro', revision: 'a'.repeat(32), frameToken: 'fixture' }
+  assert.equal((await shell.handlers.get('odk-user-apps-mount')(client, identity)).ok, true)
+  const publish = details => shell.handlers.get('odk-user-apps-publish')(client, { ...identity, ...details })
   const read = async id => (await odkData.control.dispatch({ command: 'read', readingId: id })).reading
 
   assert.equal((await read('pomodoro')).state, 'unconfigured', 'a package answers nothing before it publishes')
-  assert.deepEqual(publish({}, { appId: 'pomodoro', data: { remaining_seconds: 90 } }), { ok: true })
+  assert.deepEqual(await publish({ data: { remaining_seconds: 90 } }), { ok: true })
   assert.equal((await read('pomodoro')).value.remaining_seconds, 90)
 
-  assert.deepEqual(publish({}, { appId: 'pomodoro', data: { not_declared: 1 } }), { ok: false, error: 'undeclared-data' })
-  assert.deepEqual(publish({}, { appId: 'notes', data: { remaining_seconds: 1 } }), { ok: false, error: 'unknown-reading' })
-  assert.deepEqual(publish({}, { data: { remaining_seconds: 1 } }), { ok: false, error: 'unknown-reading' })
+  assert.deepEqual(await publish({ data: { not_declared: 1 } }), { ok: false, error: 'undeclared-data' })
+  assert.equal((await publish({ appId: 'notes', data: { remaining_seconds: 1 } })).error, 'frame-inactive')
+  assert.equal((await publish({ frameToken: 'unknown', data: { remaining_seconds: 1 } })).error, 'frame-inactive')
   assert.equal((await read('pomodoro')).value.remaining_seconds, 90, 'a refused publish must not disturb the reading that stands')
 })
 
@@ -376,31 +344,32 @@ test('an unreadable catalog retains the last successful service declarations', a
   assert.ok(odkData.registry.list().some(reading => reading.id === 'futu-poller'))
 })
 
-test('before-quit stops each main-process source once', async () => {
+test('closing the pipe stops each service source once', async () => {
   const shell = wireShell()
   await shell.ready()
-  shell.app.emit('before-quit')
+  shell.close()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.deepEqual(shell.getCounts(), { remote: 1, hydra: 1, futu: 1, futuRefresh: 1, intervalClear: 1 })
-  shell.app.emit('before-quit')
+  shell.close()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.deepEqual(shell.getCounts(), { remote: 1, hydra: 1, futu: 1, futuRefresh: 1, intervalClear: 1 }, 'quit cleanup is registered once')
 })
 
 test('startup rejection is observed and exits the Shell', async () => {
   const shell = wireShell({ startupError: new Error('startup failed') })
-  await new Promise(resolve => setTimeout(resolve, 0))
-  assert.deepEqual(shell.startupStatus(), { catchAttached: true, exitCode: 1 })
+  await assert.rejects(shell.completion, /startup failed/)
+  assert.equal(shell.isReady(), false)
+  assert.equal(shell.getCounts().remote, 1)
 })
 
 test('quit during catalog synchronization prevents later startup resources', async () => {
   const shell = wireShell({ holdCatalogList: true })
   for (let tick = 0; tick < 20 && !shell.waiting().catalog; tick += 1) await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(shell.waiting().catalog, true)
-  shell.app.emit('before-quit')
+  shell.close()
   shell.releaseCatalogList()
   await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(shell.windowLoaded(), false, 'quit startup must not create a window after catalog sync')
+  assert.equal(shell.isReady(), false, 'quit startup must not signal readiness after catalog sync')
   assert.equal(shell.intervalCount(), 0, 'quit startup must not install the service refresh timer')
 })
 
@@ -417,11 +386,11 @@ test('a user-app control listener that finishes after quit closes immediately', 
     })
     await shell.userAppListenEntered
     assert.equal(shell.waiting().userApp, true)
-    shell.app.emit('before-quit')
+    shell.close()
     shell.releaseUserAppListen()
     await shell.userAppListenClosed
     assert.deepEqual(shell.getAsyncListenerCounts(), { userApp: 1, odkData: 0 })
-    assert.equal(shell.windowLoaded(), false, 'quit startup must not create a window after control listen')
+    assert.equal(shell.isReady(), false, 'quit startup must not signal readiness after control listen')
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true })
   }
@@ -440,7 +409,7 @@ test('a Open DeskOS Data listener that finishes after quit closes immediately', 
     })
     await shell.odkDataListenEntered
     assert.equal(shell.waiting().odkData, true)
-    shell.app.emit('before-quit')
+    shell.close()
     shell.releaseOdkDataListen()
     await shell.odkDataListenClosed
     assert.deepEqual(shell.getAsyncListenerCounts(), { userApp: 0, odkData: 1 })
@@ -450,7 +419,7 @@ test('a Open DeskOS Data listener that finishes after quit closes immediately', 
 })
 
 
-test('saved preferences reach Main and renderer through one boot snapshot', async t => {
+test('saved preferences reach the service and UI through one boot snapshot', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-boot-preferences-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const file = path.join(dir, 'plugins.json')
@@ -464,16 +433,14 @@ test('saved preferences reach Main and renderer through one boot snapshot', asyn
   shell.releaseCatalogList()
   await shell.ready()
   assert.equal(shell.handlers.has('odk-weather-status'), false)
-  assert.equal(new URLSearchParams(shell.windowOptions().search.slice(1)).get('disabledPlugins'), 'odk.source.weather,odk.tile.clock,odk.system.plugin-diagnostics,odk.system.plugin-control,odk.system.renderer-control')
+  assert.equal(shell.handlers.get('odk-shell-config')().disabledPlugins.join(','), 'odk.source.weather,odk.tile.clock,odk.system.plugin-diagnostics,odk.system.plugin-control,odk.system.renderer-control')
 })
 
 
-test('Main dispatches frame readiness and source notifications through the default plugins', async () => {
+test('The service dispatches UI readiness and source notifications through the default plugins', async () => {
   const shell = wireShell()
   await shell.ready()
-  shell.frameMessages.length = 0
   shell.servicePushes.length = 0
-  shell.finishFrame()
   assert.deepEqual(shell.frameMessages, [
     ['odk-personal-agent-status', { state: 'unavailable' }],
     ['odk-remote-link-state', { state: 'disconnected', sequence: 0 }],
@@ -481,11 +448,10 @@ test('Main dispatches frame readiness and source notifications through the defau
   shell.notifyHydra()
   shell.odkLinkCapability().options.onCompletion()
   assert.deepEqual(shell.servicePushes.map(ids => Array.from(ids)), [['odk.tile.hydra'], ['odk.app.pi-sessions.completed']])
-  shell.app.emit('before-quit')
+  shell.close()
   await new Promise(resolve => setImmediate(resolve))
   const frames = shell.frameMessages.length
   const pushes = shell.servicePushes.length
-  shell.finishFrame()
   shell.notifyHydra()
   assert.equal(shell.frameMessages.length, frames)
   assert.equal(shell.servicePushes.length, pushes)
@@ -515,7 +481,7 @@ test('Main starts a replacement with its linked provider beside a missing link a
   const provider = path.join(root, 'provider')
   fs.mkdirSync(provider)
   fs.writeFileSync(path.join(provider, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id: 'odk.test.weather-source', name: 'Weather source fixture', version: '1.0.0',
-    host: 'electron-main', kind: 'service', entry: 'entry.cjs', provides: [{ interface: providerPort }], requires: [], permissions: [] }))
+    host: 'shell-service', kind: 'service', entry: 'entry.cjs', provides: [{ interface: providerPort }], requires: [], permissions: [] }))
   fs.writeFileSync(path.join(provider, 'entry.cjs'), `exports.create = () => { const source = { snapshot: () => ({ status: 'live', current: { temperature: 24 } }), refresh: async () => source.snapshot() };
     return { ports: { '${providerPort}': source } }; };`)
   assert.equal(main(['link', provider, '--trust'], env), 0)
@@ -523,7 +489,7 @@ test('Main starts a replacement with its linked provider beside a missing link a
   const broken = path.join(root, 'broken')
   fs.mkdirSync(broken)
   fs.writeFileSync(path.join(broken, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id: 'odk.test.broken', name: 'Broken fixture', version: '1.0.0',
-    host: 'electron-main', kind: 'service', entry: 'entry.cjs', provides: [], requires: [], permissions: [] }))
+    host: 'shell-service', kind: 'service', entry: 'entry.cjs', provides: [], requires: [], permissions: [] }))
   fs.writeFileSync(path.join(broken, 'entry.cjs'), 'throw Error("missing link must not execute")')
   assert.equal(main(['link', broken, '--trust'], env), 0)
   fs.rmSync(broken, { recursive: true })
@@ -531,7 +497,7 @@ test('Main starts a replacement with its linked provider beside a missing link a
   const data = await replaced.ready()
   assert.equal((await replaced.handlers.get('odk-weather-status')(null, {})).current.temperature, 24)
   assert.equal((await data.control.dispatch({ command: 'read', readingId: 'odk.tile.weather' })).reading.value.temperatureC, 24)
-  replaced.app.emit('before-quit')
+  replaced.close()
   await new Promise(resolve => setImmediate(resolve))
   fs.rmSync(marker)
   fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, requires: [{ interface: 'odk:absent/v1' }] }))
@@ -539,7 +505,7 @@ test('Main starts a replacement with its linked provider beside a missing link a
   await fallback.ready()
   assert.equal((await fallback.handlers.get('odk-weather-status')(null, {})).status, 'unconfigured')
   assert.equal(fs.existsSync(marker), false)
-  fallback.app.emit('before-quit')
+  fallback.close()
   await new Promise(resolve => setImmediate(resolve))
 })
 
@@ -551,7 +517,7 @@ test('Main starts an installed signed revision and retains default features afte
   fs.mkdirSync(source)
   const keys = crypto.generateKeyPairSync('ed25519')
   const manifest = { schemaVersion: 1, id: 'odk.test.signed', name: 'Signed Main fixture', version: '1.0.0',
-    host: 'electron-main', kind: 'service', entry: 'entry.cjs', permissions: ['ipc'], provides: [], requires: [] }
+    host: 'shell-service', kind: 'service', entry: 'entry.cjs', permissions: ['ipc'], provides: [], requires: [] }
   const marker = path.join(root, 'executed')
   fs.writeFileSync(path.join(source, 'manifest.json'), JSON.stringify(manifest))
   fs.writeFileSync(path.join(source, 'entry.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed');
@@ -575,7 +541,7 @@ test('Main starts an installed signed revision and retains default features afte
   await shell.ready()
   assert.equal(shell.handlers.get('signed-fixture')(), 42)
   assert.equal((await shell.handlers.get('odk-weather-status')(null, {})).status, 'unconfigured')
-  shell.app.emit('before-quit')
+  shell.close()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(shell.handlers.has('signed-fixture'), false)
   fs.rmSync(marker)
@@ -588,18 +554,18 @@ test('Main starts an installed signed revision and retains default features afte
   assert.equal(fallback.handlers.has('signed-fixture'), false)
   assert.equal(fs.existsSync(marker), false)
   assert.equal((await fallback.handlers.get('odk-weather-status')(null, {})).status, 'unconfigured')
-  fallback.app.emit('before-quit')
+  fallback.close()
   await new Promise(resolve => setImmediate(resolve))
 })
 
-test('quitting during native discovery cannot start factories or create a window', async () => {
+test('quitting during native discovery cannot start factories or signal readiness', async () => {
   const shell = wireShell({ holdNativeDiscovery: true })
   for (let turn = 0; turn < 20 && !shell.nativeWaiting(); turn++) await new Promise(resolve => setImmediate(resolve))
   assert.equal(shell.nativeWaiting(), true)
-  shell.app.emit('before-quit')
+  shell.close()
   shell.releaseNative()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(shell.windowLoaded(), false)
+  assert.equal(shell.isReady(), false)
   assert.equal(shell.handlers.size, 0)
   assert.equal(shell.intervalCount(), 0)
 })
@@ -615,13 +581,16 @@ test('Main retains the explicit legacy connector but defaults Hydra to the Bridg
   assert.equal(shell.hydraCapability().options.url, 'mqtts://old-broker.invalid:8883')
   assert.ok(path.isAbsolute(shell.hydraCapability().options.profileFile))
   assert.equal(typeof shell.hydraCapability().options.onUpdate, 'function')
-  shell.app.emit('before-quit')
+  shell.close()
 })
 
-test('Main grants Open DeskOS Link raw transport alongside the existing factory', async () => {
+test('The service grants Open DeskOS Link raw transport alongside the existing factory', async () => {
   const shell = wireShell()
   await shell.ready()
+  const [sessions, events] = shell.sessionCapabilities()
+  assert.equal(typeof sessions.configured, 'function')
+  assert.equal(typeof events.readLocal, 'function')
   assert.equal(shell.odkLinkCapability().createTransport, shell.odkLinkTransport)
   assert.equal(typeof shell.odkLinkCapability().create, 'function')
-  shell.app.emit('before-quit')
+  shell.close()
 })

@@ -1,7 +1,7 @@
 # Personal Agent
 
 The resident Pi Durable service accepts speech and text, selects tools through Alma, streams Markdown, and generates private suggestions.
-Electron is the control/status client.
+The native MyGo Shell is the control and status client.
 There is no TTS or wake word.
 CM5 owns inference, transcription, memory, and task state.
 Linux uses ALSA and a private Unix socket.
@@ -76,7 +76,7 @@ Read [MAC_PI_TASK_HOST.md](docs/MAC_PI_TASK_HOST.md) to stage a macOS Hosted Pi 
 Follow [USER_APPLICATIONS.md](../../runtime/shell/docs/USER_APPLICATIONS.md): delegate `ODK_WORKSPACE/apps/<id>/manifest.json` and self-contained `index.html` drafts, check worker results/history, then use supported lifecycle tools.
 A draft alone does not authorize installation; creating and placing a Widget does.
 Do not inject scripts into Shell or run arbitrary installers.
-Packages use `allow-scripts` sandboxing with no network, Node, filesystem, parent/preload or persistent app-data API.
+Packages use `allow-scripts` sandboxing with no network, Node, filesystem, parent document access or persistent app-data API.
 
 Tools: `user_apps_list`, `user_apps_desktop`, `user_app_install`, `user_app_place`, `user_app_rollback`, `user_app_remove`.
 The private JSONL endpoint is `$XDG_RUNTIME_DIR/odk-apps/control.sock`; install timeout 30 seconds, others 10 seconds, responses ≤512 KiB.

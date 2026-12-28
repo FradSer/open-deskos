@@ -23,19 +23,11 @@ test('BDD feature states the appearance contract for packages', () => {
   assert.match(FEATURE, /Feature: Package appearance context/)
   assert.match(FEATURE, /reads the appearance from a data-theme attribute/)
   assert.match(FEATURE, /every theme's tokens are present, so a switch needs no reload/)
-  assert.match(FEATURE, /still has no network, no Shell DOM, and no preload API/)
-})
-
-test('the package scheme is fetchable and CORS-checked so fonts can load', () => {
-  const { USER_APP_SCHEME_PRIVILEGES } = require('../src/user-app-system')
-  assert.equal(USER_APP_SCHEME_PRIVILEGES.standard, true)
-  assert.equal(USER_APP_SCHEME_PRIVILEGES.secure, true)
-  assert.equal(USER_APP_SCHEME_PRIVILEGES.supportFetchAPI, true)
-  assert.equal(USER_APP_SCHEME_PRIVILEGES.corsEnabled, true)
+  assert.match(FEATURE, /still has no network, no host bindings and no access to other packages/)
 })
 
 test('an unknown or missing theme falls back to the base appearance', () => {
-  assert.deepEqual(THEMES, ['instrument', 'pixel', 'border-beam', 'liquid-glass'])
+  assert.deepEqual(THEMES, ['system', 'instrument', 'pixel', 'border-beam', 'liquid-glass'])
   assert.equal(normalizeTheme('pixel'), 'pixel')
   assert.equal(normalizeTheme('midnight'), DEFAULT_THEME)
   assert.equal(normalizeTheme(undefined), DEFAULT_THEME)
@@ -50,7 +42,7 @@ test('the context offers every appearance, so a switch needs no new document', (
   assert.match(style, /font-family:var\(--odk-font\)/)
 })
 
-test('the pixel appearance matches themes/pixel.css', () => {
+test('Pixel has square corners and one font', () => {
   const tokens = contextTokens('pixel')
   assert.equal(tokens['--odk-radius-card'], '0px')
   assert.equal(tokens['--odk-radius-pill'], '0px')
@@ -60,11 +52,8 @@ test('the pixel appearance matches themes/pixel.css', () => {
   assert.match(buildContextStyle(), /\[data-theme='pixel'\]\{[^}]*image-rendering:pixelated/)
 })
 
-test('the Shell and served packages use the same release-owned graphics treatment', () => {
-  const shell = fs.readFileSync(path.join(runtimeRoot, 'src/renderer/index.html'), 'utf8')
-  const css = fs.readFileSync(path.join(runtimeRoot, 'src/renderer/themes/pixel-graphics.css'), 'utf8')
-  assert.match(shell, /href="themes\/pixel-graphics\.css"/)
-  assert.match(shell, /src="themes\/pixel-graphics\.js"/)
+test('a package receives the Pixel graphics and a local policy', () => {
+  const css = fs.readFileSync(path.join(runtimeRoot, 'src/packages/pixel-graphics.css'), 'utf8')
   assert.ok(buildContextStyle().includes(css))
   const { buildUserAppDocument, USER_APP_CSP } = require('../src/user-app-content')
   const html = buildUserAppDocument('<html><head></head><body><img alt="Artwork"></body></html>')
@@ -95,10 +84,10 @@ test('the measured tile radius is passed on, and a bad value is ignored', () => 
 
 test('the appearance faces are resolved inside the release and nowhere else', () => {
   const zpix = resolveFont('zpix', { runtimeRoot })
-  assert.equal(zpix.file, path.join(runtimeRoot, 'src', 'renderer', 'fonts', 'zpix.woff2'))
+  assert.equal(zpix.file, path.join(runtimeRoot, 'assets', 'fonts', 'zpix.woff2'))
   assert.equal(zpix.contentType, 'font/woff2')
   for (const font of Object.values(FONTS)) {
-    assert.equal(fs.existsSync(path.join(runtimeRoot, 'src', font.file)), true, `${font.file} must ship with the runtime`)
+    assert.equal(fs.existsSync(path.join(runtimeRoot, font.file)), true, `${font.file} must ship with the runtime`)
   }
   for (const rejected of ['../../etc/passwd', 'zpix/../zpix', 'nope', '', null]) {
     assert.equal(resolveFont(rejected, { runtimeRoot }), null, `${rejected} must not resolve to a file`)
@@ -121,9 +110,24 @@ test('a package can fetch exactly the faces the context declares', async () => {
 test('every declared face is referenced by at least one appearance', () => {
   const style = buildContextStyle()
   for (const id of Object.keys(FONTS)) {
-    assert.match(style, new RegExp(`odk-user-app://app/font/${id}`), `${id} must be declared in the context`)
+    assert.ok(style.includes(`url("/font/${id}")`), `${id} must resolve against the package host`)
   }
   assert.match(style, /font-family:"Zpix"/)
   assert.match(style, /font-family:"Montserrat";font-style:normal;font-weight:700/)
   assert.match(style, /font-family:"Noto Sans SC";font-style:normal;font-weight:400/)
+})
+
+test('WebView2 maps the package font path and keeps direct connections disabled', () => {
+  const file = require.resolve('../src/user-app-content')
+  const module = {exports:{}}
+  require('node:vm').runInNewContext(fs.readFileSync(file, 'utf8'), {
+    module, require: require('node:module').createRequire(file), process: {platform:'win32'},
+  })
+  const {USER_APP_CSP, buildUserAppDocument} = module.exports
+  const base = 'http://app.odk-user-app.localhost/'
+  const html = buildUserAppDocument('<p>Clock</p>', {theme:'pixel'})
+  assert.ok(USER_APP_CSP.includes(`font-src data: ${base}font/;`))
+  assert.ok(USER_APP_CSP.includes("connect-src 'none'"))
+  const fonts = [...html.matchAll(/src:url\("([^"]+)"\) format/g)].map(m => new URL(m[1], base+'frame/').href)
+  assert.deepEqual(fonts.sort(), Object.keys(FONTS).map(id => base+'font/'+id).sort())
 })

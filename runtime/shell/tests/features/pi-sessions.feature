@@ -255,7 +255,7 @@ Scenario: Slow scans still produce readings while the next poll is pending
   Scenario: Pi App replacement does not change the separate Pi page
     Given the Pi App and Pi page have separate plugin identities
     When a replacement Pi App refuses mounting
-    And the Pi page is disabled and enabled through the Renderer controller
+    And the Pi page is disabled and enabled through the native desk controller
     Then the Pi page retains session filters, detail, and navigation
     And the page does not call the replacement App mount function
 

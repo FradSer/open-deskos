@@ -1,5 +1,9 @@
 'use strict'
 
+const { randomUUID } = require('node:crypto')
+const { buildUserAppDocument } = require('./user-app-content')
+const inspector = require('./packages/verify')
+const { normalizeTheme } = require('./user-app-context')
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -18,7 +22,7 @@ function killGroup(child) {
   else { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
 }
 
-function createUserAppVerifier({ electronPath = process.execPath, timeoutMs = TIMEOUT_MS, spawnProcess = spawn } = {}) {
+function createUserAppVerifier({ binaryPath = process.env.ODK_SHELL_BINARY || path.resolve(__dirname, '../bin', process.platform === 'win32' ? 'odk-shell.exe' : 'odk-shell'), timeoutMs = TIMEOUT_MS, spawnProcess = spawn } = {}) {
   // A failure verdict can settle before the terminated child actually closes.
   const children = new Set()
   let stopped = false
@@ -29,7 +33,7 @@ function createUserAppVerifier({ electronPath = process.execPath, timeoutMs = TI
       stopped = true
       await drain()
     },
-    verify(bundle, { signal } = {}) {
+    verify(bundle, { signal, preview } = {}) {
       if (stopped) return Promise.resolve({ ok: false, error: 'verification-aborted' })
       const semanticBundle = bundle && typeof bundle === 'object' ? {
         html: bundle.html,
@@ -41,6 +45,13 @@ function createUserAppVerifier({ electronPath = process.execPath, timeoutMs = TI
       try { serialized = JSON.stringify(semanticBundle) } catch { return Promise.resolve({ ok: false, error: 'invalid-bundle' }) }
       if (Buffer.byteLength(serialized, 'utf8') > MAX_INPUT_BYTES) return Promise.resolve({ ok: false, error: 'bundle-too-large' })
       if (signal?.aborted) return Promise.resolve({ ok: false, error: 'verification-aborted' })
+      const token = randomUUID()
+      const theme = normalizeTheme(preview?.theme)
+      const html = buildUserAppDocument(semanticBundle, { theme, token, verify: true })
+      serialized = JSON.stringify({ html, token, theme, width: preview?.width ?? 640, height: preview?.height ?? 480,
+        inspector: inspector(preview?.script), preview: !!preview?.script,
+        readings: preview?.readings, api: preview?.api })
+      if (Buffer.byteLength(serialized) > 2 * MAX_INPUT_BYTES) return Promise.resolve({ ok: false, error: 'bundle-too-large' })
       let directory
       try { directory = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-verify-')) } catch (error) {
         return Promise.resolve({ ok: false, error: error.message })
@@ -48,7 +59,7 @@ function createUserAppVerifier({ electronPath = process.execPath, timeoutMs = TI
       const bundlePath = path.join(directory, 'bundle.json')
       const resultPath = path.join(directory, 'result.json')
       const profilePath = path.join(directory, 'profile')
-      try { fs.writeFileSync(bundlePath, serialized, 'utf8') } catch (error) {
+      try { fs.writeFileSync(bundlePath, serialized, { mode: 0o600 }) } catch (error) {
         try { fs.rmSync(directory, { recursive: true, force: true }) } catch {}
         return Promise.resolve({ ok: false, error: error.message })
       }
@@ -126,15 +137,15 @@ function createUserAppVerifier({ electronPath = process.execPath, timeoutMs = TI
         children.add(closure)
         const childClosed = () => { children.delete(closure); releaseChild() }
         try {
-          const runnerPath = path.join(__dirname, 'user-app-verifier-runner.js')
-          // A disposable macOS verifier does not need background maintenance.
-          // Chromium reads this switch when its thread pool starts, before JS.
-          const args = [`--user-data-dir=${profilePath}`, runnerPath, bundlePath, resultPath, profilePath]
-          if (process.platform === 'darwin') args.push('--disable-best-effort-tasks')
-          child = spawnProcess(electronPath, args, {
-            stdio: ['ignore', 'pipe', 'pipe'],
-            detached: process.platform !== 'win32',
-            env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
+          const args = ['--verify-package', bundlePath, '--result', resultPath]
+          const env = { WEBVIEW2_USER_DATA_FOLDER: profilePath }
+          for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATH', 'SystemRoot', 'WINDIR', 'USER',
+            'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR', 'XDG_DATA_DIRS', 'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'WAYLAND_DISPLAY',
+            'GDK_BACKEND', 'GSETTINGS_SCHEMA_DIR', 'XAUTHORITY', 'TMPDIR', 'TMP', 'TEMP']) {
+            if (process.env[name]) env[name] = process.env[name]
+          }
+          child = spawnProcess(binaryPath, args, {
+            stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true, env,
           })
           if (child && typeof child.once === 'function') child.once('close', childClosed)
           else childClosed()

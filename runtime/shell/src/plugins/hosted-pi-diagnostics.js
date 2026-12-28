@@ -8,7 +8,7 @@ const HOSTED_PI_RUNTIME_PORT = 'odk:plugin-runtime/personal-agent/hosted-pi/v1'
 function createHostedPiDiagnosticsPlugin() {
   return {
     manifest: { schemaVersion: 1, id: 'odk.system.hosted-pi-diagnostics', name: 'Hosted Pi lifecycle diagnosis',
-      version: '1.0.0', kind: 'system', host: 'electron-main', provides: [{ interface: HOSTED_PI_RUNTIME_PORT }],
+      version: '1.0.0', kind: 'system', host: 'shell-service', provides: [{ interface: HOSTED_PI_RUNTIME_PORT }],
       requires: [], permissions: ['system.hosted-pi-diagnostics'] },
     create(ctx) {
       const config = ctx.capability('system.hosted-pi-diagnostics')

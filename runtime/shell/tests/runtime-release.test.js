@@ -40,12 +40,11 @@ function makeRelease(runtime, id, metadata = {}) {
   return dir
 }
 
-// A release is only complete when the runtime's required components are inside it: the renderer
-// composition contract plus the voice integration with its service units and installed production
-// dependencies.
+// A release is only complete when the runtime's required components are inside it: the native
+// application, the Node service and the voice integration with its installed dependencies.
 function makeCompleteRelease(runtime, id) {
   const release = makeRelease(runtime, id)
-  makeRenderer(release)
+  makeNativeShell(release)
   const integration = path.join(release, 'integrations', 'personal-agent')
   fs.mkdirSync(path.join(integration, 'src'), { recursive: true })
   fs.mkdirSync(path.join(integration, 'systemd'), { recursive: true })
@@ -57,16 +56,12 @@ function makeCompleteRelease(runtime, id) {
   return release
 }
 
-function makeRenderer(release) {
-  const renderer = path.join(release, 'src', 'renderer')
-  fs.mkdirSync(path.join(renderer, 'core'), { recursive: true })
-  fs.mkdirSync(path.join(renderer, 'plugins'), { recursive: true })
-  fs.writeFileSync(path.join(renderer, 'index.html'), '<!doctype html>')
-  fs.writeFileSync(path.join(renderer, 'core', 'registry.js'), 'requires manifest schema version 1')
-  fs.writeFileSync(path.join(renderer, 'core', 'composer.js'), 'composition')
-  for (const kind of ['page', 'tile', 'status']) {
-    fs.writeFileSync(path.join(renderer, 'plugins', `${kind}.js`), `id: 'odk.${kind}.test', manifest: { schemaVersion: 1 }`)
-  }
+function makeNativeShell(release) {
+  fs.mkdirSync(path.join(release, 'src'))
+  fs.mkdirSync(path.join(release, 'bin'))
+  fs.writeFileSync(path.join(release, 'src/service.js'), 'module.exports = {}')
+  fs.writeFileSync(path.join(release, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fs.writeFileSync(path.join(release, 'bin/odk-shell'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
 }
 
 function cleanup(runtime) {
@@ -186,44 +181,35 @@ test('preflight rejects releases missing required metadata and smoke contract', 
   }
 })
 
-test('release preflight rejects a built-in plugin missing schema-versioned manifest metadata', () => {
+test('the release owns its native launcher, executable and Node service', t => {
   const runtime = makeRuntime()
-  try {
-    const candidate = makeRelease(runtime, 'candidate')
-    const renderer = path.join(candidate, 'src', 'renderer')
-    const plugins = path.join(renderer, 'plugins')
-    fs.mkdirSync(path.join(renderer, 'core'), { recursive: true })
-    fs.writeFileSync(path.join(renderer, 'core', 'registry.js'), 'requires manifest schema version 1', 'utf8')
-    fs.writeFileSync(path.join(renderer, 'core', 'composer.js'), 'composition', 'utf8')
-    fs.mkdirSync(plugins, { recursive: true })
-    fs.writeFileSync(path.join(plugins, 'tile.js'), "id: 'odk.tile.clock'", 'utf8')
-    fs.writeFileSync(path.join(plugins, 'page.js'), "id: 'odk.page.today', manifest: { schemaVersion: 1 }", 'utf8')
-    fs.writeFileSync(path.join(plugins, 'status.js'), "id: 'odk.status.connection', manifest: { schemaVersion: 1 }", 'utf8')
-    assert.deepEqual(validateRuntimeComposition(candidate), {
-      ok: false,
-      reason: 'renderer plugin manifest is missing or unsupported',
-    })
-  } finally {
-    fs.rmSync(runtime.root, { recursive: true, force: true })
+  t.after(() => cleanup(runtime))
+  for (const file of ['run.sh', 'bin/odk-shell', 'src/service.js', 'package.json']) {
+    const candidate = makeCompleteRelease(runtime, path.basename(file))
+    assert.equal(validateRuntimeComposition(candidate).ok, true)
+    const entry = path.join(candidate, file)
+    const outside = path.join(runtime.root, path.basename(file))
+    fs.renameSync(entry, outside)
+    assert.equal(validateRuntimeComposition(candidate).ok, false, file + ' missing')
+    fs.symlinkSync(outside, entry)
+    assert.equal(validateRuntimeComposition(candidate).ok, false, file + ' external')
+    fs.unlinkSync(entry)
+    fs.mkdirSync(entry)
+    assert.equal(validateRuntimeComposition(candidate).ok, false, file + ' directory')
   }
 })
 
-test('renderer browser dependencies must exist inside the candidate release', (t) => {
+test('a release cannot start a missing or nonexecutable native Shell', t => {
   const runtime = makeRuntime()
   t.after(() => cleanup(runtime))
-  const candidate = makeCompleteRelease(runtime, 'candidate')
-  const renderer = path.join(candidate, 'src', 'renderer')
-  const bundle = path.join(candidate, 'node_modules', 'markdown-it', 'dist', 'browser', 'markdown-it.umd.min.js')
-  fs.writeFileSync(path.join(renderer, 'index.html'), '<script src="../../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"></script>')
-  assert.deepEqual(validateRuntimeComposition(candidate), { ok: false, reason: 'renderer script is missing or outside the candidate release' })
-  fs.mkdirSync(path.dirname(bundle), { recursive: true })
-  const outside = path.join(runtime.root, 'outside.js')
-  fs.writeFileSync(outside, 'browser bundle')
-  fs.symlinkSync(outside, bundle)
-  assert.equal(validateRuntimeComposition(candidate).ok, false)
-  fs.unlinkSync(bundle)
-  fs.writeFileSync(bundle, 'browser bundle')
-  assert.deepEqual(validateRuntimeComposition(candidate), { ok: true })
+  const candidate = makeCompleteRelease(runtime, 'without-execute-bit')
+  for (const name of ['bin/odk-shell', 'run.sh']) {
+    const file = path.join(candidate, name)
+    fs.chmodSync(file, 0o644)
+    assert.equal(validateRuntimeComposition(candidate).ok, false)
+    fs.chmodSync(file, 0o755)
+    assert.equal(validateRuntimeComposition(candidate).ok, true)
+  }
 })
 
 test('user migrations are idempotent and base migration never enables experiments', () => {
@@ -332,7 +318,7 @@ test('a candidate missing the required Personal Agent integration is rejected', 
   const runtime = makeRuntime()
   try {
     const candidate = makeRelease(runtime, 'candidate')
-    makeRenderer(candidate)
+    makeNativeShell(candidate)
     assert.deepEqual(validateRuntimeComposition(candidate), {
       ok: false,
       reason: 'required Personal Agent integration is missing',
@@ -379,7 +365,7 @@ test('a candidate missing a required component records it and leaves the active 
   try {
     const stable = makeCompleteRelease(runtime, 'stable')
     const candidate = makeRelease(runtime, 'candidate')
-    makeRenderer(candidate)
+    makeNativeShell(candidate)
     fs.symlinkSync(stable, runtime.activeLink)
 
     const result = activateRelease({
@@ -394,35 +380,6 @@ test('a candidate missing a required component records it and leaves the active 
     assert.equal(result.reason, 'required Personal Agent integration is missing')
     assert.equal(currentRelease(runtime), 'stable')
     assert.equal(readRuntimeState(runtime).lastUpdate.reason, 'required Personal Agent integration is missing')
-  } finally {
-    fs.rmSync(runtime.root, { recursive: true, force: true })
-  }
-})
-
-
-test('a plugin manifest that declares more than the schema version is still supported', () => {
-  // A built-in tile states the smallest cell it reads at, so its manifest carries
-  // a `minCell` beside the schema version. A release gate that only recognises the
-  // two-key form would refuse every release this branch builds, which is exactly
-  // what it did.
-  const runtime = makeRuntime()
-  try {
-    const release = makeCompleteRelease(runtime, 'with-min-cell')
-    const plugin = path.join(release, 'src', 'renderer', 'plugins', 'tile.js')
-    fs.writeFileSync(plugin, "id: 'odk.tile.test', manifest: { schemaVersion: 1, minCell: 186 }", 'utf8')
-    assert.deepEqual(validateRuntimeComposition(release), { ok: true })
-
-    fs.writeFileSync(plugin, "id: 'odk.tile.test', manifest: { minCell: 186 }", 'utf8')
-    assert.deepEqual(validateRuntimeComposition(release), { ok: false, reason: 'renderer plugin manifest is missing or unsupported' },
-      'a manifest without the schema version is still refused')
-
-    fs.writeFileSync(plugin, "id: 'odk.tile.test', manifest: { schemaVersion: 1, minCell: 186 }", 'utf8')
-    const builtIns = path.join(__dirname, '../src/renderer/plugins')
-    for (const name of fs.readdirSync(builtIns).filter(name => name.endsWith('.js'))) {
-      fs.copyFileSync(path.join(builtIns, name), path.join(path.dirname(plugin), name))
-    }
-    assert.deepEqual(validateRuntimeComposition(release), { ok: true },
-      'all current built-in plugin entry modules must pass the release gate')
   } finally {
     fs.rmSync(runtime.root, { recursive: true, force: true })
   }

@@ -5,6 +5,13 @@ export function validStopTurn(frame) {
     && Object.keys(frame).every(key => ['v', 'type', 'ownerTurnId'].includes(key))
 }
 
+// A request ID lets newer displays distinguish a refusal from an idle
+// heartbeat. The original two-field toggle stays valid.
+export function validToggle(frame) {
+  return Object.keys(frame).every(key => ['v', 'type', 'requestId'].includes(key))
+    && (frame.requestId === undefined || typeof frame.requestId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(frame.requestId))
+}
+
 // Bound each JSON line separately. Pause the transport while an async handler runs.
 /** @param {import('node:stream').Duplex} stream @param {(frame:any)=>any} handle @param {{maxFrame?:number|(()=>number),maxBatch?:number}} [options] */
 export function readFrames(stream, handle, { maxFrame = 4096, maxBatch = 131072 } = {}) {

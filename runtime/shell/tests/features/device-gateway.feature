@@ -4,7 +4,7 @@ Feature: Shared Bridge device access
   # Lifecycle: Bridge owns the serial worker; Shell source and App own only their client subscriptions.
   # Layout: existing App surface; no desktop Cell or page order changes.
   # Typography/theme: semantic tokens, 14px minimum, no icon required.
-  # Evidence: Bridge contracts, actual Electron themes, and separately authorized CM5 checks.
+  # Evidence: Bridge contracts, native theme checks, and separately authorized CM5 checks.
 
   Scenario: Devices shares the existing Remote client
     Given the Remote Link plugin supplies one Bridge client
@@ -39,17 +39,6 @@ Feature: Shared Bridge device access
     Then Remote Control uses a service glyph
     And no device glyph identifies Remote Control
     And no gamepad glyph appears in the State Bar
-
-  Scenario: The Devices fixture freezes its renderer baselines
-    Given the Devices Electron fixture reads the renderer skeleton and Liquid Glass SDK
-    When a contributor changes either frozen source file
-    Then a host contract reports the stale pin before the Electron fixture runs
-
-  Scenario: Devices fixture retains the Personal Agent bridge
-    Given the Devices native fixture uses the current Shell preload
-    When the renderer requests Agent status and consumer readiness
-    Then both requests reach the fixture handlers
-    And no graphical window is required to verify this interface
 
   Scenario: No device selection
     Given no Bridge gateway configuration exists

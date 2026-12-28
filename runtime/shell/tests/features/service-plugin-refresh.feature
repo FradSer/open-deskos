@@ -62,7 +62,7 @@ Feature: A Service Plugin's data keeps arriving for as long as the service does
 
   Scenario: Shell services stop when the application quits
     Given the Shell has started its Remote, Hydra, and service sources
-    When Electron emits before-quit
+    When the desktop service receives a shutdown request
     Then each source stops exactly once
 
   Scenario: Failed Futu listener release retains cleanup ownership
@@ -93,7 +93,7 @@ Feature: A Service Plugin's data keeps arriving for as long as the service does
 
   Scenario: Replacement coordinators preserve service delivery
     Given default or independent refresh, notification, and frame status plugins
-    When the Shell selects them through its existing Main composition
+    When the Shell selects them through its desktop service composition
     Then refreshes retain provider order and reconcile Open DeskOS Data readings
     And a failed provider or diagnostic does not silence another provider
     And overlapping refresh requests share the active operation

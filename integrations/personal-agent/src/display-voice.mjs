@@ -91,6 +91,11 @@ export function createDisplayVoice({send,record,onLevel=(_level)=>{},startTimeou
   if(closed||!lease||frame.requestId!==lease.requestId)return true
   if(frame.type==='voice_started') {
    if(lease.phase!=='waiting')return true
+   if(frame.v===1&&frame.accepted===false) {
+    active=undefined;clear(lease)
+    lease.refused(['configuration','busy'].includes(frame.reason)?frame.reason:'unavailable')
+    return true
+   }
    if(frame.v!==1||frame.accepted!==true||!uuid(frame.leaseId)||!exact(frame,['v','type','requestId','leaseId','accepted'])){observe(abort(lease,'protocol'),lease);return true}
    clearTimeout(lease.startTimer);lease.id=frame.leaseId;acquire(lease);return true
   }
@@ -109,12 +114,12 @@ export function createDisplayVoice({send,record,onLevel=(_level)=>{},startTimeou
   if(frame.v!==1||!exact(frame,shape)||typeof frame.accepted!=='boolean'||(frame.accepted===false&&!['cancelled','microphone','unavailable','timeout','protocol','invalid_audio'].includes(frame.reason))||(frame.accepted===true&&lease.phase!=='finishing')){observe(abort(lease,'protocol'),lease);return true}
   void retire(lease,false).catch(()=>{});return true
  }
- return {onFrame,async toggle() {
+ return {onFrame,async toggle(refused=(_reason)=>{}) {
   if(closed||retiring)return false
   if(active){if(active.phase==='waiting')await abort(active);else upload(active);return true}
   if(lastStatus==='recording'){try{await send({v:1,type:'toggle'});return true}catch{return false}}
   if(!['idle','error'].includes(lastStatus))return false
-  const lease={requestId:randomUUID(),id:undefined,phase:'waiting',recording:undefined,cleaning:undefined,startTimer:undefined,captureTimer:undefined,resultTimer:undefined,stopRequested:false}
+  const lease={requestId:randomUUID(),refused,id:undefined,phase:'waiting',recording:undefined,cleaning:undefined,startTimer:undefined,captureTimer:undefined,resultTimer:undefined,stopRequested:false}
   active=lease
   lease.startTimer=setTimeout(()=>observe(abort(lease,'timeout'),lease),startTimeoutMs);lease.startTimer.unref?.()
   try{await send({v:1,type:'voice_start',requestId:lease.requestId});return true}catch{await abort(lease,'unavailable');return false}

@@ -1,6 +1,6 @@
 # Preserved P4+C6 research
 
-This directory keeps the earlier ESP32-P4 UI/HID/audio host and ESP32-C6 Wi-Fi/ESP-NOW research. The active product is in [PRODUCT.md](../../PRODUCT.md) and the [Electron Shell](../../runtime/shell/README.md). This research does not set active product or release requirements.
+This directory keeps the earlier ESP32-P4 UI/HID/audio host and ESP32-C6 Wi-Fi/ESP-NOW research. The active product is in [PRODUCT.md](../../PRODUCT.md) and the [MyGo Shell](../../runtime/shell/README.md). This research does not set active product or release requirements.
 
 ## Read by task
 

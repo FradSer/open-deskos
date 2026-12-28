@@ -32,22 +32,16 @@ test('resolves a development checkout root from a nested start', () => {
   }
 })
 
-test('a partial checkout never borrows design tokens or integrations from a parent', t => {
+test('a partial checkout never borrows native assets or integrations from a parent', t => {
   const tree = makeTree(['runtime/shell/package.json', 'peripherals/esp32-p4-camera/README.md',
     'candidate/runtime/shell/package.json', 'integrations/personal-agent/src/main.mjs'])
   t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
   const root = path.join(tree, 'candidate')
   const shell = path.join(root, 'runtime/shell')
-  for (const file of ['tests/check_tokens.mjs', 'tests/helpers/repo-root.js', 'src/shell-layout.js',
-    'src/renderer/shell.css', 'uno.config.mjs']) {
-    fs.cpSync(path.join(__dirname, '..', file), path.join(shell, file))
-  }
-  fs.writeFileSync(path.join(shell, 'package.json'), '{}')
-  fs.copyFileSync(path.join(findRepositoryRoot(), 'DESIGN.md'), path.join(tree, 'DESIGN.md'))
-  const check = () => spawnSync(process.execPath, ['tests/check_tokens.mjs'], { cwd: shell, encoding: 'utf8' })
-  assert.equal(check().status, 1)
-  fs.copyFileSync(path.join(tree, 'DESIGN.md'), path.join(root, 'DESIGN.md'))
-  assert.equal(check().status, 0)
+  const colors = 'runtime/shell/assets/appearance.json'
+  fs.mkdirSync(path.join(tree, 'runtime/shell/assets'))
+  fs.copyFileSync(path.join(__dirname, '../assets/appearance.json'), path.join(tree, colors))
+  assert.equal(fs.existsSync(path.join(findRepositoryRoot(shell), colors)), false)
   assert.equal(findRepositoryRoot(shell), root)
   assert.equal(fs.existsSync(integrationPath('personal-agent/src/main.mjs', shell)), false)
 })
@@ -114,39 +108,28 @@ test('a nested release loads its own integrations and records its own source', a
   assert.throws(() => integrationPath('agent-gateway/server.cjs', path.join(release, 'tests')), /repository root not found/)
 })
 
-test('the smoke, configuration and matrix checks ignore the working directory and outer checkout', t => {
+test('the packaged configuration and Android checks ignore the working directory and outer checkout', t => {
   const tree = makeTree(['.github/workflows/nightly-matrix.yml', 'releases/candidate/runtime/shell/package.json',
     'releases/candidate/runtime/android/app/old.js', 'releases/candidate/android/app/bridge.js'])
   t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
   const release = path.join(tree, 'releases/candidate')
   fs.writeFileSync(path.join(release, 'release.json'), '{"schemaVersion":1,"id":"candidate"}')
-  for (const name of ['tests/check_tokens.mjs', 'tests/config-inventory.test.js', 'tests/surface-matrix.test.js',
-    'tests/helpers/surface-matrix.js', 'tests/helpers/repo-root.js', 'src/shell-layout.js', 'src/renderer/shell.css',
-    'package.json', 'uno.config.mjs', 'docs/CONFIGURATION.md']) {
+  for (const name of ['tests/config-inventory.test.js', 'tests/helpers/repo-root.js', 'src/shell-layout.js', 'package.json', 'docs/CONFIGURATION.md']) {
     fs.cpSync(path.join(__dirname, '..', name), path.join(release, name))
   }
-  const design = path.join(release, 'DESIGN.md')
-  fs.copyFileSync(path.join(findRepositoryRoot(), 'DESIGN.md'), design)
   const run = (...args) => {
     const env = { ...process.env }
     delete env.NODE_TEST_CONTEXT
     return spawnSync(process.execPath, args, { cwd: tree, env, encoding: 'utf8', timeout: 15000 })
   }
-  const smoke = path.join(release, 'tests/check_tokens.mjs')
-  fs.writeFileSync(path.join(tree, 'DESIGN.md'), 'stale design')
-  const tokens = run(smoke)
-  assert.equal(tokens.status, 0, tokens.stdout + tokens.stderr)
   assert.equal(androidPath('app/bridge.js', release), fs.realpathSync(path.join(release, 'android/app/bridge.js')))
   assert.throws(() => androidPath('app/old.js', release), /ENOENT/)
-  fs.renameSync(design, path.join(tree, 'DESIGN.md'))
-  assert.equal(run(smoke).status, 1)
-  const result = run('--test', '--test-name-pattern=the package and workflow|inventory marks the values',
-    path.join(release, 'tests/surface-matrix.test.js'), path.join(release, 'tests/config-inventory.test.js'))
+  const result = run('--test', '--test-name-pattern=inventory marks the values', path.join(release, 'tests/config-inventory.test.js'))
   assert.equal(result.status, 0, result.stdout + result.stderr)
 })
 
 test('a flat release ignores the outer Git tree, Console fixture and Widget assembler', t => {
-  const tree = makeTree(['repo/.git/HEAD', 'repo/releases/candidate/src/main.js', 'repo/releases/candidate/package.json',
+  const tree = makeTree(['repo/.git/HEAD', 'repo/releases/candidate/src/service.js', 'repo/releases/candidate/package.json',
     'repo/releases/candidate/peripherals/esp32-p4-camera/README.md', 'repo/releases/candidate/tests/entry.cjs',
     'repo/releases/candidate/src/plugins/readings/futu.js', 'pi-packages/packages/open-deskos/fixtures/control-v2.json'])
   t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
@@ -179,13 +162,12 @@ test('a flat release ignores the outer Git tree, Console fixture and Widget asse
   assert.deepEqual(buildPortfolioDrafts().map(draft => draft.html), ['release', 'release'])
 })
 
-for (const file of ['agent-home.cjs', 'agent-task-pipeline.cjs', 'futu-service-electron.cjs', 'hydra-espnow-main.cjs',
+for (const file of ['agent-task-pipeline.cjs',
   'hydra-espnow.test.js', 'hydra-overview-parity.test.js', 'pi-sessions-source.test.js']) {
   test(`${file} resolves acceptance inputs from its own artifact`, () => {
     const source = fs.readFileSync(path.join(__dirname, file), 'utf8')
     assert.doesNotMatch(source, /['"](?:\.\.\/){2,}(?:integrations|peripherals)\//)
     assert.match(source, /integration(?:URL|Path)\(['"](?:personal-agent|agent-gateway|remote-bridge)\//)
-    if (file === 'agent-home.cjs') assert.match(source, /reportSource\(__dirname\)/)
   })
 }
 
@@ -231,7 +213,7 @@ test('browser provisioning checks consume the flat release integration', { skip:
 })
 
 for (const sealed of [false, true]) test(`Android source checks use the ${sealed ? 'sealed release' : 'checkout'} boundary`, () => {
-  const relative = 'app/src/main/assets/host/odk-bridge.js'
+  const relative = 'app/src/main/AndroidManifest.xml'
   const source = (sealed ? 'android/' : 'runtime/android/') + relative
   const root = makeTree([
     sealed ? 'scripts/cm5-install.sh' : 'runtime/shell/package.json',

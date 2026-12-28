@@ -1,16 +1,20 @@
 Feature: Open DeskOS Widget and App design-development skill
   Scenario: Skill checks run inside an immutable CM5 release
-    Given a release containing release.json, tests, and its own .agents skill tree
+    Given a release containing release.json, package.json, tests, and its own .agents skill tree
     And no repository-level skill tree exists above the release
     When the release preflight runs the Widget and App skill tests
-    Then all skill checks pass using only the packaged skill tree
+    Then all skill checks use the local package scripts and packaged skill tree
+    And checkout-only source pointers do not require a second copy of the repository
+
   Scenario: The skill routes work to the correct product surface
     Given a request to design or develop an Open DeskOS Widget or App
     When the skill starts
     Then it distinguishes trusted built-in plugins from installable user applications
     And it distinguishes display-only Widgets from interactive Apps
     And it reads the authoritative runtime guide for the selected surface
-    And built-in plugins use Shell semantic tokens while installable packages carry a self-contained palette
+    And built-in views use the MyGo palette and native controls
+    And installed desktop packages receive the Appearance Context in an opaque frame
+    And Android uses the shared desk with the mobile transport
     And it does not include Git commit or CM5 deployment operations
 
   Scenario: Widget and App implementation incorporates interface disciplines
@@ -39,9 +43,17 @@ Feature: Open DeskOS Widget and App design-development skill
     And useful headings stay at the shared inset above independently centered readings
 
   Scenario: Verification separates shared rendering from host acceptance
-    Given a Widget supports four inherited themes on Linux, Windows, and macOS
+    Given a Widget supports System, Pixel, Instrument, Border Beam and Liquid Glass
     When the agent verifies the final candidate
     Then it uses affected checks before applicable shared delivery gates
-    And native captures require current-frame acknowledgement and actual pixels
+    And native captures require inspection of the actual saved frame
+    And Android status and navigation bar icons remain visible across theme changes
     And fixture, host, live-source, and physical-input evidence remain distinct
     And a focused rerun cannot clear a failed complete gate
+
+  Scenario: Verification commands belong to the current Shell
+    Given the guide lists native layout, capture, build and acceptance commands
+    When the skill checks read the Shell package scripts
+    Then every documented pnpm command has a matching script
+    And fixture previews stay separate from window and device evidence
+    And internal skill links and their named sections resolve without checkout files

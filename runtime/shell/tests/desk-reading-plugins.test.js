@@ -12,7 +12,7 @@ test('a declared reading joins Open DeskOS Data, withdraws on disable and uses i
     'desk.catalog': { create: () => ({ list: async () => [] }) },
     'desk.data': { create: createShellOdkData, smokeMode: true },
   } })
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.source.fixture', name: 'Fixture reading', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: port }] }, create() {
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.source.fixture', name: 'Fixture reading', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: port }] }, create() {
     const current = ++generation
     return { ports: { [port]: [{ id: 'odk.tile.fixture', label: 'Fixture', kind: 'tile', read: async () => ({ state: 'live', value: { generation: current } }) }] } }
   } })

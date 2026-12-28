@@ -1,5 +1,4 @@
 import { test } from 'node:test'
-import { readFileSync, existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { resolveHomeTemplate as resolveCurrentTemplate, homeTemplateVariables, compileHomeSelection, homeFactVariables as rawHomeFactVariables, generateHomeSelection as rawGenerateHomeSelection, rebindHomeSelection } from '../src/home-template.mjs'
 // Display-mechanics tests opt out of the owner's default Pi privacy policy.
@@ -878,21 +877,11 @@ test('finite selections preserve nine and sixteen chosen sources within the exis
   })
 })
 
-test('compiled facts preserve the actual Shell icon and first-label token grouping', () => {
-  const paths = ['../../../runtime/shell/src/renderer/plugins/dashboard-page.js', '../../../src/renderer/plugins/dashboard-page.js'].map(path => new URL(path, import.meta.url)).filter(path => existsSync(path))
-  assert.equal(paths.length, 1, 'one supported Shell source layout')
-  const renderer = readFileSync(paths[0], 'utf8')
-  const start = renderer.indexOf('const leading = segment.text.match(')
-  const end = renderer.indexOf('token.append(glyph)', start)
-  assert(start >= 0 && end > start)
-  const firstToken = new Function('segment', renderer.slice(start, end) + 'return prefix')
+test('compiled facts preserve the ordered source icons and full text supplied to the Shell', () => {
   const readings = [source('futu', 'portfolio', { todayChangePercent: -0.82 }), source('weather', 'weather', { temperatureC: 25 })]
   const output = resolveHomeTemplate(selectFacts(readings, 0, 1), readings)
-  for (const segment of output.items[0].segments) {
-    const prefix = firstToken(segment)
-    assert.equal(typeof prefix, 'string')
-    if (prefix) assert.ok(segment.text.startsWith(prefix), `${prefix} must start ${segment.text}`)
-  }
+  assert.equal(output.items[0].segments.map(segment => segment.text).join(''), output.items[0].text)
+  assert.deepEqual(output.items[0].segments.map(segment => segment.text.trimStart().split(/\s+/)[0]), ['Today', 'Temperature'])
   assert.deepEqual(output.items[0].segments.map(segment => segment.icon), ['portfolio', 'weather'])
   assert.equal(output.items[0].segments[0].text.endsWith(' and '), true)
   assert.equal(output.items[0].text, 'Today change is -0.82% and Temperature is 25.00°C.')

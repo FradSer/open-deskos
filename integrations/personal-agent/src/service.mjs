@@ -369,8 +369,13 @@ export class PersonalAgentService {
     this.drainRemote()
   }
 
+  // Input can be reserved before the public state leaves idle.
+  get inputHeld() {
+    return this.closed || this.starting || Boolean(this.watch?.responding)
+  }
+
   async toggle() {
-    if (this.closed || this.starting || this.watch?.responding) return
+    if (this.inputHeld) return
     if (this.status.state === 'recording') return this.finish()
     if (!['idle', 'error'].includes(this.status.state)) return
     this.starting = true
@@ -417,7 +422,7 @@ export class PersonalAgentService {
 
   /** Reserve synchronously before a remote display receives capture permission. */
   reserveRemoteRecording(recording,requestStop,applications = undefined,requestCancel = undefined) {
-    if(this.closed || this.starting || this.watch?.responding || !['idle','error'].includes(this.status.state))return false
+    if(this.inputHeld || !['idle','error'].includes(this.status.state))return false
     this.replyFrame={}
     this.recording=recording
     this.remoteRecording={recording,requestStop,applications,requestCancel}
@@ -485,7 +490,7 @@ export class PersonalAgentService {
   /** Submit a typed turn through the same resident session as voice. */
   sendText(text, replyTo = undefined, applications = undefined) {
     if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 3000
-      || this.closed || this.starting || this.watch?.responding || !['idle', 'error'].includes(this.status.state)) return false
+      || this.inputHeld || !['idle', 'error'].includes(this.status.state)) return false
     let reply
     try { if(replyTo!==undefined) { if(!this.remote) return false;reply=this.remote.beginReply(replyTo,text.trim()) } }catch{return false}
     this.pending = this.submitTurn({ text: text.trim(), reply, applications })

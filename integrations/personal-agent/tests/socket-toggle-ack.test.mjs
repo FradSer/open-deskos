@@ -151,6 +151,13 @@ test('authenticated socket teardown releases native login ownership before anoth
       assert.equal(typeof releaseRuntime, 'function', 'login reached the initial native runtime boundary')
     }
     assert.equal(piConfig.busy, true)
+    const other = await peer(), requestId = randomUUID()
+    const replyToToggle = once(other, 'data')
+    other.write(JSON.stringify({ v: 1, type: 'toggle', requestId }) + '\n' + JSON.stringify({ v: 1, type: 'status' }) + '\n')
+    const [response] = await replyToToggle
+    const status = JSON.parse(response.toString().split('\n')[0])
+    assert.deepEqual(status, { ...service.status, toggleRefusal: { requestId, reason: 'configuration' } })
+    assert.equal(service.status.toggleRefusal, undefined)
     owner.destroy()
     await ownerClosed
     releaseRuntime?.()

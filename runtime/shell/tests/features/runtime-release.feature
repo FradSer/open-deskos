@@ -131,24 +131,24 @@ Feature: Immutable runtime release deployment
     Then they resolve that integration inside the same artifact
     And they do not depend on an ambient checkout outside the release
     And a missing Remote Bridge module cannot select an older copy outside the release
-    And the Hydra Main check loads the same Remote Bridge
+    And the Hydra service check loads the same Remote Bridge
     And the User App and Portfolio checks use the Widget components from the same artifact
     And the host receipt includes the Widget components and Hydra headers that those checks use
-    And it includes the packaged Android bridge and P4 contract sources
+    And it includes the packaged Android manifest and P4 contract sources
 
   Scenario: Acceptance starts in an unrelated working directory
-    Given the release has its own design tokens and configuration inventory
-    And the enclosing checkout contains a different design and workflow
-    When the operator checks the tokens, configuration and matrix from another directory
+    Given a release with native assets and a configuration inventory
+    And the enclosing checkout contains a different appearance and workflow
+    When the operator checks configuration and the test matrix from another directory
     Then each check reads the selected artifact
-    And the smoke check fails if the selected design is missing
+    And missing appearance data cannot resolve to the enclosing checkout
 
-  Scenario: A minimal release has no peripheral source tree
-    Given the release has package metadata and a design file
-    And a nested checkout contains an unrelated Android bridge
-    When the operator checks the Shell colors and Android bridge
-    Then the color check runs without the camera sources
-    And Android checks use only the bridge in the release
+  Scenario: A partial release cannot use unrelated source files
+    Given a release with package metadata
+    And an enclosing checkout with its own Android source tree
+    When the operator checks the Android manifest
+    Then the check uses only the release source tree
+    And a missing or external tree fails the check
 
   Scenario: Host preflight follows the Shell and its integration inputs
     Given a checkout and a flat release contain the same Shell, Personal Agent, Remote Bridge, Agent Gateway and Service Runtime inputs
@@ -183,7 +183,7 @@ Feature: Immutable runtime release deployment
   Scenario: Candidate production dependencies load before activation
     Given a release with pnpm-linked production dependencies
     When a required transitive package is missing from the candidate
-    Then release dependency validation under the candidate Electron browser process fails with the missing module diagnostic
+    Then Node service dependency validation fails with the missing module diagnostic
     And validation runs before graphical smoke and activation
     And a complete dependency tree passes without contacting external services
 
@@ -197,7 +197,7 @@ Feature: Immutable runtime release deployment
     Given a candidate with its direct production package inside the release
     And a required transitive package is available only through <source>
     When release dependency validation loads the production dependency tree
-    Then both Node and the candidate Electron browser process reject the release
+    Then Node rejects the release
     And a loaded external transitive module is reported by its real path
     And a runtime that ignores NODE_PATH reports the missing module instead
 
@@ -206,24 +206,74 @@ Feature: Immutable runtime release deployment
       | an ambient NODE_PATH directory |
       | an external pnpm symlink       |
 
-  Scenario: Renderer dependencies are sealed inside the candidate
-    Given a candidate whose renderer loads a local Markdown browser bundle
-    When that script is missing or resolves outside the candidate
+  Scenario: The host receipt covers the native UI
+    Given a candidate has a Go module, native files and Node services
+    When either the Go or Node suite fails
+    Then no receipt is issued
+    And any change to Go sources, embedded assets or module files invalidates the previous receipt
+    And local build output does not change the digest
+
+  Scenario: Native build inputs stay separate from local executables
+    Given the checkout contains Go tests compiled in their package directories
+    And the source includes the package frame, Pixel fonts and avatar assets
+    When the host checks the receipt and stages a release
+    Then the receipt and the release include the native build inputs
+    And neither includes a local command or test executable
+    And the installer preserves the staged target binary and dependencies
+
+  Scenario: The staging host builds only the target binary
+    Given a checkout has an unrelated host executable and a valid receipt
+    When the operator stages the release for CM5
+    Then the host cross-compiles a new Linux arm64 executable from the candidate
+    And the executable version matches the Shell package in this checkout
+    And it transfers only that executable into the candidate bin directory
+    And the candidate contains the desktop fonts, layout and icon assets
+    And a build failure prevents installation and removes temporary output
+
+  Scenario: Generated desktop output stays on the build host
+    Given a checkout contains local previews, coverage, logs and test executables
+    And generated scripts from a previous desktop build remain in the retired renderer directory
+    When the operator stages the checkout or copies the Shell into a release
+    Then the release excludes that generated output
+    And those old scripts do not change the native host receipt
+    And it keeps the candidate executable, dependencies and runtime assets
+
+  Scenario: The kiosk user runs the installer
+    Given the installer already runs as the kiosk user
+    When it locates Node and runs package commands
+    Then it uses the kiosk environment and the declared pnpm wrapper
+    And it does not invoke runuser
+
+  Scenario: Standalone Linux verification checks the runtime libraries
+    Given Linux has an incompatible GTK version or no WebKitGTK 6
+    When the updater runs preflight or the operator verifies a sealed release
+    Then the library check fails before the native smoke test
+    And a macOS verification does not load Linux libraries
+
+  Scenario: Another staging run already owns the target directory
+    Given a staging ID belongs to an active publication
+    When the host cannot reserve the staging directory
+    Then it removes only its local scratch build
+    And no remote cleanup runs
+
+  Scenario: The native Shell and Node services belong to one release
+    Given a candidate has an executable, a launcher and a service entry
+    When any entry is missing, outside the candidate or inaccessible
     Then composition validation rejects the candidate
-    And an installed browser bundle inside the candidate passes
+    And a version or architecture mismatch fails device preflight
+
+  Scenario: Native startup cannot modify a sealed release
+    Given a release has a prebuilt binary and an installed Node service
+    When a launcher starts a normal or kiosk window
+    Then it uses that release as the Shell root and keeps each argument
+    And it does not build assets or download programs
+    And smoke and version checks do not read local configuration
+    And smoke requires a successful exit with the native success marker
 
   Scenario: A candidate carries the required Personal Agent and Hosted Pi components
     Given a candidate whose release contains the voice integration, its service units, and its installed production dependencies
     When composition validation runs
     Then the candidate passes with both required components present
-
-  Scenario: Shared reading typography does not declare a plugin
-    Given a candidate contains the current built-in renderer plugins
-    And the shared reading typography script loads before its consumers
-    When composition validation runs
-    Then all plugin entry modules declare manifest schema version 1
-    And the shared typography helper lives in the WeRead support directory
-    And the candidate passes without exempting any plugin from validation
 
   Scenario: A candidate missing a required component is rejected
     Given a candidate without the voice integration
@@ -245,8 +295,8 @@ Feature: Immutable runtime release deployment
     Given a staged candidate release
     And a kiosk user with an active graphical session
     When the updater runs release preflight
-    Then the Electron verifier inherits the session display
-    And Electron tests connect to the kiosk user's D-Bus session
+    Then the native verifier inherits the session display
+    And MyGo tests connect to the kiosk user's D-Bus session
     And activation never depends on ambient SSH environment variables
 
   Scenario: Staged candidate carries its repository-local workflow sources
@@ -259,9 +309,9 @@ Feature: Immutable runtime release deployment
     And preflight never reads ambient copies outside the candidate
 
   Scenario: Complete preflight has a separate aggregate command budget
-    Given the complete reference CM5 test command previously passed in 3051 seconds
+    Given the device checks the native binary and production dependencies
     When the updater runs all preflight checks before activation
-    Then the aggregate command has a 3600-second limit
+    Then the aggregate command has a 900-second limit
     And post-activation verification keeps its 60-second limit and single attempt
     And individual test and smoke deadlines remain unchanged
 
@@ -273,9 +323,9 @@ Feature: Immutable runtime release deployment
     And the previous release is restored and the update lock is released
 
   Scenario: A late window load cannot replace a smoke timeout
-    Given the smoke window has exceeded its 15-second load deadline
-    When its load event arrives before Electron exits
-    Then smoke reports only the original failure
+    Given the native window or service has exceeded the smoke deadline
+    When a late frame appears before the native process exits
+    Then smoke exits with failure and omits ODK_SHELL_SMOKE_OK
 
   Scenario: A portable test host lacks the CM5 command supervisor
     Given a test host without GNU coreutils timeout on PATH

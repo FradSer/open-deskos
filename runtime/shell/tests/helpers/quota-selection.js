@@ -19,11 +19,11 @@ async function install(root, env, { signal } = {}) {
   const keys = crypto.generateKeyPairSync('ed25519')
   const keyring = path.join(root, 'quota-publishers.json')
   fs.writeFileSync(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: selected, hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: selected, hosts: ['shell-service'],
   } } }))
   env.ODK_NATIVE_KEYRING = keyring
   const command = args => run(process.execPath, [path.resolve(__dirname, '../../scripts/odk-plugin-cli.js'), 'native', ...args],
-    { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, signal })
+    { env, signal })
   const bundle = (pluginId, version = '2.0.0') => {
     assert.ok(selected.includes(pluginId))
     const source = pluginId.replace('odk.source.', '')

@@ -33,10 +33,8 @@ test('runtime stop retains ownership of an installation waiting for verification
   const module = { exports: {} }
   vm.runInNewContext(syncFs.readFileSync(source, 'utf8'), { module, require: id => overrides[id] || actualRequire(id), process, console })
   await module.exports.startUserAppSystem({
-    app: { once() {} },
-    ipcMain: { handle: (id, callback) => handlers.set(id, callback), removeHandler: id => handlers.delete(id) },
-    protocol: { handle() {}, unhandle() {} },
-    BrowserWindow: { getAllWindows: () => [{ webContents: { send() { notifications++ } } }] },
+    ipc: { handle: (id, callback) => handlers.set(id, callback), removeHandler: id => handlers.delete(id) },
+    broadcast() { notifications++ },
     env: { ODK_WORKSPACE: workspace }, onCleanup: cleanup => cleanups.push(cleanup),
   })
   const installing = handlers.get('odk-user-apps-dispatch')(null, { command: 'install', appId: 'counter' })
@@ -58,7 +56,6 @@ test('runtime stop retains ownership of an installation waiting for verification
 async function runtime({ content = () => new Response('Content'), syncPackages = async () => {}, hosted = false,
   startupSync = false, verifierClose = async () => {}, replacement = false } = {}) {
   const handlers = new Map()
-  const routes = new Map()
   const cleanups = []
   let control, installs = 0, publishes = 0, notifications = 0, closes = 0, providerReleases = 0
   const overrides = {
@@ -77,12 +74,11 @@ async function runtime({ content = () => new Response('Content'), syncPackages =
   }
   const module = { exports: {} }
   vm.runInNewContext(syncFs.readFileSync(source, 'utf8'), {
-    module, require: id => overrides[id] || actualRequire(id), process, console, Response,
+    module, require: id => overrides[id] || actualRequire(id), process, console, Response, URL,
   })
-  const options = { app: { once() {} },
-    ipcMain: { handle: (id, callback) => handlers.set(id, callback), removeHandler: id => handlers.delete(id) },
-    protocol: { handle: (id, callback) => routes.set(id, callback), unhandle: id => routes.delete(id) },
-    BrowserWindow: { getAllWindows: () => [{ webContents: { send() { notifications++ } } }] },
+  const options = {
+    ipc: { handle: (id, callback) => handlers.set(id, callback), removeHandler: id => handlers.delete(id) },
+    broadcast() { notifications++ },
     odkData: { registry: { publish() { publishes++; return { ok: true } } }, syncPackages },
     env: {}, onCleanup: cleanup => cleanups.push(cleanup),
   }
@@ -99,10 +95,10 @@ async function runtime({ content = () => new Response('Content'), syncPackages =
     } } })
     const selectedStore = { ...overrides['./user-app-store'].createUserAppStore(), waitForVerification: verifierClose }
     host.register({ manifest: { schemaVersion: 1, id: 'odk.test.catalog', name: 'Catalog', version: '1.0.0',
-      kind: 'service', host: 'electron-main', provides: [{ interface: DESK_PORTS.catalog }], requires: [], permissions: [] },
+      kind: 'service', host: 'shell-service', provides: [{ interface: DESK_PORTS.catalog }], requires: [], permissions: [] },
     create: () => ({ ports: { [DESK_PORTS.catalog]: selectedStore } }) })
     host.register({ manifest: { schemaVersion: 1, id: 'odk.test.data', name: 'Data', version: '1.0.0',
-      kind: 'service', host: 'electron-main', provides: [{ interface: DESK_PORTS.data }], requires: [], permissions: [] },
+      kind: 'service', host: 'shell-service', provides: [{ interface: DESK_PORTS.data }], requires: [], permissions: [] },
     create: () => ({ ports: { [DESK_PORTS.data]: options.odkData }, stop() { providerReleases++ } }) })
     let definition = createDeskRuntimePlugins().find(plugin => plugin.manifest.id === 'odk.system.user-apps')
     if (replacement) {
@@ -120,7 +116,7 @@ async function runtime({ content = () => new Response('Content'), syncPackages =
     host.register(definition)
     await host.start()
   } else await module.exports.startUserAppSystem(options)
-  return { handlers, routes, control, host, stop: host ? () => host.stop() : cleanups[0],
+  return { handlers, control, host, stop: host ? () => host.stop() : cleanups[0],
     providerReleases: () => providerReleases, counts: () => ({ installs, publishes, notifications, closes }) }
 }
 
@@ -128,7 +124,7 @@ test('stopped runtime refuses retained IPC, external control, and content callba
   const f = await runtime()
   const dispatch = f.handlers.get('odk-user-apps-dispatch')
   const publish = f.handlers.get('odk-user-apps-publish')
-  const content = f.routes.get('odk-user-app')
+  const content = f.handlers.get('odk-user-apps-mount')
   await f.stop()
   for (const request of [() => dispatch(null, { command: 'install', appId: 'counter' }),
     () => f.control.dispatch({ command: 'install', appId: 'counter' }),
@@ -137,7 +133,7 @@ test('stopped runtime refuses retained IPC, external control, and content callba
     assert.equal(result.ok, false)
     assert.equal(result.error, 'application-store-unavailable')
   }
-  assert.equal((await content({ url: 'odk-user-app://app/counter/revision' })).status, 503)
+  assert.equal((await content({}, { appId: 'counter', revision: 'a'.repeat(32), frameToken: 'counter' })).error, 'application-store-unavailable')
   assert.deepEqual(f.counts(), { installs: 0, publishes: 0, notifications: 0, closes: 1 })
 })
 
@@ -145,7 +141,7 @@ for (const rejected of [false, true]) {
   test(`runtime release drains accepted content ${rejected ? 'rejection' : 'success'}`, async () => {
     const gate = deferred()
     const f = await runtime({ content: () => gate.promise })
-    const request = f.routes.get('odk-user-app')({ url: 'odk-user-app://app/counter/revision' })
+    const request = f.handlers.get('odk-user-apps-mount')({}, { appId: 'counter', revision: 'a'.repeat(32), frameToken: 'counter' })
     const result = Promise.resolve(request).then(value => ({ value }), error => ({ error }))
     let stopped = false
     const stopping = f.stop().then(() => { stopped = true })
@@ -158,10 +154,9 @@ for (const rejected of [false, true]) {
     await stopping
     assert.equal(releasedWhilePending, false)
     if (rejected) assert.equal(outcome.error, failure)
-    else assert.equal(await outcome.value.text(), 'Content')
+    else assert.equal(outcome.value.error, 'frame-inactive', 'a completed load cannot revive a closed frame')
     assert.equal(f.counts().closes, 1)
     assert.equal(f.handlers.size, 0)
-    assert.equal(f.routes.size, 0)
   })
 }
 
@@ -177,7 +172,7 @@ test('runtime release waits for verifier ownership after installation requests s
   gate.resolve()
   await stopping
   assert.equal(releasedBeforeVerifier, false)
-  assert.deepEqual(handlersBeforeVerifier, ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-publish', 'odk-user-apps-read-data'])
+  assert.deepEqual(handlersBeforeVerifier, ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-mount', 'odk-user-apps-publish', 'odk-user-apps-read-data', 'odk-user-apps-unmount'])
   assert.equal(f.handlers.size, 0)
   assert.equal(f.counts().closes, 1)
 })
@@ -190,7 +185,7 @@ test('failed catalog verification drain retains the production Host provider for
   await f.stop()
   assert.equal(f.host.list().find(record => record.manifest.id === 'odk.system.user-apps').state, 'cleanup-failed')
   assert.equal(f.providerReleases(), 0)
-  assert.deepEqual([...f.handlers.keys()].sort(), ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-publish', 'odk-user-apps-read-data'])
+  assert.deepEqual([...f.handlers.keys()].sort(), ['odk-user-apps-api', 'odk-user-apps-device', 'odk-user-apps-dispatch', 'odk-user-apps-list', 'odk-user-apps-mount', 'odk-user-apps-publish', 'odk-user-apps-read-data', 'odk-user-apps-unmount'])
   await f.stop()
   assert.equal(attempts, 2)
   assert.equal(f.providerReleases(), 1)
@@ -218,7 +213,7 @@ test('runtime release drains package data synchronization started by an accepted
 test('production Host retains the data provider until accepted runtime content settles', async () => {
   const gate = deferred()
   const f = await runtime({ content: () => gate.promise, hosted: true })
-  const request = f.routes.get('odk-user-app')({ url: 'odk-user-app://app/counter/revision' })
+  const request = f.handlers.get('odk-user-apps-mount')({}, { appId: 'counter', revision: 'a'.repeat(32), frameToken: 'counter' })
   let stopped = false
   const stopping = f.stop().then(() => { stopped = true })
   await new Promise(setImmediate)

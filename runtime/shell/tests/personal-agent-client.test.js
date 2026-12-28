@@ -127,9 +127,15 @@ test('separate home frames preserve voice replies and stale content across recon
   assert.deepEqual(client.snapshot().agents, agents)
   assert.deepEqual(client.snapshot().jev, {status:'checking'})
   assert.deepEqual(client.snapshot().judgment,{status:'ready',provider:'model',model:'synthetic/model-v1'})
+  const notice = { id: 'a6ac55a6-35b6-4747-96a4-7d31b7828934', message: 'Independent notice' }
+  update = next(frame => frame.message === 'New answer')
+  peer.write(JSON.stringify({ v: 1, type: 'status', state: 'idle', message: 'New answer',
+    notifications: [{ ...notice, secret: 'drop' }, null, { id: 7 }, { id: notice.id, message: 99 }] }) + '\n')
+  assert.deepEqual((await update).notifications, [notice])
   update = next(frame => frame.message === 'PRIVATE_DRAFT')
   peer.write(JSON.stringify({ v: 1, type: 'status', state: 'idle', ownerOnly: true, message: 'PRIVATE_DRAFT', transcript: '准备回复' }) + '\n')
   assert.equal((await update).ownerOnly, true, 'the local client preserves host privacy for remote projection')
+  assert.equal(client.snapshot().notifications, undefined, 'a later status does not reuse an old notification')
   const { projectPersonalAgentFrame } = require('../src/personal-agent-frame')
   assert.doesNotMatch(JSON.stringify(projectPersonalAgentFrame(client.snapshot())), /PRIVATE_DRAFT/)
   const quote = { text: 'PRIVATE_QUOTE', ui: { type: 'Suggestion', props: {}, children: [] } }
@@ -473,4 +479,11 @@ test('a resident Hydra projection crosses the display status frame and stays bou
   peer.write(JSON.stringify({ v: 1, type: 'briefing', briefing: { ...frame, hydra: { ...hydra, connected: false } } }) + '\n')
   await new Promise(r => setTimeout(r, 50))
   assert.equal(client.snapshot().hydra, undefined)
+})
+
+test('an owner-only notice stays off the display link', () => {
+  const { projectPersonalAgentFrame } = require('../src/personal-agent-frame')
+  const status = { state: 'idle', notifications: [{ id: 'notice', message: 'Update', secret: 'drop' }] }
+  assert.deepEqual(projectPersonalAgentFrame(status).notifications, [{ id: 'notice', message: 'Update' }])
+  assert.equal(projectPersonalAgentFrame({ ...status, ownerOnly: true }).notifications, undefined)
 })

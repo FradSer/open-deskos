@@ -110,7 +110,7 @@ test('catalog synchronization precedes refresh and cancellation prevents later a
 test('Open DeskOS Data restarts against the replacement optional source', async () => {
   const f = fixture()
   let generation = 0
-  f.host.register({ manifest: { schemaVersion: 1, id: 'odk.source.weather', name: 'Weather', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: DATA_PORTS.weather }] }, create: () => ({ ports: { [DATA_PORTS.weather]: { generation: ++generation } } }) })
+  f.host.register({ manifest: { schemaVersion: 1, id: 'odk.source.weather', name: 'Weather', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: DATA_PORTS.weather }] }, create: () => ({ ports: { [DATA_PORTS.weather]: { generation: ++generation } } }) })
   await f.host.start()
   const first = f.host.get(DESK_PORTS.data)
   assert.equal(first.sources.weather.generation, 1)
@@ -137,7 +137,7 @@ test('real Open DeskOS Data preserves published package data while rebinding bui
   f.capabilities['desk.data'].create = require('../src/odk-data').createShellOdkData
   f.catalog([{ id: 'timer', name: 'Timer', revision: 'r1', data: { fields: { remaining_seconds: { type: 'number' } } } }])
   let generation = 0
-  f.host.register({ manifest: { schemaVersion: 1, id: 'odk.source.weather', name: 'Weather', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: DATA_PORTS.weather }] }, create: () => {
+  f.host.register({ manifest: { schemaVersion: 1, id: 'odk.source.weather', name: 'Weather', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: DATA_PORTS.weather }] }, create: () => {
     const temperature = ++generation
     return { ports: { [DATA_PORTS.weather]: { refresh: async () => ({ status: 'live', current: { temperature } }) } } }
   } })

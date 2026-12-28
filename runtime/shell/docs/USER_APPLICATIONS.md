@@ -1,16 +1,33 @@
 # Installed Widgets and Apps
 
-Widgets and Apps are installed local packages. They are separate from trusted built-in plugins. The Shell owns verification and catalog state; the Agent calls its lifecycle service. Writing a draft does not install it. Widgets share grid pages; Apps own pages. There is no separate Your apps collection page.
+The desktop Shell verifies and installs local Widget and App packages.
+A Widget shares a grid page. An App owns a page.
+The MyGo desk displays each package in a separate system WebView.
+The [built-in views](AI_PLUGIN_GUIDE.md) use native MyGo controls.
+Android uses the shared native desk without the desktop package runtime.
 
 ## Author a draft
 
-Set `ODK_WORKSPACE` to the shared writable project checkout in `~/.config/odk/runtime.env` (mode 0600). Both Shell and resident Agent user units read this system configuration file; keep STT-specific settings in `perosnal-agent.env`. Restart both services after changing the workspace. For foreground development, export the variable explicitly. Create `apps/<id>/manifest.json` and `apps/<id>/index.html` under it. Application IDs use lowercase letters, digits and hyphens, start with a letter and are at most 64 characters.
+Set `ODK_WORKSPACE` to the shared writable project checkout.
+On CM5, keep this value in `~/.config/odk/runtime.env` with mode `0600`.
+The Shell and resident Agent read the setting at startup.
+For foreground development, export the variable explicitly.
+Create `apps/<id>/manifest.json` and `apps/<id>/index.html` under the workspace.
+Use up to 64 lowercase letters, digits and hyphens for the ID.
+Start with a letter.
+
+The manifest uses this format.
 
 ```json
 {"schemaVersion":1,"id":"desk-note","name":"Desk note","version":"1","kind":"widget"}
 ```
 
-`kind` is `widget` (display-only) or `app` (interactive). HTML is self-contained, up to 256 KiB; inline CSS and JavaScript are supported. No npm installation, build command, direct network requests, external assets, Node, filesystem or parent/preload API is available inside application content. Use readable text and the Open DeskOS visual language. A minimal draft HTML is:
+Use `widget` for a display and `app` for an interactive page.
+Supply one self-contained HTML file up to 256 KiB.
+Inline CSS and JavaScript are available.
+The document cannot load external assets or use Node, the filesystem or direct network requests.
+It cannot run a package manager or a build command.
+Use the Shell tokens for readable text and spacing.
 
 ```html
 <!doctype html>
@@ -30,7 +47,7 @@ The existing `service` endpoint declaration does not grant process execution.
 ## Public API data
 
 An installed package can declare fixed public HTTPS JSON sources in `api`.
-The main process retrieves data through the system bridge.
+The Shell service retrieves the declared data.
 The frame retains `connect-src 'none'` and cannot select another URL.
 
 ```json
@@ -294,7 +311,7 @@ Catalogs without this interface refuse sends. The runtime does not construct a f
 - At most eight operations can run concurrently. Requests have bounded deadlines.
 - Frame removal, grant revocation, revision replacement, and runtime shutdown prevent successful late results.
 
-The SDK retains the package sandbox. It grants no network, Node, filesystem, or Shell preload access.
+The SDK retains the package sandbox. It grants no direct access to the network, Node, the filesystem or the Shell.
 
 ## Declared Data: answerable by voice
 
@@ -339,20 +356,31 @@ when configuring owner-triggered suggestions.
 
 ## Install and manage
 
-Ask the resident Agent to install a draft, optionally specifying its desktop page and grid rectangle. The system snapshots and validates the exact bytes and starts a separate, time-bounded Electron verifier. Only a valid, visible, loadable candidate becomes installed. A verification failure leaves the installed version unchanged. At the deadline, the parent requests process termination and preserves a bounded failure from the runner's result file. Success still requires a matching normal process exit.
+Ask the resident Agent to install a draft.
+Optionally specify its desktop page and grid rectangle.
+Writing a draft alone leaves the installed version unchanged.
 
-The verifier sets private `userData` and `sessionData` paths before Electron readiness.
-Its hidden window disables background throttling and retains the existing sandbox and network restrictions.
-The window, protocol, permissions, and network restrictions use one nonpersistent session with caching disabled.
-The runner does not use default persistent session APIs.
-The parent owns temporary verification files and profile cleanup.
-The verifier writes its result file before requesting process exit in the same scheduling turn.
-Backpressure or a closed stdout channel cannot defer that exit request.
-The parent still requires actual process closure and a matching normal exit before accepting success.
+The [catalog](../src/user-app-store.js) snapshots and validates the exact manifest and HTML bytes.
+The [verification client](../src/user-app-verifier.js) runs a separate `odk-shell --verify-package` process.
+The [runner](../internal/packages/verify.go) loads the candidate in a hidden, isolated WebView without a desk, device connection or service client.
+The default deadline is eight seconds.
+The parent owns the temporary files and profile cleanup.
+It can retain a recorded failure after a timeout.
+Success requires a valid result and a matching normal exit.
+Failure leaves the installed revision unchanged.
 
-Widgets render at their persisted grid placement; Apps render on individual pages. Reinstalling an existing ID performs an **Update** and verifies the current draft again. **Rollback** verifies and restores the immediately preceding version. Successful updates retain only the active and preceding snapshots; old snapshots are pruned, with cleanup failures reported as warnings. **Remove** removes the installation, not the draft or separate user data. Installed snapshots and catalog live under `${XDG_STATE_HOME:-$HOME/.local/state}/odk/user-apps`, outside the runtime release.
+| Operation | Result |
+| --- | --- |
+| Install | Verify a new ID and add its snapshot to the catalog. |
+| Update | Verify the current draft for an installed ID and keep the previous snapshot. |
+| Rollback | Verify and restore the immediately preceding revision. |
+| Remove | Remove the installation. Keep the workspace draft and separate user data. |
 
-A fresh Shell process reads the installed catalog. Applications do not require modifying `index.html`, built-in layout or plugin registry, nor rebuilding the Shell release for each update. The runtime feature itself must first be deployed.
+After an update, the catalog removes older snapshots and reports cleanup failures as warnings.
+The catalog and snapshots live in `user-apps` under the [Shell state directory](../src/user-app-system.js).
+They remain outside the runtime release.
+A new Shell process reads that catalog.
+A package update requires no Shell rebuild.
 
 ### Runtime release
 
@@ -382,29 +410,47 @@ Inventory, geometry, updates, placement, rollback, and removal use that same des
 A disconnected origin reports an unknown outcome. It never redirects to CM5 or replays a mutation.
 No network control listener is opened. A missing Shell is reported as unavailable, not successful installation.
 
-Call `user_apps_desktop` before selecting a location. Its `pages` array includes stable IDs, one-based pager indices (Home is page 1, Reading page 3), kinds, and for grids `columns`, `rows`, and occupied built-in/user rectangles from the current measured grid.
-The values follow the split desktop and change when the panel size changes.
-Before measurement, zero columns and rows indicate unavailable placement. Only grid pages accept Widgets. Built-in cells remain reserved even when a development URL disables their plugin.
+Call `user_apps_desktop` before selecting a location.
+Its `pages` array lists stable IDs, one-based indices and page kinds.
+Grid pages include the available column and row counts and occupied rectangles.
+Use the current result for each placement.
+A zero dimension means that placement is unavailable.
+Only grid pages accept Widgets.
 
-`user_app_install` accepts optional `placement: {pageId, col, row}`. `user_app_place` requires the same placement and moves/resizes an installed Widget without changing or reverifying its revision. The renderer may remount its frame, resetting ephemeral state. Columns and rows are CSS grid line strings: `"2"` is one cell, `"2 / 5"` spans three cells. For example, `{ "pageId": "reading", "col": "1 / 3", "row": "3" }` occupies two bottom-row cells on page 3. The private protocol uses commands `desktop`, `install`, and `place`, with `appId` rather than the tools' `id` parameter.
+`user_app_install` accepts an optional `placement: {pageId, col, row}`.
+`user_app_place` requires the same fields.
+A move or resize preserves the verified revision.
+A new frame can reset the in-memory state.
+Use grid line strings for columns and rows.
+For example, `"2"` occupies one cell.
+`"1 / 3"` spans two cells.
+The placement `{"pageId":"reading","col":"1 / 3","row":"3"}` uses two bottom cells on Reading.
+The private protocol uses `desktop`, `install` and `place` with `appId`.
 
-Explicit placements outside the grid, on non-grid pages, or overlapping built-in/installed Widgets are rejected; nothing is silently overwritten or relocated. Omitted placements retain an existing Widget's location or select the first free cell. Placement survives restart, update and rollback independently of revision bytes. Existing unplaced Widgets receive free cells when listed. If there is no capacity, they remain listed with `placementError: "desktop-full"`; removal and other lifecycle operations remain available. Interactive Apps do not accept grid placement.
+The catalog rejects explicit overlaps, out-of-bounds rectangles and non-grid destinations.
+If placement is omitted, it retains the current location or selects the first free cell.
+Placement persists across restart, update and rollback.
+The catalog assigns free cells to unplaced Widgets when possible.
+A full grid leaves the Widget listed with `placementError: "desktop-full"`.
+Other lifecycle operations remain available.
 
-Desktop preload exposes list/dispatch, change subscription, package field publication, and reads of declared API sources. Agent-generated tests can supplement validation, but cannot bypass the system verifier or submit an arbitrary executable verification command.
+The [native package host](../cmd/odk-shell/documents.go) binds each frame to the installed App ID, revision and token.
+Generated tests can supplement the independent verifier.
+They cannot change the executable or bypass verification.
 
 ## Appearance: theme, tokens, and fonts
 
-A package is served with the Shell's appearance, so a package can look native without vendoring a palette or a face:
+The Shell supplies its appearance to each package.
 
-- `<html data-theme="instrument|pixel|border-beam|liquid-glass">` names the active appearance.
+- `<html data-theme="system|pixel|instrument|border-beam|liquid-glass">` names the active appearance.
 - The Shell paints the card with the selected theme. The package document canvas stays transparent.
 - Leave the `html` and `body` backgrounds transparent. Use appearance tokens for inner surfaces.
 - `--odk-*` resolves the appearance's semantic tokens (`--odk-primary`, `--odk-surface`, `--odk-stroke`, `--odk-radius-card`, `--odk-space-*`, `--odk-text-label`, `--odk-text-body`, `--odk-cell`). Every appearance's values are present at once, so a switch needs no reload.
 - `--odk-radius-tile` is the radius the frame around the package actually renders with; use it for inner surfaces.
-- `--odk-font` names the active font stack. Pixel uses Zpix. The other themes use Noto Sans SC and Montserrat.
+- `--odk-font` names the active font stack. System uses `system-ui`. Pixel uses Zpix. The other custom themes use Noto Sans SC and Montserrat.
 - `data-theme` follows a live theme change, published to the frame by the Shell. A package that branches on it needs no reload handling of its own.
 
-A minimal package that inherits everything:
+This example inherits the current appearance.
 
 ```html
 <!doctype html>
@@ -420,37 +466,52 @@ For a chart with labels on its canvas, call `odkAppearanceGraphics.setRegion(can
 Call it again when the plot bounds change.
 The theme filters only that region in Pixel.
 
-Icon path data is not served: the Pixel icon set is MIT-licensed data a package may embed, and a package switches between its own stroke and pixel variants on `data-theme`. Appearance adds no network, Shell DOM or preload authority. It cannot read files outside the running release.
+Packages can include their own licensed icon variants.
+Switch between them on `data-theme`.
+The Shell supplies public fonts and tokens only.
+It grants no access to private files or native desk controls.
 
 ## Return to Home
 
 An active installed App supports a two-finger inward pinch through its Shell bootstrap.
 Two-finger scrolling and spreading do not return to Home.
 Widgets do not receive this return capability.
-The Shell checks the current App frame and modal owner before returning.
+The Shell checks the active App frame before it accepts a return request.
 The App return handle remains available without touch input.
 Trackpad wheel gestures and external embedded frames do not use this capability.
 
 ## Runtime safety and limits
 
-The Shell keeps its strict script policy. A dedicated `odk-user-app` protocol serves only installed revision URLs with restrictive content policy. Frames use `sandbox="allow-scripts"` without same-origin authority. They cannot navigate the parent, create privileged windows, access Shell DOM/preload or fetch network data.
+The [local protocol](../internal/packages/server.go) serves a private page for each active document and a limited set of public release fonts.
+The native host uses an untrusted WebView with an ephemeral session and disabled developer tools.
+The [wrapper](../internal/packages/frame.html) loads the document in an opaque frame with `sandbox="allow-scripts"`.
+The frame cannot navigate its parent, create privileged windows or read the parent document.
+The [document policy](../src/user-app-content.js) blocks direct network access.
+The wrapper checks the sending frame, origin and token.
+The service checks declared sources and current grants.
 
-The bounded candidate verifier catches initial rendering failures and synchronous hangs. It does not prove application business correctness, test every future interaction, or enforce live CPU/memory quotas. A later infinite loop can still harm responsiveness; this is not a general untrusted-code hosting platform. Install only locally reviewed user-generated packages.
+The verifier catches initial rendering failures and synchronous hangs.
+It cannot check all future interactions or enforce continuous CPU and memory quotas.
+A later infinite loop can still affect responsiveness.
+Install only reviewed local packages.
 
 ## Verify
 
+Run these checks in a graphical desktop session after [host setup](../README.md).
+
 ```sh
 cd runtime/shell
+pnpm run build
 node --test tests/user-app*.test.js
-pnpm exec electron tests/user-app-devices-electron.cjs
-pnpm exec electron tests/user-app-lifecycle.cjs
-pnpm test
-bash tests/smoke.sh
+node --test --test-concurrency=1 tests/verifier.acceptance.js tests/window.acceptance.js tests/typography.acceptance.js
 ```
 
-The lifecycle integration test actually installs, renders an opaque-origin frame, updates, rejects a broken revision, restores state after restart, rolls back and removes a temporary package. Tests use temporary directories, never the user's installed application state.
-
-Placement tests cover exact spans, occupied/out-of-bounds rejection, concurrent installation, persistence through revision changes, existing unplaced Widgets, desktop capacity recovery, and corrupt catalog metadata. Voice tests exercise the actual private socket request contract. Host checks do not establish CM5 hardware acceptance.
+Use temporary directories for the workspace and installed state.
+Check installation, updates, rejection, restart, rollback and removal.
+Inspect placement, occupied cells and recovery when capacity changes.
+Check actual package actions and grants on the selected host.
+Run `pnpm run test:acceptance` for the full desktop acceptance suite.
+Report hardware and provider checks separately.
 
 ## Generation quality
 
@@ -509,7 +570,7 @@ Record the App entry and the user action that needs its own page.
 - Use the fonts, semantic colors, insets, and radius supplied by the [appearance context](#appearance-theme-tokens-and-fonts).
 - Give the primary reading its own space and greater visual emphasis than the heading, status, and supporting values.
 - Use the shared primary metric style for a short Futu ratio. At reference size, the check requires 64 pixels for live ratios below 10% in magnitude.
-- Use the [desktop typography roles](../../../DESIGN.md#desktop-typography) for headings, controls, data, and captions.
+- Use the [project typography roles](../../../DESIGN.md) for headings, controls, data, and captions.
 - Use the body role for controls, reading labels, and status messages. Use the smaller label role for metadata.
 - Keep signs and units visible. Use tabular numerals for changing values.
 - Fit the Widget to its Cell without internal scrolling. Put controls and detailed inspection in the App.
@@ -556,7 +617,8 @@ Run the check after assembly and before you hand off each requested Widget or Ap
 In Hosted Pi, run it with `coding_check` from the project checkout.
 
 ```sh
-pnpm --dir runtime/shell exec electron scripts/check-package-typography.cjs /absolute/package /absolute/preview.json
+pnpm --dir runtime/shell run build
+node runtime/shell/scripts/check-package-typography.cjs /absolute/package /absolute/preview.json
 ```
 
 Omit `preview.json` for a static draft. For a data-backed draft, supply `populated` and `unavailable` cases.
@@ -564,18 +626,20 @@ Use a `ready` CSS selector in each case to identify its visible reading or messa
 Put synthetic bridge responses in `readings` or `api`. Key each response by its declared source ID.
 The check requires a declared bridge read with the expected availability in each of those cases.
 Use the same synthetic reading for both surfaces when they share a source.
-Use `--report <new-file>` to write JSON when the Electron host does not return standard output.
+The command writes JSON to standard output.
+Use `--report <new-file>` to save the result without overwriting an existing file.
 
-The check uses the assembled bytes, packaged appearances, and opaque frames in a disposable Electron profile.
+The native verifier loads the assembled bytes in a fresh opaque frame for each size and fixture.
+It measures all five packaged appearances in that frame.
 It measures visible DOM text and controls after fonts load. It accounts for CSS that scales the text down.
 It checks Widgets at 340 × 340 and 186 × 186 CSS pixels.
 The Widget report measures the minimum text clearance from each frame edge against the Shell inset.
 It checks Apps at 1120 × 750 and 480 × 420 CSS pixels.
 The report identifies the revision, source state, theme, viewport, and any text or layout failure.
 Match each report revision to its final package. Run the check again if the package changes.
-Use the [desk type floors](../../../DESIGN.md#generated-desk-layouts) to fix failures. Run the check again after each relevant change.
+Use the [desk type floors](../scripts/check-package-typography.cjs) to fix failures. Run the check again after each relevant change.
 Inspect screenshots for Canvas, generated CSS text, shadow trees, clipping, and visual hierarchy.
-If Electron or a required preview case is unavailable, report the typography check as incomplete.
+If the native verifier or a required preview case is unavailable, report the typography check as incomplete.
 Record this as draft evidence. Run the independent verifier and installation checks separately.
 
 ### Required evidence

@@ -2,7 +2,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createRequire } = require('node:module')
-const app = process.versions.electron && process.type === 'browser' ? require('electron').app : null
 
 function validateModuleTree(loaded, releasePath, seen = new Set()) {
   if (seen.has(loaded)) return
@@ -69,9 +68,7 @@ function resolveDependency(requireFromRelease, name) {
     return { kind: 'module', entry: requireFromRelease.resolve(name) }
   } catch (error) {
     if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED' && error?.code !== 'MODULE_NOT_FOUND') throw error
-    // Asset-only packages (for example @highlightjs/cdn-assets, which the
-    // renderer loads with a script tag) declare no main or exports, so they can
-    // never be required as a module. Only their location remains checkable.
+    // Asset-only packages may have no root export. Verify their location.
     try {
       return { kind: 'asset', entry: requireFromRelease.resolve(`${name}/package.json`) }
     } catch {
@@ -101,5 +98,3 @@ try {
   console.error(`Open DeskOS runtime dependency validation failed: ${error.message}`)
   process.exitCode = 1
 }
-
-if (app) app.exit(process.exitCode || 0)

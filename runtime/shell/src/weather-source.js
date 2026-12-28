@@ -3,8 +3,8 @@
 /*
  * Weather source for the Home instrument.
  *
- * The renderer never touches the network: the main process owns this seam, keeps a
- * bounded cache, and publishes exactly one of four states. A reading is only ever
+ * The local service retrieves weather, keeps a bounded cache, and publishes
+ * one of four states. A reading is only ever
  * shown when a provider returned it, so an outage degrades to `stale` or
  * `unavailable` instead of a plausible-looking number.
  */
@@ -24,7 +24,7 @@ const DEFAULT_UNIT = '°C'
 // text), so it is bounded in *display columns*: a wide (CJK) character costs two. A name
 // that cannot fit falls back to the configured coordinates rather than wrapping, which
 // would push the tile's rows past the density band. Whitespace collapses and control
-// characters never reach the renderer.
+// characters never reach the desk.
 const PLACE_COLUMNS = 20
 const WEATHER_STATES = ['live', 'stale', 'unavailable', 'unconfigured']
 

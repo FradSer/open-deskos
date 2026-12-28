@@ -20,7 +20,7 @@ async function readNativeKeyring(file) {
       || new Set(rule.identities).size !== rule.identities.length
       || rule.identities.some(value => typeof value !== 'string' || !/^odk\.[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(value))
       || !Array.isArray(rule.hosts) || !rule.hosts.length || new Set(rule.hosts).size !== rule.hosts.length
-      || rule.hosts.some(value => !['electron-main', 'electron-renderer'].includes(value))) throw Error('invalid native publisher policy')
+      || rule.hosts.some(value => !['shell-service', 'shell-ui'].includes(value))) throw Error('invalid native publisher policy')
     const publicKey = crypto.createPublicKey(rule.publicKey)
     if (publicKey.asymmetricKeyType !== 'ed25519') throw Error('native publisher policy requires Ed25519 public keys')
     keyring.set(id, { publicKey, identities: [...rule.identities], hosts: [...rule.hosts] })

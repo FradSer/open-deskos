@@ -18,7 +18,7 @@ I read documents and source entry points. An independent second read of the upst
 | Input | GitHub and Feishu events | Voice, text, Open DeskOS Data, connectors |
 | Output | Pull requests and messages in the source conversation | Displayed answers, suggestions, and controlled Pi work |
 | Main cost | Team attention | Owner attention and private state |
-| Runtime host | DeepSeek Harness profile | CM5 resident service with a shared Electron Shell |
+| Runtime host | DeepSeek Harness profile | CM5 resident service with a shared MyGo Shell |
 
 Sources: `README.md:7-9`; `PRODUCT.md:9-35`; `integrations/personal-agent/README.md:1-8`; `integrations/personal-agent/docs/UNIFIED_ARCHITECTURE.md:9-20`.
 
@@ -83,7 +83,7 @@ Downstream adds a second verification layer. It also adds model calls, deadlines
 
 Upstream exposes a Web panel with six tabs that follow the domain stages (`docs/005-panel.md:13-24`). The panel uses domain terms. It answers three questions in order: what needs me, is the system healthy, and what happened (`docs/005-panel.md:5-8`). Its principles require honest state and quiet defaults (`docs/005-panel.md:50-58`).
 
-Downstream shows a nonmodal panel in the Electron Shell (`integrations/personal-agent/docs/CONTRACT.md:855`). The card puts advice and the next step before its controls. Sources and technical evidence stay collapsed. The renderer uses `textContent` for untrusted strings (`integrations/personal-agent/docs/CONTRACT.md:856-862`). Project rules require generated content to use shared primitives and forbid bespoke domain cards (`AGENTS.md:12-17`).
+Downstream shows a nonmodal panel in the native Shell (`integrations/personal-agent/docs/CONTRACT.md:855`). The card puts advice and the next step before its controls. Sources and technical evidence stay collapsed. The renderer uses `textContent` for untrusted strings (`integrations/personal-agent/docs/CONTRACT.md:856-862`). Project rules require generated content to use shared primitives and forbid bespoke domain cards (`AGENTS.md:12-17`).
 
 Both surfaces hide healthy state and technical detail. Upstream still teaches the domain vocabulary. Downstream hides technical evidence behind a disclosure.
 

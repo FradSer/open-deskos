@@ -7,8 +7,8 @@ Feature: Microphone intent preserves background voice requests
 
   Scenario: Busy and pending toggles cannot begin a second request
     Given a recording start or submission has been accepted but not acknowledged
-    When another toggle reaches main
-    Then main rejects the duplicate without sending another service command
+    When another toggle reaches the desktop service
+    Then the service rejects the duplicate without sending another service command
     And stale idle or recording acknowledgements do not clear the pending operation or replace its feedback
     When the service reports transcribing or thinking
     Then toggles remain rejected without replacing the current content
@@ -22,8 +22,15 @@ Feature: Microphone intent preserves background voice requests
     And MIC can explicitly restore that recording without submitting it
 
   Scenario: Microphone intent subscriptions are scoped
-    Given a renderer subscribes to microphone intents through preload
-    When main sends the microphone event
+    Given the native desk subscribes to microphone intents
+    When the desktop service sends the microphone event
     Then the subscriber is notified once
     When it unsubscribes
     Then later events no longer notify it
+
+  Scenario: A pending microphone operation prevents competing submissions
+    Given a recording start, submission or cancellation awaits a resident update
+    When the desktop requests the current status or submits text or a reply action
+    Then the status retains the pending transition
+    And the service reports a refusal for each input it did not dispatch
+    And a request already sent keeps its actual delivery receipt

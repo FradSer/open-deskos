@@ -9,11 +9,14 @@ const { spawnSync } = require('node:child_process')
 const { shellLayout } = require('../src/shell-layout')
 
 const INTEGRATION_INPUTS = ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']
-const DIGEST_INPUTS = [...INTEGRATION_INPUTS, 'uno.config.mjs', 'systemd', 'run.sh', 'run.ps1',
+const DIGEST_INPUTS = [...INTEGRATION_INPUTS, 'go.mod', 'go.sum', 'cmd', 'internal', 'assets',
+  'native/odk-process/binding.gyp', 'native/odk-process/src', 'systemd', 'run.sh', 'run.ps1',
   'CONTEXT.md', 'docs/ARCHITECTURE.md', 'docs/CONFIGURATION.md', 'docs/WINDOWS_HOST.md']
 const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv', '.DS_Store', '.pi', 'auth.json'])
 
 function walk(absolute, relative, files, pattern) {
+  // Old checkouts can retain generated desktop scripts after an upgrade.
+  if (relative === 'src/renderer') return
   const stat = fs.lstatSync(absolute)
   if (stat.isSymbolicLink()) return
   if (stat.isDirectory()) {
@@ -23,6 +26,9 @@ function walk(absolute, relative, files, pattern) {
     }
     return
   }
+  // A package-local go build or go test -c can leave executables beside the source.
+  if (/^(?:assets|cmd|internal)\/.*\.test(?:\.exe)?$/.test(relative)) return
+  if (/^cmd\/odk-shell\/odk-shell(?:\.exe)?$/.test(relative)) return
   if (stat.isFile() && (!pattern || pattern.test(relative))) files.set(relative, absolute)
 }
 
@@ -91,7 +97,7 @@ function readReceipt(root, digest, env = process.env) {
 function recordReceipt(root, { digest, files }, env = process.env) {
   const directory = receiptRoot(root, env)
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const receipt = { schemaVersion: 1, digest, files, node: process.version, platform: process.platform, createdAt: new Date().toISOString(), command: 'node --test --test-concurrency=2 tests/*.test.js' }
+  const receipt = { schemaVersion: 1, digest, files, node: process.version, platform: process.platform, createdAt: new Date().toISOString(), command: 'go test -mod=readonly ./... && node --test --test-concurrency=2 tests/*.test.js' }
   fs.writeFileSync(receiptPath(root, digest, env), `${JSON.stringify(receipt)}\n`, { mode: 0o600 })
   return receipt
 }
@@ -102,10 +108,18 @@ function testFiles(root) {
   return fs.readdirSync(path.join(root, 'tests')).filter(name => name.endsWith('.test.js')).sort()
 }
 
+function runHostTests(root, env, spawn = spawnSync) {
+  const options = { cwd: root, stdio: 'inherit', env }
+  const native = spawn('go', ['test', '-mod=readonly', './...'], {
+    ...options, env: { ...env, GOWORK: 'off', GOFLAGS: '', CGO_ENABLED: '0' },
+  })
+  if (native.status !== 0) return native
+  return spawn(process.execPath, ['--test', '--test-concurrency=2', ...testFiles(root).map(name => 'tests/' + name)], options)
+}
+
 function main(args = process.argv.slice(2), { root = path.resolve(__dirname, '..'), env = process.env, stdout = process.stdout, stderr = process.stderr,
-  run = () => spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...testFiles(root).map(name => `tests/${name}`)],
-    { cwd: root, stdio: "inherit", env }),
-  } = {}) {
+  run = () => runHostTests(root, env),
+} = {}) {
   const mode = args.find(argument => argument.startsWith('--')) ?? '--status'
   if (!['--status', '--require', '--run'].includes(mode) || args.length > 1) {
     stderr.write(`usage: ${path.basename(__filename)} [--status|--require|--run]\n`)
@@ -134,4 +148,4 @@ function main(args = process.argv.slice(2), { root = path.resolve(__dirname, '..
 
 if (require.main === module) process.exitCode = main()
 
-module.exports = { contentDigest, receiptPath, recordReceipt, main }
+module.exports = { contentDigest, receiptPath, recordReceipt, runHostTests, main }

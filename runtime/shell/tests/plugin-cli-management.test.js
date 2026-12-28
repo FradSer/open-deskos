@@ -3,43 +3,13 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const { execFile } = require('node:child_process')
-const { promisify } = require('node:util')
 const { createUserAppStore } = require('../src/user-app-store')
 const { createUserAppControl, listenUserAppControl } = require('../src/user-app-control')
-const { createPluginHost } = require('../src/plugin-host')
-const { createDiagnosticsPlugin } = require('../src/plugin-diagnostics')
-const { resolveShellHost } = require('../src/platform')
 const { posixOnlyReason } = require('./not-ported')
-const run = promisify(execFile)
-const cli = path.join(__dirname, '../scripts/odk-plugin-cli.js')
-
-async function fixture(t, verify) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-cli-manage-'))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
-  const env = { ...process.env, XDG_RUNTIME_DIR: root, XDG_STATE_HOME: root, ODK_CONFIG_DIR: path.join(root, 'config') }
-  const host = resolveShellHost({ env })
-  const workspace = path.join(root, 'workspace')
-  const folder = path.join(workspace, 'apps/notes')
-  await fs.mkdir(folder, { recursive: true })
-  async function draft(version) {
-    await fs.writeFile(path.join(folder, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id: 'notes', name: 'Notes', version, kind: 'app' }))
-    await fs.writeFile(path.join(folder, 'index.html'), `<p>${version}</p>`)
-  }
-  await draft('1')
-  let accepted = true
-  const store = createUserAppStore({ workspace, stateDir: path.join(root, 'catalog'), verify: bundle => accepted && (verify ? verify(bundle) : true) })
-  const server = await listenUserAppControl({ socketPath: host.endpoint('user-app-control'), control: createUserAppControl(store) })
-  t.after(() => server.close())
-  const plugins = createPluginHost({ capabilities: { 'plugin.diagnostics': { endpoint: host.endpoint('plugin-diagnostics'), stateDir: host.stateDir, snapshot: () => plugins.list() } } })
-  plugins.register(createDiagnosticsPlugin())
-  await plugins.start()
-  t.after(() => plugins.stop())
-  return { store, draft, folder, root, rejectVerification: () => { accepted = false }, command: (...args) => run(process.execPath, [cli, ...args], { env }) }
-}
+const { pluginCli, cli, run } = require('./helpers/plugin-cli')
 
 test('CLI adds local HTML package bytes through verification and preserves prior revisions on failure', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const f = await fixture(t)
+  const f = await pluginCli(t)
   const incoming = path.join(f.root, 'incoming')
   await fs.cp(f.folder, incoming, { recursive: true })
   const first = JSON.parse((await f.command('add', incoming)).stdout)
@@ -59,7 +29,7 @@ test('CLI adds local HTML package bytes through verification and preserves prior
 })
 
 test('CLI add refuses unsafe files, native manifests, and URL sources without changing installed state', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const f = await fixture(t)
+  const f = await pluginCli(t)
   const alias = path.join(f.root, 'alias')
   await fs.symlink(f.folder, alias)
   await assert.rejects(f.command('add', alias), /unsafe-package/)
@@ -80,57 +50,11 @@ test('CLI add refuses unsafe files, native manifests, and URL sources without ch
   assert.deepEqual(await f.store.list(), [])
 })
 
-test('CLI local installation uses the real Electron verifier and rejects broken HTML', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const { createUserAppVerifier } = require('../src/user-app-verifier')
-  const { createVerifierObserver } = require('./helpers/verifier-observation')
-  const observer = createVerifierObserver()
-  t.after(() => observer.close())
-  const verifier = createUserAppVerifier({ electronPath: require('electron'), spawnProcess: observer.spawnProcess })
-  const verdicts = []
-  const f = await fixture(t, async bundle => {
-    const result = await verifier.verify(bundle)
-    observer.recordVerdict(result)
-    verdicts.push(result.ok)
-    return result
-  })
-  let phase = 'install'
-  try {
-    const first = JSON.parse((await f.command('add', f.folder)).stdout)
-    assert.equal(first.ok, true)
-    phase = 'update'
-    await f.draft('2')
-    const second = JSON.parse((await f.command('update', 'notes')).stdout)
-    assert.notEqual(second.app.revision, first.app.revision)
-    phase = 'rollback'
-    const restored = JSON.parse((await f.command('rollback', 'notes')).stdout)
-    assert.equal(restored.app.revision, first.app.revision)
-    assert.equal((await f.store.getContent('notes')).html, '<p>1</p>')
-    phase = 'controlled rejection'
-    await fs.writeFile(path.join(f.folder, 'index.html'), '<body><p>Broken</p><script>throw new Error("fixture")</script></body>')
-    await assert.rejects(f.command('add', f.folder), /verification-failed/)
-    assert.equal((await f.store.list())[0].revision, first.app.revision)
-    await observer.close()
-    assert.deepEqual(verdicts, [true, true, true, false])
-    const records = observer.snapshot()
-    assert.equal(records.length, 4)
-    for (const [index, record] of records.entries()) {
-      assert.equal(record.closed, true)
-      assert.equal(record.events.some(event => event.event === 'spawned'), true)
-      assert.equal(record.events.some(event => ['file-result', 'stdout-result'].includes(event.event) && event.ok === (index !== 3)), true)
-      assert.equal(record.events.find(event => event.event === 'close').code, index === 3 ? 1 : 0)
-      assert.equal(record.events.find(event => event.event === 'verdict').outcome, index === 3 ? 'rejected' : 'accepted')
-    }
-  } catch (error) {
-    error.message += `\nVerifier process observation: ${JSON.stringify({ phase, records: observer.snapshot() })}`
-    throw error
-  }
-})
-
 test('CLI lists real host and package state, updates verified revisions, and removes installed content', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const f = await fixture(t)
+  const f = await pluginCli(t)
   const initial = await f.store.install('notes')
   const list = JSON.parse((await f.command('list')).stdout)
-  assert.equal(list.scope, 'electron-main-and-installed-packages')
+  assert.equal(list.scope, 'shell-service-and-installed-packages')
   assert.equal(list.plugins[0].state, 'running')
   assert.equal(list.apps[0].revision, initial.app.revision)
   await f.draft('2')
@@ -144,7 +68,7 @@ test('CLI lists real host and package state, updates verified revisions, and rem
 })
 
 test('CLI propagates failed verification and refuses update as installation', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const f = await fixture(t)
+  const f = await pluginCli(t)
   await assert.rejects(f.command('update', 'notes'), /not-found/)
   assert.deepEqual(await f.store.list(), [])
   const initial = await f.store.install('notes')
@@ -157,7 +81,7 @@ test('CLI propagates failed verification and refuses update as installation', { 
 })
 
 test('CLI rollback restores retained verified bytes without the draft and survives restart', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const f = await fixture(t)
+  const f = await pluginCli(t)
   const first = await f.store.install('notes')
   await f.draft('2')
   const second = JSON.parse((await f.command('update', 'notes')).stdout)
@@ -174,7 +98,7 @@ test('CLI rollback restores retained verified bytes without the draft and surviv
 })
 
 test('CLI rollback preserves current revision when history or verification is unavailable', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const f = await fixture(t)
+  const f = await pluginCli(t)
   const first = await f.store.install('notes')
   await assert.rejects(f.command('rollback', 'notes'), /no-rollback/)
   assert.equal((await f.store.list())[0].revision, first.app.revision)

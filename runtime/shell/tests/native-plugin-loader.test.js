@@ -18,13 +18,13 @@ async function fixture(t, { entry, extraFiles = {}, id = 'odk.test.native' } = {
   const source = path.join(root, 'source')
   await fs.mkdir(source)
   const keys = crypto.generateKeyPairSync('ed25519')
-  const keyring = new Map([['fixture', { publicKey: keys.publicKey, identities: [id], hosts: ['electron-main'] }]])
+  const keyring = new Map([['fixture', { publicKey: keys.publicKey, identities: [id], hosts: ['shell-service'] }]])
   const env = { XDG_STATE_HOME: path.join(root, 'state'), LOCALAPPDATA: path.join(root, 'state') }
   const { resolveShellHost } = require('../src/platform')
   const store = createNativePluginStore({ stateDir: path.join(resolveShellHost({ env }).stateDir, 'plugins', 'native'), keyring })
   const configPath = path.join(root, 'config', 'plugins.json')
   const marker = path.join(root, 'executed')
-  const manifest = { schemaVersion: 1, id, name: 'Native startup', version: '1.0.0', host: 'electron-main',
+  const manifest = { schemaVersion: 1, id, name: 'Native startup', version: '1.0.0', host: 'shell-service',
     kind: 'service', entry: 'entry.cjs', permissions: ['fixture'], provides: [{ interface: 'odk:test-native/v1' }], requires: [] }
   await fs.writeFile(path.join(source, 'manifest.json'), JSON.stringify(manifest))
   await fs.writeFile(path.join(source, 'entry.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed');
@@ -145,7 +145,7 @@ test('startup resolves the CLI state directory and explicit external publisher p
   const f = await fixture(t)
   const policy = path.join(f.root, 'publishers.json')
   await fs.writeFile(policy, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: f.keys.publicKey.export({ type: 'spki', format: 'pem' }), identities: ['odk.test.native'], hosts: ['electron-main'],
+    publicKey: f.keys.publicKey.export({ type: 'spki', format: 'pem' }), identities: ['odk.test.native'], hosts: ['shell-service'],
   } } }))
   const env = { ...f.env, ODK_NATIVE_KEYRING: policy }
   const plugins = await loadNativePlugins(f.config, { env })

@@ -10,52 +10,34 @@ permissions:
 
 jobs:
   matrix:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      ODK_SURFACE_MATRIX_CI: '1'
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-go@v7
         with:
-          version: 11.22.0
+          go-version-file: runtime/shell/go.mod
+          cache-dependency-path: runtime/shell/go.sum
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: runtime/shell/pnpm-lock.yaml
-      - name: Install Shell dependencies
-        working-directory: runtime/shell
-        run: pnpm install --frozen-lockfile
-      - name: Build generated renderer assets
-        working-directory: runtime/shell
-        run: pnpm styles
-      - name: Configure the Electron SUID sandbox helper
-        working-directory: runtime/shell
+      - name: Install native display dependencies
         run: |
-          installer="$(ls node_modules/.pnpm/electron@*/node_modules/electron/install.js | head -1)"
-          test -n "$installer"
-          for attempt in 1 2 3; do
-            if node "$installer"; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::Electron installer failed after $attempt attempts"
-              exit 1
-            fi
-            echo "::warning::Electron installer failed on attempt $attempt. Retrying in 10 seconds."
-            sleep 10
-          done
-          helper=""
-          for candidate in node_modules/.pnpm/electron@*/node_modules/electron/dist/chrome-sandbox; do
-            if [ -e "$candidate" ]; then helper="$(readlink -f "$candidate")"; break; fi
-          done
-          echo "sandbox helper: ${helper:-<not found>}"
-          ls -l "$helper"
-          test -n "$helper"
-          test -f "$helper"
-          sudo chown root:root "$helper"
-          sudo chmod 4755 "$helper"
-      - name: Run the full rendering matrix
-        working-directory: runtime/shell
-        run: xvfb-run -a --server-args="-screen 0 1920x1280x24" pnpm test:matrix
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-daemon fonts-noto-cjk libgtk-4-1 libwebkitgtk-6.0-4 xauth xvfb
+      - name: Install Shell dependencies
+        run: pnpm --dir runtime/shell install --frozen-lockfile
+      - name: Check native geometry and graphical acceptance
+        env:
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+          GTK_A11Y: none
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          ODK_SHELL_BINARY: ${{ github.workspace }}/runtime/shell/bin/odk-shell
+        run: |
+          dbus-run-session -- xvfb-run -a --server-args="-screen 0 1920x1280x24" \
+            pnpm --dir runtime/shell run test:matrix

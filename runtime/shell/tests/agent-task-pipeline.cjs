@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain } = require('electron')
+'use strict'
+
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -8,19 +9,11 @@ const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const { createHash } = require('node:crypto')
 const { createPersonalAgentClient } = require('../src/personal-agent-client')
-const { createPluginHost } = require('../src/plugin-host')
-const { createSystemChannelPlugins, SYSTEM_PORTS } = require('../src/plugins/system-channels')
-const { installGeometryFixtures } = require('./helpers/live-fixtures')
+const { personalAgentService, until } = require('./helpers/personal-agent-service')
 
-app.disableHardwareAcceleration()
-if (process.platform === 'darwin') app.dock.hide()
-app.on('window-all-closed', () => {})
 const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-child-flow-')))
-const profile = path.join(directory, 'electron')
-app.setPath('userData', profile)
-app.setPath('sessionData', profile)
 const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\odk-child-flow-' + createHash('sha256').update(directory).digest('hex').slice(0, 24) : path.join(directory, 's')
-let win, child, client, channelHost, result, exited = false, childExit, finishing, diagnostics = '', forcedCleanup = false
+let child, channel, result, exited = false, childExit, finishing, diagnostics = '', forcedCleanup = false
 const messages = [], waiting = new Set()
 function event(type) {
   const index = messages.findIndex(value => value.type === type)
@@ -34,9 +27,6 @@ function event(type) {
   })
 }
 const command = type => child.stdin.write(`${JSON.stringify({ type })}\n`)
-const evaluate = script => win.webContents.executeJavaScript(script)
-// MutationObserver waits for product DOM updates; no time-based settling loop drives the child lifecycle.
-const dom = expression => evaluate(`new Promise((resolve,reject)=>{let timer;const observer=new MutationObserver(check);function check(){if(${expression}){clearTimeout(timer);observer.disconnect();resolve(true)}}observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});timer=setTimeout(()=>{observer.disconnect();reject(Error('DOM checkpoint: '+${JSON.stringify(expression)}))},10000);check()})`)
 const timer = setTimeout(() => finish(1, Error('Child pipeline deadline exceeded')), 60000)
 async function bounded(promise, ms, label) {
   let limit
@@ -64,23 +54,19 @@ async function finish(code, error) {
     if (error) console.error(error)
     const cleanupErrors = []
     const attempt = async operation => { try { await operation() } catch (cleanup) { cleanupErrors.push(cleanup); console.error(cleanup) } }
-    await attempt(() => bounded(Promise.resolve().then(() => channelHost?.stop()), 2000, 'Main channel cleanup deadline exceeded'))
-    await attempt(async () => { client?.stop() })
+    await attempt(() => bounded(channel?.close(), 2000, 'Channel cleanup deadline exceeded'))
     await attempt(async () => { const wasActive = child && !exited, status = await stopResident(); if (wasActive) assert.equal(status, 0, diagnostics); else if (status !== 0) code = 1 })
-    await attempt(async () => { win?.destroy() })
+    await attempt(() => fs.promises.rm(directory, { recursive: true, force: true }))
     const cleanupPassed = cleanupErrors.length === 0 && !forcedCleanup
-    // Chromium can write profile files until process exit. The Node acceptance owner removes this directory afterward.
-    console.log(JSON.stringify({ ...result, passed: code === 0 && cleanupPassed, cleanupPassed, forcedCleanup,
-      cleanupScope: 'processes and window; the Node test owner removes the profile after Electron exits', directory }))
-    if (!cleanupPassed) code = 1
-    app.exit(code)
+    console.log(JSON.stringify({ ...result, passed: code === 0 && cleanupPassed, cleanupPassed, forcedCleanup, directory }))
+    process.exitCode = cleanupPassed ? code : 1
   })()
   return finishing
 }
 
 async function startResident(resume = false) {
   exited = false; diagnostics = ''; messages.length = 0
-  child = spawn('node', [integrationPath('personal-agent/tests/helpers/agent-avatar-resident.mjs', __dirname), directory, socketPath,
+  child = spawn(process.execPath, [integrationPath('personal-agent/tests/helpers/agent-avatar-resident.mjs', __dirname), directory, socketPath,
     ...(resume ? ['--resume'] : []), ...(resume && process.argv.includes('--stall-resident-close') ? ['--stall-close'] : [])], {
     env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, TMPDIR: directory, TEMP: directory, TMP: directory,
       PI_CODING_AGENT_DIR: path.join(directory, 'agent-settings'),
@@ -105,122 +91,86 @@ async function startResident(resume = false) {
   return ready
 }
 
-app.whenReady().then(async () => {
-  installGeometryFixtures(ipcMain)
+async function bot(action, args) {
+  const result = await channel.call('bot', { action, ...args })
+  assert.equal(result.ok, true, action + ' failed: ' + result.reason)
+  return result
+}
+
+async function directMessage(text, expected) {
+  const id = 'reporter'
+  const { bot: profile, turns } = await bot('read', { id })
+  assert.ok(turns.some(turn => turn.source === 'delegated' && turn.response.includes('Three synthetic measurements')))
+  const sent = await bot('send', { id, revision: profile.revision, cursor: profile.cursor, text })
+  await until(async () => (await bot('read', { id })).turns.some(turn => turn.taskId === sent.taskId
+    && turn.turn === sent.turn && turn.source === 'direct' && turn.identity.name === 'Reporter 中文'
+    && turn.state === 'finished' && turn.verification === 'not_run' && turn.response === expected),
+  'Direct reply did not commit')
+}
+
+async function discussion(id) {
+  const name = 'Private group'
+  const members = ['reader', 'reporter']
+  if (id) {
+    const { rooms } = await bot('list')
+    assert.ok(rooms.some(room => room.id === id && room.name === name))
+  } else {
+    id = (await bot('room_create', { name, members })).id
+    const { room } = await bot('room_read', { id })
+    await bot('room_send', { id, cursor: room.cursor, text: 'Discuss the review' })
+  }
+  await until(async () => {
+    const { turns } = await bot('room_read', { id })
+    return turns.length === 2 && members.every(member => turns.some(turn => turn.identity.id === member
+      && turn.state === 'finished' && turn.verification === 'not_run'
+      && turn.response === (member === 'reader' ? 'Reader room answer.' : 'Reporter room answer.')))
+  }, 'Both room replies must commit')
+  return id
+}
+
+async function run() {
   const initial = await startResident()
   const token = process.platform === 'win32' ? fs.readFileSync(path.join(directory, 'channel.token'), 'utf8').trim() : ''
-  ipcMain.removeHandler('odk-personal-agent-status')
-  ipcMain.removeHandler('odk-personal-agent-consumer-ready')
-  win = new BrowserWindow({ width: 1280, height: 800, show: false, useContentSize: true, webPreferences: {
-    preload: path.resolve(__dirname, '../src/preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false,
-  } })
-  channelHost = createPluginHost({ capabilities: { ipc: ipcMain,
-    broadcast: (name, status) => { if (win && !win.isDestroyed()) win.webContents.send(name, status) },
-    'system.personal-agent': { create: createPersonalAgentClient, options: { socketPath, token, reconnectDelayMs: 50 }, smokeMode: false,
-      isConsumerFrame: event => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame },
-  } })
-  channelHost.register(createSystemChannelPlugins().find(plugin => plugin.manifest.id === 'odk.system.personal-agent'))
-  await channelHost.start()
-  client = channelHost.get(SYSTEM_PORTS.personalAgent)
-  assert(client, 'The actual main-process channel plugin must start')
-  await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'))
-  await evaluate('document.fonts.ready')
-  await dom(`document.querySelector('.agent-send')?.disabled === true`)
+  channel = personalAgentService(createPersonalAgentClient({ socketPath, token, reconnectDelayMs: 50 }))
+  let leaked = false
+  channel.subscribe(frame => {
+    if (/Direct question|Direct answer|Private group|Discuss the review|room answer/.test(JSON.stringify(frame))) leaked = true
+  })
+  await channel.start()
+  const ready = () => until(() => channel.snapshot().state === 'idle' && channel.snapshot().agents?.botRevision, 'Resident unavailable')
+  const disconnected = () => until(() => channel.snapshot().state === 'unavailable', 'Disconnect not reported')
+  const active = state => until(() => channel.snapshot().agents?.tasks.find(task => task.state === state), 'Child did not reach ' + state)
+  const settled = () => until(() => channel.snapshot().agents?.state === 'live' && !channel.snapshot().agents.tasks.length, 'Task still active')
   async function submit() {
-    await evaluate(`(() => {
-      const composer = document.querySelector('.agent-composer')
-      if (composer.dataset.mode !== 'keyboard') composer.querySelector('.agent-keys').click()
-      const input = composer.querySelector('textarea')
-      input.value = 'Run the saved reporter.'
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })()`)
-    await dom(`document.querySelector('.agent-send')?.disabled === false`)
-    await evaluate(`document.querySelector('.agent-send').click()`)
+    assert.equal((await channel.call('text', 'Run the saved reporter.')).accepted, true)
     await event('child_started')
-    await dom(`document.querySelector('.agent-child-state')?.textContent === 'Running'`)
-    await dom(`document.querySelector('.agent-composer')?.dataset.state === 'idle' && document.querySelector('.agent-send')?.disabled === true && document.querySelector('.agent-composer textarea')?.value === ''`)
-    const [task] = client.snapshot().agents.tasks
+    await ready()
+    const task = await active('running')
     assert.equal(task.identity.revision, initial.identity.revision)
-    assert.equal(await evaluate(`document.querySelector('.agent-child-name').textContent`), initial.identity.name)
-    assert.equal(await evaluate(`document.querySelector('.agent-child-avatar svg').getAttribute('data-tabler')`), 'book-open')
-    assert.equal(await evaluate(`(()=>{const row=document.querySelector('.agent-child'),r=row.getBoundingClientRect(),list=row.closest('.agent-conversation').getBoundingClientRect(),a=row.querySelector('.agent-child-avatar').getBoundingClientRect();return a.width>0&&a.height>0&&r.top>=list.top-1&&r.bottom<=list.bottom+1})()`), true, 'The running avatar must occupy visible conversation space')
+    assert.equal(task.identity.name, initial.identity.name)
+    assert.equal(task.identity.avatar, 'book')
     return task
   }
-  // The last preview can contain the entire answer before the turn commits.
-  // Closing the resident at that point cancels an otherwise successful reply.
-  function completedReplies(expected) {
-    return dom(`document.querySelector('.agent-bot-stop')?.hidden === true &&
-      Object.entries(${JSON.stringify(expected)}).every(([author, answer]) =>
-        [...document.querySelectorAll('.agent-bot-log .agent-message-assistant')].some(row =>
-          row.getAttribute('aria-label') === author &&
-          row.querySelector('.agent-bot-meta')?.textContent === 'Finished · Not verified' &&
-          row.querySelector('.agent-message-body:not(.agent-bot-preview)')?.textContent.trim() === answer))`)
-  }
-  async function directMessage(question, expected) {
-    await dom(`document.querySelector('.agent-bots-open')?.hidden === false`)
-    await evaluate(`document.querySelector('.agent-bots-open').click()`)
-    await dom(`!!document.querySelector('[data-bot-id="reporter"]')`)
-    await evaluate(`document.querySelector('[data-bot-id="reporter"]').click()`)
-    await dom(`document.querySelector('.agent-bot-form')?.hidden === false && document.querySelector('.agent-bot-log').textContent.includes('Three synthetic measurements')`)
-    await evaluate(`(() => {
-      const form = document.querySelector('.agent-bot-form'), input = form.querySelector('textarea')
-      input.value = ${JSON.stringify(question)}
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      form.requestSubmit()
-    })()`)
-    await completedReplies({ 'Reporter 中文': expected })
-    assert.equal(await evaluate(`document.querySelector('.agent-bot-form textarea').value`), '')
-    assert.doesNotMatch(JSON.stringify(client.snapshot()), /Direct question|Direct answer/)
-    await evaluate(`document.querySelector('.agent-bots-back').click(); document.querySelector('.agent-bots-close').click()`)
-    await dom(`document.querySelector('.agent-bots').hidden`)
-  }
-  async function discussion(resume = false) {
-    await evaluate(`document.querySelector('.agent-bots-open').click()`)
-    if (resume) {
-      await dom(`!!document.querySelector('[data-room-id]')`)
-      await evaluate(`document.querySelector('[data-room-id]').click()`)
-    } else {
-      await dom(`document.querySelector('.agent-room-new')?.disabled === false && !document.querySelector('.agent-rooms').hidden`)
-      await evaluate(`document.querySelector('.agent-room-new').click()`)
-      await dom(`!!document.querySelector('.agent-room-profile [value=reader]')`)
-      await evaluate(`(() => {
-        const form = document.querySelector('.agent-room-profile')
-        form.elements.name.value = 'Private group'
-        form.elements.name.dispatchEvent(new Event('input', { bubbles: true }))
-        for (const id of ['reader', 'reporter']) form.querySelector('[value=' + id + ']').click()
-        form.requestSubmit()
-      })()`)
-      await dom(`!!document.querySelector('.agent-room-mentions [data-mention=reader]') && !document.querySelector('.agent-bot-form').hidden`)
-      await evaluate(`(() => {
-        const form = document.querySelector('.agent-bot-form'), input = form.querySelector('textarea')
-        input.value = 'Discuss the review'
-        input.dispatchEvent(new Event('input', { bubbles: true }))
-        form.requestSubmit()
-      })()`)
-    }
-    await completedReplies({ 'Reader @reader': 'Reader room answer.', 'Reporter 中文 @reporter': 'Reporter room answer.' })
-    assert.doesNotMatch(JSON.stringify(client.snapshot()), /Private group|Discuss the review|room answer/)
-    await evaluate(`document.querySelector('.agent-bots-back').click(); document.querySelector('.agent-bots-close').click()`)
-    await dom(`document.querySelector('.agent-bots').hidden`)
-  }
+  await ready()
   const first = await submit()
-  assert.equal(client.snapshot().state, 'idle', 'child activity must survive the completed parent admission')
-  command('disconnect'); await event('disconnected')
-  await dom(`document.querySelector('.agent-child-state')?.textContent === 'Status unavailable'`)
-  command('connect'); await event('connected')
-  await dom(`document.querySelector('.agent-child-state')?.textContent === 'Running'`)
-  assert.equal(client.snapshot().agents.tasks[0].taskId, first.taskId)
+  assert.equal(channel.snapshot().state, 'idle', 'The child must survive the completed parent admission')
+  command('disconnect')
+  await event('disconnected')
+  await disconnected()
+  command('connect')
+  await event('connected')
+  assert.equal((await active('running')).taskId, first.taskId)
   command('release')
   const completed = await event('child_finished')
   assert.equal(completed.task.state, 'finished')
-  assert.equal(completed.task.verification.status, 'not_run', 'This activity check cannot certify the scripted task answer')
+  assert.equal(completed.task.verification.status, 'not_run')
   assert.match(completed.task.response, /Three synthetic measurements/)
-  await dom(`document.querySelectorAll('.agent-child').length === 0`)
+  await settled()
   await directMessage('Direct question one', 'Direct answer one.')
-  await discussion()
-  command('disconnect'); await event('disconnected')
-  await dom(`document.querySelector('.agent-send')?.disabled === true`)
-  await dom(`document.querySelector('.agent-input-notice')?.textContent.includes('Connection unavailable')`)
+  const room = await discussion()
+  command('disconnect')
+  await event('disconnected')
+  await disconnected()
   assert.equal(await stopResident(), 0)
   assert.equal(forcedCleanup, false)
   if (process.argv.includes('--drop-saved-identity')) {
@@ -228,23 +178,26 @@ app.whenReady().then(async () => {
     fs.renameSync(file, file + '.missing')
   }
   const restarted = await startResident(true)
-  assert.notEqual(restarted.pid, initial.pid, 'Persistence must survive a new resident process')
+  assert.notEqual(restarted.pid, initial.pid)
   assert.deepEqual(restarted.identity, initial.identity)
   assert(restarted.tasks.some(task => task.taskId === first.taskId && task.state === 'finished'))
-  await dom(`document.querySelector('.agent-input-notice')?.hidden === true && document.querySelector('.agent-composer')?.dataset.state === 'idle' && document.querySelector('.agent-send')?.disabled === true && document.querySelector('.agent-composer textarea')?.value === ''`)
+  await ready()
   await directMessage('Direct question follow up', 'Direct answer two.')
-  await discussion(true)
+  await discussion(room)
+  assert.equal(leaked, false, 'Public status cannot contain private bot conversations')
   const second = await submit()
   assert.notEqual(second.taskId, first.taskId)
-  command('cancel'); await event('cancelling')
-  await dom(`document.querySelector('.agent-child-state')?.textContent === 'Cancelling'`)
+  command('cancel')
+  await event('cancelling')
+  assert.equal((await active('cancelling')).taskId, second.taskId)
   command('release')
   const cancelled = await event('child_finished')
   assert.equal(cancelled.task.state, 'cancelled')
   assert.equal(cancelled.task.response, '')
-  await dom(`document.querySelectorAll('.agent-child').length === 0`)
-  result = { scope: 'offline Durable resident -> service -> socket -> Shell client -> Main plugin -> preload -> conversation',
+  await settled()
+  result = { scope: 'offline Durable resident, socket, Shell service and native protocol', transport: 'private-ndjson',
     starts: 2, directTurns: 2, roomReplies: 2, roomRestart: true, savedRestart: true,
     residentPids: [initial.pid, restarted.pid], reconnect: true, cancellation: true, externalModelCalls: 0, physicalInput: false }
-  await finish(0)
-}).catch(error => finish(1, error))
+}
+
+run().then(() => finish(0), error => finish(1, error))

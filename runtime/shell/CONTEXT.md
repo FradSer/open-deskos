@@ -6,7 +6,10 @@ Use [ARCHITECTURE](docs/ARCHITECTURE.md) for decisions and safety boundaries. Us
 
 **Active Open DeskOS**: The shared Shell in `runtime/shell/`, its host services and accepted peripherals. Preserved P4+C6 research does not define active releases.
 
-**Shell Host**: The machine and operating system running the Display Shell. CM5/Linux arm64 is reference; Windows x64 and macOS share the implementation. Android runs the same renderer in a system WebView. See ADR-0037.
+**Shell Host**: The machine and operating system that run the Display Shell.
+CM5/Linux arm64 is the reference host.
+Windows x64 and macOS run the same desktop executable design.
+Android shares the MyGo interface and supplies the ODK Link adapter. See ADR-0037.
 
 **Panel**: The Shell at display bounds. It cannot be moved/resized; it is not topmost and does not hide the taskbar. See ADR-0034.
 
@@ -87,7 +90,7 @@ Keep the Pi extension directory at `pi-packages/packages/open-deskos`.
 
 **Coding Target**: An operator-configured host and development-root scope. Ambiguity asks; configuration proves neither connectivity nor an OS filesystem sandbox.
 
-**Voice Capability**: An explicitly installed action available to the Personal Agent. It does not own recording/transcription or grant arbitrary renderer execution.
+**Voice Capability**: An explicitly installed action available to the Personal Agent. It does not own recording/transcription or grant arbitrary interface execution.
 
 **Controllable Pi Session**: A live Pi session with an explicit prompt-delivery endpoint. Monitoring grants no control. Accepted/queued delivery does not prove completion. Console and voice use the host control daemon; Attribution names only a Console.
 
@@ -168,7 +171,12 @@ Existing `pi-sessions` plugin and channel identifiers remain compatibility ident
 
 **Remote Control**: The ESP32-S3 touchscreen device that turns direct touch interaction into navigation input for the Linux display.
 
-**Display Shell**: The shared Electron Shell. CM5 native HDMI content is 1920×1280; the promised geometry matrix also includes 1280×776. Host differences belong in `src/platform/`.
+**Display Shell**: The shared MyGo Native UI in `runtime/shell/`.
+CM5 native HDMI content is 1920×1280.
+The reference geometry also includes 1280×776.
+The desktop Shell starts the local Node service.
+Android connects to CM5 through Open DeskOS Link.
+See ADR-0043.
 
 **Cell**: The square layout region a Widget measures. Reference/handheld examples are 348px/186px; viewport width does not predict Cell size. See ADR-0028.
 
@@ -180,7 +188,8 @@ Existing `pi-sessions` plugin and channel identifiers remain compatibility ident
 
 **Runtime Channel**: A companion/control connection with host endpoint resolution and ownership/token authentication. Its protocol remains separate from transport.
 
-**Gamepad**: The renderer-read controller supplying shared intents independently of the S3 Remote. Connected unreadable pads state presence without input. See ADR-0027.
+**Gamepad**: A controller that uses MyGo input and the same actions as the S3 Remote.
+Only a readable controller can supply input. See ADR-0027.
 
 **Navigation Surface**: The Remote Control's paired large previous/next touch targets, which also recognize a horizontal swipe across the screen as the same navigation intent.
 

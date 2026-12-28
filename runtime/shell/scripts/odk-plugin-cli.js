@@ -44,22 +44,22 @@ Usage:
   odk plugin compose remove <id> --plan <private-file> --trust
   odk plugin recover-generated-ipc <service-id> --trust
 
-list includes Main plugins and installed Widget/App packages.
+list includes service plugins and installed Widget/App packages.
 Runtime snapshots are reported separately when their channels are available.
 enable and disable save next-startup preferences for Shell, Personal Agent, Hosted Pi, Remote Bridge, and Futu Python.
---runtime changes components on an available Main, Renderer, Bridge, Personal Agent, Hosted Pi, or Python management endpoint without saving preferences.
+--runtime changes components on an available service, UI, Bridge, Personal Agent, Hosted Pi, or Python management endpoint without saving preferences.
 remove manages installed Widget/App packages and development links.
 update manages installed Widget/App packages.
 rollback verifies and restores the previous installed Widget/App revision.
 add installs verified local HTML Widget/App packages.
-link selects trusted local Main code, renderer entries, or appearance declarations on the next startup.
+link selects trusted service code or appearance declarations on the next startup.
 Trusted development code has process authority and is not sandboxed.
 native manages signed local revision selections without executing plugin entries.
 service manages independent Python or Docker service revisions with explicit native trust.
 compose coordinates exact UI and admitted Service revisions through private operator approvals.
 recover-generated-ipc explicitly reconciles an owned stale publisher endpoint; live listeners are preserved.
-activate applies a selected signed revision to an existing Main or Renderer plugin without saving preferences.
-restore-default applies a captured built-in Main or Renderer implementation without changing the saved selection.
+activate applies a selected signed revision to an existing service plugin without saving preferences.
+restore-default applies a captured built-in service implementation without changing the saved selection.
 URL installation is not available.
 `)
 }
@@ -94,7 +94,7 @@ async function manageRuntime(args, env) {
   const host = resolveShellHost({ env })
   const { scope, endpoint } = await resolveRuntimeManagement(host, args[1])
   const replacement = ['activate', 'restore-default'].includes(args[0])
-  if (replacement && !['electron-main', 'electron-renderer'].includes(scope)) {
+  if (replacement && scope !== 'shell-service') {
     throw Error('implementation replacement is unavailable for this runtime')
   }
   const response = await requestLocalControl({ endpoint, tokenFile: host.localChannelTokenFile,
@@ -198,7 +198,7 @@ const COMMAND_HANDLERS = {
     }
     const replace = args.includes('--replace')
     const { root, manifest } = readDevelopmentPlugin(path.resolve(args[1]), { replacement: replace })
-    if (replace && manifest.host === 'electron-main') {
+    if (replace && manifest.host === 'shell-service') {
       const selected = { ...config, plugins: Object.fromEntries(Object.entries(config.plugins).filter(([id]) => id !== manifest.id)) }
       const linked = loadDevelopmentPlugins(selected, { report: id => console.error(`Development plugin unavailable: ${id}`) })
       createMainPlugins({ developmentPlugins: linked.filter(plugin => !plugin.replacement),
@@ -220,7 +220,7 @@ const COMMAND_HANDLERS = {
         requestDiagnostics({ endpoint: host.endpoint('plugin-diagnostics'), tokenFile: host.localChannelTokenFile, platform: host.platform }),
         requestApps(env, 'list'),
       ])
-      console.log(JSON.stringify({ scope: 'electron-main-and-installed-packages', plugins: diagnosis.plugins, runtimes: diagnosis.runtimes || [], apps: catalog.apps, preferences: config.plugins }, null, 2))
+      console.log(JSON.stringify({ scope: 'shell-service-and-installed-packages', plugins: diagnosis.plugins, runtimes: diagnosis.runtimes || [], apps: catalog.apps, preferences: config.plugins }, null, 2))
       return 0
     } catch (error) {
       console.error(`Plugin inventory unavailable: ${error.message}`)

@@ -16,10 +16,10 @@ async function fixture(t) {
   const source = path.join(root, 'source')
   await fs.mkdir(source)
   const keys = crypto.generateKeyPairSync('ed25519')
-  const keyring = new Map([['fixture', { publicKey: keys.publicKey, identities: ['odk.test.native'], hosts: ['electron-main'] }]])
+  const keyring = new Map([['fixture', { publicKey: keys.publicKey, identities: ['odk.test.native'], hosts: ['shell-service'] }]])
   const store = createNativePluginStore({ stateDir: path.join(root, 'state'), keyring })
   const configPath = path.join(root, 'config', 'plugins.json')
-  const manifest = { schemaVersion: 1, id: 'odk.test.native', name: 'Native fixture', version: '1.0.0', host: 'electron-main',
+  const manifest = { schemaVersion: 1, id: 'odk.test.native', name: 'Native fixture', version: '1.0.0', host: 'shell-service',
     kind: 'service', entry: 'entry.cjs', provides: [], requires: [], permissions: ['fixture'] }
   async function write(overrides = {}) {
     await fs.writeFile(path.join(source, 'manifest.json'), JSON.stringify({ ...manifest, ...overrides }))
@@ -95,7 +95,7 @@ test('rollback revalidates stored bytes and current publisher policy', async t =
 test('native and development ownership cannot overwrite each other', async t => {
   const f = await fixture(t)
   updateConfig(f.configPath, config => { config.plugins['odk.test.native'] = { development: {
-    path: f.source, host: 'electron-main', grants: ['fixture'], trustAcknowledgedAt: new Date().toISOString() } } })
+    path: f.source, host: 'shell-service', grants: ['fixture'], trustAcknowledgedAt: new Date().toISOString() } } })
   const bytes = await fs.readFile(f.configPath, 'utf8')
   await assert.rejects(f.manager.install(f.source, f.authorization), /ownership/)
   assert.equal(await fs.readFile(f.configPath, 'utf8'), bytes)

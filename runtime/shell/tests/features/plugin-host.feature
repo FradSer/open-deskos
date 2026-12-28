@@ -1,6 +1,6 @@
 Feature: Active product components use replaceable plugin contracts
-  Scenario: Startup selection preserves Main diagnosis
-    Given default and selected Main diagnosis plugins use the existing composition and authenticated transport
+  Scenario: Startup selection preserves Shell service diagnosis
+    Given default and selected Shell service diagnosis plugins use the existing composition and authenticated transport
     When public and CLI consumers request plugin states and declared health
     Then both implementations preserve runtime identities and exclude private health fields
     And invalid health and asynchronous rejections remain contained
@@ -8,62 +8,23 @@ Feature: Active product components use replaceable plugin contracts
     And disabled health providers do not refresh or expose stale probes
     And shutdown removes the diagnosis endpoint
 
-  Scenario: Startup selection preserves the Renderer control channel
+  Scenario: Startup selection preserves the UI control channel
     Given default and selected control plugins share the existing command policy and authenticated transport
     When the same public and CLI consumers request inventory and runtime changes
-    Then both implementations preserve Renderer receipts and saved preferences
-    And invalid channel tokens cannot dispatch Renderer commands
+    Then both implementations preserve UI receipts and saved preferences
+    And invalid channel tokens cannot dispatch UI commands
     And stopping control releases its endpoint and report listener
     And enabling control restores one listener with a fresh lifetime
     And replies retained from the stopped lifetime cannot certify new requests
 
-  Scenario: Startup selection preserves Renderer discovery
-    Given default and selected discovery plugins use the existing Main composition
-    When the current main frame requests Renderer entries
-    Then both implementations return the same entries
-    And unknown windows and child frames cannot read entries
-    And invalid entry lists remain unavailable
-    When discovery is disabled and enabled
-    Then retained handlers refuse requests and the new handlers use a fresh lifetime
-    And shutdown releases owned IPC handlers and Native asset leases
-
-  Scenario: Discovery startup failure releases its Native asset lease
-    Given a discovery plugin acquires a Native asset lease
-    And another owner already registered the Native protocol
-    When discovery cannot register its protocol handler
-    Then discovery fails without removing the existing handler
-    And its acquired lease closes before the failed startup completes
-    When IPC registration fails after discovery registers its protocol handler
-    Then discovery removes its own handler and closes its lease
-    When protocol removal fails during shutdown
-    Then discovery retains its lease and refuses further asset requests
-    And a later cleanup retry removes the handler before closing the lease
-
-  Scenario: Selected Renderer diagnosis preserves actual Electron consumers
-    Given an isolated Electron Shell uses default or selected Renderer diagnosis
-    When public and CLI consumers request the mounted Renderer state
-    Then both consumers receive the same plugin states
-    And disabling diagnosis leaves the document and mounted nodes unchanged
-    And enabling diagnosis restores reporting with a fresh provider
-    And a missing selected implementation fails the version check
-    And shutdown removes the diagnosis listener and endpoint
-
-  Scenario: Isolated Renderer fixtures retain one nonpersistent browser session
-    Given Renderer diagnosis and CSS recovery use private fixture profiles
-    When their windows load documents or reload a theme
-    Then each fixture reuses one nonpersistent session with caching disabled
-    And protocol, permission, and network handlers use that session
-    And same-process local storage remains available after reload
-    And file configuration, signed assets, and actual process exit checks remain active
-
-  Scenario: Startup selection preserves Renderer diagnosis
-    Given default and selected diagnosis plugins use the existing Renderer runtime report contract
-    When the same public and CLI consumers request Renderer states
-    Then reports accept only the requested sender and main frame
+  Scenario: Startup selection preserves UI diagnosis
+    Given default and selected diagnosis plugins use the existing UI runtime report contract
+    When the same public and CLI consumers request UI states
+    Then reports accept only the current native client and matching request
     And invalid reports exclude private data
     And request limits and unavailable reasons remain unchanged
     And disabling diagnosis cancels pending probes and removes its listener
-    And enabling diagnosis creates a fresh provider without changing Renderer state
+    And enabling diagnosis creates a fresh provider without changing UI state
 
   Scenario: Startup selection preserves the plugin management channel
     Given default and selected management plugins use the existing command policy and authenticated transport
@@ -72,40 +33,6 @@ Feature: Active product components use replaceable plugin contracts
     And protected targets and invalid authentication cannot change plugin state
     And disabling management releases its listener without stopping managed plugins
     And enabling management restores the channel with a fresh signal
-
-  Scenario: Runtime Native assets use an explicit read-only live lease
-    Given Main explicitly enables runtime Native assets before a Renderer document loads
-    And default and selected discovery implementations use the same asset publisher
-    When Main publishes another verified capture while discovery remains running
-    Then the existing protocol handler can serve its captured bytes without restarting discovery
-    And ordinary snapshot leases expose only their original captures
-    And live leases cannot publish or remove the owner's captured entries
-    And closing one live lease does not close another lease
-    And closing the publisher invalidates its live leases
-    And shutdown removes discovery IPC and protocol authority
-    And stopping discovery preserves publisher-owned captures until the publisher closes
-
-  Scenario: Trusted Renderer entries load into a running registry
-    Given authenticated Main discovery exposes trusted browser entries
-    When the browser loader receives a runtime request
-    Then compatible declarations validate before entry execution and before factory selection
-    And incompatible contracts or new stylesheets leave the current composition running
-    And concurrent loads collect definitions in request order
-    And a rejected load does not prevent a later valid load
-
-  Scenario: Renderer runtime replacement restores retained placements safely
-    Given a running Renderer has selected factories and mounted desktop or status surfaces
-    When a trusted controller replaces a compatible definition
-    Then old surfaces release before factory replacement
-    And the new definition mounts in the same container with its original UI context
-    And independent factories keep running
-    And layout or stylesheet contract changes fail before release
-    And an active dependent App refuses replacement until its existing close path completes
-    When candidate startup or mounting fails
-    Then rollback restores the previous definition only after candidate resources release
-    And retained cleanup failures block rollback and remain available for explicit retry
-    When shutdown interrupts replacement or replacements queue concurrently
-    Then no remount starts after shutdown and each transition completes in request order
 
   Scenario: Runtime replacement preserves plugin contracts and resource ownership
     Given a running Host has a provider, its declared consumers, and independent plugins
@@ -122,69 +49,6 @@ Feature: Active product components use replaceable plugin contracts
     When disable and enable requests wait behind replacement release before shutdown
     Then neither queued request can allocate another factory after shutdown starts
     And a later startup applies the final enable preference
-
-  Scenario: Actual Main bootstrap selects independent WeRead revisions
-    Given the Native CLI selects a signed independent WeRead source with explicit trust and grants
-    And controlled providers supply live, empty, error, and unconfigured results without real credentials
-    When separate actual Main processes start installed, updated, rolled-back, and restored default revisions
-    Then actual preload preserves each complete highlight response and cached health
-    And live cache bytes survive revision changes without another notebook synchronization
-    And signed processes never construct the default WeRead source
-    And unsigned updates preserve configuration and retained revisions remain verified after removal
-    And normal Main shutdown releases the WeRead handler and source
-
-  Scenario: Actual Main bootstrap selects independent Quota revisions
-    Given the Native CLI selects a signed independent Quota source with explicit trust and grants
-    And a controlled provider supplies available, empty, unauthorized, unavailable, and unconfigured responses
-    When separate actual Main processes start installed, updated, rolled-back, and restored default revisions
-    Then actual preload preserves each complete provider response
-    And signed processes never construct the default Quota source
-    And unsigned updates preserve configuration and retained revisions remain verified after removal
-    And normal Main shutdown releases the Quota handler and source without external provider access
-
-  Scenario: Actual Main bootstrap selects independent Pi Sessions and Events
-    Given the Native CLI selects signed independent Pi Sessions and Events with explicit trust and grants
-    And an owned Open DeskOS Link endpoint supplies reported sessions, hosted collisions, and events
-    When separate actual Main processes start installed, updated, rolled-back, and restored default revisions
-    Then actual preload preserves complete session and event payloads
-    And Hosted Pi identities retain precedence over reported sessions
-    And signed processes never construct either default Pi source
-    And normal Main shutdown releases both IPC handlers and all Open DeskOS Link request connections
-
-  Scenario: Actual Main bootstrap selects independent Hydra revisions
-    Given the Native CLI selects a signed independent Hydra source with explicit trust and grants
-    And an owned loopback endpoint supplies controlled MQTT measurements through the installed SDK
-    When separate actual Main processes start installed, updated, rolled-back, and restored default revisions
-    Then actual preload preserves Hydra environment and plant measurements
-    And signed processes never construct the default Hydra source
-    And cached health performs no ordinary snapshot or reconnect
-    And normal Main shutdown releases Hydra IPC and the MQTT connection
-
-  Scenario: Actual Main bootstrap preserves signed Camera consumers
-    Given the Native CLI selects a signed independent Camera source with explicit trust and grants
-    And a controlled capture provider supplies bytes with JPEG markers or reports unavailable
-    When separate actual Main processes start installed, updated, rolled-back, and restored default revisions
-    Then actual preload preserves frames, dimensions, timestamps, and unavailable states
-    And signed processes never construct the default Camera source
-
-  Scenario: Windows Camera activation uses isolated authenticated channels
-    Given Camera acceptance has private Windows state and a unique pipe prefix
-    When actual Main and its operator CLI activate and restore Camera surfaces
-    Then every discovered channel uses the private pipe prefix
-    And the native Windows state paths and authentication token remain selected
-    And source selection, rendered readings, and saved preferences remain unchanged
-    And shutdown closes the private Renderer control pipe
-    And an absent or invalid prefix prevents fixture startup
-    And cached health performs no capture
-    And normal Main shutdown releases the frame handler and source without live device access
-
-  Scenario: Actual Main bootstrap selects independent Open DeskOS Link revisions
-    Given the Native CLI selects a signed independent Open DeskOS Link source with explicit trust and grants
-    When separate actual Main processes start installed, updated, rolled-back, and restored default revisions
-    Then actual preload preserves Pi session and event results from an owned local reporter endpoint
-    And signed processes never construct the default Open DeskOS Link client
-    And unsigned updates preserve configuration and removal retains both verified revisions
-    And normal Main shutdown releases the sources and owned request connections
 
   Scenario: Independent Open DeskOS Link replacements preserve shared Pi consumers
     Given default, linked, and signed Open DeskOS Link sources use the declared raw transport
@@ -207,7 +71,7 @@ Feature: Active product components use replaceable plugin contracts
 
   Scenario: Signed independent Camera preserves shared source consumers
     Given the Native CLI installs an independent Camera bundle with explicit trust and grants
-    When the actual loader selects captured code and Main consumers request controlled frames
+    When the actual loader selects captured code and Shell service consumers request controlled frames
     Then frame values, health, throttling, failures, cancellation, and restart match the default source
     And the signed source uses the declared capture provider without constructing the default source
     And stored entry changes after discovery cannot change captured execution
@@ -227,39 +91,6 @@ Feature: Active product components use replaceable plugin contracts
     And late capture success cannot publish a frame or restore healthy state
     And no new capture starts after shutdown begins
     And enable constructs a new source only after the previous capture releases
-
-  Scenario: Production Main bootstrap selects the signed Weather source
-    Given an isolated Native CLI installation selects a signed independent Weather source
-    When separate actual Main processes start installed, updated, rolled-back, and restored default sources with controlled provider responses
-    Then each signed Host executes the selected source without the default constructor
-    And actual preload and the existing Weather Widget preserve the default consumer values
-    And removal restores the default source on the next actual Main startup
-    And unsigned updates preserve configuration while removal retains both verified signed revisions
-    And normal application shutdown releases the owned Weather handler before exit
-
-  Scenario: Weather cache survives signed revision changes across Electron processes
-    Given the first signed Weather process writes a live provider reading to its persistent cache
-    When updated, rolled-back, and default processes start with that cache and an offline provider
-    Then each source loads the reading before requesting the provider
-    And actual preload and the rendered Widget preserve its place, units, temperature, and daily limits as stale
-    And cached health reports degraded while cache bytes remain unchanged
-    And the parent retains cache ownership until all child processes close
-
-  Scenario: Weather revision selection survives separate Electron consumers
-    Given the Native CLI selects signed Weather revisions in an isolated persistent configuration
-    When separate Electron processes consume version two, version three, rollback, and restored default selections
-    Then each actual source executes the selected revision through Main composition and preload
-    And the complete rendered consumer matrix remains unchanged
-    And unsigned updates preserve configuration bytes
-    And removal retains both verified signed revisions
-
-  Scenario: Signed Weather preserves the rendered Widget consumer
-    Given default and signed independent Weather sources use controlled provider responses
-    When the actual Electron preload supplies their readings to the existing Weather Widget
-    Then waiting, live, stale, unavailable, unconfigured, and recovery states remain equal
-    And the supported themes preserve text, units, condition glyphs, and contained geometry at compact and wide sizes
-    And source execution is verified without constructing the default source for a signed selection
-    And renderer remounts leave the shared source and IPC handler available
 
   Scenario: Signed Weather revisions preserve consumer and selection behavior
     Given a signed independent Weather source serves cached or live consumers
@@ -294,22 +125,6 @@ Feature: Active product components use replaceable plugin contracts
     And an unsigned update preserves configuration bytes and the running source
     And removal preserves both verified revisions
 
-  Scenario: WeRead revision selection survives separate Electron consumers
-    Given the Native CLI selects signed WeRead revisions in an isolated persistent configuration
-    When separate Electron processes consume version two, version three, rollback, and restored default selections
-    Then actual Main composition and preload execute the selected source without default fallback
-    And three themes and wide and compact layouts preserve the same visible state matrix
-    And each child closes and releases its private profile before the next process starts
-    And both signed revision stores remain verified after removal
-
-  Scenario: Signed independent WeRead preserves the rendered Widget
-    Given default and signed independent WeRead use the same isolated provider and cache inputs
-    When the actual preload supplies readings to the mounted Widget
-    Then three themes and wide and compact layouts preserve text, metadata, and decoded cover images
-    And loading, empty, error, unconfigured, and recovery retain the same visible behavior
-    And missing metadata and rejected covers remain hidden without interpreting highlight text as HTML
-    And remount uses the existing renderer lifecycle and source restart removes owned IPC handlers
-
   Scenario: Signed independent WeRead preserves source consumers
     Given default, linked, and signed independent WeRead sources receive the same isolated provider responses
     When consumers request highlights, readings, or cached health
@@ -318,21 +133,12 @@ Feature: Active product components use replaceable plugin contracts
     And corruption before discovery restores the actual default consumers
     And removal preserves verified revisions and restores the default after complete shutdown
 
-  Scenario: Independent signed Pi sources preserve rendered consumers
-    Given default and signed independent Pi sources receive the same isolated session and event responses
-    When the actual preload loads their responses into the Pi page
-    Then three themes and compact and wide layouts preserve the list, filters, details, and live announcements
-    And loading, empty, unavailable, and recovered responses preserve the same visible behavior
-    And tool identities, multiline results, and folded reasoning remain unchanged
-    And DOM keyboard and Remote page events preserve navigation without claiming physical input
-    And shutdown removes source handlers before the next composition starts
-
   Scenario: Signed installed-package runtime preserves package consumers
     Given default and independently signed installed-package runtime factories use the same verified package revisions
     When consumers list packages, fetch documents, or publish declared data
-    Then both factories preserve IPC results, document policy, appearance, and data publication
+    Then both factories preserve service responses, document policy, appearance, and data publication
     And the signed factory starts its captured runtime without the injected default start function
-    And disable releases IPC, protocol, and the owned listener before enable starts another runtime
+    And disable releases methods, active frames, and the owned listener before enable starts another runtime
     And unchanged package publications survive the restart
 
   Scenario: Signed Open DeskOS Data preserves declarations and published package values
@@ -363,24 +169,13 @@ Feature: Active product components use replaceable plugin contracts
     And removed or corrupt selections restore the default factory
 
 
-  Scenario: Authenticated runtime management controls the selected Shell renderer
-    Given the Shell has one known main frame and an authenticated renderer management channel
-    When the CLI discovers and changes a renderer plugin
-    Then the frame controller completes lifecycle and placement coordination before returning a receipt
+  Scenario: Authenticated runtime management controls the native Shell UI
+    Given the service connects to one native client
+    When the CLI discovers or changes a UI plugin
+    Then the client confirms its current state with a matching receipt
     And startup preferences remain unchanged
-    And subframes, foreign frames, invalid receipts, and ambiguous frame ownership cannot certify a change
-    And timeout or shutdown reports an uncertain mutation outcome without replay
-    And running factories with failed affected placements cannot return successful receipts
-
-  Scenario: Shell runtime lifecycle keeps placement and Remote page ownership consistent
-    Given the Shell has mounted desktop and State Bar plugins
-    When its runtime controller disables or enables a renderer plugin
-    Then factory changes and desktop and State Bar reconciliation run in order
-    And paging preserves the current page identity when that page remains
-    And page names, geometry, and Remote actions match the current page elements
-    And a retained cleanup failure keeps its container and reports a failed operation
-    And shutdown rejects queued changes and drains active work before release
-    And affected foreground Apps must close through the existing App platform
+    And foreign clients and invalid receipts cannot certify a change
+    And timeout or shutdown reports an uncertain outcome without replay
 
   Scenario: Runtime management resolves declared ownership before mutation
     Given independent authenticated runtime management channels publish plugin identities
@@ -421,8 +216,8 @@ Feature: Active product components use replaceable plugin contracts
     And listener and control identities cannot be stopped through this channel
     And existing input records and startup preferences remain unchanged
 
-  Scenario: Explicit runtime management changes only the selected Main plugin
-    Given an authenticated Main plugin control channel
+  Scenario: Explicit runtime management changes only the selected Shell service plugin
+    Given an authenticated Shell service plugin control channel
     When the owner enables or disables a plugin with the runtime CLI option
     Then the host applies its dependency and cleanup rules before reporting success
     And startup preferences remain unchanged
@@ -456,14 +251,14 @@ Feature: Active product components use replaceable plugin contracts
 
   Scenario: Signed independent Pi Events preserves event consumers
     Given the Native CLI installs the event factory with publisher policy, trust, and exact grants
-    When Main loads its captured signed entry and event consumers read reported or local events
+    When the Shell service loads its captured signed entry and event consumers read reported or local events
     Then it preserves the shared request, fallback, parser, error, and cancellation scenarios
     And changing stored entry bytes after discovery cannot change captured execution
     And corruption before discovery restores default event consumers through reported selection rejection
 
   Scenario: Signed independent Pi Sessions and Events preserve shared consumers
     Given the Native CLI installs both independent factories with publisher policy, trust, and exact grants
-    When Main loads both captured entries and consumers scan sessions and read events
+    When the Shell service loads both captured entries and consumers scan sessions and read events
     Then both factories preserve the shared aggregation, reading, request, error, and cancellation scenarios
     And changing stored entry bytes after discovery cannot change either captured factory
     And rejecting one corrupted selection restores only that default factory and preserves its independent peer
@@ -479,7 +274,7 @@ Feature: Active product components use replaceable plugin contracts
 
   Scenario: A damaged independent link does not prevent replacement repair
     Given a selected development link has a missing declaration
-    When the owner links an independent valid Main replacement
+    When the owner links an independent valid Shell service replacement
     Then the CLI reports the damaged plugin identity
     And it preserves that plugin preference and source files
     And it validates the remaining replacement dependency graph without executing entries
@@ -524,7 +319,7 @@ Feature: Active product components use replaceable plugin contracts
     And rejected extensions cannot silently leave an invalid fallback graph
 
   Scenario: A damaged development link preserves independent startup selections
-    Given independently linked Main, renderer, or appearance plugins
+    Given independently linked service or appearance plugins
     And one selected link has an unavailable directory or invalid declaration
     When the Shell discovers startup plugins
     Then it reports that plugin identity without executing its entry
@@ -540,28 +335,6 @@ Feature: Active product components use replaceable plugin contracts
     And an older or unavailable channel reports unavailable
     And stopping the provider prevents further requests
 
-  Scenario: Smoke completion waits for the existing Shell shutdown barrier
-    Given smoke mode has completed its window check
-    And a Shell plugin has pending asynchronous cleanup
-    When the Shell writes its result and requests exit
-    Then the before-quit handlers close Native assets and cancel startup
-    And the existing plugin shutdown operation completes before final exit
-    And successful cleanup preserves the smoke result status code
-    And repeated exit requests share one shutdown operation
-
-  Scenario: A smoke result write failure still requests cleanup
-    Given smoke mode has completed its window check
-    When the smoke result cannot be written
-    Then the Shell reports the write failure
-    And it requests the existing shutdown barrier with failure status
-
-  Scenario: Smoke shutdown fails within a bounded cleanup interval
-    Given smoke mode has requested exit through the Shell shutdown barrier
-    When plugin cleanup fails or exceeds five seconds
-    Then the Shell reports the cleanup failure
-    And the Electron application exits with status one
-    And the Shell does not report completed plugin cleanup
-
   Scenario: Plugin configuration mutations preserve complete state
     Given the configuration contains plugin preferences and development links
     When a write fails or another configuration writer holds the lock
@@ -574,10 +347,10 @@ Feature: Active product components use replaceable plugin contracts
     Then the next startup does not load its module
     And its source files and disable preference remain unchanged
 
-  Scenario: Explicitly trusted development factories join Main composition
+  Scenario: Explicitly trusted development factories join Shell service composition
     Given a local development plugin declares its entry and requested capabilities
     When its owner links the directory with explicit trust and grants
-    Then the next Main startup discovers its versioned ports
+    Then the next Shell service startup discovers its versioned ports
     And linking does not execute its module
     And disabled plugins do not execute their modules
     And new capabilities require new explicit grants
@@ -619,7 +392,7 @@ Feature: Active product components use replaceable plugin contracts
   Scenario: Saved plugin preferences control the next Shell startup
     Given the Plugin CLI has disabled a plugin in the local configuration
     When the Shell starts
-    Then Main and renderer use the same disabled plugin snapshot
+    Then the service and UI use the same disabled plugin snapshot
     And environment disables remain effective even for a saved enabled plugin
     And invalid configuration is reported without preventing the Shell window
     And the CLI refuses to overwrite invalid configuration
@@ -674,16 +447,6 @@ Feature: Active product components use replaceable plugin contracts
     Then its existing data, interaction, and protocol contracts remain unchanged
     And other components do not require business-specific changes
 
-  Scenario: Futu Electron acceptance retains parent profile ownership
-    Given the parent allocates a private Electron profile before launching the Futu fixture
-    When the connected signed fixture times out and its Electron child closes
-    Then the parent removes the same profile after child close
-    And the child removes its signed store and publisher endpoint
-    And the negative fixture connects the signed publisher without allocating a renderer window
-    When Electron cannot exit before the parent deadline
-    Then the parent uses an unignorable termination signal
-    And profile removal waits for child close without claiming successful plugin cleanup
-
   Scenario: Host shutdown survives cleanup failures
     Given one plugin fails during shutdown
     When the host stops
@@ -708,11 +471,11 @@ Feature: Active product components use replaceable plugin contracts
 
   Scenario: Shell exit waits for plugin shutdown
     Given a Shell plugin has an asynchronous cleanup operation
-    When Electron requests normal application exit
+    When the native Shell closes its child input
     Then the host postpones exit until plugin shutdown settles
     And repeated exit requests share the same shutdown operation
     And a pending startup receives cancellation before another plugin can start
-    And a shutdown rejection is reported before normal exit resumes
+    And the service reports shutdown failure with a nonzero exit status
 
   Scenario: Open DeskOS Data follows the active source instances
     Given Open DeskOS Data uses optional source ports and the installed package catalog
@@ -728,63 +491,30 @@ Feature: Active product components use replaceable plugin contracts
     And a successful refresh withdraws removed declarations
     And an unreadable catalog retains the last successful declarations
 
-  Scenario: Appearance plugins preserve Shell and package themes
-    Given the packaged appearance plugins use their default declarations
-    When the Shell selects a theme
-    Then Pixel remains the default Shell selection
-    And an unknown selection resolves to Instrument
-    And the existing storage key, semantic tokens, font faces, and scoped CSS remain unchanged
-    And installed package documents use the same appearance declarations
+  Scenario: Appearance declarations preserve package themes
+    Given packaged appearance declarations
+    When the native Shell requests a package document with a Pixel theme
+    Then the document includes Pixel tokens, font faces, and scoped styles
+    And the same validated palette applies to installed packages
 
-  Scenario: A replacement appearance needs no consumer-specific branch
-    Given a local appearance plugin provides a versioned theme port
-    When a composition supplies that plugin
-    Then the theme host resolves it by its declared identity
-    And the selected factory owns startup, stop, destroy, and scoped cleanup
-    And its runtime port preserves the declared appearance context
-    And omitted declaration fields or tokens reject the factory before startup
-    And an invalid port releases its resources before the independent fallback resolves
-
-  Scenario: Trusted packaged appearance factories can replace implementation without changing context
-    Given preloaded trusted code selects an appearance factory for an existing identity
-    When the Shell validates and starts its appearance composition
-    Then the selected factory executes with its own resource lifecycle
-    And its declared palette, fonts, assets, geometry, and package context remain equivalent
-    And invalid or duplicate factory selections leave the previous complete composition available
-    And package context generation uses its declared tokens and existing font faces
-
-  Scenario: Signed Main startup uses verified bytes and existing lifecycle contracts
-    Given the operator selected a signed Main revision with explicit grants
-    When Main reads its startup configuration and external publisher policy
+  Scenario: Signed Shell service startup uses verified bytes and existing lifecycle contracts
+    Given the operator selected a signed Shell service revision with explicit grants
+    When the Shell service reads its startup configuration and external publisher policy
     Then discovery verifies captured package bytes without executing entries
     And the selected factory and relative modules execute from captured verified bytes
     And stored mutations after discovery cannot change those executed modules
     And disabled or unauthorized selections execute no native entry
-    And rejected revisions leave the default Main composition available
+    And rejected revisions leave the default Shell service composition available
     And native and development selections cannot claim overlapping reading namespaces
     And quitting during discovery prevents factory startup
     And selected instances retain existing resource cleanup and reading contracts
 
-  Scenario: Signed Renderer startup preserves verified assets and default recovery
-    Given a signed Renderer replacement has explicit trust and exact grants
-    When the Shell discovers the selected revision before Renderer startup
-    Then Main captures verified entry and asset bytes without executing browser code
-    And the Renderer loads captured code and CSS through the native asset protocol
-    And later stored mutations cannot change those loaded bytes
-    And the Renderer validates the replacement before factory execution
-    And Shell readiness waits for plugin loading and composition
-    And rejected entries leave the default composition and styles available
-    And disabled selections and unknown asset routes load no native code
-    And shutdown releases the asset protocol and captured bytes
-
-  Scenario: Signed Appearance factories preserve the declared theme context
-    Given a signed Appearance factory has explicit trust and no capability grants
-    When the Shell loads its verified browser entry before Appearance startup
-    Then the selected factory owns its lifecycle and publishes the unchanged theme context
-    And palette declarations retain their existing separate selection behavior
-    And invalid entries preserve packaged factories and saved theme preferences
-    And disabled selections execute no external Appearance entry
-    And page shutdown cannot start a late Appearance factory
+  Scenario: Signed appearance replacements supply palette data only
+    Given a signed appearance declaration from a trusted publisher
+    When the service checks the selected revision
+    Then the Shell receives its validated palette
+    And an executable UI entry cannot replace a theme or surface
+    And disabled or invalid selections retain the packaged appearance
 
   Scenario: Native CLI operations verify explicit publisher policy without executing entries
     Given the operator supplies a local signed bundle and an explicit public keyring
@@ -816,43 +546,10 @@ Feature: Active product components use replaceable plugin contracts
     And unknown publishers, unauthorized identities, altered bytes, links, and unlisted files are rejected
     And a failed candidate does not change existing revisions or startup preferences
 
-  Scenario: Authenticated runtime management controls appearance plugins
-    Given the Shell provides renderer surfaces and appearance factories
-    When the operator reads the authenticated Renderer inventory
-    Then each appearance identity has one Renderer owner
-    When the operator disables the selected Pixel appearance at runtime
-    Then Instrument provides the fallback and the saved Pixel preference remains unchanged
-    When the operator enables Pixel again
-    Then a fresh factory restores the selected appearance
-    And failed cleanup or startup cannot return a successful lifecycle receipt
-    And runtime operations do not change operator startup preferences
-
-  Scenario: A selected appearance factory preserves rendered Shell behavior
-    Given the Shell starts with a trusted independent Pixel factory
-    When the user selects each packaged theme
-    Then computed palette, font roles, and Widget geometry match the default composition
-    When the selected factory is disabled and enabled
-    Then Instrument provides the fallback without changing the saved Pixel preference
-    And a fresh selected factory owns the restored appearance
-    When the Shell page closes
-    Then the selected factory stops and releases each owned resource once
-
-  Scenario: Renderer surfaces use the common dependency lifecycle
-    Given the packaged tile, page, status, and App registrations
-    When the renderer starts its plugin composition
-    Then their existing mount and unmount contracts remain available
-    And declared providers start before consumers
-    And a failed dependency prevents only its consumer from mounting
-    When the renderer stops
-    Then every mounted surface releases its subscriptions once
-    And a failed cleanup does not prevent other cleanup operations
-    And pending surface cleanup finishes before factory shutdown
-    And a pending startup cannot restart plugins after shutdown
-
   Scenario: Plugin diagnosis reads the active host
     Given the Shell exposes its authenticated local diagnosis channel
     When the Plugin CLI requests diagnosis
-    Then the response contains current Main plugin lifecycle states
+    Then the response contains current Shell service plugin lifecycle states
     And saved preferences remain separate from runtime states
     And an unknown plugin or absent channel cannot report healthy
     And diagnosis cannot change plugin state
@@ -869,7 +566,7 @@ Feature: Active product components use replaceable plugin contracts
 
   Scenario: A new source contributes readings through its declared port
     Given a source plugin provides a declared Open DeskOS Data reading port
-    When the Main composition includes that declaration
+    When the Shell service composition includes that declaration
     Then Open DeskOS Data registers its reading without a source-specific branch
     And disabling the source withdraws that reading
     And enabling the source binds its replacement instance
@@ -899,15 +596,15 @@ Feature: Active product components use replaceable plugin contracts
     Then diagnosis reports an invalid health snapshot
     And no component rejection escapes into the Shell
 
-  Scenario: Plugins route service notifications and initial frame status
-    Given the default Main plugin composition
+  Scenario: Plugins route service notifications and initial Shell status
+    Given the default Shell service plugin composition
     When a source publishes changed reading identities
     Then the notification plugin forwards those identities to the current Personal Agent
-    When a Shell frame finishes loading
+    When the native Shell connects
     Then the status plugin broadcasts the current Personal Agent status
-    And only that frame receives the current Remote Link status
+    And that client receives the current Remote Link status
     When either provider is disabled
-    Then new frames receive the existing unavailable or disconnected fallback
+    Then new clients receive the existing unavailable or disconnected fallback
     When a provider is enabled again
     Then consumers use its replacement instance
     When either consumer plugin stops
@@ -916,7 +613,7 @@ Feature: Active product components use replaceable plugin contracts
 
   Scenario: Trusted composition replaces a built-in plugin implementation
     Given a replacement preserves its built-in identity, host, kind, and provided ports
-    When the Main composition receives that replacement
+    When the Shell service composition receives that replacement
     Then it registers only the replacement implementation for that identity
     And Open DeskOS Data and IPC use the replacement source instance
     And disabling and enabling it creates a new instance with the same reading identity
@@ -936,44 +633,11 @@ Feature: Active product components use replaceable plugin contracts
     And an enabled replacement starts with a new source instance
     And cleanup failure prevents another instance from acquiring its resources
 
-  Scenario: Trusted renderer composition replaces a packaged surface before startup
-    Given a packaged renderer surface and an explicitly selected replacement definition
-    When the registry starts with compatible replacement definitions
-    Then only the selected factory and mount implementation execute
-    And layout identity, surface role, App routing, and provided ports remain unchanged
-    And the Minimum Readable Cell declaration preserves placement behavior
-    And disabled identities remain disabled
-    And shutdown unmounts the replacement before releasing its factory resources
-    And an asynchronous unmount retains its element until cleanup completes
-    And consecutive App transitions preserve request order while cleanup is pending
-    And rejected activation rolls back the App endpoint instead of reporting Running
-    When a replacement changes its contract or creates an invalid dependency graph
-    Then startup rejects it before any factory executes
-    And the original registry composition remains available
-    And the Shell reports rejection and restores the original composition with the same disabled identities
-    When replacement is requested after startup
-    Then the registry rejects it without changing the active composition
-
-  Scenario: An explicitly trusted renderer development link loads through the Shell
-    Given a local renderer replacement package with a browser entry and explicit trust
-    When the owner links it through the plugin CLI
-    Then Main keeps renderer entries separate from native Main factories
-    And only known Shell main frames can request linked package entries
-    And the renderer validates all replacement declarations before loading any entry
-    And it loads browser scripts without weakening the existing Content Security Policy
-    And each entry defines exactly its selected replacement identity
-    When an entry throws after defining its replacement
-    Then the original composition starts without executing the failed replacement factory
-    When a link is disabled, untrusted, unreadable, or invalid
-    Then its entry does not execute and the original Shell remains available
-    When the owner removes the link
-    Then the next Shell startup restores the default implementation without removing source files
-
-  Scenario: A development link explicitly replaces a built-in Main plugin
+  Scenario: A development link explicitly replaces a built-in Shell service plugin
     Given a trusted local replacement preserves its built-in identity and external ports
     When the owner links it with the replace option and all capability grants
     Then linking records the replacement without executing its module
-    And the next Main composition selects that implementation once
+    And the next Shell service composition selects that implementation once
     And the replacement can retain its owned built-in reading identities
     And it cannot claim another built-in source reading
     When the owner removes that link
@@ -996,31 +660,6 @@ Feature: Active product components use replaceable plugin contracts
     Then the replacement still passes composition validation
     And its undeclared health remains unknown
     And no unrelated or missing functional port becomes compatible
-
-  Scenario: Diagnosis includes the current Shell renderer composition
-    Given a Shell main frame owns renderer surfaces and appearance plugins
-    When the authenticated local channel requests diagnosis
-    Then Main requests a bounded snapshot from that frame
-    And the response identifies the renderer runtime and its plugin lifecycle states
-    And only the requested main frame can respond
-    And private renderer error text is excluded
-    When the frame does not respond or its report is invalid
-    Then the runtime reports unavailable instead of claiming healthy plugins
-    When diagnosis stops
-    Then pending requests finish and its IPC subscription is removed
-    When a Shell window is destroyed
-    Then its diagnosis frame is removed without reading the destroyed window
-
-  Scenario: A linked renderer replacement owns its package stylesheet
-    Given a trusted renderer replacement declares a relative CSS file inside its package
-    When the Shell loads that replacement
-    Then Main validates the stylesheet path and size before returning its file URL
-    And the renderer checks stylesheet availability before executing the entry
-    And the selected replacement resolves its stylesheet from the package directory
-    When the stylesheet is missing, outside the package, oversized, or unavailable
-    Then no replacement entry or factory executes and the original Shell remains available
-    When an entry fails after stylesheet validation
-    Then no staged stylesheet changes the default composition
 
   Scenario: A linked Camera replacement preserves cached frame behavior
     Given the default Camera and an independently linked replacement use controlled frame providers
@@ -1108,7 +747,7 @@ Feature: Active product components use replaceable plugin contracts
     And failed endpoint closure preserves temporary state
 
   Scenario: Independent Hydra sources receive the canonical MQTT connector capability
-    Given Main grants the Hydra source capability with a canonical MQTT connection primitive
+    Given the Shell service grants the Hydra source capability with a canonical MQTT connection primitive
     When an independent linked or signed source starts without a test-only connection option
     Then it uses that primitive without constructing the default source
     And MQTT resolution, connection options, parsing, consumers, and connection ownership retain their contracts
@@ -1141,18 +780,10 @@ Feature: Active product components use replaceable plugin contracts
     When a normal consumer requests a snapshot
     Then connection creation follows the existing retry policy
 
-  Scenario: Appearance plugins honor operator startup preferences
-    Given the operator disabled a saved appearance plugin through Shell configuration
-    When the renderer selects its appearance before body content
-    Then the disabled appearance falls back to Instrument
-    And its runtime catalog reports the disabled plugin
-    And the saved explicit appearance remains available after re-enabling that plugin
-    And unrelated disabled feature identities do not change theme selection
-
   Scenario: A linked appearance declaration replaces its packaged identity
     Given a trusted linked appearance declares its existing theme port and local tokens
     When the Shell starts
-    Then Main and the renderer select the same validated declaration
+    Then the service and native UI select the same validated declaration
     And theme selection, saved preferences, fonts, and installed package context retain their contracts
     And no external script or stylesheet executes
     When the declaration is invalid or its link is removed
@@ -1189,13 +820,6 @@ Feature: Active product components use replaceable plugin contracts
     And an unsigned update preserves the previous selection and running instance
     And removal restores the default factory without deleting retained revision bytes
 
-  Scenario: Signed independent Quota preserves its Electron page consumer
-    Given default and signed independent Quota factories serve actual preload IPC
-    When the Shell renders the Quota page in three themes and two window sizes
-    Then both show the same account values, unknown windows, errors, and accessible meter values
-    And refresh reports loading, empty, unauthorized, unavailable, retained, and recovered states truthfully
-    And DOM click and keyboard events move to Today and return to Usage
-
   Scenario: Shared enable preferences reach each JavaScript runtime
     Given the Plugin CLI saves enable preferences in the common plugin configuration
     When Personal Agent, Hosted Pi, or Remote Bridge starts or inspects its declarations
@@ -1206,96 +830,11 @@ Feature: Active product components use replaceable plugin contracts
     Then the next startup restores it unless an environment exclusion remains
     And the command does not change the running runtime
 
-  Scenario: Renderer release failures retain surface ownership
-    Given a mounted renderer surface owns cleanup callbacks and factory resources
-    When unmount or a cleanup callback fails
-    Then successful callbacks are not repeated and failed work remains owned
-    And factory shutdown cannot complete before surface release succeeds
-    And the surface element cannot mount another instance during release
-    When the operator retries shutdown
-    Then only unfinished release work runs again
-    And independent surfaces can still release their resources
-
-  Scenario: App shutdown retains a failed renderer release
-    Given the foreground App has a surface that cannot release its resources
-    When the user closes the App or opens another App
-    Then the original App and its element remain owned for retry
-    And endpoint rollback retains the original foreground
-    And the replacement App does not mount
-    When resource release succeeds on retry
-    Then the App closes through the existing endpoint and Back contract
-
-    And the close error Retry uses the same owned shutdown path
-
-  Scenario: Failed App mounting retains incomplete resource ownership
-    Given the target App fails during mounting and its cleanup also fails
-    When the platform handles the failed transition
-    Then it retains the target runtime and reports a failed foreground
-    And it cannot restore another App onto the retained element
-    When the user closes the App after cleanup can succeed
-    Then the original cleanup runs again and the endpoint becomes idle
-
-  Scenario: Renderer runtime lifecycle follows declared dependencies
-    Given the renderer registry has started its selected plugin factories
-    When a controller disables a renderer plugin through the registry
-    Then its mounted surfaces release before its factory and required providers
-    And required consumers stop while independent factories remain running
-    And disabled surfaces cannot mount
-    When the controller enables that plugin
-    Then the selected factories restart and fresh contexts permit mounting at their retained placements
-    And failed release ownership prevents new instances until retry succeeds
-
-  Scenario: Renderer lifecycle commands preserve foreground App ownership
-    Given an active App depends on a renderer plugin
-    When a controller changes that plugin before closing the App
-    Then the registry refuses the change before cancellation or resource release
-    When the App closes through its existing platform path
-    Then the controller can change the plugin lifecycle
-    And repeated startup configuration cannot bypass this boundary
-    And reentrant mount callbacks cannot cancel their own App through lifecycle management
-
-  Scenario: Renderer runtime changes restore owned desktop surfaces
-    Given a renderer surface has a mounted desktop or status placement
-    When its factory stops through runtime management
-    Then its resources release before the placement content is cleared
-    And the container and its placement attributes remain intact
-    When its factory becomes available again
-    Then the registry mounts the selected definition with the original UI context and a fresh factory signal
-    And manual deactivation or Shell shutdown removes the restoration request
-    And failed release cannot clear or reuse an owned element
-
-  Scenario: Desktop reconciliation creates previously excluded plugin placements
-    Given a declared desktop contains disabled Widgets and Pages
-    When the controller enables their factories and reconciles the layout
-    Then missing containers mount in the declared order with their original geometry
-    And existing containers and installed user packages remain intact
-    When a placement is excluded again
-    Then cleanup completes before its container is removed
-    And failed cleanup preserves the owned container for retry
-
-  Scenario: Runtime controller preserves the selected display grid
-    Given Reading is selected in the four-page desktop
-    When the controller changes the resident Overview, State Bar clock, and Reading Widget
-    Then Reading retains its page identity and selection
-    And Remote state keeps four display pages and no App actions
-
-  Scenario: Runtime status placement preserves independent State Bar items
-    Given the State Bar excludes one declared status plugin during startup
-    When its factory becomes available and status placement is reconciled
-    Then its container mounts in the declared slot and order
-    And existing status containers and unrelated slot content remain intact
-    When the status plugin is excluded again
-    Then release completes before its container is removed
-    And retained cleanup failures can recover in the same container
-    And subscriptions release before the plugin can subscribe again
-    When a failed status mount recovers through factory disable and enable
-    Then reconciliation removes the obsolete error markers and preserves plugin-owned presentation
-
-  Scenario: Authenticated Main activation uses the current signed selection
-    Given a running Main plugin has a trusted signed revision selected on disk
+  Scenario: Authenticated Shell service activation uses the current signed selection
+    Given a running Shell service plugin has a trusted signed revision selected on disk
     When the operator activates that identity through the existing authenticated control channel
-    Then Main reads the current configuration and publisher policy again
-    And Main captures verified bytes before releasing the previous factory
+    Then the Shell service reads the current configuration and publisher policy again
+    And the Shell service captures verified bytes before releasing the previous factory
     And consumers restart through the existing Host replacement contract
     And the receipt identifies the selected revision and running version
     And activation does not change saved preferences
@@ -1303,7 +842,7 @@ Feature: Active product components use replaceable plugin contracts
     Then activation fails without releasing the running implementation
     And private errors do not appear in the control response
 
-  Scenario: Main activation preserves recovery and shutdown ownership
+  Scenario: Shell service activation preserves recovery and shutdown ownership
     Given activation waits for signed capture or resource release
     When shutdown aborts the control capability
     Then activation cannot construct another factory
@@ -1312,8 +851,8 @@ Feature: Active product components use replaceable plugin contracts
     Then the existing Host cleanup and rollback rules apply
     And activation reports failure even if the previous factory recovers
 
-  Scenario: Authenticated Main restoration selects the built-in implementation
-    Given a running Main plugin uses an independent signed implementation
+  Scenario: Authenticated Shell service restoration selects the built-in implementation
+    Given a running Shell service plugin uses an independent signed implementation
     When the operator restores its built-in default through the authenticated control channel
     Then the Host releases affected consumers before replacing the factory
     And the default and its consumers preserve their public behavior
@@ -1332,147 +871,6 @@ Feature: Active product components use replaceable plugin contracts
     And a failed default restores the previous graph after complete candidate cleanup
     And cycles, missing required ports, and duplicate providers fail before cancellation
     And malformed saved configuration cannot prevent the authenticated default restoration command
-
-  Scenario: Authenticated Renderer activation loads a captured signed surface
-    Given a running Shell document has its signed asset route bound before loading
-    And a trusted signed Renderer selection is saved on the Host
-    When the operator activates its identity through the existing management channel
-    Then Main captures verified bytes using current publisher policy and grants
-    And the browser loads only the exact selected entry through authenticated discovery
-    And the controller replaces its retained placements without navigating
-    And the receipt identifies the captured revision and selected running version
-    And invalid signatures, stylesheets, contracts, or unknown surfaces preserve the running implementation
-    And activation preserves saved configuration bytes
-    And delayed definitions from earlier entries cannot identify a later captured revision
-    And repeated activation revalidates policy without retaining another capture of the same revision
-    When shutdown or frame navigation interrupts preparation
-    Then no late command crosses the retired frame authority
-    And ambiguous outcomes cannot certify success
-
-  Scenario: Authenticated Renderer restoration selects the captured built-in surface
-    Given the Shell captured its packaged surface factories before external entry execution
-    And an enabled signed surface runs with an external stylesheet binding
-    When the operator restores its built-in implementation through the existing management channel
-    Then the controller releases the selected surface and restores retained placements without navigation
-    And the running factory and lifecycle functions match the captured built-in implementation
-    And the receipt identifies the built-in version and running state without a signed revision
-    And saved configuration and publisher policy are not read or changed by restoration
-    And restoration loads the captured built-in stylesheet before releasing the external surface
-    And the external stylesheet remains active until its owned resources release
-    And failed restoration restores the stylesheet of the retained implementation
-    And disabled surfaces, open dependent Apps, and unavailable built-in stylesheets fail before release
-    And ordinary runtime replacement still refuses stylesheet contract changes
-    And failed cleanup, failed built-in startup, cancellation, and unknown outcomes cannot certify success
-
-  Scenario: Unpublished signed Renderer captures release after failed preparation
-    Given Main captures signed resources before publishing discovery
-    When cancellation or validation prevents discovery publication
-    Then preparation releases its capture ownership
-    And an unowned capture releases its entry and byte allowance
-    And another preparation or published selection keeps its resources available
-    And independent asset snapshots retain their documented lifetime
-    And live asset views cannot retire their publisher's resources
-
-  Scenario: Uncertain Renderer implementation changes retain their operation slot
-    Given Main dispatched a Renderer activation or built-in restoration
-    When timeout or an invalid receipt leaves its outcome uncertain
-    Then another implementation change cannot start until its original frame confirms completion
-    And invalid, foreign, duplicate, or navigated-frame receipts cannot clear that operation
-    And a send that exposes the request before throwing retains the same uncertainty
-    And timed-out preparation retains its slot until loading settles without dispatch
-    And published resources remain available for supported retained definitions
-
-  Scenario: Authenticated Appearance recovery restores the captured built-in factory
-    Given Appearance captures its configured built-in factories before external entry execution
-    And an enabled signed Appearance factory provides the declared theme data
-    When the operator restores the built-in factory through Renderer management
-    Then the Host releases external resources before constructing the captured factory
-    And theme declarations, saved preference, installed application context, and unrelated factories remain unchanged
-    And the receipt identifies the captured built-in version and running state
-    And restoration does not load external code or read external configuration
-    And disabled identities, failed cleanup, failed default startup, and shutdown cannot certify success
-
-  Scenario: Appearance disable cancels pending factory construction immediately
-    Given an Appearance factory waits for cancellation during enable or recovery
-    When the operator disables that Appearance
-    Then its factory signal aborts before construction settles
-    And the Host completes cleanup before the disabled operation returns
-    And recovery cannot report a running built-in implementation
-
-  Scenario: Authenticated Appearance activation preserves the configured theme contract
-    Given an enabled Appearance identity has an installed signed factory revision
-    When the operator activates it through authenticated Renderer management
-    Then Main verifies current policy and captures the selected signed bytes
-    And the browser executes only the exact captured entry
-    And the Host releases the previous factory before constructing the candidate
-    And the theme declaration, saved preference, installed package context, and unrelated factories remain unchanged
-    And the receipt identifies the selected revision, version, and running state
-    And invalid declarations, disabled identities, cancellation, and failed lifecycle work cannot certify success
-    And delayed definitions cannot supply factories for later entries
-
-  Scenario: Disabling Appearance cancels pending entry discovery
-    Given Appearance runtime activation is waiting for authenticated discovery
-    When the operator disables that identity
-    Then discovery completion cannot execute its entry
-    And the disabled identity cannot return a successful activation receipt
-
-  Scenario: Appearance activation cancellation releases its candidate
-    Given a signed Appearance candidate is waiting during factory construction or startup
-    When its activation signal aborts
-    Then the candidate observes cancellation
-    And late candidate completion releases owned resources before restoring the previous factory
-    And activation cannot report success
-    And cancellation before queued replacement starts preserves the running factory
-
-  Scenario: Completed Appearance activation does not retain request cancellation authority
-    Given a signed Appearance factory has completed activation
-    When the former activation signal aborts
-    Then the running factory remains owned by its Host
-    And disable, enable, rollback, and Host restart use fresh factory signals
-
-  Scenario: Appearance cancellation during previous release preserves the selected definition
-    Given replacement is waiting for the previous Appearance factory to stop
-    When activation aborts and the operator disables the identity
-    Then the candidate definition is not selected
-    And later enable constructs the previous factory with a fresh Host signal
-
-  Scenario: Appearance activation preserves discovery capacity
-    Given authenticated Renderer discovery has reached its entry limit
-    When the operator activates another Appearance identity
-    Then activation refuses before publication
-    And discovery remains usable
-    And unpublished captures release if discovery fills during preparation
-
-  Scenario: Production Main retains the actual App verification outcome during Appearance acceptance
-    Given the private Main fixture uses the production App verifier without changing its result or timeout
-    When a generated App passes or fails verification
-    Then the fixture records the actual verifier outcome before checking installation
-    And a rejected App remains uninstalled with the existing public failure response
-    And the Shell retains its Appearance and releases its owned resources normally
-
-  Scenario: Hidden Appearance acceptance advances rendered theme comparisons on Linux arm64
-    Given the signed Appearance fixture uses a hidden Electron window on Linux arm64
-    When it compares all three themes before and after activation and recovery
-    Then offscreen rendering supplies animation frames within the existing deadline
-    And the comparison retains font readiness, geometry, and theme assertions
-    And the fixture does not show or focus its window
-
-  Scenario: Linux arm64 Appearance acceptance has a bounded complete comparison budget
-    Given hidden production Main compares Shell and installed App themes across signed revisions and recovery
-    When the existing comparison runs on Linux arm64
-    Then its fixture has a fixed 90-second deadline inside 100-second child and 110-second test deadlines
-    And reading waits, CLI operations, and production verification retain their existing deadlines
-    And other platforms retain their existing fixture, child, and test deadlines
-
-  Scenario: Production Main preserves Shell and installed App consumers across Appearance activation
-    Given production Main starts with a signed Appearance or no external Appearance
-    And its actual verifier installs an interactive HTML App in private state
-    When authenticated CLI activation selects independent signed Appearance revisions
-    And built-in recovery runs with malformed configuration and revoked publisher trust
-    Then Shell and installed App consumers retain all three themes' measured appearance
-    And the Shell document, Clock node, App frame, and App memory state remain unchanged
-    And activation and recovery preserve saved configuration and theme preferences
-    And shutdown releases management channels, IPC handlers, and protocol routes
 
   Scenario: Runtime replacement preserves declared in-memory state
     Given affected instances declare compatible synchronous state handoff hooks
@@ -1547,60 +945,6 @@ Feature: Active product components use replaceable plugin contracts
     Then both consumers retain current transport states and exclude private errors
     And diagnosis sends no transport input or Shell state
     And stopping diagnosis leaves the input client owned by its provider
-
-  Scenario: Production Main selects external diagnosis implementations
-    Given all Main plugins run with private unavailable external inputs
-    When startup selects Main diagnosis, external diagnosis, Renderer diagnosis, discovery, management, and control plugins
-    Then public and CLI diagnosis match the default runtime reports
-    And Main health reports match their declared providers before comparison across processes
-    And the actual preload discovery consumer preserves its entries across disable and enable
-    And runtime CLI enable and disable preserve existing frame status behavior
-    And Renderer CLI enable and disable preserve Appearance state and desktop nodes
-    And Main ports, desktop nodes, source navigation, and saved configuration remain unchanged
-    And a missing selected implementation fails the packaged fallback guard
-    And shutdown releases the actual Main handlers and diagnosis listener
-
-  Scenario: Production Main selects service coordinators through trusted links
-    Given all Main plugins run with private unavailable external inputs
-    When startup selects independent service refresh, service notifications, and frame status implementations
-    Then their entry markers and versions identify all selected implementations
-    And public diagnosis preserves Main health and runtime reports
-    And service notification publication preserves the unavailable Agent result
-    And runtime CLI operations preserve frame status behavior and desktop navigation
-    And a missing selected coordinator fails its packaged fallback guard
-    And shutdown releases Main resources and private endpoints
-
-  Scenario: Trusted code replaces Renderer bridge implementations
-    Given Renderer control and diagnosis bridges run in their existing Host
-    When trusted code replaces either bridge through the public Renderer composition
-    Then the selected factory owns its request subscription
-    And diagnosis reports the current bridge identities and lifecycle states
-    And replacing one bridge preserves the other bridge subscription
-    And rejected contracts preserve the running bridge
-    And page shutdown releases the selected subscriptions and refuses replacement
-
-  Scenario: Selected Renderer diagnosis bridge preserves Electron consumers
-    Given an isolated Electron document uses its actual preload and bridge Host
-    When trusted code selects an independent diagnosis bridge through the public replacement interface
-    Then Main receives the same runtime report with the selected bridge version
-    And the Shell document and mounted Clock remain unchanged
-    And a missing selected bridge fails the version guard
-    And page shutdown releases the selected diagnosis subscription
-
-  Scenario: Selected Renderer control bridge preserves management operations
-    Given default and independent control bridges use the same public Renderer controllers
-    When the Host selects either bridge and receives lifecycle, activation, and restoration requests
-    Then surface and Appearance receipts match their actual selected states
-    And invalid activation and failed restoration cannot report success
-    And shutdown fences pending lifecycle completion and releases the subscription
-
-  Scenario: Selected Renderer control bridge preserves production CLI consumers
-    Given production Main and an isolated Electron document use their actual control channel
-    When trusted composition selects the independent Renderer control bridge
-    Then CLI Appearance lifecycle preserves the saved theme choice
-    And CLI signed Clock activation, update, and built-in recovery preserve the document and foreground App
-    And a missing selected bridge fails its version guard
-    And page shutdown releases the selected request subscription
 
   Scenario: Repeated native staging verifies an existing revision
     Given a signed revision already exists in the native store

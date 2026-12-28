@@ -10,7 +10,7 @@ function createOdkDataLinkReplacement() {
   const plugin = {
     manifest: {
       schemaVersion: 1, id: 'odk.transport.data', name: 'Alternative Open DeskOS Data Link',
-      version: '2.0.0', kind: 'service', host: 'electron-main', provides: [],
+      version: '2.0.0', kind: 'service', host: 'shell-service', provides: [],
       requires: [{ interface: DESK_PORTS.data }], permissions: ['desk.link'],
     },
     create(ctx) {

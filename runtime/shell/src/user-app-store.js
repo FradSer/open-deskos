@@ -80,12 +80,6 @@ function parseManifest(bytes, id) {
   return { ...manifest, ...(service === undefined ? {} : { service }), ...(data === undefined ? {} : { data }), ...(dataReads === undefined ? {} : { dataReads }), ...(home === undefined ? {} : { home }), ...(api === undefined ? {} : { api }), ...(devices === undefined ? {} : { devices }) }
 }
 
-function loadDesktopLayout() {
-  const context = {}
-  require('node:vm').runInNewContext(require('node:fs').readFileSync(path.join(__dirname, 'renderer/config/desktop_layout.js'), 'utf8'), context)
-  return context.DESKTOP_LAYOUT
-}
-
 function gridAxis(value, limit) {
   const match = /^(\d+)(?:\s*\/\s*(\d+))?$/.exec(String(value))
   if (!match) throw Error('invalid-placement')
@@ -102,7 +96,7 @@ function overlaps(a, b) {
   return a.col.start < b.col.end && b.col.start < a.col.end && a.row.start < b.row.end && b.row.start < a.row.end
 }
 
-function createUserAppStore({ workspace, stateDir, verify, waitForVerification, getDesktopGeometry, layout = loadDesktopLayout() } = {}) {
+function createUserAppStore({ workspace, stateDir, verify, waitForVerification, getDesktopGeometry, layout = require('../assets/layout.json') } = {}) {
   let pending = Promise.resolve()
   function serial(action) {
     const result = pending.then(action)

@@ -20,7 +20,7 @@ test('runtime control applies lifecycle and refuses invalid targets without priv
   let starts = 0
   const host = createPluginHost()
   host.register({ manifest: { schemaVersion: 1, id, name: 'Managed fixture', version: '1.0.0', kind: 'service',
-    host: 'electron-main', provides: [], requires: [], permissions: [] },
+    host: 'shell-service', provides: [], requires: [], permissions: [] },
     create: () => ({ start() { starts++ }, stop() { if (failed) throw Error('private fixture secret') } }) })
   await host.start()
   const control = createPluginControl({ snapshot: () => host.list(), setEnabled: (...args) => host.setEnabled(...args) })
@@ -28,7 +28,7 @@ test('runtime control applies lifecycle and refuses invalid targets without priv
   assert.deepEqual(await control.dispatch({ command: 'disable', pluginId: 'odk.unknown' }), { ok: false, error: 'unknown-plugin' })
   assert.deepEqual(await control.dispatch({ command: 'disable', pluginId: id, enabled: true }), { ok: false, error: 'invalid-command' })
   assert.deepEqual(await control.dispatch({ command: 'diagnose', pluginId: id }), { ok: false, error: 'invalid-command' })
-  assert.deepEqual(await control.dispatch({ command: 'disable', pluginId: id }), { ok: true, scope: 'electron-main', pluginId: id, enabled: false, state: 'disabled' })
+  assert.deepEqual(await control.dispatch({ command: 'disable', pluginId: id }), { ok: true, scope: 'shell-service', pluginId: id, enabled: false, state: 'disabled' })
   assert.equal(starts, 1)
   assert.equal((await control.dispatch({ command: 'enable', pluginId: id })).state, 'running')
   assert.equal(starts, 2)
@@ -54,7 +54,7 @@ for (const selected of [false, true]) {
       stateDir: platform.stateDir, snapshot: () => host.list(), setEnabled: (...args) => host.setEnabled(...args) } } })
     t.after(() => host.stop())
     host.register(selected ? selectedPluginControl() : createPluginControlPlugin())
-    host.register({ manifest: { schemaVersion: 1, id, name: 'Managed fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [] }, create: () => ({}) })
+    host.register({ manifest: { schemaVersion: 1, id, name: 'Managed fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [] }, create: () => ({}) })
     await host.start()
     assert.equal(host.list().find(plugin => plugin.manifest.id === 'odk.system.plugin-control').manifest.version, selected ? '2.0.0' : '1.0.0')
     const inventory = await requestLocalControl({ endpoint: platform.endpoint('plugin-control'), request: { command: 'inventory' } })
@@ -63,7 +63,7 @@ for (const selected of [false, true]) {
     for (const command of ['disable', 'enable']) {
       const result = await run(process.execPath, [cli, command, id, '--runtime'], { env })
       const response = JSON.parse(result.stdout)
-      assert.equal(response.scope, 'electron-main')
+      assert.equal(response.scope, 'shell-service')
       assert.equal(response.state, command === 'enable' ? 'running' : 'disabled')
       assert.equal(await fs.readFile(file, 'utf8'), bytes)
     }
@@ -84,10 +84,10 @@ test('actual CLI routes a Main plugin from declared ownership rather than its re
   } } })
   t.after(async () => { await host.stop(); await fs.rm(root, { recursive: true, force: true }) })
   host.register(createPluginControlPlugin())
-  host.register({ manifest: { schemaVersion: 1, id: target, name: 'Routing fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [] }, create: () => ({}) })
+  host.register({ manifest: { schemaVersion: 1, id: target, name: 'Routing fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [] }, create: () => ({}) })
   await host.start()
   const result = await run(process.execPath, [path.join(__dirname, '../scripts/odk-plugin-cli.js'), 'disable', target, '--runtime'], { env })
-  assert.equal(JSON.parse(result.stdout).scope, 'electron-main')
+  assert.equal(JSON.parse(result.stdout).scope, 'shell-service')
   assert.equal(host.list().find(plugin => plugin.manifest.id === target).state, 'disabled')
 })
 
@@ -135,7 +135,7 @@ for (const selected of [false, true]) {
     const create = definition.create
     host.register({ ...definition, create(ctx) { signals.push(ctx.signal); return create(ctx) } })
     host.register({ manifest: { schemaVersion: 1, id, name: 'Managed fixture', version: '1.0.0', kind: 'service',
-      host: 'electron-main', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: managed } }) })
+      host: 'shell-service', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: managed } }) })
     const request = () => requestLocalControl({ endpoint, request: { command: 'inventory' } })
     await host.start()
     assert.equal((await request()).ok, true)

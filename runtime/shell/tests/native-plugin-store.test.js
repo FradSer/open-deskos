@@ -15,9 +15,9 @@ async function fixture(t) {
   const stateDir = path.join(root, 'state')
   await fs.mkdir(source)
   const keys = crypto.generateKeyPairSync('ed25519')
-  const keyring = new Map([['fixture', { publicKey: keys.publicKey, identities: ['odk.test.native'], hosts: ['electron-main'] }]])
+  const keyring = new Map([['fixture', { publicKey: keys.publicKey, identities: ['odk.test.native'], hosts: ['shell-service'] }]])
   const manifest = { schemaVersion: 1, id: 'odk.test.native', name: 'Native fixture', version: '1.0.0',
-    host: 'electron-main', kind: 'service', entry: 'entry.cjs', provides: [], requires: [], permissions: [] }
+    host: 'shell-service', kind: 'service', entry: 'entry.cjs', provides: [], requires: [], permissions: [] }
   const marker = path.join(root, 'executed')
   await fs.writeFile(path.join(source, 'manifest.json'), JSON.stringify(manifest))
   await fs.writeFile(path.join(source, 'entry.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed'); exports.create = () => ({})`)
@@ -123,9 +123,9 @@ test('concurrent native stores publish one complete revision and key revocation 
   await assert.rejects(f.store.read(results[0].revision), /publisher/)
 })
 
-test('renderer native snapshots retain signed CSS and declared entry without executing either', async t => {
+test('UI selections reject executable entries even with a trusted publisher', async t => {
   const f = await fixture(t)
-  const manifest = { ...f.manifest, id: 'odk.tile.clock', host: 'electron-renderer', kind: 'surface', surfaceKind: 'tile',
+  const manifest = { ...f.manifest, id: 'odk.tile.clock', host: 'shell-ui', kind: 'surface', surfaceKind: 'tile',
     entry: 'entry.js', css: 'assets/clock.css', provides: [{ interface: 'odk:surface/odk.tile.clock/v1' }] }
   f.keyring.set('fixture', { ...f.keyring.get('fixture'), identities: [manifest.id], hosts: [manifest.host] })
   await fs.writeFile(path.join(f.source, 'manifest.json'), JSON.stringify(manifest))
@@ -133,10 +133,7 @@ test('renderer native snapshots retain signed CSS and declared entry without exe
   await fs.mkdir(path.join(f.source, 'assets'))
   await fs.writeFile(path.join(f.source, 'assets/clock.css'), '.clock { color: white; }')
   await f.sign(['assets/clock.css', 'entry.js', 'manifest.json'], { replace: true })
-  const result = await f.store.stage(f.source)
-  const pinned = await f.store.read(result.revision)
-  assert.equal(pinned.replacement, true)
-  assert.equal(await fs.readFile(pinned.css, 'utf8'), '.clock { color: white; }')
+  await assert.rejects(f.store.stage(f.source), /service plugin or an appearance declaration/)
   await assert.rejects(fs.stat(f.marker), { code: 'ENOENT' })
 })
 

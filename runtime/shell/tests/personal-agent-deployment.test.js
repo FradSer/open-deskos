@@ -369,6 +369,31 @@ test('run_as_target_user forwards its command through the kiosk environment', ()
   }
 })
 
+test('the kiosk user resolves Node and uses its pnpm wrapper without runuser', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-kiosk-user-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const begin = installer.indexOf('run_as_target_user() {')
+  const end = installer.indexOf('NODE_BIN="$(dirname', begin)
+  assert.ok(begin !== -1 && end > begin)
+  for (const name of ['node', 'pnpm']) {
+    const bin = path.join(dir, name + '-bin')
+    fs.mkdirSync(bin)
+    fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nprintf "%s\\n" "$0" "$HOME" "$COREPACK_ENABLE_PROJECT_SPEC"\n', { mode: 0o755 })
+  }
+  const command = `
+    set -euo pipefail
+    TARGET_UID="$(id -u)" TARGET_USER=fixture TARGET_HOME="$1"
+    KIOSK_BIN="$1/pnpm-bin" NODE_BIN="$1/node-bin"
+    runuser() { echo 'unexpected account change' >&2; return 99; }
+    ${installer.slice(begin, end)}
+    echo "$TARGET_NODE"
+    run_as_target_user pnpm
+  `
+  const result = spawnSync('bash', ['-c', command, 'fixture', dir], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.stdout.trim().split('\n'), [path.join(dir, 'node-bin/node'), path.join(dir, 'pnpm-bin/pnpm'), dir, '1'])
+})
+
 test('Personal Agent upgrade reads existing configuration and retires old services', () => {
   const unit = fs.readFileSync(path.join(integrationTree(), 'systemd/odk-personal-agent.service'), 'utf8')
   assert.match(unit, /EnvironmentFile=-%h\/\.config\/odk\/voice-agent\.env/)
@@ -432,7 +457,9 @@ test('direct release copying excludes private inputs and preserves their source 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-private-release-copy-'))
   const source = path.join(root, 'source')
   const release = path.join(root, 'release')
-  const privatePaths = ['.env.local', 'auth.json', '.pi/session.json', 'src/private.env', 'src/.env.debug']
+  const privatePaths = ['.env.local', 'auth.json', '.pi/session.json', 'src/private.env', 'src/.env.debug',
+    'dist/previews/pixel.png', 'coverage/summary.json', '.artifacts/data.json', 'src/renderer/avatars/old-sdk.js', 'session.log', 'odk-shell.test',
+    'cmd/odk-shell/odk-shell', 'cmd/odk-shell/odk-shell.test.exe', 'internal/service/service.test', 'assets/assets.test.exe']
   try {
     fs.mkdirSync(source)
     fs.mkdirSync(release)
@@ -442,10 +469,14 @@ test('direct release copying excludes private inputs and preserves their source 
       fs.writeFileSync(file, 'FIXTURE_ONLY_PRIVATE', { mode: 0o600 })
     }
     fs.writeFileSync(path.join(source, 'src', 'public.js'), 'module.exports = true\n', { mode: 0o600 })
-    const copy = installer.split('\n').find(line => line.includes('"${DIR}/."') && /cp -a|copy_release_input/.test(line))
+    fs.mkdirSync(path.join(source, 'bin'))
+    fs.writeFileSync(path.join(source, 'bin/odk-shell'), 'staged target')
+    fs.mkdirSync(path.join(source, 'node_modules/package/dist'), { recursive: true })
+    fs.writeFileSync(path.join(source, 'node_modules/package/dist/index.js'), 'production dependency')
+    const copy = installer.split('\n').find(line => line.includes('copy_shell_release_input "${DIR}/."'))
     assert.ok(copy, 'execute the actual installer copy operation')
     assert.ok(!copy.includes('\n'), 'only one audited copy command may execute')
-    assert.match(copy.trim(), /^(run_as_target_user cp -a|copy_release_input) /)
+    assert.equal(copy.trim(), 'copy_shell_release_input "${DIR}/." "${RELEASE_DIR}/"')
     const result = spawnSync('bash', ['-c', `
       set -euo pipefail
       source "$1"
@@ -460,5 +491,7 @@ test('direct release copying excludes private inputs and preserves their source 
       assert.equal(fs.statSync(path.join(source, name)).mode & 0o777, 0o600)
     }
     assert.equal(fs.readFileSync(path.join(release, 'src', 'public.js'), 'utf8'), 'module.exports = true\n')
+    assert.equal(fs.readFileSync(path.join(release, 'bin/odk-shell'), 'utf8'), 'staged target')
+    assert.equal(fs.readFileSync(path.join(release, 'node_modules/package/dist/index.js'), 'utf8'), 'production dependency')
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })

@@ -16,7 +16,6 @@ test('owner-only reply drafts do not enter remote conversation frames', () => {
   assert.equal(frame.message, undefined)
 })
 const fixture = require('./fixtures/personal-agent-v1.json')
-const { androidPath } = require('./helpers/repo-root')
 
 const fixtureFile = path.join(__dirname, 'fixtures', 'personal-agent-v1.json')
 
@@ -167,82 +166,6 @@ test('the development source refuses a bound reply it cannot prove', async () =>
   assert.deepEqual(await driver.snapshot(), before)
   driver.stop()
 })
-
-test('the Android message shim preserves reply references and declares text-only input', async () => {
-  const vm = require('node:vm')
-  const sent = []
-  const native = { postMessage(raw) { sent.push(JSON.parse(raw)) } }
-  const window = { ODKAndroid: native }
-  const timers = new Map(); let nextTimer = 0
-  vm.runInNewContext(fs.readFileSync(androidPath('app/src/main/assets/host/odk-bridge.js', __dirname), 'utf8'), {
-    window, setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id }, clearTimeout(id) { timers.delete(id) },
-  })
-  const ref = { messageId: 'a'.repeat(64), sourceKey: 'original', sourceRevision: 'b'.repeat(64) }
-  const pending = window.odkPersonalAgent.sendText('exact text', ref)
-  assert.deepEqual(sent[0].args, ['exact text', ref])
-  assert.equal(sent[0].method, 'sendText')
-  assert.equal(window.odkPersonalAgent.supportsReplyTo, true)
-  assert.equal(window.odkPersonalAgent.supportsVoiceInput, false)
-  native.onmessage({ data: JSON.stringify({ id: sent[0].id, result: { accepted: true } }) })
-  assert.equal((await pending).accepted, true)
-  assert.equal(timers.size, 0)
-})
-
-test('the Android native boundary uses only platform main-frame facts for requests and status', () => {
-  const activity = fs.readFileSync(androidPath('app/src/main/kotlin/com/odk/shell/ShellActivity.kt', __dirname), 'utf8')
-  assert.ok(!activity.includes('addJavascriptInterface'))
-  assert.ok(activity.includes('WebViewCompat.addWebMessageListener'))
-  assert.ok(activity.includes('permitsDocument(view === shell, isMainFrame, origin.toString(), shell.url)'))
-  assert.ok(activity.includes('request.isForMainFrame && request.url.toString() != SHELL_URL'))
-  assert.ok(activity.includes('if (url != SHELL_URL) { view.stopLoading(); return }'))
-  const delivery = activity.slice(activity.indexOf('    private fun deliverToRenderer('), activity.indexOf('    /** A transient bar'))
-  assert.ok(delivery.includes('val epoch = documentEpoch'))
-  assert.ok(delivery.includes('epoch == documentEpoch && shell.url == SHELL_URL'))
-})
-
-
-test('Android verification selects the exact package process and its own forward', async () => {
-  const { ownedDevtoolsSocket, ownedShellPage } = await import('../scripts/lib/android-webview-cdp.mjs')
-  assert.equal(ownedDevtoolsSocket('@webview_devtools_remote_12 @webview_devtools_remote_99999', '12'), 'webview_devtools_remote_12')
-  assert.throws(() => ownedDevtoolsSocket('@webview_devtools_remote_99999', '12'))
-  assert.throws(() => ownedDevtoolsSocket('@webview_devtools_remote_12', '12 13'))
-  const page = { type: 'page', url: 'https://appassets.androidplatform.net/assets/web/renderer/index.html', webSocketDebuggerUrl: 'ws://localhost:9229/devtools/page/1' }
-  assert.equal(ownedShellPage([page, { ...page, url: 'https://foreign/renderer/index.html' }], 9229), page)
-  assert.throws(() => ownedShellPage([page, page], 9229))
-  assert.throws(() => ownedShellPage([{ ...page, webSocketDebuggerUrl: 'ws://foreign:9229/page' }], 9229))
-  assert.ok(!fs.readFileSync(path.join(__dirname, 'personal-agent-parity-gate.mjs'), 'utf8').includes("'--remove-all'"))
-})
-
-test('cross-capability parity preserves busy and unavailable control boundaries', () => {
-  const { compareParity } = require('./helpers/personal-agent-parity')
-  const box = { x: 0, y: 0, w: 100, h: 44 }
-  for (const state of ['idle', 'error', 'starting', 'sending', 'recording', 'transcribing', 'thinking', 'unavailable']) {
-    const busy = ['starting', 'sending', 'recording', 'transcribing', 'thinking'].includes(state)
-    const reading = voiceInput => ({
-      viewport: { width: 480, height: 853 }, theme: 'instrument', agentPanelPresent: true,
-      requestState: state, panel: box, identity: { box, name: 'Agent', state, label: state },
-      composer: { box, placeholder: 'Message…', insidePanel: true, mode: voiceInput ? 'voice' : 'keyboard' },
-      voiceInput, controls: {
-        mic: { box, hidden: voiceInput && state === 'recording', disabled: !voiceInput || busy || state === 'unavailable', label: 'Voice control' },
-        send: { box, hidden: false, disabled: !voiceInput || state !== 'recording' },
-      }, empty: '', messages: [], children: [], statusPanel: { visible: false }, overflow: [],
-      conversation: { scrollHeight: 100, clientHeight: 100 },
-    })
-    const speaking = reading(true), silent = reading(false)
-    assert.deepEqual(compareParity(speaking, silent), [], state)
-    assert.deepEqual(compareParity(silent, speaking), [], `${state}: capability order is symmetric`)
-    for (const [host, control] of [['voice', 'mic'], ['voice', 'send'], ['silent', 'send']]) {
-      const one = structuredClone(speaking), other = structuredClone(silent)
-      const mutated = host === 'voice' ? one : other
-      mutated.controls[control].disabled = !mutated.controls[control].disabled
-      assert.ok(compareParity(one, other).some(row => row.label === `controls.${control}.disabled.${host}Host`), `${state}: wrong ${host} ${control} state must fail`)
-    }
-    const unsupported = structuredClone(silent)
-    unsupported.controls.mic.disabled = false
-    assert.ok(compareParity(speaking, unsupported).some(row => row.label === 'controls.mic.disabled.silentHost'), `${state}: a text-only host cannot enable its microphone`)
-  }
-})
-
 
 test('the Android projection carries bounded readable suggestions without response authority', () => {
   const p = { id: 'e311a280-c0b9-4411-96cd-4e1e92385349', ruleId: 'soil', status: 'pending', advice: 'Inspect the soil.', nextStep: 'Save a soil inspection note', reason: 'A current soil reading is low.', offered: true, presented: false, action: { tool: 'memory_update', params: { value: 'private action' } }, confirmation: 'private confirmation', result: 'PRIVATE_TOOL_RESULT', evidence: [{ readingId: 'hydra', field: 'soil', value: 10, state: 'live', measuredAt: '2026-10-23T00:00:00Z' }] }

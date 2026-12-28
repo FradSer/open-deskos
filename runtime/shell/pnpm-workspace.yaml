@@ -1,8 +1,0 @@
-allowBuilds:
-  '@vgpu/adapter-node': false
-  electron: true
-  esbuild: true
-  webgpu: false
-overrides:
-  '@modelcontextprotocol/server': 2.3.0
-  vite: 8.2.4

@@ -51,7 +51,7 @@ while ($true) {
   Write-KioskLog "starting kiosk shell from $RuntimeRoot"
   # The shell's own output is a convenience, not a channel the panel depends on.
   try {
-    & powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File (Join-Path $RuntimeRoot 'run.ps1') -Kiosk -SkipStyles 2>&1 |
+    & powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File (Join-Path $RuntimeRoot 'run.ps1') -Kiosk 2>&1 |
       ForEach-Object { Write-KioskLog "shell: $_" }
   } catch {
     Write-KioskLog "shell failed to start: $($_.Exception.Message)"

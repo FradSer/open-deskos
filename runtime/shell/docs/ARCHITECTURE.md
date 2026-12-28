@@ -1,10 +1,42 @@
 # Shell architecture and decisions
 
-The shared Shell runs on Linux, Windows x64 and macOS. CM5/Linux arm64 is the reference host. These records retain stable decision IDs. Acceptance of a decision does not certify every implementation or device.
+The shared Shell runs on Linux, Windows x64, macOS and Android.
+CM5 with Linux arm64 is the reference desktop host.
+These records retain stable decision IDs.
+Acceptance of a decision does not certify every implementation or device.
 
 Read [CONTEXT](../CONTEXT.md) for terms, [runtime README](../README.md) for development/releases, and [CONFIGURATION](CONFIGURATION.md) before changing host settings. Current interfaces belong to [AI_PLUGIN_GUIDE](AI_PLUGIN_GUIDE.md), [USER_APPLICATIONS](USER_APPLICATIONS.md), [ODK_LINK](ODK_LINK.md), [ODK_DATA_SPEC](ODK_DATA_SPEC.md) and [VOICE_FEEDBACK](VOICE_FEEDBACK.md). Product and visual rules belong to [PRODUCT](../../../PRODUCT.md) and [DESIGN](../../../DESIGN.md).
 
 ## Current decisions
+
+<a id="adr-0043"></a>
+### ADR-0043: MyGo Native UI owns the Shell
+
+Use [MyGo UI](https://mygo.run/docs/ui) for the desk, Apps, Personal Agent and system controls.
+[go.mod](../go.mod) pins the runtime.
+The [desktop entry point](../cmd/odk-shell/main.go) supplies `ui.View` as the content of `mygo.NewWindow`.
+Android supplies the same views through its native host.
+Use a normal host window unless the operator requests a Panel.
+Keep the host palette and preferences on a clean installation.
+Save each explicit theme selection in user state.
+See [DESIGN](../../../DESIGN.md) for appearance and layout.
+
+The [desk](../internal/desk/) owns navigation, focus and view lifetime.
+[Personal Agent](../internal/agentui/) owns conversation presentation.
+The resident Agent retains model execution, transcripts and authorization.
+The desktop [local service](../src/service.js) owns integrations, plugin lifecycle and hardware access.
+The [Go client](../internal/service/client.go) sends bounded JSON messages through private process pipes.
+Each request has an identity.
+A disconnect fails outstanding calls without replaying writes.
+The desk keeps local input, the timer and the calendar available.
+
+Only installed HTML packages and their verifier use the system WebView.
+[Document mounts](../cmd/odk-shell/documents.go) bind one page, revision and temporary frame identity.
+[The document server](../internal/packages/server.go) accepts messages only from the owning page.
+A document cannot select its own revision or gain a general service binding.
+The service checks grants before each operation.
+Release the frame when the view closes.
+
 
 <a id="adr-0001"></a>
 ### ADR-0001: Transport-independent Remote Link
@@ -24,7 +56,14 @@ CM5 remains the reference host. S3 Remote and P4 camera/microphone have independ
 <a id="adr-0003"></a>
 ### ADR-0003: Verified package lifecycle
 
-The separate User Application name is retired by ADR-0009. Its safety decision remains: snapshot exact draft bytes, verify them in a separate bounded renderer, then publish atomically. Failure preserves the installed revision. Rollback verifies again; removal preserves drafts/user data. [USER_APPLICATIONS](USER_APPLICATIONS.md) owns manifests, placement, sandbox and acceptance. The separate package boundary limits integration but avoids loading generated scripts into Shell globals. Verification proves initial loadability, not all future behavior or live CPU/memory quotas.
+The Shell takes a snapshot of draft bytes and verifies it in a separate, time-limited process.
+It publishes the verified revision atomically.
+Failure preserves the installed revision.
+Rollback repeats verification.
+Removal preserves drafts and user data.
+[USER_APPLICATIONS](USER_APPLICATIONS.md) defines the manifest, placement, sandbox and acceptance rules.
+Verification establishes initial loadability.
+It cannot predict future behavior or enforce a live CPU budget.
 
 <a id="adr-0004"></a>
 ### ADR-0004: Generic P4 UVC/UAC peripheral
@@ -41,7 +80,12 @@ A Pi machine opens its Open DeskOS Link to the desk. No inbound access to the ma
 <a id="adr-0009"></a>
 ### ADR-0009: One plugin model and declared services
 
-Widgets occupy grid cells; Apps own pages. Either may provide a Service Plugin outside the opaque HTML frame. The Futu poller is the first service instance; the existing NAS FutuOpenD remains an external source. A dead service reports unavailable and never blocks Shell startup. Account credentials and network access belong outside the renderer.
+Widgets occupy grid cells.
+Apps own pages.
+A separate Service Plugin can supply readings to either surface.
+The Futu poller reads the existing NAS FutuOpenD service.
+A failed service reports unavailable and cannot block Shell startup.
+Keep credentials and provider access in services.
 
 Installed packages can declare fixed public HTTPS JSON sources through a main-owned broker.
 The broker validates installed revisions, pins public DNS addresses, and bounds requests, caching, and response size.
@@ -52,23 +96,39 @@ It does not implement arbitrary Service Plugin execution or secret collection.
 The accepted service design couples manifest declarations, verification, lifecycle, named secrets and enforced egress to an exact revision. [ADR-0041](#adr-0041) separates UI revisions, Service revisions, and private bindings within one plugin composition. Secrets must use system-owned collection/vault paths, never package bytes, releases or plugin-drawn fields. This avoids a separate integration for each account source. It is not evidence that arbitrary installed HTML packages can declare services today: [USER_APPLICATIONS](USER_APPLICATIONS.md) states their current limits. ADR-0026 extends the original Unix-only service endpoint rule.
 
 <a id="adr-0010"></a>
-### ADR-0010: Main-owned weather provider
+### ADR-0010: Local weather provider
 
-`src/weather-source.js` owns bounded Open-Meteo requests, in-flight deduplication, a ten-minute freshness interval and a mode-`0600` user-data cache. The renderer requests `odk-weather-status` and performs no provider I/O. Reject failed/non-JSON payloads, missing/non-numeric temperature, values beyond ±100 and missing daily ranges. Publish `live`, `stale`, `unavailable` or `unconfigured`; show no refresh time or Live badge. Never label packaged example data as live.
+`src/weather-source.js` owns Open-Meteo requests, deduplication, a ten-minute freshness period and a mode-`0600` cache.
+The desk requests `odk-weather-status` without provider access.
+Reject failed or invalid responses, temperatures outside ±100 and missing daily ranges.
+Publish `live`, `stale`, `unavailable` or `unconfigured`.
+Keep fixture data out of live readings.
 
 ADR-0029 replaces only the absent-location rule. Smoke constructs an explicit empty location and stays offline. A contested built-in cell reports an installed package's `occupied-placement` without hiding its catalog or losing its bytes. Weather source/layout/density and package placement checks cover fixtures; provider/network/device evidence remains separate. Existing weather geometry uses a 54–70% content envelope, 28% maximum empty band and 10% occupied floor for sparse readings; overflow/clipping rules remain strict.
 
 <a id="adr-0011"></a>
 ### ADR-0011: Package appearance without authority
 
-The Shell lends verified package documents theme, resolved tokens, fonts and measured radius. The first frame uses `?theme=`; `odk-user-app-theme` updates appearance without reload. Font routes use `odk-user-app://app/font/<id>`, an allowlist and CORS for opaque frames. `supportFetchAPI` and `corsEnabled` support those assets. No direct network, Shell DOM, preload or file authority is added; `connect-src 'none'` remains. This avoids vendored palettes or forcing every package update through a Shell release. [USER_APPLICATIONS](USER_APPLICATIONS.md#appearance-theme-tokens-and-fonts) owns authoring. Context/real-renderer tests detect drift from Shell tokens and faces.
+The Shell gives verified documents resolved tokens, fonts and a measured radius.
+The frame receives its initial appearance before first use.
+The `odk-user-app-theme` message updates the document without a reload.
+The `odk-user-app://app/font/<id>` route serves only approved local fonts.
+Each isolated frame retains its own origin.
+It has no host bindings or direct network access.
+See [USER_APPLICATIONS](USER_APPLICATIONS.md#appearance-theme-tokens-and-fonts) for authoring and verification.
 
 <a id="adr-0012"></a>
 ### ADR-0012: Safe multiline Pi results
 
 Results carry multiline Markdown, optional `toolName` and explicit `truncated: true`. ADR-0015 replaces the former 60-event/256 KiB retention with 300 events/1 MiB and keeps every event kind's bounded body. The local collector reads a 2 MiB tail. Open DeskOS Link event frames are bounded at 1 MiB; runtime replies at 2 MiB. Decode UTF-8 across chunks.
 
-Use local `markdown-it`. Disable raw HTML and executable links; show links as inert text/address and images as alt text. Keep semantic headings, tables, code and lists. A wide table has a named focusable horizontal scroll region; its arrows cannot switch sessions/pages. Pixel uses Zpix without synthetic emphasis. Old reporters that discarded bodies require a reporter update; CSS cannot restore them. This is a bounded tail, not a full archive.
+Use MyGo Markdown for replies and tool results.
+Suppress external link actions.
+Show image descriptions without loading remote files.
+Keep headings, tables, code and lists.
+Pixel uses Zpix for text and code.
+Update reporters that discard event bodies.
+A bounded tail cannot recover missing events.
 
 <a id="adr-0013"></a>
 ### ADR-0013: Separate Open DeskOS Link control
@@ -139,20 +199,36 @@ Named notes require an explicit command in the current turn.
 <a id="adr-0015"></a>
 ### ADR-0015: Live-first Pi Sessions and Pi reading
 
-Session Overview is the home view. Its transient tabs are Live, Working, Idle, Exited and All; default Live includes running and settled sessions. Exited history remains behind its tab. The status count remains independent. One row shows state, goal, directory and activity. A selection opens Session Detail. Detail has no page title, tabs or controls; Pi's state is its heading, full directory its subtitle and elapsed time sits at the right.
+Session Overview opens on Live.
+Working, Idle, Exited and All filter the available sessions.
+Live includes running and settled sessions.
+The status count stays independent.
+A row shows state, goal, directory and activity.
+Select a row to open Session Detail.
 
-`Working...` uses Pi's ten-frame braille indicator at 80 ms. Reduced motion holds one frame. Idle has no indicator. Prompts wrap to the container. Event bodies keep Pi's text: result 64 KiB, reply 16 KiB, prompt 8 KiB, thought/tool call 4 KiB. Retain at most 300 events and 1 MiB; drop whole oldest events with explicit truncation and memoize unchanged markup. Quote Pi's Markdown, tokenizer and diff palette only inside the transcript. Page surfaces retain `--odk-*` tokens.
+Show state, directory, elapsed time and the bounded transcript.
+Retain up to 64 KiB per result, 16 KiB per reply and 8 KiB per prompt.
+Keep up to 4 KiB per thought or tool call.
+Limit the stream to 300 events and 1 MiB.
+Remove whole oldest events and indicate truncation.
+Keep the reading position when the owner scrolls up.
+Follow incoming events at the bottom.
 
 Deduplicate one session across reporting machines: prefer events, then newest report. Resolve again in the runtime for older services. Read events from a machine that holds them. Known sessions without events are not missing sessions.
 
-Back/Escape/primary returns from Detail to Overview. Remote Back also exits App Focus Mode; Select re-enters list focus. The list itself ignores Back for bounded paging. Only the visible view owns `data-page-focus`. The Remote strip has one filter button; its persistent Back/Select supply the remaining controls. Horizontal switching stops at either end and keeps identity, not index. Fixture DOM/geometry/routing evidence is separate from physical touch, S3 Back, GPU and screen-reader acceptance.
+Use Back or Escape to return to the list.
+Horizontal switching keeps the session identity and stops at either end.
+Test focus and input separately from physical touch, Remote keys, GPU presentation and screen reader acceptance.
 
 <a id="adr-0016"></a>
-### ADR-0016: CM5 Mali userspace and software presentation
+### ADR-0016: CM5 Mali userspace and display acceptance
 
 The Rockchip 6.1 image has kbase `g21p0-01eac0`, no usable CSF firmware/blob and no panthor/Mesa 24+ route. Pin CSF firmware and `libmali-valhall-g610-g24p0-x11-gbm.so` together from `linux-6.1-stan-rkr4`; g13p0 exposes only EGL 1.4. `scripts/cm5-gpu-userspace.sh` installs them and diverts Mesa sonames into `odk-mesa/` with `dpkg-divert`. `remove` reverses the installation. Restart the graphical session after either operation.
 
-Select ANGLE `--use-gl=angle --use-angle=gles-egl` with `--disable-gpu-compositing` only for Linux arm64/X11 with the blob. Xorg glamor enables its X11 EGL path. GPU rasterization/WebGL remain accelerated; presentation is a software copy because X11 swaps lose the blob's context. `--use-gl=egl` is not an accepted Chromium 150 implementation. Overrides are `ODK_GPU_BACKEND=mali|default`, `ODK_DISABLE_GPU=1` and `LIBGL_ALWAYS_SOFTWARE=1`.
+The MyGo Linux host needs GTK 4.14 or later.
+Check runtime libraries before staging.
+A virtual display can verify window creation, input logic and rendering.
+It cannot verify the Mali driver, display channel order or physical touch.
 
 GLES glamor must use BGRA for its 24-bit and 32-bit formats on this Mali stack.
 RGBA formats can make parts of the physical display blue while screenshots remain correct.
@@ -176,14 +252,21 @@ An unavailable observation fails verification without diagnosing a required grap
 `scripts/start-kiosk.sh` selects HDMI-1 RGB with 8-bit channels when the Rockchip color properties are present.
 A DPMS cycle clears stale color conversion before the launcher disables screen blanking.
 Device acceptance requires Mali EGL, the loaded BGRA module, correct test colors, and physical display confirmation.
-The reference CM5 passed nine WebGL shader color readbacks and physical color confirmation with Mali-G610 acceleration enabled.
+Previous device color readbacks do not establish presentation quality for a new runtime.
 
-Do not treat Mesa GLX/llvmpipe as acceleration evidence. Check EGL vendor/version, Xorg glamor and installed pair through `scripts/cm5-acceptance.sh`. Recorded device evidence was ARM EGL 1.5, Mali-G610 glamor and ANGLE with software compositing. A new kernel/DDK requires re-pinning both artifacts/checksums; the firmware interface is `0x1010000`. Mainline panthor plus Mesa 24+ is the cleaner future route and would retire this workaround.
+Use `scripts/cm5-acceptance.sh` to check the EGL vendor, Xorg glamor and the installed pair.
+Mesa GLX and llvmpipe alone cannot establish hardware acceleration.
+Pin both artifacts and their checksums again after a kernel or DDK change.
+The firmware interface is `0x1010000`.
 
 <a id="adr-0017"></a>
 ### ADR-0017: Release-owned toolchain
 
-`packageManager` and `devEngines.packageManager` must agree exactly; the recorded lockfile pin is `pnpm@11.22.0`. Installer/activation use `COREPACK_ENABLE_PROJECT_SPEC=1`. Corepack ignores `devEngines` alone; ambient defaults caused `ERR_PNPM_BAD_PM_VERSION`. Missing declared pnpm fails explicitly. Upgrades re-pin both declarations and lockfiles deliberately.
+`packageManager` in [package.json](../package.json) pins pnpm for the local service.
+[go.mod](../go.mod) pins the Go baseline and MyGo.
+Build a native executable for each desktop target.
+Installers use `COREPACK_ENABLE_PROJECT_SPEC=1` and reject a missing package manager.
+Update the declarations and lockfiles together.
 
 Post-activation smoke runs `bash scripts/verify-release.sh` directly. `pnpm run verify-release` can install dependencies inside a sealed release and caused `ERR_PNPM_CMD_SHIM_CHMOD`. A sealed release must not run a dependency pass. `tests/update-runtime-cli.test.js` guards this contract; [runtime README](../README.md) owns release operations.
 
@@ -208,21 +291,38 @@ After binding and becoming ready, the daemon atomically publishes `{version, soc
 <a id="adr-0020"></a>
 ### ADR-0020: Fold reasoning by default
 
-Replace each turn's thought bodies with one `Thinking...` row at its first thought. The shared display publishes bodies only for exact `ODK_PI_REASONING=shown`. Main resolves it, the URL carries `piReasoning=shown`, and plugins read `ctx.runtimeConfig.piSessionReasoning`. Typos/booleans stay folded. This changes display only; thought events retain their 4 KiB body/truncation flag. Preserve reading position by the row's place from the newest event. No reasoning control is added to Detail or the Remote strip.
+Show one `Thinking…` row at the first thought in each turn.
+Only `ODK_PI_REASONING=shown` permits the Shell to display thought bodies.
+The host resolves this choice at launch.
+The display rule preserves the body limit and truncation flag.
+Keep the choice out of the session and Remote controls.
 
 <a id="adr-0021"></a>
 ### ADR-0021: Tool boxes carry recorded outcomes
 
-Quote Pi's prompt band `userMessageBg` (`#343541`) and tool surfaces `toolPendingBg` (`#282832`), `toolSuccessBg` (`#283228`) or `toolErrorBg` (`#3c2828`). Keep assistant/thought on the base surface. The recorded `toolCall.id`/`toolResult.toolCallId` and `isError` determine pairing/outcome; absent error flag follows Pi's non-error rule. Different identities never merge.
+Use the current theme for the transcript.
+Give each tool a visible pending, successful or failed state.
+Use the recorded `toolCall.id`, `toolResult.toolCallId` and `isError`.
+A result without an error flag indicates success.
+Keep different identities separate.
 
-If both identities are absent, pair unnamed calls/results one-to-one in written order, not adjacency. Match surplus results from the newest end of a truncated window. Identity always takes priority. Join a result into a call's box only if that call is the visible preceding row; otherwise retain position and name the tool. Folded thoughts do not split a visible pair. Add no border/radius/shadow/badge.
+Pair anonymous calls and results in written order.
+Skip orphan results at the start of a truncated window.
+Keep an adjacent matching result in its call's block.
+A folded thought cannot separate two otherwise adjacent visible rows.
+Keep a later result in its original position with the tool name.
 
-`boundedEvent` canonicalizes fields; local and Hosted Pi log readers extract them. Old reporters without those fields use the ordered fallback. Pin `--pi-*` roles to `.pi-app-wrapper` transcript content; Overview/filter/title remain semantic Shell surfaces. Pi theme changes need an explicit update. `tests/widget-app-styles.cjs` measures surfaces and joined pairs.
+`boundedEvent` normalizes the local and Hosted Pi records.
+Older sources without call IDs use the ordered fallback.
+The [native transcript](../internal/desk/sessions.go) and [event tests](../internal/desk/sessions_test.go) own the reading behavior.
 
 <a id="adr-0022"></a>
-### ADR-0022: Selection stroke, no pointer fill
+### ADR-0022: Separate hover, focus and selection
 
-Rows retain the page surface regardless of hover. Only the current session gets an inset `1px` `--odk-stroke-focus` outline; no fill or geometry shift. Keyboard `:focus-visible` remains a separate outer 2px ring. Pointer position is not session state. Keep contrast legible in each theme. The leading cursor remains unrendered. `tests/session-tabs-style.cjs` checks selected/nonselected rows and includes a filter-tab hover control.
+Pointer movement can highlight a row.
+Only activation selects a session.
+Keep keyboard focus visible in all themes.
+Track the selected session by identity when a new report changes the list order.
 
 <a id="adr-0023"></a>
 ### ADR-0023: Windows x64 is a supported Shell Host
@@ -255,16 +355,34 @@ Co-resident-only services, socket forwarding and mandatory MQTT were rejected be
 <a id="adr-0027"></a>
 ### ADR-0027: Gamepad uses shared intents
 
-The renderer reads a Gamepad through one mapping, separate from the S3 Remote. Unreadable connected pads report presence but drive nothing; they cannot hide readable pads. `page-previous`/`page-next` act before mode branches; directional meanings stay unchanged. `mic` reaches the same microphone entry point.
+The desktop polls MyGo gamepads only while the window is active and visible.
+Use the same input commands as the keyboard and Remote.
+Shoulder buttons change pages.
+The microphone button uses the Personal Agent input path.
+Ignore controls already held at connection or resume.
 
-Timers poll about 60 Hz when connected and every two seconds otherwise; occlusion cannot stop input. Held directions repeat immediately, after about 450 ms, then every 130 ms. Presence appears only while connected, with muted accessible unreadable state. `tests/features/gamepad.feature`, `tests/gamepad-input.test.js` and the actual renderer pad fixture in `tests/pi-sessions-interaction.cjs` own acceptance. Physical presses remain separate. No rebinding, host-specific mapping, analog/triggers or rumble is claimed.
+Poll a connected controller 30 times per second.
+Check for a connection once per second.
+Repeat directions after 450 milliseconds and then every 130 milliseconds.
+Other buttons require release before another action.
+[Input scenarios](../tests/features/mygo-input.feature) and [tests](../internal/desk/gamepads_test.go) cover these rules.
+Verify physical input separately.
 
 <a id="adr-0028"></a>
 ### ADR-0028: Widget adapts to its Cell
 
-Measure the layout Cell, not host/window width. Re-compose before dropping whole items in declared order; show omitted counts. A glanceable Widget never scrolls or shrinks below its type floor. Interactive Apps/pages may scroll. Always honor one cell; honor larger spans only if they meet the Widget's Minimum Readable Cell. Retire viewport rules that discard spans.
+Measure each Cell in the available pane.
+Adapt the content before dropping complete items.
+Keep each reading above the type floor.
+Allow the page or App to scroll when space is limited.
+Keep the Widget itself static.
+Use the declared spans where the grid can fit them.
 
-Promise all themes/pages at 1920×1280 and 1280×776; other sizes are best-effort. `pnpm geometry` uses shared wide fixtures, responsive matrix, density and per-Widget checks for drawn characters, reachable content, spans and type. Labels have a 12px caption floor; Shell state has a 14px data floor. Widget harnesses retain their specific reading floors. This protects fixed-shape cameras/charts/covers without shrinking text. [AI_PLUGIN_GUIDE](AI_PLUGIN_GUIDE.md) owns implementation APIs.
+Check each theme at 1920×1280 and 1280×776.
+Check the compact layout and large text separately.
+Use `pnpm geometry` for native views and `pnpm run preview:home` for fixture images.
+[DESIGN](../../../DESIGN.md) defines typography.
+[AI_PLUGIN_GUIDE](AI_PLUGIN_GUIDE.md) defines the extension points.
 
 <a id="adr-0029"></a>
 ### ADR-0029: Resolve only an absent device location
@@ -300,31 +418,44 @@ Remote project paths follow target admission: absolute POSIX paths without paren
 <a id="adr-0033"></a>
 ### ADR-0033: One read-only Open DeskOS Data registry
 
-The main process registers each source once for tile IPC and Personal Agent. `list` reads no sources; `read` follows the source's refresh/state policy without a private cache or force-refresh. The read-only channel keeps request `id` separate from `readingId`; each channel's failure is independent. Both Personal Agent profiles use `odk_data` and read again for each question.
+The desktop service registers each source once for Widgets and Personal Agent. `list` reads no sources; `read` follows the source's refresh/state policy without a private cache or force-refresh. The read-only channel keeps request `id` separate from `readingId`; each channel's failure is independent. Both Personal Agent profiles use `odk_data` and read again for each question.
 
 Projections retain measured numbers/times, identity and truth states. They drop binary/vendor/firmware details and mark shortened prose. Percent display scaling is shared; undeclared scales cannot be guessed. Nonlive Service Plugins show no holdings. Packages publish only declared data through the validated bridge; it remains untrusted data, never instruction or authorization. [ODK_DATA_SPEC](ODK_DATA_SPEC.md) owns fields, bounds, states and tests.
 
-Snapshot files, renderer-owned truth, one tool per source, direct agent provider integrations and pushing every reading into prompts were rejected. Each duplicates truth, expands credential reach or freezes unused data. Adding write verbs was rejected because mutations already have separate verified lifecycle tools. A package publish operation grants no network, DOM or action authority. Fixtures do not prove spoken/model/device acceptance.
+Snapshot files, display-owned truth, one tool per source, direct agent provider integrations and pushing every reading into prompts were rejected. Each duplicates truth, expands credential reach or freezes unused data. Adding write verbs was rejected because mutations already have separate verified lifecycle tools. A package publish operation grants no network, DOM or action authority. Fixtures do not prove spoken/model/device acceptance.
 
 <a id="adr-0034"></a>
 ### ADR-0034: Panel covers display bounds
 
-On Windows fullscreen is geometry: `isFullScreen()` can be false for a covered display. Show the window, leave maximized state, then apply display bounds rather than work area. Compare actual bounds and retry fullscreen/bounds at most eight times. A persistent mismatch is a defect, not an infinite retry.
+On Windows fullscreen is geometry.
+Use display bounds for a Panel and work area bounds for a regular window.
+Compare the visible Panel with the display after startup.
+Restore it from maximized state if necessary.
+Stop after eight correction attempts.
 
-The panel is not movable, resizable, maximizable or minimizable. It has no `WS_THICKFRAME` or box buttons. This fixes observed work-area gaps and hand dragging/Win+Down. It is not topmost and does not hide the taskbar; other applications restore host control. The reference host keeps its kiosk geometry. [WINDOWS_HOST](WINDOWS_HOST.md#panel-operation) owns the measured probe and timing.
+The Panel has no `WS_THICKFRAME` or window buttons.
+Disable movement, resizing, maximization and minimization.
+The Panel is not topmost.
+Keep the taskbar and other applications under host control.
+[WINDOWS_HOST](WINDOWS_HOST.md#panel-operation) defines the measured probe and timing.
 
 <a id="adr-0035"></a>
 ### ADR-0035: Host-neutral shared source root
 
-Use `runtime/shell/`, `tests/features/shell.feature` and `src/platform/` for shared behavior. Linux, Windows x64 and macOS x64/arm64 use one implementation; CM5 remains reference. Keep host/peripheral runbooks and acceptance separate. `runtime/linux` was rejected because its name assigns shared implementation to one host.
+Keep shared behavior in `runtime/shell/`.
+Use `cmd/odk-shell/` and `src/platform/` for host integration.
+CM5 remains the reference host.
+Windows x64 and macOS share the desktop implementation.
+Keep host runbooks and acceptance evidence separate.
 
 Update discovery, imports, staging, skills and repository references together.
-The technical namespace is `odk`; the Electron package and CM5 profile launcher use `@odk/shell`.
+The technical namespace is `odk` and the desktop service package is `@odk/shell`.
 Current services, channels, environment variables, and state paths use the ODK names defined in [Shell terms](../CONTEXT.md#technical-namespace).
 Deployment must transfer required state before activation.
 Discovery, topology, import, and asset fixtures verify source changes.
 Host checks do not prove device presentation, capture, or physical input.
 
+<a id="adr-0036"></a>
 ### ADR-0036: Personal Agent owns the home briefing
 
 The first page uses generated Personal Agent content from the read-only Open DeskOS Data registry.
@@ -341,23 +472,19 @@ A future mail App uses the same declared data boundary.
 A home statement grants no execution authority.
 
 <a id="adr-0037"></a>
-### ADR-0037: Android runs the shared renderer
+### ADR-0037: Android uses the shared native desk
 
-Android is another Shell Host. The Android app loads `src/renderer/index.html` from the same renderer the other hosts use. The build copies renderer output during packaging; the repository holds no Android copy of the renderer. An Android renderer fork was rejected because it breaks the single design source. Breakpoints, tokens and terms stay identical to the other hosts.
+The Android host builds the same Go views as the desktop.
+MyGo loads the native library on arm64 and x86_64.
+The Kotlin host owns application storage, Home selection and the outbound [Personal Agent link](ODK_LINK.md#personal-agent-link).
+It supplies the public conversation and accepts typed requests.
+The desk retains the last conversation and indicates when the link is unavailable.
+No local generator, microphone permission or desktop service is required.
 
-The Android host loads the complete shared Shell document. `index.html` registers the full composer, registry, page, Widget and status plugin set, and the [Android scenarios](../tests/features/android-host.feature) assert that the Shell composes its pages and Widgets with each provider in its honest state. The first product surfaces emphasized the Personal Agent page and its status panel; they are not a separate renderer or a reduced document.
-
-The Android host supplies only the preload equivalents it can answer for: `odkPersonalAgent` is backed by the link. The other bridges stay absent, so the renderer names its own honest unavailable condition instead of a shape this host invented. `toggle` answers `accepted: false` because Android captures no audio, and the renderer draws nothing from that value. `proposalCommand` answers `accepted: false` because the link carries no suggestion response, and the renderer draws its own sentence for it.
-
-Android holds no generator. The CM5 desk produces every briefing, reply and notification, and Android receives them over Open DeskOS Link as one more authenticated link client. The phone dials the desk, so the desk gains no inbound port and Android opens no listener. Report and control authority stay separate, per ADR-0013: a report token reads the conversation, and a control token may submit an owner turn. A read grant never becomes a control grant. An Android copy of generated content was rejected because it would put the owner's personal data on a second generator.
-
-Android reports `unavailable` when the link drops. The conversation keeps the content the desk already sent, and the capsule states that the Personal Agent is unavailable. A per-message stale mark was rejected: it would change every Shell Host for a state only a phone reaches. A development frame source on the desk reproduces the Personal Agent states the resident cannot produce on demand. Android carries no fixture, so every frame on the device came from the desk. [ODK_LINK](ODK_LINK.md) owns the added frame kind and the fixture corpus.
-
-The engine baseline is a modern Chromium WebView of the Electron Chromium generation. `minSdk` is 26. A redroid Android 14 image with WebView 125 is the reference test device. A system WebView older than the baseline does not prove presentation; upgrading it is a separate device change.
-
-The host lives in `runtime/android/`. That directory holds Android-only host code, build files and assets. Shared renderer behavior stays under `runtime/shell/`, so ADR-0035 still owns the shared source root. Gradle with the Android plugin and Kotlin builds the host. The staging excludes `renderer/themes/liquid-glass-sdk.js`, which the Shell generates at build time and never commits. [ANDROID_HOST](ANDROID_HOST.md) owns build, verification and device steps.
-
-The Shell can also be the device's default Home app. `ShellActivity` declares one `MAIN` intent filter with `HOME` and `DEFAULT` categories, in addition to its `LAUNCHER` filter. The operator selects the default in system Home Settings; the declaration grants no network, bridge, or device authority, and the app cannot set itself as the default. Because PRODUCT requires a reliable way back, a HOME start shows a host-owned `Home settings` control that opens the system Home Settings screen. The activity is `singleTask`; `onCreate` and `onNewIntent` both set its visibility from the current intent's `HOME` category, so a reused task keeps the correct state. It is host chrome outside the renderer, and an ordinary launcher start does not draw it. Back still reaches the renderer as Escape, and direct touch and keyboard input remain available without the link. `scripts/check-home-declaration.mjs` verifies the packaged declaration, and the [Android scenarios](../tests/features/android-host.feature) define the HOME, recovery, and verification behavior. A device below the engine baseline still cannot render the Shell, so HOME selection does not establish device acceptance.
+The device owner can select the Shell as the default Home app.
+In a regular app, Android owns Back when the desk has no previous surface.
+A dialog or nested surface receives Back first.
+The [Android runbook](ANDROID_HOST.md) defines build tools, launch and acceptance.
 
 <a id="adr-0038"></a>
 ### ADR-0038: Pluggable peripherals with host-owned device access
@@ -416,279 +543,27 @@ Other Agent requests have their own data and fallback contracts.
 
 ## Current Shell plugin composition
 
-The Electron main process, renderer surfaces, appearance plugins, and Remote Bridge use the local host from [plugin-host.js](../src/plugin-host.js).
-Trusted local factories declare versioned ports, required or optional dependencies, and capability names.
-The host checks the dependency graph before startup.
-It stops consumers before providers and cancels work during shutdown.
-Failed plugins attempt to release their resources.
-Cleanup failures retain ownership and block initialization over those resources.
-Stop failure prevents destroy and registered cleanup.
-Repeated shutdown retries incomplete phases without repeating successful operations.
-Retained consumers prevent provider cleanup and withdraw their public ports.
-Only consumer cleanup can resolve a retained provider port.
-Independent plugins can continue to run.
+The [plugin host](../src/plugin-host.js) checks capabilities, declared ports and dependencies before startup.
+It stops consumers before providers.
+A failed cleanup retains ownership of its resources until recovery.
+Keep service credentials and provider requests out of the desk.
+The [feature matrix](PLUGIN_FEATURE_MATRIX.md) assigns each public behavior to an owner.
+[Configuration](CONFIGURATION.md) defines the selection and diagnostic commands.
 
-The current composition includes these components:
-
-- The data sources in [data-sources.js](../src/plugins/data-sources.js)
-- Personal Agent, Remote Link, the built-in App manager, service notifications, and initial frame status in [system-channels.js](../src/plugins/system-channels.js)
-- The package catalog, Futu services, Open DeskOS Data, service refresh, installed Widget/App runtime, and Open DeskOS Data Link in [desk-runtime.js](../src/plugins/desk-runtime.js)
-- The appearance declarations in [appearance-plugins.js](../src/renderer/core/appearance-plugins.js)
-- The renderer surfaces in [registry.js](../src/renderer/core/registry.js).
-- The Remote Bridge listener and transports in [plugin-runtime.js](../../../integrations/remote-bridge/lib/plugin-runtime.js).
-- The resident Personal Agent components in [plugin-composition.mjs](../../../integrations/personal-agent/src/plugin-composition.mjs).
-- The Hosted Pi task components in [task-composition.mjs](../../../integrations/personal-agent/src/task-composition.mjs).
-
-The CLI can link [appearance declarations](CONFIGURATION.md#appearance-declarations) for existing packaged theme identities.
-Main passes the same validated selection to the renderer and installed package context.
-These declarations replace palette values while preserving packaged fonts, geometry, and assets.
-
-The read-only [diagnosis plugin](../src/plugin-diagnostics.js) exposes current Main lifecycle states through the authenticated local channel.
-The [renderer diagnosis plugin](../src/renderer-diagnostics.js) requests bounded snapshots from known Shell main frames.
-The Personal Agent diagnosis plugin reads the resident composition through its negotiated channel capability.
-The Remote Bridge diagnosis plugin reads listener and transport states through separate short connections.
-The Bridge entry accepts [trusted transport selections](../../../integrations/remote-bridge/README.md#trusted-external-transport-selections) and supports offline declaration inspection.
-The Hosted Pi diagnosis plugin reads the task composition through its existing discovered endpoint.
-The task daemon also accepts [trusted startup selections](../../../integrations/personal-agent/docs/CONTRACT.md#trusted-hosted-pi-development-selections) for listener, service, and endpoint factories.
-Its named runtime port distinguishes Hosted Pi from the resident Personal Agent on the same host type.
-The shared [runtime report validator](../src/plugin-runtime-report.js) excludes private errors and data from runtime reports.
-The CLI reports renderer snapshots separately and treats unavailable runtime channels as failures.
-These states do not certify renderer, source, service, or hardware health.
-[Runtime replacement](RUNTIME_PLUGIN_REPLACEMENT.md) owns trusted Host replacement and explicit authenticated activation of saved signed Main selections.
-[CONFIGURATION](CONFIGURATION.md#plugin-diagnosis) owns endpoint requirements and diagnostic scope.
-
-Each plugin owns its IPC handlers, subscriptions, timers, or listeners.
-
-The separate [Main control plugin](../src/plugin-control.js) applies explicit runtime enable and disable commands through the existing host lifecycle.
-Its authenticated channel does not change startup preferences or the read-only diagnosis contract.
-It refuses self-disable, unknown identities, and successful receipts after lifecycle failure.
-The CLI marks malformed receipts and lost responses as unknown operation outcomes without automatic replay.
-The common dispatcher publishes a bounded, read-only component identity inventory without private errors or runtime data.
-The CLI resolves unique online ownership across registered management endpoints before it sends a mutation.
-Ambiguous identities and invalid online inventories prevent routing.
-Runtime identity prefixes do not determine the selected management channel.
-The Bridge transport control plugin uses the same dispatcher with its own authenticated endpoint and transport-only target set.
-Its listener dependency keeps transport cleanup separate from control and input channel ownership.
-Hosted Pi uses the same dispatcher through an independent management endpoint.
-Its partial service stop drains Console connections and their asynchronous disconnect operations while preserving its listener.
-Each connection retains its service owner until cleanup succeeds.
-Renderer management uses a separate authenticated Main-owned endpoint and a correlated Shell main-frame bridge.
-Its controller coordinates lifecycle, placements, pager state, and Remote publication before acknowledgement.
-Failed affected surface mounts prevent successful receipts even when the selected factory remains running.
-Frame identity checks, response limits, and unknown-outcome failures preserve the existing authorization boundary.
-Python and firmware still require applicable deployed-host or physical management acceptance.
-
-Weather owns cancellation of its provider requests and its default device-location requests.
-Its source stops new requests, suppresses late cache publication, and drains active refresh operations before cleanup completes.
-Legacy injected Weather sources can omit `stop`; the existing source contract remains accepted.
-Such sources do not establish cancellation support without separate acceptance evidence.
-
-The kernel publishes frame readiness through [frame-ready.js](../src/frame-ready.js).
-The frame status plugin broadcasts Personal Agent status and sends Remote Link status only to the new frame.
-It revokes previous Personal Agent state when the provider changes, then broadcasts the current snapshot to existing frames.
-Ordinary frame readiness and Remote Link replacement retain the current Personal Agent state.
-Optional providers retain the existing unavailable and disconnected fallback states.
-The notification plugin forwards changed reading identities to the current Personal Agent instance.
-Stopping either consumer cancels its retained callbacks without stopping its providers.
-Open DeskOS Data Link retains its listener until close succeeds, including listeners returned after startup cancellation.
-A failed close retains the required data provider and prevents replacement until cleanup succeeds.
-Normal Electron exit waits for plugin shutdown before it resumes.
-Repeated exit requests share that shutdown operation.
-Shutdown failures enter diagnostics before exit resumes.
-Source replacement makes Open DeskOS Data use the new source instance.
-Open DeskOS Data checks the package catalog again after restart.
-It retains published values only when the package revision, name, data declaration, and home declaration stay the same.
-Default package registration still clears previous published values.
-
-The appearance plugins declare theme identifiers, local CSS, semantic tokens, and font faces.
-The Shell keeps Pixel as its default theme.
-Installed package documents use the same declarations.
-An unknown theme selection uses Instrument.
-
-Renderer surfaces keep their existing mount and unmount contracts.
-Trusted startup composition can select replacement definitions while preserving surface identity, role, dependencies, ports, and permissions.
-The registry validates the complete candidate before selecting it or executing factories.
-The [built-in guide](AI_PLUGIN_GUIDE.md#trusted-replacement-composition) owns preloaded definitions, trusted development entries, and distribution limits.
-Main separates renderer entries from native Main factories and authenticates entry requests against known Shell main frames.
-The renderer validates declarations before script loading and validates actual definitions before factory execution.
-Optional development stylesheets resolve inside their linked directory and receive an inactive availability check before entry execution.
-The registry associates each validated stylesheet URL with its selected definition without changing ordinary relative CSS declarations.
-
-Read [the runtime replacement contract](RUNTIME_PLUGIN_REPLACEMENT.md) when a trusted controller replaces a running JavaScript factory.
-Its Renderer programmatic section owns retained placements, App guards, unchanged stylesheet bindings, and shutdown fencing.
-
-The common host starts their declared dependencies before mounting.
-Shutdown releases each mounted surface before its factory resources.
-Cleanup failures cannot prevent other resources from releasing.
-
-An asynchronous surface release retains its element until cleanup completes.
-App transitions execute in request order and await the previous surface release.
-Failed activation waits for retained cleanup before the App endpoint and previous foreground are restored.
-
-The [plugin scenarios](../tests/features/plugin-host.feature) define the compatibility and lifecycle checks.
-This composition does not load third-party native code or change installed HTML package permissions.
-Remote Bridge stops its transports before its socket listener.
-Transport removal selects an available fallback and keeps the listener open.
-Source checkouts and immutable releases load the same Shell kernel.
-The [Personal Agent contract](../../../integrations/personal-agent/docs/CONTRACT.md#plugin-composition) owns its component lifecycle.
-Resident runtime disable preserves its service and channel providers while voice work drains through reversible service suspension.
-The resident management plugin uses the common dispatcher through an independent authenticated endpoint.
-The unified CLI routes resident identities to this endpoint without changing startup preferences.
-Management remains available while service or voice channel dependencies restart.
-Its [development selection](../../../integrations/personal-agent/docs/CONTRACT.md#trusted-resident-development-selections) selects explicitly trusted native resident entries at startup.
-Inspection validates declarations without initializing components or preparing operational directories.
-The [Futu Python host](../../../integrations/futu-poller/plugin_host.py) implements synchronous local factory composition with the same versioned-port declarations.
-The [Futu integration](../../../integrations/futu-poller/README.md#local-component-plugins) owns its lifecycle and compatibility limits.
-Its [development selection](../../../integrations/futu-poller/README.md#trusted-development-replacements) loads explicitly trusted local Python replacements at startup.
-Inspection validates declarations without executing selected entry code.
-The default Python publisher requires a replaceable connection transport through `odk:futu/transport/v1`.
-The publisher owns connected resources and retains the provider after uncertain connection cleanup.
-Its local diagnosis API reports actual owned states through a bounded snapshot without provider work or private fields.
-The report matches the Shell validator.
-The default publisher answers negotiated requests through its existing connection on the owner thread.
-A separate Main plugin exposes reports without changing the Futu service port contract.
-The [Futu guide](../../../integrations/futu-poller/README.md#negotiated-runtime-diagnosis) owns protocol and transport limits.
-The [S3 Remote](../../../peripherals/esp32-s3-remote/README.md#native-component-plugins) uses the heap-free [native host](../../../peripherals/common/README.md).
-Its generated descriptors bind actual driver and surface lifecycle operations.
-The [P4 Camera](../../../peripherals/esp32-p4-camera/README.md#native-component-plugins) also starts through the native host.
-Its typed ports connect storage, I2C, camera, USB, microphone, and video plugins.
-Its runbook records cooperative TinyUSB cleanup, retained SDK initialization faults, and separate hardware gates.
-The native host exposes caller-owned lifecycle snapshots without driver callbacks, heap allocation, or private resource pointers.
-Snapshots retain resource ownership and completed cleanup phases; they do not certify hardware health or provide a firmware operator channel.
-Generated native descriptors retain public manifest JSON for bounded runtime reports that match the Shell validator.
-Native report serialization preserves lifecycle behavior and does not execute drivers or allocate heap memory.
-The full cross-host design below remains a target.
-[Plugin coverage](PLUGIN_COVERAGE.md) records current boundaries, local evidence, and remaining completion gates.
-
-Trusted local compositions can pass `replacementPlugins` to [createMainPlugins](../src/plugins/main-composition.js).
-Each replacement keeps its built-in identity, host, and kind.
-Its provided ports match the current contract or an explicitly retained earlier contract.
-The composition checks replacement dependencies before any factory runs.
-Invalid replacements fail composition instead of silently selecting the original implementation.
-Rejected development additions preserve valid replacements.
-
-The CLI links development replacements with explicit `--replace` and capability grants.
-Port checks do not prove method signatures, IPC compatibility, or feature behavior.
-Replacement acceptance requires the affected feature scenarios.
-
-The [Weather parity checks](../tests/weather-plugin-parity.test.js) compare default, development-linked, and signed independent source implementations.
-The replacement owns provider requests, response decoding, cache handling, and cancellation without importing the default source.
-Device-location and reading projection helpers remain explicit shared dependencies.
-The [Weather contract](WEATHER_PLUGIN_CONTRACT.md) owns current source, rendered consumer, revision, and cross-process cache evidence.
-That contract also records production bootstrap checks and their limits.
-Alternative providers and supported-device acceptance remain separate gates.
-
-Quota owns each active provider read through its plugin lifecycle.
-Stop cancels native requests and waits for their settlement before a new instance starts.
-Cancelled reads return unavailable instead of late quota values.
-The [Quota parity checks](../tests/quota-plugin-parity.test.js) compare default and replacement compositions with the same IPC and Open DeskOS Data scenarios.
-The signed independent source owns provider requests and lifecycle behavior without default source imports.
-The [Quota contract](QUOTA_PLUGIN_CONTRACT.md) owns shared dependencies and current consumer evidence.
-Alternative provider compatibility and supported-device acceptance remain unverified.
-
-Pi Sessions and Session Events sources retain callable versioned ports.
-Each source owns its pending reads, including parallel requests after another request fails.
-Stop prevents new reads and fallback scans, then waits for owned requests to finish.
-Cancellation suppresses results while their returned Promise remains pending.
-Already completed Promises retain their values.
-The SSH source passes its cancellation signal to the native child process.
-Stop retains the child until its close event confirms process and stream release.
-The [Node child process contract](https://nodejs.org/api/child_process.html#event-close) defines this completion boundary.
-Pi sources pass their cancellation signals to individual Open DeskOS Link requests.
-Each cancelled request closes its connection without stopping independent requests.
-The shared Open DeskOS Link client retains request ownership until socket close.
-Client stop cancels all its requests and waits for their connections to close.
-Cancellation signals remain local and do not change protocol records or authentication.
-
-The [Pi replacement checks](../tests/pi-plugin-parity.test.js) compare default, development-linked, and signed independent Sessions and Events implementations.
-The independent sources own aggregation, projection, parsing, and request lifetime through explicit collection capabilities.
-The [Sessions contract](PI_SESSIONS_PLUGIN_CONTRACT.md) and [Events contract](PI_EVENTS_PLUGIN_CONTRACT.md) own shared dependencies and current consumer evidence.
-Those contracts also record production bootstrap checks and their limits.
-Live collector behavior and supported-device acceptance remain separate gates.
-
-## Proposed target
-
-This approved design target does not certify a shipped API or device behavior.
-It does not expand HTML package authority or include preserved P4+C6 research.
-The Host Kernel owns startup, validation, dependencies, lifecycle, grants, configuration, and faults.
-Features, drivers, services, and transports use separate plugins.
-The host keeps windows, State Bar pager, App frames, Back, and overlays.
-The [current composition](#current-shell-plugin-composition) describes implemented boundaries.
-The replacement acceptance rules below apply to feature conversion.
-Later proposals do not require new product capabilities to complete that conversion.
+The desktop service loads reviewed local factories or [signed revisions](NATIVE_PLUGINS.md).
+The native desk compiles views, controls and the standard themes into its executable.
+A custom color declaration can change approved colors without executing view code.
+Installed HTML Widgets and Apps retain their independent verification and revision lifecycle.
+[AI_PLUGIN_GUIDE](AI_PLUGIN_GUIDE.md) describes these paths.
 
 ### Replacement acceptance
 
-Use a plugin boundary for a feature, service, transport, or driver with an independent replacement requirement.
-Keep internal helpers inside their owning plugin unless they have a separate replacement requirement.
-Reuse existing selection and lifecycle interfaces before adding another management mechanism.
-Replaceability alone does not require replacement during operation, automatic reload, or new state migration.
-Preserve existing management and recovery behavior when selecting another implementation.
-
-Each feature must have an explicit implementation boundary and a working selection path.
-The selected implementation must preserve the feature contract, persisted data, and public consumer behavior.
-Startup selection establishes replaceability when the feature has no requirement for replacement during operation.
-Existing runtime management, authorization, recovery, and package update contracts remain required where applicable.
-A minimal alternative implementation can prove selection and consumer compatibility without duplicating the complete default implementation.
-Shared behavior checks must cover the applicable contract; a selection marker alone cannot establish functional preservation.
-
-### Proposed Core Manifest v1
-
-This table retains the target vocabulary; it is not the schema for every current host.
-Use [Native plugins](NATIVE_PLUGINS.md) for current Shell manifests, trust, distribution, and selection.
-Use the [native host contract](../../../peripherals/common/README.md) for firmware descriptors and lifecycle operations.
-Fields in this proposal do not independently require implementation during feature conversion.
-
-| Field | Target contract |
-| --- | --- |
-| `$schema`, `schemaVersion` | Version 1; `https://open-deskos.org/schemas/plugin-manifest.v1.json` |
-| `id`, `name`, `version`, `entry` | Stable identity, display name, semantic version, module/factory |
-| `kind` | `surface`, `application`, `service`, `transport`, `device-driver`, `processor`, `protocol`, `integration`, `system` |
-| `host` | `electron-main`, `electron-renderer`, `remote-bridge`, `esp32-s3`, `esp32-p4`, `python-agent`, `personal-agent` |
-| `dependsOn`, `provides`, `requires` | Versioned dependencies/ports; required or optional |
-| `permissions`, `configSchema` | Requested capabilities and configuration |
-| `health` | Probe mode/interval/timeout; example 5000 ms/1500 ms |
-| `distribution` | `system`, `user`, `dev` origin and signature metadata |
-
-Reject cycles and missing required ports before startup.
-Inject only granted capabilities.
-Stop cancels active work; destroy releases owned resources and ports.
-Visual surfaces also mount and unmount.
-Faults must preserve neighboring surfaces and direct input.
-Health reports remain separate from lifecycle states.
-Generic pause, resume, and configurable health probes remain proposals unless an existing host contract defines them.
-
-The existing `ctx.services.get(serviceId)` resolves selected Renderer services.
-Read [the current service guidance](AI_PLUGIN_GUIDE.md#supplied-context) before implementing a consumer.
-Backend RPC must authenticate callers and allow only declared, granted actions.
-Renderer identities cannot authorize requests.
-Grid contributions must preserve explicit placement and reject overlap.
-Themes must validate semantic tokens and preserve state.
-Structured alerts leave display, focus, and dismissal to the host.
-`ctx.callBackend` and `kind: 'theme'` remain sketches.
-The [appearance declaration contract](CONFIGURATION.md#appearance-declarations) defines current theme implementation guidance.
-
-Main owns windows, CSP, grants, registry, and IPC.
-Preload proxies capabilities without domain decisions.
-Renderer orders verified modules and routes intents.
-The [Remote Bridge contract](../../../integrations/remote-bridge/README.md) owns transport priority and client continuity during handover.
-The firmware build generates immutable descriptors and dependency order before compilation.
-The [native host contract](../../../peripherals/common/README.md) owns descriptor fields and supported lifecycle operations.
-Pure algorithms remain testable on the development host.
-
-The [Native plugin contract](NATIVE_PLUGINS.md) owns implemented CLI commands, discovery, configuration paths, publisher keyrings, and signature enforcement.
-Its selection and activation paths retain their existing trust and revision requirements.
-Checksums do not establish publisher trust or replace signatures.
-Git URL installation, automatic development reload, and a uniform discovery directory remain proposals.
-The former 200 ms reload goal is not a guarantee or a feature conversion requirement.
-
-The [feature matrix](PLUGIN_FEATURE_MATRIX.md) maps current replacement requirements and unverified evidence.
-It does not require every proposal in this section to become a shipped feature.
-Additional reload and event interfaces need a concrete feature requirement before implementation.
-Wireless behavior retains its existing hardware acceptance requirements.
-These targets authorize no native code execution, downloads, live capture, or production changes.
-ADR-0004's Face Agent withdrawal still applies.
-
+Keep implementation helpers inside the owning component.
+Use the existing [replacement mechanism](RUNTIME_PLUGIN_REPLACEMENT.md) for an independently replaceable service, transport or driver.
+Preserve public behavior, authorization, stored data, management and recovery across a replacement.
+Test the observable contract on both implementations.
+A selection marker alone cannot establish compatibility.
+See [verification](PLUGIN_COVERAGE.md) for host and device checks.
 
 <a id="adr-0040"></a>
 ### ADR-0040: Source-independent Overview wording
@@ -734,10 +609,11 @@ The composition record contains revision references and lifecycle ownership. It 
 | Data contract | A versioned declaration defines bounded readings, measurement semantics, and permitted consumer projections. |
 | Private binding | Operator configuration owns destination identity, credential references, grant versions, and execution host selection. |
 
-An HTML revision does not execute Service code or acquire network, filesystem, preload, or secret access.
+An HTML revision does not execute Service code or acquire network, filesystem, host bindings, or secret access.
 The existing HTML manifest stays compatible. The separate `plugin.json` format does not reinterpret old manifests as execution grants.
 One composition can reference separate existing Widget and App entries, each with its own UI revision and reading grant.
-The renderer uses shared text, status, attributes, selectors, and buttons. Backend Services own domain logic.
+The native UI uses shared text, status, attributes, selectors and buttons.
+Backend Services own domain logic.
 An App action needs a separately reviewed action interface. Readings cannot become arbitrary executable tools.
 UI-only updates preserve compatible running Services. Service updates require exact new execution approval.
 First deployment of platform support remains separate. Later plugin operations require no Shell rebuild, source edit, or process restart.
@@ -874,7 +750,7 @@ flowchart LR
 ```
 
 A fixed host adapter admits pure declarations and bounded Service data into the existing registry.
-Never load package-owned JavaScript projections into Main to extend the registry.
+Never load package-owned JavaScript projections into the Shell service to extend the registry.
 The existing trusted `desk-service-readings` factory port is not a container registration protocol.
 The external producer protocol must carry its own version, ownership, schema, freshness, and size limits.
 

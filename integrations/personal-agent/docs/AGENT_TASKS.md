@@ -256,31 +256,25 @@ The resident tests use actual Durable execution with an offline provider and dis
 They cover admission, isolation, saved identities, completion, learning, and retrieval after restart.
 They do not establish live-model quality or a learning benefit.
 
-Run the display checks from `runtime/shell` in an isolated Electron environment.
+Run the native display checks in `runtime/shell`.
 
 ```sh
-pnpm exec electron tests/agent-task-avatars.cjs
-pnpm exec electron tests/agent-bots.cjs
+go test ./internal/agentui ./internal/desk
 ```
 
-These checks use synthetic status data without a production service or hardware capture.
-They cover bot controls, four themes, narrow windows, large text, and the fixed composer.
-Physical input and deployed-device acceptance remain separate.
-
-Run the full offline activity pipeline from `runtime/shell`.
+These checks use synthetic status data.
+They cover bot controls, appearance changes, narrow windows, large text and composer state.
+The offline pipeline also needs Node and both package dependency directories.
 
 ```sh
-node --test tests/acceptance/agent-task-pipeline.test.cjs
+node --test tests/agent-task-pipeline.test.js
 ```
 
-The check requires Node.js and both package dependency directories.
-It submits tasks through the rendered composer.
-Actual Durable execution, service transport, the Main channel plugin, and preload deliver child activity to the conversation.
-The check covers reconnect, a new resident process, cancellation, inactive activity removal, and private process cleanup.
-The new process must retain the original identity and completed task record.
-The bot must answer a direct question about its assignment and continue the private conversation after restart.
-The display must also reopen a room with two independent replies from the previous resident process.
-Negative checks reject missing identities and forced process termination.
-The Node test removes the private profile after Electron exits.
-Only model responses, intent decisions, and unrelated desk readings use fixtures.
-It makes no external model calls and does not establish task quality or physical input.
+The pipeline uses Pi Durable, two resident processes, a private channel and the Shell client.
+It covers task submission, reconnect, cancellation, activity removal and cleanup.
+The second process must retain the original identity and completed task.
+The bot answers a direct question and continues the conversation after restart.
+A room retains two independent replies.
+The negative cases reject missing identities and forced process termination.
+The test removes its private state after the processes exit.
+Offline model responses cannot establish task quality or physical input.

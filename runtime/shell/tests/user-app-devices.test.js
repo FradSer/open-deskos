@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const { parseDevices, parseDeviceGrants, loadDeviceGrants, loadDeviceGrantsSync, createUserAppDevices, isActiveDeviceFrame } = require('../src/user-app-devices')
+const { parseDevices, parseDeviceGrants, loadDeviceGrants, loadDeviceGrantsSync, createUserAppDevices } = require('../src/user-app-devices')
 const { createUserAppStore } = require('../src/user-app-store')
 const peer = '02:11:22:33:44:55', reserved = 'f0:9e:9e:11:23:cc', revision = 'a'.repeat(32)
 function fixture(options = {}) {
@@ -73,19 +73,6 @@ test('late grants, revision, frame, and runtime changes reject successful result
   }
   const f = fixture(); f.removeFrame(); assert.equal((await f.api.send(f.identity, peer, 'eA==')).error, 'frame-inactive'); assert.equal(f.calls(), 0)
   await f.api.close(); assert.equal((await f.api.read(f.identity)).error, 'runtime-stopped')
-})
-
-test('device admission verifies the actual active child frame and trusted Shell root', () => {
-  const { pathToFileURL } = require('node:url')
-  const child = { url: `odk-user-app://app/sensor/${revision}?token=token` }
-  const mainFrame = { url: pathToFileURL(path.join(__dirname, '../src/renderer/index.html')).href, framesInSubtree: [child] }
-  const sender = { mainFrame }, event = { sender, senderFrame: mainFrame }, windows = [{ webContents: sender }]
-  const identity = { appId: 'sensor', revision, frameToken: 'token' }
-  assert.equal(isActiveDeviceFrame(event, identity, windows), true)
-  assert.equal(isActiveDeviceFrame({ ...event, senderFrame: child }, identity, windows), false)
-  assert.equal(isActiveDeviceFrame(event, { ...identity, frameToken: 'forged' }, windows), false)
-  child.detached = true; assert.equal(isActiveDeviceFrame(event, identity, windows), false)
-  child.detached = false; mainFrame.framesInSubtree = []; assert.equal(isActiveDeviceFrame(event, identity, windows), false)
 })
 
 test('served SDK bounds pending work, binds replies, and closes without replay', async () => {

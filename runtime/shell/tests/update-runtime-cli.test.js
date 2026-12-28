@@ -83,13 +83,14 @@ test('kiosk identity retains names while resolving only filesystem paths', () =>
   assert.doesNotMatch(updater, /const user = requiredEnv\('ODK_KIOSK_USER'\)/)
 })
 
-test('immutable runtime smoke can skip generated stylesheet writes', () => {
+test('immutable runtime smoke checks a native frame without writing release files', () => {
   const launcher = fs.readFileSync(path.join(__dirname, '..', 'run.sh'), 'utf8')
   const packageManifest = fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')
-  assert.match(launcher, /ODK_SKIP_STYLE_BUILD/)
+  assert.doesNotMatch(launcher, /(?:pnpm|go) (?:styles|build|install)\s*(?:$|>)/m)
   assert.match(packageManifest, /bash scripts\/verify-release\.sh/)
   assert.equal(JSON.parse(packageManifest).scripts['verify-release'], 'bash scripts/verify-release.sh')
-  assert.match(releaseVerifier, /ODK_SKIP_STYLE_BUILD=1 \.\/run\.sh --smoke/)
+  assert.match(releaseVerifier, /\.\/run\.sh --smoke/)
+  assert.match(releaseVerifier, /ODK_SHELL_SMOKE_OK/)
   assert.match(releaseVerifier, /loginctl show-session/)
   assert.match(releaseVerifier, /SESSION_DISPLAY/)
   assert.match(releaseVerifier, /xvfb-run/)
@@ -103,7 +104,7 @@ test('CM5 staging command delegates release construction and verification to the
   assert.match(stageRelease, /"\$\{ROOT\}\/experiments\/" "\$\{TARGET\}:\$\{STAGING_ROOT\}\/experiments\/"/)
   assert.match(stageRelease, /"\$\{ROOT\}\/peripherals\/" "\$\{TARGET\}:\$\{STAGING_ROOT\}\/peripherals\/"/)
   assert.match(stageRelease, /"\$\{ROOT\}\/\.agents\/" "\$\{TARGET\}:\$\{STAGING_ROOT\}\/\.agents\/"/)
-  assert.match(stageRelease, /ssh "\$\{TARGET\}" "cd '\$\{STAGING_ROOT\}\/runtime\/shell' && bash scripts\/cm5-install\.sh"/)
+  assert.match(stageRelease, /on_target "cd '\$\{STAGING_ROOT\}\/runtime\/shell' && ODK_RUNTIME_ROOT='\$\{REMOTE_ROOT\}' bash scripts\/cm5-install\.sh"/)
 })
 
 test('CM5 staging seals Android boundary inputs without build outputs', () => {
@@ -249,9 +250,10 @@ test('release command supervision encloses runuser and fails closed when timeout
 
 test('sealing makes owner-private dependencies readable without granting write or new execute access', { skip: process.platform === 'win32' }, () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-seal-permissions-'))
-  const nested = path.join(temporary, 'node_modules', 'electron')
+  const nested = path.join(temporary, 'node_modules', 'mqtt')
   const moduleFile = path.join(nested, 'index.js')
-  const executable = path.join(nested, 'electron')
+  const executable = path.join(temporary, 'bin', 'odk-shell')
+  fs.mkdirSync(path.dirname(executable), { mode: 0o700 })
   fs.mkdirSync(nested, { recursive: true, mode: 0o700 })
   fs.writeFileSync(moduleFile, 'module.exports = true\n', { mode: 0o600 })
   fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o700 })

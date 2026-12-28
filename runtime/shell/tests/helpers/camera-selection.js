@@ -35,11 +35,11 @@ async function install(root, env, { signal } = {}) {
   const directory = bundle('2.0.0')
   const keyring = path.join(root, 'camera-publishers.json')
   fs.writeFileSync(keyring, JSON.stringify({ schemaVersion: 1, publishers: { fixture: {
-    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [id], hosts: ['electron-main'],
+    publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }), identities: [id], hosts: ['shell-service'],
   } } }))
   env.ODK_NATIVE_KEYRING = keyring
   const command = args => run(process.execPath, [path.resolve(__dirname, '../../scripts/odk-plugin-cli.js'), 'native', ...args],
-    { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, signal })
+    { env, signal })
   assert.equal(JSON.parse((await command(['install', directory, '--keyring', keyring, '--trust', '--grant', 'source.camera', '--grant', 'ipc'])).stdout).effect, 'selection-only')
   const config = () => readConfig(resolveConfigPath(env))
   const store = createNativePluginStore({ stateDir: path.join(resolveShellHost({ env }).stateDir, 'plugins/native'), keyring: await readNativeKeyring(keyring) })

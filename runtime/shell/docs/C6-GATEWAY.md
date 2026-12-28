@@ -21,7 +21,7 @@ Offline contracts do not establish Windows transport or board acceptance.
 
 ```text
 Widget (readings) / App (declared actions)
-  <-> validated Main/preload interface
+  <-> private Shell service channel
 Shell device facade / existing Remote client
   <-> private Bridge channel
 Remote Bridge / exclusive Host Link
@@ -111,12 +111,12 @@ Queue limits and overload results require tests before radio acceptance.
 
 ## Widget and App access
 
-Device I/O belongs outside renderer code.
+The Shell service owns device I/O.
 The current source is `odk.source.device-gateway`; its interface is `odk:source/device-gateway/v1`.
 The current App is `odk.app.devices` and appears in Built-in views.
 The [shared Bridge channel](../../../integrations/remote-bridge/README.md#shared-device-channel) owns device records and transport limits.
-Trusted Shell views read `odkPlatform.getDeviceGateway()` and request `deviceGatewayAction({type: 'ping'})`.
-The main process permits these methods only for registered Shell main frames.
+The native Devices App uses `odk-device-gateway` for readings and `ping` requests.
+The Shell service accepts these requests only on its private channel.
 Widgets receive validated readings with device identity, source time, receive time, and availability.
 Open DeskOS Data remains the single registry for measurements that the Shell and Personal Agent share.
 An App requests a declared action against a selected device capability.
@@ -224,7 +224,8 @@ Runtime transport disable and enable recovered through disconnected, synchronizi
 These checks exclude physical unplug recovery, RF-loss recovery, and precise per-input latency.
 They certify the previous radio candidate, not the new shared Devices release.
 
-The shared Devices candidate passed actual-preload fixtures across four themes and four widths, including 200% zoom.
+The earlier Devices candidate passed four themes and four widths, including 200% zoom.
+These results predate the native Devices App.
 The package SDK passed an actual opaque-frame fixture with separate host grants.
 These fixtures use controlled data. Activated CM5 Devices and package acceptance remain pending.
 General peer sends need a separate peripheral protocol and hardware check.

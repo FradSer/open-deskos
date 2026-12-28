@@ -3,38 +3,27 @@
   "packageManager": "pnpm@11.22.0",
   "version": "0.1.0",
   "private": true,
-  "description": "Open DeskOS Electron Shell for Linux, Windows, and macOS; CM5 reference panel",
-  "main": "src/main.js",
+  "description": "Open DeskOS native MyGo Shell for Linux, Windows, macOS and Android",
   "scripts": {
-    "styles": "node scripts/build-onee-avatar.mjs && node scripts/build-liquid-glass.mjs && unocss \"src/renderer/**/*.html\" \"src/renderer/**/*.js\" \"!src/renderer/themes/liquid-glass-sdk.js\" \"!src/renderer/avatars/onee-sdk.js\" -c uno.config.mjs -o src/renderer/uno.css --minify",
-    "styles:watch": "node scripts/build-onee-avatar.mjs && node scripts/build-liquid-glass.mjs && unocss \"src/renderer/**/*.html\" \"src/renderer/**/*.js\" \"!src/renderer/themes/liquid-glass-sdk.js\" \"!src/renderer/avatars/onee-sdk.js\" -c uno.config.mjs -o src/renderer/uno.css --watch",
-    "start": "pnpm styles && electron .",
-    "smoke": "pnpm styles && electron . --smoke",
+    "build": "node scripts/build-shell.mjs",
+    "build:native": "node scripts/build-native.mjs",
+    "build:avatar": "node scripts/build-onee-avatar.mjs",
+    "start": "pnpm run build && node scripts/start-shell.mjs",
+    "smoke": "pnpm run build && node scripts/start-shell.mjs --smoke",
     "verify-release": "bash scripts/verify-release.sh",
-    "preflight": "pnpm test && pnpm styles && pnpm verify-release",
-    "e2e": "pnpm styles && electron tests/e2e.js",
-    "parity:android": "node tests/personal-agent-parity-gate.mjs",
-    "composition:android": "node tests/personal-agent-device-composition.mjs",
-    "test": "node --test --test-concurrency=2 tests/*.test.js",
+    "preflight": "pnpm test && pnpm run verify-release",
+    "e2e": "pnpm run test:acceptance",
+    "test": "pnpm run test:fast && pnpm run test:acceptance",
     "test:fast": "node scripts/test-tiers.cjs fast",
     "test:acceptance": "node scripts/test-tiers.cjs acceptance",
-    "test:matrix": "node scripts/test-matrix.cjs",
-    "build:native": "node scripts/build-native.mjs",
-    "geometry": "for f in src/renderer/**/*.js; do node --check \"$f\" || exit 1; done && pnpm styles && electron tests/status-bar-style.cjs && electron tests/home-handle.cjs && electron tests/agent-home.cjs --agent-reference-only && electron tests/agent-home.cjs --onee-flow-only && electron tests/avatar-pixel-theme.cjs && electron tests/responsive-matrix.cjs && electron tests/home-preview.cjs --widget-grid && electron tests/widget-density.cjs && electron tests/pi-tile-style.cjs && electron tests/futu-style.cjs && electron tests/input-scroll-polish.cjs && electron tests/agent-radius.cjs && electron tests/hydra-style.cjs && electron tests/widget-app-styles.cjs && electron tests/quota-account-preview.cjs && electron tests/app-gallery.cjs --verify --all-themes && electron tests/widget-navigation.cjs && node --test --test-concurrency=2 tests/calendar-surface-electron.test.js && node --test --test-concurrency=2 tests/desk-tool-surface-electron.test.js && node --test --test-concurrency=2 tests/quota-surface-electron.test.js && node --test --test-concurrency=2 tests/pi-status-surface-electron.test.js && node --test --test-concurrency=2 tests/input-status-surface-electron.test.js && node --test --test-name-pattern='draft typography command' tests/user-app-runtime.test.js",
-    "preview:home": "pnpm styles && electron tests/home-preview.cjs"
+    "test:matrix": "pnpm run geometry && pnpm run test:acceptance",
+    "geometry": "go test -count=1 ./internal/desk ./internal/agentui",
+    "preview:home": "node scripts/preview-home.mjs"
   },
   "devDependencies": {
-    "@bible-strong/avatar-core": "1.3.0",
-    "@tabler/icons": "^3.59.0",
-    "@unocss/cli": "^66.14.0",
-    "electron": "^43.8.1",
-    "esbuild": "^0.28.2",
-    "unocss": "^66.14.0"
+    "@bible-strong/avatar-core": "1.3.0"
   },
   "dependencies": {
-    "@glass-sdk/liquid-glass": "~0.0.2",
-    "@highlightjs/cdn-assets": "^11.13.0",
-    "markdown-it": "^15.1.0",
     "mqtt": "^5.18.0"
   },
   "optionalDependencies": {

@@ -30,4 +30,12 @@ class LinkConfigTest {
         assertNull(config?.controlCredential)
         assertEquals(8765, LinkConfigReader.read("{\"host\":\"desk\",\"reportToken\":\"report-token\"}")?.port)
     }
+
+    @Test
+    fun numericOrStructuredValuesDoNotBecomeCredentials() {
+        assertNull(LinkConfigReader.read("""{"host":"desk","reportToken":7}"""))
+        assertNull(LinkConfigReader.read("""{"host":["desk"],"reportToken":"read"}"""))
+        val cfg = LinkConfigReader.read("""{"host":"desk","reportToken":"read","controlCredential":{"data":"bad"}}""")
+        assertNull(cfg?.controlCredential)
+    }
 }

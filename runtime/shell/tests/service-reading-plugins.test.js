@@ -28,7 +28,7 @@ test('a declared service reading port supports provider replacement and withdraw
     'desk.catalog': { create: () => ({ list: async () => [] }) },
     'desk.data': { create: createShellOdkData, smokeMode: true },
   } })
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.service.fixture', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: port }] }, create() {
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.service.fixture', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: port }] }, create() {
     const value = ++generation
     return { ports: { [port]: { readings: () => [entry('custom', value)] } } }
   } })
@@ -55,7 +55,7 @@ test(`${independent ? 'independent' : 'default'} service refresh continues for a
     'desk.data': { create: createShellOdkData, smokeMode: false },
     'desk.refresh': { setInterval: fn => { tick = fn; return { unref() {} } }, clearInterval() {}, report: error => reports.push(error) },
   } })
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.service.fixture', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: port }] }, create: () => ({ ports: {
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.service.fixture', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: port }] }, create: () => ({ ports: {
     [port]: { readings: () => [entry(`custom-${value}`, value)], refresh: async () => { value++ } },
   } }) })
   const definitions = createDeskRuntimePlugins({ readingPorts: [], serviceReadingPorts: [port] })
@@ -85,7 +85,7 @@ test(`${independent ? 'independent' : 'default'} a refresh or diagnostic failure
   for (const [name, port, provider] of [
     ['bad', bad, { readings: () => [], refresh: async () => { order.push('bad'); throw Error('refresh unavailable') } }],
     ['good', good, { readings: () => [entry('custom', value)], refresh: async () => { order.push('good'); value++ } }],
-  ]) host.register({ manifest: { schemaVersion: 1, id: `odk.service.${name}`, name, version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: provider } }) })
+  ]) host.register({ manifest: { schemaVersion: 1, id: `odk.service.${name}`, name, version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: port }] }, create: () => ({ ports: { [port]: provider } }) })
   const definitions = createDeskRuntimePlugins({ readingPorts: [], serviceReadingPorts: [bad, good] })
   for (const definition of independent ? selectIndependentCoordinators(definitions) : definitions) host.register(definition)
   await host.start()
@@ -108,7 +108,7 @@ test(`${independent ? 'independent' : 'default'} shutdown and provider disable d
       'desk.data': { create: createShellOdkData },
       'desk.refresh': { setInterval: fn => { tick = fn; timers++; return { unref() {} } }, clearInterval() { timers-- }, report() {} },
     } })
-    host.register({ manifest: { schemaVersion: 1, id: 'odk.service.fixture', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'electron-main', provides: [{ interface: port }] }, create: () => ({
+    host.register({ manifest: { schemaVersion: 1, id: 'odk.service.fixture', name: 'Fixture', version: '1.0.0', kind: 'service', host: 'shell-service', provides: [{ interface: port }] }, create: () => ({
       ports: { [port]: { readings: () => [entry('custom', 1)], refresh: async () => { events.push('refresh-start'); await gate; events.push('refresh-end') } } },
       stop: () => events.push('provider-stop'),
     }) })

@@ -1,9 +1,9 @@
 Feature: Open DeskOS repository architecture
 
   Scenario: One host-neutral Shell owns the shared runtime
-    Given Linux, Windows, and macOS run the same Electron Shell
+    Given Linux, Windows, and macOS run the same MyGo Shell
     When a contributor locates the runtime in a source checkout
-    Then the runtime lives at runtime/shell rather than a host-specific directory
+    Then the shared runtime lives at runtime/shell
     And repository-root discovery resolves that checkout from nested runtime tools
     And the Shell and launcher use the canonical ODK profile identity
 
@@ -46,12 +46,6 @@ Feature: Open DeskOS repository architecture
     Given a local release has valid metadata
     When an integration source resolves outside the release
     Then the check stops before it loads that source
-
-  Scenario: No test harness activates a window on the desk
-    Given the Electron test harnesses in the runtime
-    When the repository layout is checked
-    Then every harness configures its window without showing or focusing it
-    And a harness that would show a window fails the check
 
   Scenario: Voice status checks use the integration inside a sealed release
     Given the release has its own Personal Bot service and a different ambient integration

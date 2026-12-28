@@ -1,4 +1,4 @@
-import { readFrames, validStopTurn, writeFrame } from './channel-frames.mjs'
+import { readFrames, validStopTurn, validToggle, writeFrame } from './channel-frames.mjs'
 import { SendDedupe } from './alma/send-dedupe.mjs'
 import { APPS_FRAME_BYTES, createDisplayAppsBroker } from './display-apps.mjs'
 import { validReplyTo } from './session-replies.mjs'
@@ -182,9 +182,11 @@ export async function listen(path, service, options = {}) {
         })().catch(()=>client.destroy())
         return
       }
-      if (options.piConfig?.busy && ['text','toggle','voice_start','proposal_respond'].includes(command.type)) {
-        if(command.type==='voice_start')await writeFrame(client,{v:1,type:'voice_started',requestId:command.requestId,accepted:false})
-        if(command.type==='proposal_respond')sendStatus(client,{...service.status,proposalError:'Pi configuration is active. Retry when it closes.'})
+      if (command.type === 'toggle' && !validToggle(command)) return client.destroy()
+      const inputHold = options.piConfig?.busy ? 'configuration' : service.inputHeld ? 'busy' : null
+      if (inputHold && ['text','toggle','voice_start'].includes(command.type)) {
+        if (command.type === 'toggle') sendStatus(client, { ...service.status, toggleRefusal: { requestId: command.requestId, reason: inputHold } })
+        if (command.type === 'voice_start') await writeFrame(client, { v: 1, type: 'voice_started', requestId: command.requestId, accepted: false, reason: inputHold })
         if(command.type==='text') await writeFrame(client,{v:1,type:'text_receipt',requestId:command.requestId,accepted:false})
         return
       }
@@ -254,9 +256,19 @@ export async function listen(path, service, options = {}) {
           if (command.type === 'proposal_respond' && (typeof command.id !== 'string' || command.id.length !== 36
             || (['ride_estimate', 'ride_start'].includes(command.decision) ? command.confirmation !== undefined : !PROPOSAL_DECISIONS.includes(command.decision))
             || (command.confirmation !== undefined && (typeof command.confirmation !== 'string' || command.confirmation.length > 2048)))) return client.destroy()
+          const requestId = command.type === 'proposal_respond' ? command.requestId : undefined
+          if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId))) return client.destroy()
+          if (command.type === 'proposal_respond' && (inputHold || !['idle', 'error'].includes(service.status.state))) {
+            if (requestId) return writeFrame(client, { v: 1, type: 'proposal_receipt', requestId, accepted: false })
+            return sendStatus(client, { ...service.status, proposalError: 'Personal Agent is busy. Retry when it is idle.' })
+          }
+          // A receipt confirms admission only. The resulting status is still
+          // authoritative for execution, including uncertain outcomes.
+          delete command.requestId
           void service.proposalCommand(command).then(() => sendStatus(client, service.status), () => {
             sendStatus(client, { ...service.status, proposalError: 'Suggestion response refused; check confirmation, source freshness and service availability.' })
           })
+          if (requestId) await writeFrame(client, { v: 1, type: 'proposal_receipt', requestId, accepted: true })
         } else if (command.type === 'cancel_recording') {
           if (Object.keys(command).some(key => !['v', 'type'].includes(key))) return client.destroy()
           void service.cancelRecording().then(() => sendStatus(client, service.status), () => sendStatus(client, service.status))

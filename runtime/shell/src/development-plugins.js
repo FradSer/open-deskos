@@ -6,8 +6,7 @@ const { validatePluginManifest } = require('./plugin-host')
 const { createOdkDataRegistry } = require('./odk-data-registry')
 const { createMainPlugins, validateMainReplacement } = require('./plugins/main-composition')
 const { createDefaultSourceReadings } = require('./plugins/desk-readings')
-const { validateAppearanceReplacement, selectAppearancePlugins, selectAppearanceFactories, createAppearancePlugins } = require('./renderer/core/appearance-plugins')
-const desktopContract = require('./renderer/core/user-app-desktop-plugins')
+const { validateAppearanceReplacement } = require('./appearance-plugins')
 
 const declarationSource = { refresh() {}, scan() {}, read() {}, snapshot() {} }
 const reservedReadings = new Set(['odk.plugins.installed', ...createDefaultSourceReadings({ hydra: declarationSource, weather: declarationSource, weread: declarationSource, piSessions: declarationSource, quota: declarationSource }).map(entry => entry.id)])
@@ -42,7 +41,7 @@ function validateDevelopmentReadings(manifest, instance, replacement = false) {
   }
 }
 
-function readDevelopmentPlugin(directory, { replacement = false, nativeAppearance = false } = {}) {
+function readDevelopmentPlugin(directory, { replacement = false } = {}) {
   const root = fs.realpathSync(directory)
   const file = path.join(root, 'manifest.json')
   if (fs.realpathSync(file) !== file) throw Error('development manifest must stay inside its directory')
@@ -50,41 +49,18 @@ function readDevelopmentPlugin(directory, { replacement = false, nativeAppearanc
   const manifest = validatePluginManifest(JSON.parse(fs.readFileSync(file, 'utf8')))
   if (manifest.id.startsWith('odk.theme.')) {
     if (!replacement) throw Error('appearance linking requires explicit --replace')
-    if (!nativeAppearance || manifest.entry === undefined) return { root, manifest: validateAppearanceReplacement(manifest) }
-    const { entry, ...declaration } = manifest
-    validateAppearanceReplacement(declaration)
-    const selected = selectAppearancePlugins([declaration]).find(plugin => plugin.manifest.id === manifest.id)
-    selectAppearanceFactories(createAppearancePlugins(), [{ manifest, appearance: selected.appearance, create() {} }])
+    return { root, manifest: validateAppearanceReplacement(manifest) }
   }
-  if (manifest.host === 'electron-renderer' && !manifest.id.startsWith('odk.theme.')) {
-    if (!replacement) throw Error('renderer development linking requires explicit --replace')
-    if (manifest.id === desktopContract.manifest.id) desktopContract.validate(manifest)
-    else if (!['tile', 'page', 'status', 'app'].includes(manifest.surfaceKind)
-      || manifest.kind !== (manifest.surfaceKind === 'app' ? 'application' : 'surface')
-      || !manifest.provides.some(port => port.interface === `odk:surface/${manifest.id}/v1`)) throw Error('renderer replacement requires its surface kind and identity port')
-  } else if (manifest.host !== 'electron-renderer') {
-    if (manifest.host !== 'electron-main') throw Error('development linking requires a Shell plugin')
-    if (replacement) validateMainReplacement(manifest)
-    else if (createMainPlugins().some(plugin => plugin.manifest.id === manifest.id)) throw Error('built-in identity requires explicit --replace')
-  }
+  if (manifest.host !== 'shell-service') throw Error('development linking requires a service plugin or an appearance declaration')
+  if (replacement) validateMainReplacement(manifest)
+  else if (createMainPlugins().some(plugin => plugin.manifest.id === manifest.id)) throw Error('built-in identity requires explicit --replace')
   if (typeof manifest.entry !== 'string' || !manifest.entry || manifest.entry.includes('\0')
     || path.isAbsolute(manifest.entry) || manifest.entry.split(/[\\/]/).includes('..')
     || !/\.(cjs|js)$/.test(manifest.entry)) throw Error('development entry must be a relative CommonJS file')
   const entry = fs.realpathSync(path.resolve(root, manifest.entry))
   const relative = path.relative(root, entry)
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !fs.statSync(entry).isFile()) throw Error('development entry must stay inside its directory')
-  if (manifest.host === 'electron-renderer' && (!manifest.entry.endsWith('.js') || fs.statSync(entry).size > 262144)) throw Error('renderer entry requires a browser script within 256 KiB')
-  let css
-  if (manifest.host === 'electron-renderer' && manifest.css !== undefined) {
-    if (typeof manifest.css !== 'string' || !manifest.css || manifest.css.includes('\0')
-      || path.isAbsolute(manifest.css) || manifest.css.split(/[\\/]/).includes('..')
-      || !manifest.css.endsWith('.css')) throw Error('renderer stylesheet must be a relative CSS file')
-    css = fs.realpathSync(path.resolve(root, manifest.css))
-    const cssRelative = path.relative(root, css)
-    if (cssRelative === '..' || cssRelative.startsWith(`..${path.sep}`) || path.isAbsolute(cssRelative)) throw Error('renderer stylesheet must stay inside its directory')
-    if (!fs.statSync(css).isFile() || fs.statSync(css).size > 262144) throw Error('renderer stylesheet requires a file within 256 KiB')
-  }
-  return { root, entry, manifest, ...(css ? { css } : {}) }
+  return { root, entry, manifest }
 }
 
 function discoverLinks(config, discover, report) {
@@ -97,27 +73,21 @@ function discoverLinks(config, discover, report) {
   })
 }
 
-function loadDevelopmentPlugins(config, { disabled = [], host = 'electron-main', report } = {}) {
+function loadDevelopmentPlugins(config, { disabled = [], report } = {}) {
   const excluded = new Set(disabled)
   const namespaces = []
   return discoverLinks(config, (id, preference) => {
     if (id.startsWith('odk.theme.')) return []
     if (!preference.development || preference.enabled === false || excluded.has(id)) return []
-    if ((preference.development.host || 'electron-main') !== host) return []
+    if (preference.development.host && preference.development.host !== 'shell-service') return []
     const { path: directory, grants, trustAcknowledgedAt } = preference.development
     if (!trustAcknowledgedAt) throw Error('development plugin requires explicit trust')
     const replacement = preference.development.replace === true
     const plugin = readDevelopmentPlugin(directory, { replacement })
     if (plugin.manifest.id !== id) throw Error('development plugin identity changed; link it again')
-    if (plugin.manifest.host !== host) throw Error('development plugin host changed; link it again')
     if (namespaces.some(other => id.startsWith(`${other}.`) || other.startsWith(`${id}.`))) throw Error('development plugin reading namespaces overlap')
     if (plugin.manifest.permissions.some(name => !grants.includes(name))) throw Error('development plugin requires explicit capability grants')
     namespaces.push(id)
-    if (host === 'electron-renderer') {
-      const { pathToFileURL } = require('node:url')
-      return [{ manifest: plugin.manifest, entryUrl: pathToFileURL(plugin.entry).href,
-        ...(plugin.css ? { cssUrl: pathToFileURL(plugin.css).href } : {}) }]
-    }
     return [createTrustedPluginDefinition(plugin, { replacement })]
   }, report)
 }
@@ -190,7 +160,7 @@ function loadAppearanceReplacements(config, { disabled = [], report } = {}) {
   return discoverLinks(config, (id, preference) => {
     if (!id.startsWith('odk.theme.') || !preference.development || preference.enabled === false || excluded.has(id)) return []
     const development = preference.development
-    if (!development.trustAcknowledgedAt || development.replace !== true || development.host !== 'electron-renderer'
+    if (!development.trustAcknowledgedAt || development.replace !== true || development.host !== 'shell-ui'
       || !Array.isArray(development.grants) || development.grants.length) throw Error('appearance selection requires explicit trust and replacement')
     const { manifest } = readDevelopmentPlugin(development.path, { replacement: true })
     if (manifest.id !== id) throw Error('appearance identity changed; link it again')

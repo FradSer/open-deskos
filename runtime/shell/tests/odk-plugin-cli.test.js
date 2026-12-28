@@ -15,7 +15,7 @@ test('CLI validate checks manifest schema version 1', t => {
     schemaVersion: 1,
     id: 'odk.test.plugin',
     kind: 'service',
-    host: 'electron-main',
+    host: 'shell-service',
     name: 'Test plugin',
     version: '1.0.0',
   }))
@@ -32,7 +32,7 @@ test('CLI rejects declarations rejected by the Host', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-cli-manifest-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const target = path.join(root, 'manifest.json')
-  const base = { schemaVersion: 1, id: 'odk.test.plugin', kind: 'service', host: 'electron-main', name: 'Test', version: '1.0.0' }
+  const base = { schemaVersion: 1, id: 'odk.test.plugin', kind: 'service', host: 'shell-service', name: 'Test', version: '1.0.0' }
   const invalid = [
     { id: '../outside' }, { kind: 'widget' }, { host: 'unknown' }, { name: '' }, { version: 'latest' },
     { provides: {} }, { provides: [{ interface: 'invalid' }] },
@@ -58,7 +58,7 @@ test('manifest validation is pure and returns the Host normalized declaration wi
   const entry = path.join(root, 'entry.js')
   const marker = path.join(root, 'executed')
   fs.writeFileSync(entry, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed')`)
-  const original = { schemaVersion: 1, id: 'odk.test.plugin', kind: 'service', host: 'electron-main', name: 'Test', version: '1.0.0', entry,
+  const original = { schemaVersion: 1, id: 'odk.test.plugin', kind: 'service', host: 'shell-service', name: 'Test', version: '1.0.0', entry,
     requires: [{ interface: 'odk:missing/v1' }], permissions: ['ipc'] }
   const file = path.join(root, 'manifest.json')
   fs.writeFileSync(file, JSON.stringify(original))
@@ -81,15 +81,12 @@ test('manifest validation is pure and returns the Host normalized declaration wi
   await ungranted.stop()
 })
 
-test('browser and Node exports validate the same manifest without loading a Node module', () => {
-  const vm = require('node:vm')
-  const window = {}
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/plugin-host.js'), 'utf8'), { window, structuredClone })
-  const manifest = { schemaVersion: 1, id: 'odk.test.renderer', kind: 'surface', host: 'electron-renderer', name: 'Renderer', version: '1.0.0',
+test('the service validates native UI declarations without granting executable permissions', () => {
+  const manifest = { schemaVersion: 1, id: 'odk.test.ui', kind: 'surface', host: 'shell-ui', name: 'UI', version: '1.0.0',
     requires: [{ interface: 'odk:optional/v1', optional: true }] }
-  assert.deepEqual(JSON.parse(JSON.stringify(window.odkPluginHost.validatePluginManifest(manifest))), validatePluginManifest(manifest))
-  assert.throws(() => window.odkPluginHost.validatePluginManifest({ ...manifest, permissions: ['../files'] }), /invalid plugin permissions/)
-  assert.throws(() => window.odkPluginHost.createPluginHost().register({ manifest }), /requires a factory/)
+  assert.deepEqual(validatePluginManifest(manifest).permissions, [])
+  assert.throws(() => validatePluginManifest({ ...manifest, permissions: ['../files'] }), /invalid plugin permissions/)
+  assert.throws(() => createPluginHost().register({ manifest }), /requires a factory/)
 })
 
 test('CLI enables and disables plugins in config', t => {

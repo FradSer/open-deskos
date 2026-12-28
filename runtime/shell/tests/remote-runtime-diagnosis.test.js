@@ -49,7 +49,7 @@ for (const independent of [false, true]) for (const multiple of [false, true]) t
   const provider = selectedProvider(independent)
   assert.ok(provider)
   host.register(provider)
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.remote', name: 'Remote', version: '1.0.0', kind: 'system', host: 'electron-main', provides: [{ interface: SYSTEM_PORTS.remoteLink }] },
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.remote', name: 'Remote', version: '1.0.0', kind: 'system', host: 'shell-service', provides: [{ interface: SYSTEM_PORTS.remoteLink }] },
     create: () => ({ ports: { [SYSTEM_PORTS.remoteLink]: { client } } }) })
   t.after(() => host.stop())
   await host.start()
@@ -72,7 +72,7 @@ for (const independent of [false, true]) test(`${independent ? 'selected indepen
     const host = createPluginHost()
     t.after(() => host.stop())
     host.register(selectedProvider(independent))
-    if (client) host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.remote', name: 'Remote', version: '1.0.0', kind: 'system', host: 'electron-main', provides: [{ interface: SYSTEM_PORTS.remoteLink }] },
+    if (client) host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.remote', name: 'Remote', version: '1.0.0', kind: 'system', host: 'shell-service', provides: [{ interface: SYSTEM_PORTS.remoteLink }] },
       create: () => ({ ports: { [SYSTEM_PORTS.remoteLink]: { client } } }) })
     await host.start()
     const port = host.get('odk:plugin-runtime/remote-bridge/v1')
@@ -123,7 +123,7 @@ for (const independent of [false, true]) test(`${independent ? 'selected indepen
   t.after(async () => { await host.stop(); client.stop(); await bridge.stop(); await fs.rm(directory, { recursive: true, force: true }) })
   await bridge.start()
   client.start()
-  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.remote', name: 'Remote', version: '1.0.0', kind: 'system', host: 'electron-main', provides: [{ interface: SYSTEM_PORTS.remoteLink }] },
+  host.register({ manifest: { schemaVersion: 1, id: 'odk.fixture.remote', name: 'Remote', version: '1.0.0', kind: 'system', host: 'shell-service', provides: [{ interface: SYSTEM_PORTS.remoteLink }] },
     create: () => ({ ports: { [SYSTEM_PORTS.remoteLink]: { client } } }) })
   host.register(selectedProvider(independent))
   host.register(require('../src/plugin-diagnostics').createDiagnosticsPlugin({ runtimePorts: ['odk:plugin-runtime/remote-bridge/v1'] }))

@@ -96,7 +96,7 @@ function createNativePluginStore({ stateDir, keyring }) {
   if (!path.isAbsolute(stateDir) || !(keyring instanceof Map)) throw Error('native store requires an absolute root and explicit keyring')
   const revisions = path.join(stateDir, 'revisions')
   function declaration(root, bundle) {
-    const plugin = readDevelopmentPlugin(root, { replacement: bundle.replacement, nativeAppearance: true })
+    const plugin = readDevelopmentPlugin(root, { replacement: bundle.replacement })
     if (!isDeepStrictEqual(plugin.manifest, bundle.manifest)) throw Error('native manifest changed after verification')
     return plugin
   }

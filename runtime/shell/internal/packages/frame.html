@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<style>html,body,iframe{background:transparent;border:0;margin:0;width:100%;height:100%;overflow:hidden;display:block}</style>
+<body><script>
+'use strict'
+const frame = document.createElement('iframe')
+const config = /*__CONFIG__*/
+const token = config.token
+const pending = new Set()
+const replies = {
+  'odk-user-app-api-read': 'odk-user-app-api-result',
+  'odk-user-app-data-read': 'odk-user-app-data-result',
+  'odk-user-app-device': 'odk-user-app-device-result',
+}
+function notify(value) { frame.contentWindow.postMessage({ ...value, token }, '*') }
+async function send(value) {
+  const response = await fetch(location.href + 'message', {method:'POST', body: JSON.stringify(value)})
+  if (!response.ok) throw Error('Package channel unavailable')
+  return response.json()
+}
+function appearance(theme, radius) {
+  config.theme = theme
+  config.radius = radius
+  notify({type: 'odk-user-app-theme', theme, radius, returnHome:config.returnHome})
+}
+window.addEventListener('message', async event => {
+  const data = event.data
+  if (event.source !== frame.contentWindow || !data || data.token !== token || event.origin !== 'null') return
+  const {type, requestId} = data
+  const reply = Object.hasOwn(replies, type) && replies[type]
+  // The inspector sets the initial theme before measuring each appearance.
+  if (type === 'odk-user-app-ready' && !config.inspector) appearance(config.theme, config.radius)
+  if (!reply && !['odk-user-app-ready','odk-user-app-error','odk-user-app-return-home','odk-user-app-data'].includes(type)) return
+  if (reply && (!Number.isSafeInteger(requestId) || requestId < 1)) return
+  if (pending.size >= 24) return
+  pending.add(data)
+  let result
+  try { result = await send(data) }
+  catch {result = {ok:false,error:'unavailable',state:'unavailable'}}
+  finally { pending.delete(data) }
+  if (reply) notify({type:reply,requestId,result})
+})
+window.mygo?.on('desk-appearance', ({theme, radius}) => appearance(theme, radius))
+frame.title = 'Installed package'
+frame.sandbox = 'allow-scripts'
+frame.referrerPolicy = 'no-referrer'
+if (config.displayOnly) {
+  frame.tabIndex = -1
+  frame.inert = true
+  frame.style.pointerEvents = 'none'
+}
+// Hidden GTK windows have no allocation. Verification supplies a fixed
+// viewport. Visible packages use the full size of the native control.
+if (config.width && config.height) {
+  frame.style.width = config.width + 'px'
+  frame.style.height = config.height + 'px'
+}
+if (config.inspector) {
+  // The top-level host reads this result directly. The message relay above
+  // has no reference to either end of the inspector's private channel.
+  const {port1, port2} = new MessageChannel()
+  window.odkInspection = new Promise(resolve => {
+    port1.onmessage = ({data}) => { port1.close(); resolve(data) }
+  })
+  frame.addEventListener('load', () => frame.contentWindow.postMessage(config.html, '*', [port2]), {once:true})
+  frame.srcdoc = config.inspector
+} else {
+  frame.srcdoc = config.html
+}
+document.body.appendChild(frame)
+</script>

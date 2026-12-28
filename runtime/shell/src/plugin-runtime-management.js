@@ -3,8 +3,8 @@
 const { requestLocalControl } = require('./local-control-client')
 
 const RUNTIMES = Object.freeze([
-  { scope: 'electron-main', endpoint: 'plugin-control' },
-  { scope: 'electron-renderer', endpoint: 'renderer-plugin-control' },
+  { scope: 'shell-service', endpoint: 'plugin-control' },
+  { scope: 'shell-ui', endpoint: 'renderer-plugin-control' },
   { scope: 'remote-bridge', endpoint: 'remote-plugin-control' },
   { scope: 'personal-agent', endpoint: 'personal-agent-control' },
   { scope: 'personal-agent', endpoint: 'hosted-pi-control' },

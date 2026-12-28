@@ -1,6 +1,6 @@
 # Guition P4 research hardware reference
 
-Use this reference to reproduce the P4 display and touch tests. These records came from pulse-esp work on 2026-07-02 to 07-03 and DeskOS tests in August 2026. This is research evidence. It does not define the active Electron Shell. Check the selected board definition and the installed ESP-IDF headers before you use these values.
+Use this reference to reproduce the P4 display and touch tests. These records came from pulse-esp work on 2026-07-02 to 07-03 and DeskOS tests in August 2026. This is research evidence. It does not define the active MyGo Shell. Check the selected board definition and the installed ESP-IDF headers before you use these values.
 
 ## Board and pin values
 

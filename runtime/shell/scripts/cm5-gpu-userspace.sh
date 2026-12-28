@@ -3,7 +3,7 @@
 #
 # The Rockchip 6.1 kernel already ships the ARM kbase driver (Mali-G610 is
 # probed as /dev/mali0), but the image lacks the CSF firmware and the ARM
-# userspace blob. Without them Chromium renders through llvmpipe on the CPU.
+# userspace blob. Check EGL and Xorg separately from application rendering.
 # This script installs the pinned firmware and userspace blob and points the
 # EGL/GLES/GBM sonames at the blob, keeping Mesa's libraries diverted so
 # ldconfig cannot restore its software soname links.
@@ -27,7 +27,7 @@ MESA_DIVERSION_DIR="${LIB_DIR}/odk-mesa"
 FIRMWARE_DIR="/lib/firmware"
 source "$(dirname -- "${BASH_SOURCE[0]}")/cm5-glamor-bgra.sh"
 
-# Soname aliases Chromium, Xorg (glamor) and GBM clients resolve at runtime.
+# Soname aliases for EGL, Xorg (glamor) and GBM clients.
 SONAMES=(libEGL.so.1 libGLESv2.so.2 libgbm.so.1)
 # Mesa libraries behind those sonames, diverted so ldconfig stops re-creating
 # its software symlinks while the blob owns the names.

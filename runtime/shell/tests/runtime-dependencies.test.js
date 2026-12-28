@@ -144,56 +144,90 @@ test('rejects a direct dependency that resolves outside the candidate', (t) => {
   assert.match(result.stderr, /mqtt resolves outside the candidate release/)
 })
 
-test('candidate Electron browser mode rejects missing transitive dependencies', (t) => {
-  const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
-  const result = spawnSync(require('electron'), [validator, candidate(t, false)], { encoding: 'utf8', env, timeout: 15000 })
-  assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /Cannot find module 'mqtt-packet'/)
-})
-
-test('candidate Electron browser mode accepts complete dependencies and exits', (t) => {
-  const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
-  const result = spawnSync(require('electron'), [validator, candidate(t, true)], { encoding: 'utf8', env, timeout: 15000 })
-  assert.equal(result.status, 0, result.stderr)
-})
-
-for (const runtime of ['Node', 'Electron browser']) {
-  for (const source of ['NODE_PATH', 'pnpm symlink']) {
-    test(`${runtime} rejects a transitive dependency supplied by external ${source}`, (t) => {
-      const root = candidate(t, false)
-      const external = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-external-'))
-      t.after(() => fs.rmSync(external, { recursive: true, force: true }))
-      const packet = path.join(external, 'mqtt-packet')
-      fs.mkdirSync(packet)
-      fs.writeFileSync(path.join(packet, 'index.js'), 'module.exports = {}\n')
-      const env = { ...process.env }
-      delete env.ELECTRON_RUN_AS_NODE
-      delete env.NODE_PATH
-      if (source === 'NODE_PATH') {
-        env.NODE_PATH = external
-      } else {
-        const link = path.join(root, 'node_modules/.pnpm/mqtt@1.0.0/node_modules/mqtt-packet')
-        fs.unlinkSync(link)
-        fs.symlinkSync(packet, link)
-      }
-      const executable = runtime === 'Node' ? process.execPath : require('electron')
-      const result = spawnSync(executable, [validator, root], { encoding: 'utf8', env, timeout: 15000 })
-      assert.equal(result.status, 1, result.stderr)
-      if (runtime === 'Electron browser' && source === 'NODE_PATH' && result.stderr.includes("Cannot find module 'mqtt-packet'")) {
-        assert.match(result.stderr, /runtime dependency validation failed/)
-      } else {
-        assert.match(result.stderr, /outside the candidate release/)
-        assert.ok(result.stderr.includes(fs.realpathSync(path.join(packet, 'index.js'))), result.stderr)
-      }
-    })
-  }
+for (const source of ['NODE_PATH', 'pnpm symlink']) {
+  test('Node rejects a transitive dependency supplied by external ' + source, t => {
+    const root = candidate(t, false)
+    const external = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-external-'))
+    t.after(() => fs.rmSync(external, { recursive: true, force: true }))
+    const packet = path.join(external, 'mqtt-packet')
+    fs.mkdirSync(packet)
+    fs.writeFileSync(path.join(packet, 'index.js'), 'module.exports = {}\n')
+    const env = { ...process.env }
+    delete env.NODE_PATH
+    if (source === 'NODE_PATH') {
+      env.NODE_PATH = external
+    } else {
+      const link = path.join(root, 'node_modules/.pnpm/mqtt@1.0.0/node_modules/mqtt-packet')
+      fs.unlinkSync(link)
+      fs.symlinkSync(packet, link)
+    }
+    const result = spawnSync(process.execPath, [validator, root], { encoding: 'utf8', env, timeout: 15000 })
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /outside the candidate release/)
+    assert.ok(result.stderr.includes(fs.realpathSync(path.join(packet, 'index.js'))), result.stderr)
+  })
 }
 
-test('checks dependencies before graphical smoke in every release preflight', () => {
-  const script = fs.readFileSync(path.join(__dirname, '../scripts/verify-release.sh'), 'utf8')
-  assert.match(script, /env -u ELECTRON_RUN_AS_NODE "\$\{DIR\}\/node_modules\/\.bin\/electron" "\$\{DIR\}\/scripts\/validate-runtime-dependencies\.js" "\$\{DIR\}"/)
-  assert.ok(script.indexOf('validate-runtime-dependencies.js') < script.indexOf('./run.sh --smoke'))
-
+test('the release verifier checks dependencies and binary identity before requiring a real frame marker', t => {
+  const root = candidate(t, false)
+  const scripts = path.join(root, 'scripts')
+  fs.mkdirSync(path.join(scripts, 'lib'), { recursive: true })
+  for (const file of ['runtime-preflight.sh', 'verify-release.sh', 'validate-runtime-dependencies.js', 'validate-shell.js', 'lib/runtime-release.js']) {
+    fs.copyFileSync(path.join(__dirname, '../scripts', file), path.join(scripts, file))
+  }
+  fs.copyFileSync(path.join(__dirname, '../run.sh'), path.join(root, 'run.sh'))
+  fs.mkdirSync(path.join(root, 'bin'))
+  fs.mkdirSync(path.join(root, 'src'))
+  fs.writeFileSync(path.join(root, 'src/service.js'), 'module.exports = true\n')
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '2.3.4', dependencies: { mqtt: '1.0.0' } }))
+  fs.writeFileSync(path.join(root, 'bin/uname'), '#!/bin/sh\nprintf "%s\\n" "$FIXTURE_SYSTEM"\n', { mode: 0o755 })
+  const probe = path.join(scripts, 'check-mygo-libs.py')
+  fs.writeFileSync(probe, 'raise SystemExit("missing WebKitGTK")\n')
+  const log = path.join(root, 'called')
+  fs.writeFileSync(path.join(root, 'bin/odk-shell'), [
+    '#!/bin/sh',
+    'echo "$*" >> called',
+    'case "$1" in',
+    '  --version) echo "$LABEL"; exit "$LABEL_CODE";;',
+    '  --smoke) echo "$MARKER"; exit "$SMOKE_CODE";;',
+    '  *) exit 8;;',
+    'esac',
+  ].join('\n'), { mode: 0o755 })
+  const expected = 'odk-shell 2.3.4 ' + process.platform + '/' + (process.arch === 'x64' ? 'amd64' : process.arch)
+  const verify = (extra = {}, command = 'verify-release.sh') => spawnSync('bash', [path.join(scripts, command)], {
+    env: { PATH: path.join(root, 'bin') + path.delimiter + process.env.PATH, FIXTURE_SYSTEM: 'Darwin', DISPLAY: ':fixture', LABEL: expected, LABEL_CODE: '0', SMOKE_CODE: '0',
+      MARKER: 'ODK_SHELL_SMOKE_OK', ...extra }, encoding: 'utf8', timeout: 5000,
+  })
+  assert.notEqual(verify().status, 0)
+  assert.equal(fs.existsSync(log), false)
+  const packet = path.join(root, 'node_modules/.pnpm/mqtt-packet@1.0.0/node_modules/mqtt-packet')
+  fs.mkdirSync(packet, { recursive: true })
+  fs.writeFileSync(path.join(packet, 'index.js'), 'module.exports = {}\n')
+  for (const command of ['runtime-preflight.sh', 'verify-release.sh']) {
+    const result = verify({ FIXTURE_SYSTEM: 'Linux' }, command)
+    assert.notEqual(result.status, 0, command)
+    assert.match(result.stderr, /missing WebKitGTK/)
+    assert.doesNotMatch(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', /--smoke/)
+  }
+  assert.equal(verify().status, 0, 'macOS does not run the Linux probe')
+  fs.writeFileSync(probe, 'print("GTK 4.16.1")\n')
+  const compatible = verify({ FIXTURE_SYSTEM: 'Linux' })
+  assert.equal(compatible.status, 0, compatible.stderr)
+  assert.match(compatible.stdout, /GTK 4\.16\.1/)
+  for (const extra of [{ LABEL: 'odk-shell 2.3.4 plan9/amd64' }, { LABEL_CODE: '1' }, { LABEL: expected.replace('2.3.4', '2.3.5') }]) {
+    fs.rmSync(log, { force: true })
+    assert.notEqual(verify(extra).status, 0)
+    assert.equal(fs.readFileSync(log, 'utf8'), '--version\n')
+  }
+  fs.writeFileSync(path.join(root, 'src/service.js'), "require('./absent')\n")
+  fs.rmSync(log, { force: true })
+  assert.notEqual(verify().status, 0)
+  assert.equal(fs.readFileSync(log, 'utf8'), '--version\n')
+  fs.writeFileSync(path.join(root, 'src/service.js'), 'module.exports = true\n')
+  for (const extra of [{ MARKER: 'missing: ODK_SHELL_SMOKE_OK' }, { MARKER: '' }, { SMOKE_CODE: '124' }, {}]) {
+    fs.rmSync(log, { force: true })
+    const result = verify(extra)
+    assert.equal(result.status === 0, Object.keys(extra).length === 0, result.stderr)
+    assert.equal(fs.readFileSync(log, 'utf8'), '--version\n--smoke\n')
+  }
 })

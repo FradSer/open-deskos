@@ -9,8 +9,7 @@ const {
   validateRuntimeComposition,
 } = require('./lib/runtime-release')
 
-// docs/PLUGIN_COVERAGE.md records a complete reference CM5 test pass in 3051 seconds.
-// Bound the full test/style/smoke aggregate separately from each individual watchdog.
+// Bound device preflight independently of the post-activation frame check.
 const PREFLIGHT_TIMEOUT_SECONDS = 900
 
 function requiredEnv(name) {
@@ -179,8 +178,8 @@ function main() {
       const composition = validateRuntimeComposition(releasePath)
       if (!composition.ok) return composition
       // The host receipt covers the contract suite; this device gate covers the
-      // artifact (dependency integrity and the style build), and activation is
-      // followed by the Electron smoke before the transaction is accepted.
+      // service dependencies and native executable before the release is sealed.
+      // The transaction still requires a painted frame after activation.
       const preflight = preflightRelease(releasePath, {
         run: (target) => runReleaseCommand(target, ['bash', 'scripts/runtime-preflight.sh'], kiosk, PREFLIGHT_TIMEOUT_SECONDS),
       })

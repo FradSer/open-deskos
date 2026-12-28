@@ -17,15 +17,15 @@ object LinkConfigReader {
 
     fun read(text: String): LinkConfig? {
         val record = try { JSONObject(text) } catch (_: Exception) { return null }
-        val host = record.optString("host").trim()
-        val reportToken = record.optString("reportToken").trim()
-        if (host.isEmpty() || reportToken.isEmpty()) return null
+        fun field(name: String) = (record.opt(name) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val host = field("host") ?: return null
+        val reportToken = field("reportToken") ?: return null
         val port = record.optInt("port", DEFAULT_PORT).takeIf { it in 1..65535 } ?: DEFAULT_PORT
         return LinkConfig(
             host = host,
             port = port,
             reportToken = reportToken,
-            controlCredential = record.optString("controlCredential").trim().ifEmpty { null },
+            controlCredential = field("controlCredential"),
         )
     }
 }

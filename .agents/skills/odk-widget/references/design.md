@@ -78,7 +78,8 @@ Provide access to full values when truncation is necessary.
 
 Use semantic color for state.
 Use the selected theme material and its semantic palette.
-The baseline uses black/charcoal, transparent rows, and structural outlines.
+System follows platform light and dark preferences, text scale and accent.
+Use the selected custom palette only when the owner chooses it.
 Liquid Glass keeps its accepted material and a readable fallback.
 Avoid unrelated decorative glow, tint, and competing surface treatments.
 Measure rendered contrast, including opacity and backgrounds.
@@ -123,7 +124,7 @@ Use 44px touch targets where possible.
 Expose validation errors through the field's programmatic description.
 Use stable live regions for meaningful state changes.
 Keep rapidly changing counters outside atomic live regions.
-Honor `prefers-reduced-motion`.
+Honor the platform motion preference in MyGo and `prefers-reduced-motion` in packages.
 Keep state understandable without animation.
 Avoid continuous decorative animation.
 Clean up subscriptions, listeners, animation frames, and resources outside the scoped context.
@@ -136,41 +137,40 @@ Preserve an accepted meaningful icon unless the user changes that requirement.
 Use upstream Pixelarticons artwork for Pixel icons.
 Preserve MIT attribution: Copyright (c) 2019 Gerrit Halfmann.
 Do not use handmade approximations, another pixel set, raster icons, or stroked fallbacks.
-Built-ins author Tabler outline paths in `svg[data-tabler="<name>"]` with `viewBox="0 0 24 24"`.
-Register the unmodified Pixelarticons counterpart in `runtime/shell/src/renderer/icons/pixelarticons.js`.
-`core/icons.js` performs the theme swap.
-Missing mappings fail `tests/pixel-icons.test.js`.
-Use an established upstream-artwork composite/`-off` pattern when no direct match exists.
-Record its source in `src/renderer/icons/PIXELARTICONS-NOTICE.md`.
-Installable packages embed their paths and notices.
-They switch at `html[data-theme="pixel"]`; Shell icon paths are unavailable inside their frame.
+Pair each built-in Tabler outline with the matching Pixelarticons artwork in `runtime/shell/assets/icons.json`.
+Use `assets.Icon` to select the matching variant.
+Preserve the original artwork and attribution in `runtime/shell/assets/PIXELARTICONS-NOTICE.md`.
+Run `go test ./assets` from `runtime/shell`.
+Check the actual icon and its accessible name in the affected view.
+Installable packages embed their own licensed paths and notices.
+Switch package variants on `html[data-theme="pixel"]`.
 
 ## Implementation patterns
 
-Register built-in `kind`, composition scripts, and layout placement.
-Use scoped styles, `ctx.onTick`, and context-owned subscriptions.
-Normalize, bound, and cache provider data in main.
-Expose narrow main/preload interfaces.
-Use `textContent` for untrusted strings.
-Main validates remote images before passing bounded safe assets or data URLs.
-Preserve required source images through live, retained-cache, and recovery paths.
-Apply theme media treatment to the element that paints the image.
+Read `runtime/shell/docs/AI_PLUGIN_GUIDE.md` in the checkout for native views and service boundaries.
+Bind MyGo controls to the shared state.
+Use `ui.OnCleanup` for subscriptions, timers and owned resources.
+Keep bounded provider requests and credential checks in the service.
+Render untrusted strings as plain text.
+Use `textContent` in package documents.
+Preserve required source images through live, cached and recovery states.
+Apply the selected theme treatment to the element that paints the image.
 
-Use existing plugin implementations as examples:
-
-| Need | Example | Required distinction |
+| Need | Native example | Required behavior |
 | --- | --- | --- |
-| Retained design examples | Chatbot (`message` icon), Settings (`settings` icon) | Keep each name and icon; show `Pending` and `Integration not available`; add no controls. These examples do not describe packaged Widgets. |
-| Focus timer | `plugins/pomodoro.js` | Keep the dial and its countdown as the whole reading; state words only for what the dial cannot show; controls belong to the App |
-| Provider allowance | `plugins/quota-page.js` | Use the actual provider name; preserve unknown readings |
-| Current weather | `plugins/weather.js` | Make current temperature dominant; keep the daily high and low as supporting readings |
-| Session summary | `plugins/pi-sessions.js` | Keep count, status capsule, and Idle count; retain the accessible App entry |
-| Progress | `plugins/year.js` | Rounded text and precise meter; text carries accessible meaning |
-| Telemetry | `plugins/hydra.js` | Mount a truthful null snapshot; preserve independent cell failures |
+| Focus timer | `internal/desk/` | Keep the dial and countdown together. Put controls in the App. |
+| Provider allowance | `internal/desk/quota.go` | Use the actual provider name. Preserve unknown readings. |
+| Current weather | `internal/desk/readings.go` | Prioritize current temperature over the daily extremes. |
+| Session summary | `internal/desk/sessions.go` | Retain the accessible App entry and current session state. |
+| Progress | `internal/desk/` | Pair rounded text with a precise meter and an accessible value. |
+| Telemetry | `internal/desk/devices.go` | Show missing data. Preserve independent failures. |
+
+Chatbot (`message`) and Settings (`settings`) remain design examples only.
+Their example copy uses `Pending` and `Integration not available` without controls.
 
 Trace registered alternate surfaces before changing a shared visual contract.
-Update affected static markup and harness assertions together.
-Keep behavior-owning replacements independent; do not delegate to the default mount.
+Update affected controls and test assertions together.
+A replacement under test must own its behavior without calling the default factory.
 Confirm that each example still exists before copying it.
 Do not restore retired surfaces through outdated examples.
 When alternatives are requested, vary a named structural dimension.

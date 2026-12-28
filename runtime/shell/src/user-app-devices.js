@@ -66,19 +66,6 @@ function loadDeviceGrantsSync(file) {
 function validPayload(payload) {
   return typeof payload === 'string' && payload.length > 0 && payload.length <= 336 && Buffer.from(payload, 'base64').toString('base64') === payload && Buffer.from(payload, 'base64').length <= 250
 }
-function isActiveDeviceFrame(event, identity, windows, shellDocument = path.join(__dirname, 'renderer', 'index.html')) {
-  try {
-    const win = windows.find(value => value.webContents === event?.sender)
-    if (!win || event.senderFrame !== win.webContents.mainFrame || typeof identity?.frameToken !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(identity.frameToken)) return false
-    const { fileURLToPath } = require('node:url')
-    if (!path.isAbsolute(shellDocument) || fileURLToPath(new URL(event.senderFrame.url)) !== shellDocument) return false
-    return win.webContents.mainFrame.framesInSubtree.some(frame => {
-      if (frame === win.webContents.mainFrame || frame.detached) return false
-      const url = new URL(frame.url)
-      return url.protocol === 'odk-user-app:' && url.hostname === 'app' && url.pathname === `/${identity.appId}/${identity.revision}` && url.searchParams.get('token') === identity.frameToken
-    })
-  } catch { return false }
-}
 function createUserAppDevices({ store, gateway, grantsFile, readGrants = () => loadDeviceGrants(grantsFile), readGrantsNow = () => loadDeviceGrantsSync(grantsFile), isActive = () => false, reservedPeers = [], timeoutMs = 2500 } = {}) {
   let stopped = false, active = 0
   const reserved = new Set(reservedPeers.map(mac => mac.toLowerCase()))
@@ -170,4 +157,4 @@ function createUserAppDevices({ store, gateway, grantsFile, readGrants = () => l
   function track(operation) { pending.add(operation); void operation.then(() => pending.delete(operation), () => pending.delete(operation)); return operation }
   return { read: identity => track(run(identity, 'read')), send: (identity, peer, payload) => track(run(identity, 'send', peer, payload)), async close() { stopped = true; await Promise.allSettled([...pending]) } }
 }
-module.exports = { parseDevices, parseDeviceGrants, loadDeviceGrants, loadDeviceGrantsSync, createUserAppDevices, isActiveDeviceFrame }
+module.exports = { parseDevices, parseDeviceGrants, loadDeviceGrants, loadDeviceGrantsSync, createUserAppDevices }

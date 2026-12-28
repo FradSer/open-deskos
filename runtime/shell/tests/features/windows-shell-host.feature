@@ -7,14 +7,15 @@ Feature: 64-bit Windows as a Shell Host
   Scenario: A Windows host starts the same Display Shell without bash
     Given a 64-bit Windows machine with the runtime dependencies installed
     When the operator starts the shell
-    Then the four display pages are reachable at the configured content size
+    Then the display pages are reachable at the configured content size
     And no bash interpreter is required to start or verify it
 
-  Scenario: The Windows launcher installs Electron when its binary is absent
-    Given a Windows runtime with Electron installed but no Electron binary
-    When the operator starts the shell with run.ps1
-    Then the launcher downloads the Electron binary before it starts the shell
-    And the launcher reports an installation failure before starting the shell
+  Scenario: The Windows launcher uses the prebuilt native Shell
+    Given a Windows runtime with a native binary in its bin folder
+    When the operator starts the Shell with run.ps1
+    Then the launcher runs the release binary from its own directory
+    And it preserves kiosk mode, arguments and the exit code
+    And a missing binary stops launch without network access or local builds
 
   Scenario: The panel covers the whole display after a restart
     Given a 64-bit Windows host that boots into the panel launcher
@@ -29,6 +30,23 @@ Feature: 64-bit Windows as a Shell Host
     Then the panel geometry is asked for as a window at the display bounds
     And it is asked again while the window is short of the display
     And it stops asking once the window covers the display
+
+  Scenario: A Windows panel has a bounded correction period
+    Given a visible Windows panel whose origin or size differs from the primary display
+    When the host ignores each request to cover that display
+    Then correction starts 600 milliseconds after the first show
+    And it makes at most eight attempts at intervals of 400 milliseconds
+    And it reports a persistent mismatch
+    And correcting a background window does not request focus
+    And a hidden, minimized or closed window stops correction
+
+  Scenario: The operator changes the configured window size
+    Given a Windows display and a smaller requested content size
+    When the kiosk starts
+    Then the panel uses the full display bounds from the first frame
+    And ordinary windows keep the requested size
+    And smoke windows keep their fixed test size
+    And neither of those windows starts panel correction
 
   Scenario: A panel is not a window the user can move
     Given a kiosk panel window on a Windows host
@@ -129,19 +147,21 @@ Feature: 64-bit Windows as a Shell Host
 
   Scenario: Windows acceptance runs without bash
     Given a Windows Shell Host with dependencies installed
-    When the operator runs the Node acceptance script
-    Then it reports the smoke result for the configured content size
-    And it checks that the shell document carries no inline styles and stays a skeleton
+    When the operator runs node scripts/start-shell.mjs --smoke
+    Then the native window paints with an isolated service
+    And the process prints ODK_SHELL_SMOKE_OK only on success
 
-  Scenario: The reference host keeps its entry points and behavior
-    Given the CM5 reference host
-    When the existing bash smoke and release checks run
-    Then they behave exactly as they did before Windows support
+  Scenario: The reference host keeps its own kiosk geometry
+    Given the CM5 reference host and a configured kiosk size
+    When the operator starts the native Shell with run.sh
+    Then the kiosk uses the configured size
+    And no Windows panel check changes the window
 
   Scenario: Host configuration is inventoried
     Given the runtime reads a configuration variable on the Windows path
     When the configuration inventory check runs
     Then that variable has a documented row naming a consumer that reads it
+
   Scenario: Acceptance channels remain private on each host
     Given the Shell already runs on the Windows desktop
     When isolated diagnosis checks start
@@ -149,15 +169,15 @@ Feature: 64-bit Windows as a Shell Host
     And authenticated commands preserve the same behavior as Unix checks
     And every test client and process closes before cleanup
 
-  Scenario: A hidden preview keeps its requested canvas on a small display
+  Scenario: Home preview uses a fixed canvas on a small display
     Given a Windows display with a smaller work area than the preview canvas
-    When the populated Home preview creates its hidden window
-    Then its content size matches the requested preview canvas before loading
+    When the developer runs pnpm run preview:home
+    Then the native tests draw the Home fixtures in memory
     And every saved frame has the requested canvas dimensions
 
-  Scenario: A locked preview profile cannot hide a failed assertion
-    Given a populated Home preview with a failed assertion
+  Scenario: A locked WebView2 profile cannot hide a failed package check
+    Given a package verifier with a failed assertion
     And Windows still holds a temporary profile file
-    When the preview closes
-    Then the process exits with failure
-    And cleanup does not cause an unhandled promise rejection
+    When the verifier exits
+    Then the caller receives the verification failure
+    And profile cleanup retries without an unhandled rejection

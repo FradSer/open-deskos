@@ -139,16 +139,23 @@ function migrationMarker(runtime, user, migrationId) {
   return path.join(runtime.stateDir, 'migrations', user, `${migrationId}.done`)
 }
 
-function validateRendererScripts(releasePath) {
-  const renderer = path.join(releasePath, 'src', 'renderer')
-  const index = path.join(renderer, 'index.html')
-  if (!fs.existsSync(index)) return { ok: false, reason: 'renderer index is missing' }
-  const root = `${fs.realpathSync(releasePath)}${path.sep}`
-  const html = fs.readFileSync(index, 'utf8')
-  for (const match of html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)) {
-    const script = path.resolve(renderer, match[1])
-    if (!fs.existsSync(script) || !fs.realpathSync(script).startsWith(root) || !fs.statSync(script).isFile()) {
-      return { ok: false, reason: 'renderer script is missing or outside the candidate release' }
+// Only inspect files here. The installer also calls this check as root.
+// Run the candidate executable separately with the kiosk user's permissions.
+function validateShellFiles(releasePath) {
+  const root = fs.realpathSync(releasePath)
+  const windows = process.platform === 'win32'
+  const executable = windows ? 'bin/odk-shell.exe' : 'bin/odk-shell'
+  const launcher = windows ? 'run.ps1' : 'run.sh'
+  for (const file of ['package.json', executable, launcher, 'src/service.js']) {
+    const entry = path.join(root, file)
+    try {
+      if (fs.realpathSync(entry) !== entry || !fs.statSync(entry).isFile()) {
+        return { ok: false, reason: file + ' must be a regular file in the candidate release' }
+      }
+      const needsExec = !windows && (file === executable || file === launcher)
+      fs.accessSync(entry, fs.constants.R_OK | (needsExec ? fs.constants.X_OK : 0))
+    } catch {
+      return { ok: false, reason: file + ' is missing or inaccessible in the candidate release' }
     }
   }
   return { ok: true }
@@ -179,43 +186,15 @@ function validateRuntimeComposition(releasePath) {
   const privacy = validateReleasePrivacy(releasePath)
   if (!privacy.ok) return privacy
 
-  const registryPath = path.join(releasePath, 'src', 'renderer', 'core', 'registry.js')
-  const composerPath = path.join(releasePath, 'src', 'renderer', 'core', 'composer.js')
-  if (!fs.existsSync(registryPath) || !fs.existsSync(composerPath)) {
-    return { ok: false, reason: 'renderer composition contract is missing' }
-  }
-  const registrySource = fs.readFileSync(registryPath, 'utf8')
-  if (!registrySource.includes('requires manifest schema version 1')) {
-    return { ok: false, reason: 'renderer plugin manifest validation is missing' }
-  }
-  const pluginDirectory = path.join(releasePath, 'src', 'renderer', 'plugins')
-  if (!fs.existsSync(pluginDirectory)) return { ok: false, reason: 'renderer plugin directory is missing' }
-  const pluginSources = fs.readdirSync(pluginDirectory)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => fs.readFileSync(path.join(pluginDirectory, name), 'utf8'))
-  if (pluginSources.length === 0) return { ok: false, reason: 'renderer plugins are missing' }
-  for (const source of pluginSources) {
-    // A plugin may declare more beside the schema version — the built-in tiles
-    // state the smallest cell they read at — so the gate looks for a manifest that
-    // *declares* the version, not for one whose only key happens to be the version.
-    if (!/manifest:\s*\{\s*schemaVersion:\s*1\b/.test(source)) {
-      return { ok: false, reason: 'renderer plugin manifest is missing or unsupported' }
-    }
-  }
-  if (!pluginSources.some((source) => /id:\s*['"]odk\.page\./.test(source))
-    || !pluginSources.some((source) => /id:\s*['"]odk\.tile\./.test(source))
-    || !pluginSources.some((source) => /id:\s*['"]odk\.status\./.test(source))) {
-    return { ok: false, reason: 'renderer plugin identities are incomplete' }
-  }
-  const renderer = validateRendererScripts(releasePath)
-  if (!renderer.ok) return renderer
+  const shell = validateShellFiles(releasePath)
+  if (!shell.ok) return shell
   return validateRequiredComponents(releasePath)
 }
 
 // The runtime's required components must be inside the artifact: the Personal Agent integration with its
 // service unit, and the Hosted Pi control service that hosts the sessions a Console drives or a
 // Spoken Turn starts. Installed production dependencies must resolve inside the release, the same way
-// renderer and runtime dependencies already must.
+// the native Shell and Node service already must.
 function validateRequiredComponents(releasePath) {
   const integration = path.join(releasePath, 'integrations', 'personal-agent')
   const botEntry = path.join(integration, 'src', 'main.mjs')
@@ -255,4 +234,5 @@ module.exports = {
   preflightRelease,
   readRuntimeState,
   validateRuntimeComposition,
+  validateShellFiles,
 }

@@ -4,7 +4,7 @@
   "name": "Hydra replacement acceptance fixture",
   "version": "2.0.0",
   "kind": "service",
-  "host": "electron-main",
+  "host": "shell-service",
   "entry": "entry.cjs",
   "provides": [
     { "interface": "odk:source/hydra/v1" },

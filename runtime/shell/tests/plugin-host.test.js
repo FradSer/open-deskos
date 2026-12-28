@@ -10,7 +10,7 @@ const DISPLAY = 'odk:surface/display/v1'
 
 function definition(id, { provides = [], requires = [], permissions = [], create = () => ({}) } = {}) {
   return {
-    manifest: { schemaVersion: 1, id: `odk.test.${id}`, name: id, version: '1.0.0', kind: 'service', host: 'electron-main', provides, requires, permissions },
+    manifest: { schemaVersion: 1, id: `odk.test.${id}`, name: id, version: '1.0.0', kind: 'service', host: 'shell-service', provides, requires, permissions },
     create,
   }
 }
