@@ -255,6 +255,9 @@ node scripts\personal-agent-acceptance.mjs --status
 The first command performs live microphone and central provider work. `--status` only reads state.
 Host fixture checks do not establish pairing, device audio, or central model acceptance.
 
+The launcher and provision report use the display client in the selected release.
+For the separate [Windows to Mac native Pi handoff](../../../integrations/personal-agent/docs/AGENT_LIVE_ACCEPTANCE.md#windows-to-mac-native-pi-handoff), use a disposable Mac session.
+
 ## Hydra on a display host
 
 Windows has no local Hydra controller. The resident agent projects the current

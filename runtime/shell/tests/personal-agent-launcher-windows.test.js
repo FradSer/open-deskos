@@ -2,12 +2,50 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
+const { tmpdir } = require('node:os')
 
 const scripts = path.join(__dirname, '..', 'scripts')
 const launcher = fs.readFileSync(path.join(scripts, 'windows-personal-agent.ps1'), 'utf8')
 const provisioner = fs.readFileSync(path.join(scripts, 'provision-personal-agent.ps1'), 'utf8')
 const acceptance = fs.readFileSync(path.join(scripts, 'personal-agent-acceptance.mjs'), 'utf8')
+
+test('Windows status and provision reports never borrow an enclosing display client', t => {
+  const host = process.platform === 'win32' ? 'powershell.exe' : 'pwsh'
+  const tree = fs.mkdtempSync(path.join(tmpdir(), 'odk display-'))
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true, maxRetries: 5 }))
+  const release = path.join(tree, 'releases', 'candidate')
+  const checkout = path.join(tree, 'runtime', 'shell')
+  const outer = path.join(tree, 'integrations', 'personal-agent')
+  for (const dir of [release, checkout, path.join(outer, 'src')]) fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(outer, 'src/display-client.mjs'), '')
+  fs.writeFileSync(path.join(release, 'release.json'), '{"schemaVersion":1,"id":"candidate"}')
+  function run(file, root, ...args) {
+    return spawnSync(host, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', path.join(scripts, file), '-RuntimeRoot', root, ...args], {
+      windowsHide: true, encoding: 'utf8', timeout: 15000, cwd: tree,
+      env: { ...process.env, LOCALAPPDATA: tree, TEMP: tree, POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off' },
+    })
+  }
+  const report = run('provision-personal-agent.ps1', release, '-Report')
+  if (process.platform !== 'win32' && report.error?.code === 'ENOENT') return t.skip('PowerShell is unavailable')
+  assert.equal(report.status, 0, report.stderr)
+  assert.match(report.stdout, /Personal Agent entry point missing/)
+  const status = run('windows-personal-agent.ps1', release, '-Status')
+  assert.equal(status.status, 1)
+  assert.match(status.stderr, /display entry point is missing/)
+  const wrong = run('windows-personal-agent.ps1', release, '-Status', '-PersonalAgentRoot', outer)
+  assert.equal(wrong.status, 1)
+  assert.match(wrong.stderr, /outside the release/)
+  const dev = run('provision-personal-agent.ps1', checkout, '-Report')
+  assert.equal(dev.status, 0, dev.stderr)
+  assert.doesNotMatch(dev.stdout, /entry point missing/)
+  fs.mkdirSync(path.join(release, 'integrations/personal-agent/src'), { recursive: true })
+  fs.writeFileSync(path.join(release, 'integrations/personal-agent/src/display-client.mjs'), '')
+  const complete = run('provision-personal-agent.ps1', release, '-Report')
+  assert.equal(complete.status, 0, complete.stderr)
+  assert.doesNotMatch(complete.stdout, /entry point missing/)
+})
 
 test('Windows release validation refuses missing native capture dependencies before activation', () => {
   const { main } = require('../scripts/validate-release')
@@ -41,7 +79,8 @@ test('PowerShell preserves a BOM-less UTF-8 microphone name', { skip: process.pl
 // comment is a syntax error on a GBK host rather than a display glitch. This is
 // the one place where a byte-level fact is the contract.
 test('the Windows voice scripts stay ASCII so a code-page host can parse them', () => {
-  for (const [name, source] of [['windows-personal-agent.ps1', launcher], ['provision-personal-agent.ps1', provisioner]]) {
+  for (const [name, source] of [['windows-personal-agent.ps1', launcher], ['provision-personal-agent.ps1', provisioner],
+    ['windows-personal-agent-root.ps1', fs.readFileSync(path.join(scripts, 'lib/windows-personal-agent-root.ps1'), 'utf8')]]) {
     const offending = [...source].filter(character => character.codePointAt(0) > 127)
     assert.deepEqual(offending, [], `${name} carries non-ASCII characters: ${offending.slice(0, 5).join('')}`)
   }
@@ -53,14 +92,7 @@ test('the Windows launcher runs only the central Personal Agent display client',
   assert.match(launcher, /ODK_PERSONAL_AGENT_MAIN_SSH -cne 'odk-cm5-agent'/)
   assert.match(launcher, /Clear-DisplayEnvironment/)
   assert.match(launcher, /Import-DeviceEnv \$file -AllowedNames \$displayNames/)
-  // The voice package is beside the flattened runtime root in a release and at the
-  // repository root in a checkout, two levels up from runtime/shell, so both
-  // locations are probed rather than one layout being assumed and reported as a
-  // missing entry point.
-  assert.match(launcher, /integrations\\personal-agent/)
-  assert.match(launcher, /Join-Path \$RuntimeRoot 'integrations\\personal-agent'/)
-  assert.match(launcher, /Join-Path \(Join-Path \(Join-Path \$RuntimeRoot '\.\.'\) '\.\.'\) 'integrations\\personal-agent'/)
-  assert.match(launcher, /Test-Path -LiteralPath \(Join-Path \$candidate 'src\\display-client\.mjs'\)/)
+  assert.match(launcher, /windows-personal-agent-root\.ps1/)
   // The same two device-local environment files the Unix unit reads, in the same
   // KEY=VALUE format the Shell's .env.local uses.
   assert.match(launcher, /Join-Path \$configDir 'runtime\.env'/)
@@ -80,8 +112,7 @@ test('the voice provisioner states what is missing and installs nothing by defau
   assert.match(provisioner, /RestartCount/)
   assert.match(provisioner, /\[switch\]\$Report/)
   assert.match(provisioner, /\[switch\]\$InstallFfmpeg/)
-  assert.match(provisioner, /Join-Path \$RuntimeRoot 'integrations\\personal-agent'/)
-  assert.match(provisioner, /Join-Path \(Join-Path \(Join-Path \$RuntimeRoot '\.\.'\) '\.\.'\) 'integrations\\personal-agent'/)
+  assert.match(provisioner, /windows-personal-agent-root\.ps1/)
   assert.match(provisioner, /ffmpeg is missing; microphone capture is unavailable; display and keyboard input remain available/)
   const missingFfmpeg = provisioner.slice(provisioner.indexOf("} elseif (-not (Test-Command 'ffmpeg.exe'))"), provisioner.indexOf('$action ='))
   assert.doesNotMatch(missingFfmpeg, /exit 1|throw/, 'missing capture dependencies cannot block keyboard display')
