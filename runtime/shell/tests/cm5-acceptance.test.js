@@ -50,6 +50,7 @@ function installed(t) {
   const home = fixture(t, {
     'bin/systemctl': '#!/bin/sh\necho active\n',
     'bin/pgrep': '#!/bin/sh\necho 42\n',
+    'bin/ldd': '#!/bin/sh\necho "libc.so => /lib/libc.so"\n',
     'bin/readlink': `#!/bin/sh
 case "$2" in
   /proc/42/exe) echo "$KIOSK_EXE" ;;
@@ -142,9 +143,37 @@ test('CM5 acceptance runs the installed GPU and Electron checks from the same re
   assert.equal(check('kiosk-process').ok, true)
   assert.match(check('electron-version').detail, /^live on /)
   assert.match(check('smoke-run').detail, /"release":"live"/)
+  assert.equal(check('shared-libs-complete').ok, true)
   assert.equal(check('xorg-bgra-module').detail, 'live')
   fs.unlinkSync(path.join(live, 'scripts/cm5-gpu-userspace.sh'))
   assert.equal(report()('xorg-bgra-module').ok, false)
+})
+
+test('CM5 acceptance rejects partial output from failed commands', t => {
+  const { root, live, report } = installed(t)
+  fs.appendFileSync(path.join(live, 'node_modules/.bin/electron'), 'exit 1\n')
+  fs.appendFileSync(path.join(live, 'run.sh'), 'exit 124\n')
+  fs.appendFileSync(path.join(root, '../bin/ldd'), 'exit 1\n')
+  const check = report()
+  const names = ['electron-version', 'smoke-run', 'shared-libs-complete']
+  assert.deepEqual(names.filter(name => check(name).ok), [])
+})
+
+test('CM5 acceptance requires top-level smoke success and reports unresolved libraries', t => {
+  const { root, live, report } = installed(t)
+  fs.writeFileSync(path.join(live, 'run.sh'), '#!/bin/sh\necho \'{"ok":false,"nested":{"ok":true}}\'\n')
+  fs.appendFileSync(path.join(root, '../bin/ldd'), 'echo "libabsent.so => not found"\n')
+  const check = report()
+  assert.equal(check('smoke-run').ok, false)
+  assert.equal(check('shared-libs-complete').ok, false)
+  assert.match(check('shared-libs-complete').detail, /libabsent\.so/)
+})
+
+test('CM5 acceptance keeps indented update state inside one JSON report', t => {
+  const { root, report } = installed(t)
+  fs.mkdirSync(path.join(root, 'state'))
+  fs.writeFileSync(path.join(root, 'state/runtime-state.json'), '{\r\n\t"active": "live"\r\n}\r\n')
+  assert.deepEqual(JSON.parse(report()('runtime-update-state').detail), { active: 'live' })
 })
 
 test('CM5 acceptance rejects a stale kiosk executable, working directory or launcher', t => {

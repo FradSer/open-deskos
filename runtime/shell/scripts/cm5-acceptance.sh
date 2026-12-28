@@ -19,7 +19,7 @@ DETAILS=()
 FAILURES=0
 
 json_escape() {
-  printf '%s' "$1" | tr '\n' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
 check() { # name ok(bool) required(bool) class detail
@@ -363,31 +363,33 @@ fi
 
 ELECTRON_BIN="./node_modules/.bin/electron"
 if [ -x "$ELECTRON_BIN" ]; then
-  EV="$("$ELECTRON_BIN" --version 2>/dev/null || true)"
-  if [ -n "$EV" ]; then
+  if EV="$("$ELECTRON_BIN" --version 2>/dev/null)" && [ -n "$EV" ]; then
     check "electron-version" "true" "true" "runtime" "$EV on $(uname -m)"
   else
     check "electron-version" "false" "true" "runtime" "electron binary did not report a version"
   fi
 
   if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    SMOKE_COMMAND=(env -u ODK_SMOKE_RESULT_FILE ODK_SKIP_STYLE_BUILD=1 ./run.sh --smoke)
     if command -v timeout >/dev/null 2>&1; then
-      SMOKE="$(timeout 60 env ODK_SKIP_STYLE_BUILD=1 ./run.sh --smoke 2>/dev/null | tail -n1 || true)"
-    else
-      SMOKE="$(env ODK_SKIP_STYLE_BUILD=1 ./run.sh --smoke 2>/dev/null | tail -n1 || true)"
+      SMOKE_COMMAND=(timeout 60 "${SMOKE_COMMAND[@]}")
     fi
-    case "$SMOKE" in
-      *'"ok":true'*) check "smoke-run" "true" "true" "runtime" "$SMOKE" ;;
-      *) check "smoke-run" "false" "true" "runtime" "${SMOKE:-no output}" ;;
-    esac
+    if ! SMOKE="$("${SMOKE_COMMAND[@]}" 2>/dev/null | tail -n1)"; then
+      check "smoke-run" "false" "true" "runtime" "smoke command failed"
+    elif node -e 'process.exitCode = JSON.parse(require("node:fs").readFileSync(0, "utf8"))?.ok === true ? 0 : 1' <<< "$SMOKE" 2>/dev/null; then
+      check "smoke-run" "true" "true" "runtime" "$SMOKE"
+    else
+      check "smoke-run" "false" "true" "runtime" "${SMOKE:-no output}"
+    fi
   else
     check "smoke-run" "false" "true" "runtime" "skipped: no display server in this session"
   fi
 
   ELECTRON_DIST="node_modules/electron/dist/electron"
   if [ -f "$ELECTRON_DIST" ]; then
-    MISSING_LIBS="$(ldd "$ELECTRON_DIST" 2>/dev/null | grep 'not found' | awk '{print $1}' | sort -u | paste -sd, -)"
-    if [ -z "$MISSING_LIBS" ]; then
+    if ! LIBRARIES="$(ldd "$ELECTRON_DIST" 2>/dev/null)" || [ -z "$LIBRARIES" ]; then
+      check "shared-libs-complete" "false" "true" "runtime" "ldd could not inspect Electron"
+    elif MISSING_LIBS="$(awk '/not found/ {print $1}' <<< "$LIBRARIES" | sort -u | paste -sd, -)" && [ -z "$MISSING_LIBS" ]; then
       check "shared-libs-complete" "true" "true" "runtime" "ldd resolves all shared libraries"
     else
       check "shared-libs-complete" "false" "true" "runtime" "unresolved shared libs: ${MISSING_LIBS}"

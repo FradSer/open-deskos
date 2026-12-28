@@ -17,6 +17,17 @@ Feature: CM5 acceptance reports the active release and the configured session
     When the smoke test finishes after current changes
     Then the report rejects the kiosk from the previous release
 
+  Scenario: An installed command prints partial results before it fails
+    Given the active release has an Electron launcher and a smoke command
+    When the version, smoke or shared library command fails
+    Then the report rejects its output even if the command printed a result
+    And only a successful smoke command with a top-level JSON success flag passes
+
+  Scenario: Diagnostic text contains control characters
+    Given the release keeps a runtime state file with tab indentation
+    When the report includes the update state
+    Then the complete report remains valid JSON
+
   Scenario: The release pointers do not identify valid releases
     Given a release pointer resolves outside the release directory or has inconsistent metadata
     When the report inspects current and previous

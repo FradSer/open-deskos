@@ -50,7 +50,7 @@ test('the acceptance script launches through the host launcher, not around it', 
   assert.deepEqual(windows.args, ['.', '--smoke'])
 })
 
-test('the acceptance script decides from the reported result, not from the exit code', async () => {
+test('the acceptance script checks the reported result and the process exit', async () => {
   const { runSmoke } = await load()
   const messages = []
   const logger = { error: (message) => messages.push(message) }
@@ -82,6 +82,34 @@ test('the acceptance script decides from the reported result, not from the exit 
 
   assert.equal(run({}, { reported: false, status: 1 }).code, 1)
   assert.match(messages.pop(), /did not finish/)
+  assert.equal(run({ ok: true, width: 1920, height: 1280 }, { status: 1 }).code, 1)
+})
+
+test('shared smoke rejects partial JSON, nested successes and dimension prefixes', async () => {
+  const { runSmoke } = await load()
+  const check = stdout => runSmoke({
+    width: 480, height: 854, logger: { error() {} },
+    spawn: () => ({ status: 0, stdout }),
+  })
+  assert.equal(check('{"ok":false,"other":{"ok":true},"width":480,"height":854}'), 1)
+  assert.equal(check('{"ok":true,"width":4800,"height":8540}'), 1)
+  assert.equal(check('{"ok":true,"width":480,"height":854'), 1)
+  assert.equal(check('{"ok": true, "width": 480, "height": 854}'), 0)
+})
+
+test('shared smoke removes temporary results after success and failure', async () => {
+  const { runSmoke } = await load()
+  for (const status of [0, 1]) {
+    let directory
+    const spawn = (_command, _args, options) => {
+      const file = options.env.ODK_SMOKE_RESULT_FILE
+      directory = path.dirname(file)
+      fs.writeFileSync(file, '{"ok":true,"width":480,"height":854}')
+      return { status }
+    }
+    assert.equal(runSmoke({ width: 480, height: 854, spawn, logger: { error() {} } }), status)
+    assert.equal(fs.existsSync(directory), false)
+  }
 })
 
 test('the acceptance script checks the size this host is configured for', async () => {

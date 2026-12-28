@@ -504,6 +504,12 @@ Feature: Open DeskOS 跨平台 Display Shell
     And its options are readable and keep a 44-pixel target
     And focus keeps the shared outline
 
+  Scenario: Shared smoke requires a complete result from a successful process
+    Given the Shell reports a smoke result for a configured window size
+    When the acceptance script checks the result
+    Then only a successful exit and a valid JSON success with the exact dimensions pass
+    And the script removes the temporary result directory after success or failure
+
   Scenario: Shared smoke preserves the canonical generated stylesheet
     Given the Shell package and shared smoke use the same renderer sources
     When either existing entry generates the UnoCSS stylesheet
