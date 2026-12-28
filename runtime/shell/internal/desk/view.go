@@ -218,9 +218,14 @@ func (d *Desk) toolbar() {
 			Title:   title,
 			Leading: func() { ui.Toolbar(navigation).Style(s.Padding(0)) },
 			Trailing: func() {
-				ui.Toolbar(func() { connection(); actions() }).Style(s.Padding(0))
+				// Use half of the TopBar gap for long titles. Keep both 44-unit targets.
+				ui.Toolbar(func() { connection(); actions() }).Style(s.Padding(0), s.Gap(0), s.MarginStart(-2))
 			},
-		}).Label("Desk controls")
+		}).Label("Desk controls").Hidden(func() bool {
+			// Give the draft and its actions the full height above a landscape keyboard.
+			insets := c.SafeArea().Get()
+			return d.showAgent() && d.viewport.Get().Height-insets.Top-insets.Bottom < 180
+		})
 	})
 }
 

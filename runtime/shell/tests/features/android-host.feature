@@ -102,6 +102,7 @@ Feature: Android uses the shared native MyGo desk
     And the MyGo Material top bar keeps navigation and Appearance available
     And only the Android status bar shows the clock
     And a development session shows Development in the bar
+    And the 320-unit bar keeps Home settings and Appearance outside the overflow menu
     When the owner changes themes with the keyboard and closes the dialog
     Then Appearance has keyboard focus again
     When the owner selects Pixel and restarts the app
@@ -270,5 +271,7 @@ Feature: Android uses the shared native MyGo desk
     Then the regular header returns without losing the draft
     When the owner rotates the display with the keyboard open
     Then the editor and actions stay above the keyboard inside the system bars
+    And a multiline draft fits with double-size text and landscape keyboard insets
+    And the top bar yields space to the editor until the keyboard closes
     And the task has one focus target for the Back action
     And the normal layout returns after the keyboard closes

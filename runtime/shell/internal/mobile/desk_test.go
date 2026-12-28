@@ -66,9 +66,18 @@ func TestAndroidSystemTopBar(t *testing.T) {
 			t.Fatalf("lost keyboard focus after selecting %s", theme)
 		}
 	}
+	push([]byte(`{"revision":1,"home":true,"frame":{"state":"idle","textInput":true}}`))
+	check("Open DeskOS")
+	wide, _ := tt.Find("Open DeskOS")
 	tt.Resize(320, 560)
-	push([]byte(`{"revision":1,"home":true,"development":true,"frame":{"state":"idle","textInput":true}}`))
+	check("Open DeskOS")
+	if narrow, ok := tt.Find("Open DeskOS"); !ok || narrow.W < wide.W {
+		t.Errorf("truncated Material title: got %v, need %v", narrow, wide)
+	}
+	push([]byte(`{"revision":2,"home":true,"development":true,"frame":{"state":"idle","textInput":true}}`))
 	tt.SetPreferences(ui.Preferences{TextScale: 1.5})
+	check("Development")
+	tt.SetPreferences(ui.Preferences{TextScale: 2})
 	check("Development")
 	if got, ok := tt.Find("Home settings"); !ok || got.W < 44 || got.H < 44 {
 		t.Errorf("missing Home settings %v", got)
