@@ -35,6 +35,24 @@ Feature: CM5 acceptance reports the active release and the configured session
     When the CM5 acceptance report checks the remote source
     Then it reports whether that host answers SSH
 
+  Scenario: The STT bridge shares a port prefix with another listener
+    Given runtime.env declares the STT port
+    When the report reads a long list of TCP listeners
+    Then only the exact local loopback address and port match
+    And the report rejects incomplete output from a failed socket query
+
+  Scenario: The report reads the operating system name
+    Given the operating system provides an os-release file
+    When the report reads the file
+    Then it uses PRETTY_NAME or falls back to NAME
+    And the file cannot change the report environment
+
+  Scenario: Mali library names contain whitespace
+    Given the firmware and Mali library directory exist
+    When the report lists the installed libraries
+    Then each visible name remains distinct in the JSON report
+    And an empty directory adds no file names
+
   Scenario: CM5 isolated graphics checks retain Mali rendering
     Given the CM5 graphical session uses the Mali backend
     When a hidden offscreen acceptance window reads a WebGL frame

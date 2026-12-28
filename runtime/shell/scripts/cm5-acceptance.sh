@@ -153,7 +153,8 @@ configuration_evidence() {
   else
     check "stt-endpoint-consistency" "false" "true" "runtime" "ODK_PERSONAL_AGENT_STT_URL declares port ${declared} while the bridge declares ${stt_port}"
   fi
-  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q "127.0.0.1:${stt_port}"; then
+  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null |
+      awk -v endpoint="127.0.0.1:${stt_port}" '$4 == endpoint { found = 1 } END { exit !found }'; then
     check "stt-bridge-listening" "true" "false" "runtime" "the device-local bridge listens on 127.0.0.1:${stt_port}"
   else
     check "stt-bridge-listening" "false" "false" "runtime" "nothing listens on 127.0.0.1:${stt_port}"
@@ -235,14 +236,34 @@ configuration_evidence() {
   fi
 }
 
+# Read the display name without importing unrelated variables into the session checks.
+os_release_name() {
+  local line value pretty="" name=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      NAME=*|PRETTY_NAME=*) value="${line#*=}" ;;
+      *) continue ;;
+    esac
+    case "$value" in
+      \"*\") value="$(printf '%s' "${value:1:${#value}-2}" | sed -E 's/\\(["$`\\])/\1/g')" ;;
+      \'*\') value="${value:1:${#value}-2}" ;;
+    esac
+    if [[ "$line" == PRETTY_NAME=* ]]; then
+      pretty="$value"
+    else
+      name="$value"
+    fi
+  done < "$1"
+  printf '%s' "${pretty:-${name:-unknown}}"
+}
+
 release_evidence
 
 ARCH="$(uname -m)"
 check "arch" "$([ "$ARCH" = "aarch64" ] && echo true || echo false)" "true" "hardware" "uname -m: ${ARCH}"
 
 if [ -r /etc/os-release ]; then
-  . /etc/os-release
-  check "os-release" "true" "true" "hardware" "${PRETTY_NAME:-${NAME:-unknown}}"
+  check "os-release" "true" "true" "hardware" "$(os_release_name /etc/os-release)"
 else
   check "os-release" "false" "true" "hardware" "/etc/os-release not readable"
 fi
@@ -307,7 +328,13 @@ fi
 MALI_FIRMWARE="/lib/firmware/mali_csffw.bin"
 MALI_BLOB_DIR="/usr/lib/aarch64-linux-gnu/libmali"
 if [ -r "$MALI_FIRMWARE" ] && [ -d "$MALI_BLOB_DIR" ]; then
-  check "mali-userspace" "true" "false" "hardware" "firmware $(sha256sum "$MALI_FIRMWARE" | cut -c1-12); $(ls "$MALI_BLOB_DIR" | tr '\n' ' ')"
+  mali_blobs=""
+  for blob in "$MALI_BLOB_DIR"/*; do
+    [ -e "$blob" ] || [ -L "$blob" ] || continue
+    printf -v blob_name '%q' "${blob##*/}"
+    mali_blobs+=" $blob_name"
+  done
+  check "mali-userspace" "true" "false" "hardware" "firmware $(sha256sum "$MALI_FIRMWARE" | cut -c1-12);${mali_blobs}"
 else
   check "mali-userspace" "false" "false" "hardware" "no /lib/firmware/mali_csffw.bin or ${MALI_BLOB_DIR}; the shell renders through llvmpipe"
 fi

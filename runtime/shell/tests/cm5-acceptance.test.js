@@ -83,6 +83,56 @@ esac
   return { root, live, old, unit, report }
 }
 
+test('CM5 acceptance matches the exact local STT listener in a complete socket report', t => {
+  const home = fixture(t, {
+    '.config/odk/runtime.env': 'ODK_STT_PORT=1784\n',
+    'bin/ss': `#!/bin/sh
+echo 'LISTEN 0 128 127.0.0.1:17840 0.0.0.0:*'
+echo 'LISTEN 0 128 127.0.0.2:1784 127.0.0.1:1784'
+if [ -n "$MATCH" ]; then
+  echo 'LISTEN 0 128 127.0.0.1:1784 0.0.0.0:*'
+  [ "$MATCH" = partial ] && exit 1
+  exec awk 'BEGIN { for (i = 0; i < 20000; i++) print "LISTEN 0 128 127.0.0.1:80 0.0.0.0:*" }'
+fi
+`,
+  })
+  assert.equal(acceptance(home)('stt-bridge-listening').ok, false)
+  assert.equal(acceptance(home, { MATCH: 'complete' })('stt-bridge-listening').ok, true)
+  assert.equal(acceptance(home, { MATCH: 'partial' })('stt-bridge-listening').ok, false)
+})
+
+test('CM5 acceptance reads the OS name without importing other os-release settings', t => {
+  const home = fixture(t, {
+    'checkout/scripts/cm5-acceptance.sh': script.replaceAll('/etc/os-release', './os-release'),
+    'checkout/os-release': 'PRETTY_NAME="Desk = \\"Edge\\""\nNAME=Base\nXDG_SESSION_TYPE=x11\n',
+  })
+  const check = acceptance(home, { XDG_SESSION_TYPE: 'tty' })
+  assert.equal(check('os-release').detail, 'Desk = "Edge"')
+  assert.equal(check('session-type').ok, false)
+  fs.writeFileSync(path.join(home, 'checkout/os-release'), "NAME='Desk OS'\n")
+  assert.equal(acceptance(home, { PRETTY_NAME: 'unrelated' })('os-release').detail, 'Desk OS')
+})
+
+test('CM5 acceptance preserves distinct Mali library names in JSON', t => {
+  const home = fixture(t, {
+    'checkout/scripts/cm5-acceptance.sh': script
+      .replaceAll('/lib/firmware/mali_csffw.bin', './mali_csffw.bin')
+      .replaceAll('/usr/lib/aarch64-linux-gnu/libmali', './libmali'),
+    'bin/sha256sum': '#!/bin/sh\necho 1234567890abcdef\n',
+    'checkout/mali_csffw.bin': '',
+    'checkout/libmali/.hidden': '',
+    'checkout/libmali/lib one.so': '',
+    'checkout/libmali/lib\ttwo.so': '',
+  })
+  const evidence = () => acceptance(home)('mali-userspace').detail
+  const detail = evidence()
+  assert.ok(detail.includes(" $'lib\\ttwo.so'"))
+  assert.ok(detail.includes(' lib\\ one.so'))
+  fs.unlinkSync(path.join(home, 'checkout/libmali/lib one.so'))
+  fs.unlinkSync(path.join(home, 'checkout/libmali/lib\ttwo.so'))
+  assert.equal(evidence(), 'firmware 1234567890ab;')
+})
+
 test('CM5 acceptance runs the installed GPU and Electron checks from the same release', t => {
   const { live, report } = installed(t)
   const check = report()
