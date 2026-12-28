@@ -146,6 +146,19 @@ function parityPrepareScript(theme = PARITY_THEME, isolatePreferences = false) {
   })()`
 }
 
+async function settledParity(evaluate) {
+  const deadline = Date.now() + 10000
+  const script = parityScript()
+  let previous
+  while (Date.now() < deadline) {
+    const current = await evaluate(script)
+    if (current === previous) return JSON.parse(current)
+    previous = current
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  throw Error('The Personal Agent document did not settle')
+}
+
 function difference(label, a, b, tolerance = TOLERANCE_PX) {
   if (a === b) return null
   if (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= tolerance) return null
@@ -165,7 +178,9 @@ function compareParity(electron, android) {
   differences.push(difference('viewport.width', electron.viewport.width, android.viewport.width))
   differences.push(difference('viewport.height', electron.viewport.height, android.viewport.height))
   differences.push(difference('theme', electron.theme, android.theme))
-  differences.push(difference('agentPanelPresent', electron.agentPanelPresent, android.agentPanelPresent))
+  if (!electron.agentPanelPresent || !android.agentPanelPresent) {
+    differences.push({ label: 'agentPanelPresent', electron: electron.agentPanelPresent, android: android.agentPanelPresent })
+  }
   differences.push(...compareBoxes('panel', electron.panel, android.panel))
   differences.push(...compareBoxes('identity', electron.identity.box, android.identity.box))
   differences.push(difference('identity.name', electron.identity.name, android.identity.name))
@@ -228,8 +243,8 @@ function compareParity(electron, android) {
   differences.push(difference('statusPanel.visible', electron.statusPanel.visible, android.statusPanel.visible))
   differences.push(difference('statusPanel.text', electron.statusPanel.text, android.statusPanel.text))
   differences.push(difference('overflow', JSON.stringify(electron.overflow), JSON.stringify(android.overflow)))
-  differences.push(difference('conversation.scrollable', electron.conversation.scrollHeight >= electron.conversation.clientHeight, android.conversation.scrollHeight >= android.conversation.clientHeight))
+  differences.push(difference('conversation.scrollable', electron.conversation.scrollHeight > electron.conversation.clientHeight, android.conversation.scrollHeight > android.conversation.clientHeight))
   return differences.filter(Boolean)
 }
 
-module.exports = { VIEWPORTS, STATES, parityScript, parityPrepareScript, compareParity }
+module.exports = { VIEWPORTS, STATES, parityScript, parityPrepareScript, settledParity, compareParity }

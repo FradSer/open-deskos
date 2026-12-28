@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { installGeometryFixtures } = require('./helpers/live-fixtures')
-const { VIEWPORTS, parityScript, parityPrepareScript } = require('./helpers/personal-agent-parity')
+const { VIEWPORTS, settledParity, parityPrepareScript } = require('./helpers/personal-agent-parity')
 
 /**
  * Renders one Personal Agent state in Electron and prints the same JSON the
@@ -18,12 +18,13 @@ const args = new Map(process.argv.slice(1).filter((value) => value.startsWith('-
   return [key, rest.join('=')]
 }))
 const stateName = args.get('state') ?? 'idle-empty'
-const viewport = VIEWPORTS[args.get('viewport') ?? 'redroid']
+const viewportName = args.get('viewport') ?? 'redroid'
+const viewport = VIEWPORTS[viewportName]
 const out = args.get('out') ?? ''
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'personal-agent-v1.json'), 'utf8'))
 const status = fixture.states[stateName]
-if (!status) throw new Error('unknown fixture state ' + stateName)
-if (!viewport) throw new Error('unknown viewport')
+if (!Object.hasOwn(fixture.states, stateName)) throw new Error('unknown fixture state ' + stateName)
+if (!Object.hasOwn(VIEWPORTS, viewportName)) throw new Error('unknown viewport ' + viewportName)
 
 if (process.platform === 'darwin') app.dock.hide()
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-agent-parity-'))
@@ -82,19 +83,11 @@ app.whenReady().then(async () => {
   await evaluate('new Promise((resolve) => setTimeout(resolve, 80))')
   await evaluate(parityPrepareScript())
 
-  // Compare a settled document, as the device runner does.
-  let previous = null
-  let reading = null
-  const settleDeadline = Date.now() + 10000
-  while (Date.now() < settleDeadline) {
-    reading = JSON.parse(await evaluate(parityScript()))
-    if (previous !== null && JSON.stringify(previous) === JSON.stringify(reading)) break
-    previous = reading
-    await new Promise((resolve) => setTimeout(resolve, 250))
-  }
-  if (out) {    const shot = await win.webContents.debugger.sendCommand('Page.captureScreenshot', { format: 'png' })
+  const reading = await settledParity(evaluate)
+  if (out) {
+    const shot = await win.webContents.debugger.sendCommand('Page.captureScreenshot', { format: 'png' })
     fs.writeFileSync(out, Buffer.from(shot.data, 'base64'))
   }
-  console.log('PERSONAL_AGENT_PARITY ' + JSON.stringify({ host: 'electron', state: stateName, viewport: args.get('viewport') ?? 'redroid', webView: 'Electron ' + process.versions.electron + ' Chromium ' + process.versions.chrome, reading }))
+  console.log('PERSONAL_AGENT_PARITY ' + JSON.stringify({ host: 'electron', state: stateName, viewport: viewportName, webView: 'Electron ' + process.versions.electron + ' Chromium ' + process.versions.chrome, reading }))
   finish(0)
 }).catch((error) => finish(1, 'Electron parity failed: ' + (error && error.message)))

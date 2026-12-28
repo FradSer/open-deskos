@@ -28,7 +28,7 @@ const args = new Map(process.argv.slice(2).filter((value) => value.startsWith('-
 }))
 
 const viewportName = args.get('viewport') ?? 'redroid'
-if (!VIEWPORTS[viewportName]) throw new Error('unknown viewport ' + viewportName)
+if (!Object.hasOwn(VIEWPORTS, viewportName)) throw new Error('unknown viewport ' + viewportName)
 const device = androidDevice(args)
 const selectedFile = selectionFile(args)
 // A viewport the device does not have must be set on the display, so the Shell

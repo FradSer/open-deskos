@@ -19,6 +19,7 @@ function check(t, script, args = [], env = {}, expectedStatus = 1) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odk-android-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const selected = path.join(root, 'selected frame')
+  if (env.FIXTURE_SELECTED !== undefined) fs.writeFileSync(selected, env.FIXTURE_SELECTED)
   const report = path.join(root, 'report')
   const source = `
     import cp from 'node:child_process'
@@ -33,6 +34,11 @@ function check(t, script, args = [], env = {}, expectedStatus = 1) {
     cp.execFile = (name, args, options, done) => {
       if (name !== 'adb') return done(Error('Simulated renderer failure'))
       console.log(JSON.stringify(args))
+      if (args[4] === 'force-stop' && process.env.ODK_LINK_PERSONAL_AGENT_SELECTED) {
+        const file = process.env.ODK_LINK_PERSONAL_AGENT_SELECTED
+        console.log('SELECTION=' + fs.readFileSync(file, 'utf8').trim())
+        if (process.env.FIXTURE_NEXT) fs.writeFileSync(file, process.env.FIXTURE_NEXT)
+      }
       if (process.env.FIXTURE_DISPLAY && args[3] === 'wm') {
         const field = args[4]
         if (process.env.FIXTURE_FAIL === args.slice(4).join(' ')) return done(Error('Display change failed'))
@@ -68,7 +74,16 @@ function check(t, script, args = [], env = {}, expectedStatus = 1) {
         }
         send(raw) {
           const { id, params } = JSON.parse(raw)
-          const value = vm.runInNewContext(params.expression, { document })
+          let value
+          if (['stable', 'moving'].includes(process.env.FIXTURE_WEBVIEW)) {
+            if (params.expression === 'window.odkPersonalAgent.getStatus()') {
+              value = { state: 'idle', voiceInput: false, transcript: '', message: '' }
+            } else if (params.expression?.includes('agentPanelPresent')) {
+              const moving = process.env.FIXTURE_WEBVIEW === 'moving'
+              value = JSON.stringify({ agentPanelPresent: true, y: moving ? id : 0 })
+              if (moving) { const now = Date.now(); Date.now = () => now + 6000 }
+            }
+          } else value = vm.runInNewContext(params.expression, { document })
           this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, result: { result: { value } } }) }))
         }
         close() {}
@@ -83,7 +98,7 @@ function check(t, script, args = [], env = {}, expectedStatus = 1) {
         querySelectorAll: key => key === '.agent-message' && process.env.FIXTURE_WEBVIEW === 'message' ? [{}] : [],
       }
       const timer = globalThis.setTimeout
-      globalThis.setTimeout = (fn, ms) => timer(fn, ms === 12000 ? 0 : ms)
+      globalThis.setTimeout = (fn, ms) => timer(fn, [250, 900, 12000].includes(ms) ? 0 : ms)
     }
     syncBuiltinESMExports()
     process.argv = ['node', 'test', '--report=' + ${JSON.stringify(report)}, ...${JSON.stringify(args)}]
@@ -116,13 +131,48 @@ test('Android checks stop before side effects without an explicit target', t => 
   }
 })
 
-test('parity pins the selected device and state file', t => {
-  const { selected, calls } = check(t, device, ['--device=chosen', '--state=idle-empty'], {
+test('invalid viewports and oversized state files fail before a display change', t => {
+  for (const name of [gate, device]) {
+    const env = { ANDROID_SERIAL: 'chosen', ODK_LINK_PERSONAL_AGENT_SELECTED: true }
+    const badViewport = check(t, name, ['--viewport=constructor'], env)
+    assert.match(badViewport.error, /unknown viewport/)
+    assert.deepEqual(badViewport.calls, [])
+    const prior = 'x'.repeat(1025)
+    const oversized = check(t, name, [], { ...env, FIXTURE_SELECTED: prior })
+    assert.match(oversized.error, /Invalid development selection file/)
+    assert.equal(fs.readFileSync(oversized.selected, 'utf8'), prior)
+    assert.deepEqual(oversized.calls, [])
+  }
+})
+
+test('parity pins the selected device and removes its temporary state file after launch failure', t => {
+  const { selected, calls, output } = check(t, device, ['--device=chosen', '--state=idle-empty'], {
     ANDROID_SERIAL: 'other', ODK_LINK_PERSONAL_AGENT_SELECTED: true,
   })
-  assert.equal(fs.readFileSync(selected, 'utf8'), 'idle-empty\n')
+  assert.match(output, /SELECTION=idle-empty/)
+  assert.equal(fs.existsSync(selected), false)
   assert.deepEqual(calls, [['-s', 'chosen', 'shell', 'am', 'force-stop', 'com.odk.shell']])
   assert.match(fs.readFileSync(path.join(__dirname, gate), 'utf8'), /'--selected=' \+ selectedFile/)
+})
+
+test('parity restores the previous selection without replacing newer edits', t => {
+  for (const next of ['', 'thinking-streaming\n']) {
+    const prior = 'idle-reply\r\n'
+    const { selected, output } = check(t, device, ['--device=chosen'], {
+      ODK_LINK_PERSONAL_AGENT_SELECTED: true, FIXTURE_SELECTED: prior, FIXTURE_NEXT: next, FIXTURE_WEBVIEW: 'stable',
+    }, 0)
+    assert.match(output, /SELECTION=idle-empty/)
+    assert.equal(fs.readFileSync(selected, 'utf8'), next || prior)
+  }
+})
+
+test('a moving WebView cannot supply parity evidence', t => {
+  const { selected, output, error } = check(t, device, ['--device=chosen'], {
+    ODK_LINK_PERSONAL_AGENT_SELECTED: true, FIXTURE_SELECTED: 'recording', FIXTURE_WEBVIEW: 'moving',
+  })
+  assert.match(error, /did not settle/)
+  assert.doesNotMatch(output, /PERSONAL_AGENT_PARITY/)
+  assert.equal(fs.readFileSync(selected, 'utf8'), 'recording')
 })
 
 test('a composition backup failure stops before any device change', t => {
@@ -200,6 +250,9 @@ test('parity reads the current bridge state without a legacy status panel and co
   }
   const reading = JSON.parse(await vm.runInNewContext(parityScript(), { window, document, innerWidth: 360, innerHeight: 640 }))
   assert.equal(reading.requestState, 'recording')
+  assert.ok(compareParity(reading, reading).some(row => row.label === 'agentPanelPresent'))
+  const scroll = { ...reading, conversation: { scrollHeight: 101, clientHeight: 100 } }
+  assert.ok(compareParity(reading, scroll).some(row => row.label === 'conversation.scrollable'))
   for (const [key, label] of [['messages', 'messageCount'], ['children', 'childCount']]) {
     assert.ok(compareParity(reading, { ...reading, [key]: [{}] }).some(row => row.label === label))
   }

@@ -201,6 +201,7 @@ Feature: Android Shell Host renders the shared Personal Agent
     And the gate passes each explicit selection to the device check
     And the check can use ANDROID_SERIAL and ODK_LINK_PERSONAL_AGENT_SELECTED
     And each check leaves other ADB forwards intact
+    And an unknown viewport or an oversized selection file stops the gate before it changes the device
 
   Scenario: Android parity reads the current Personal Agent frame
     Given the Android host exposes the asynchronous Personal Agent bridge
@@ -215,6 +216,18 @@ Feature: Android Shell Host renders the shared Personal Agent
     Then the phone keeps its previous display overrides or system defaults
     And each comparison uses the default Agent identity without changing the saved preferences
     And the check releases only its allocated ADB forward
+
+  Scenario: Parity selects a development frame temporarily
+    Given the desk reads the selected fixture key from a file
+    When a comparison completes or fails
+    Then the desk selection file has its previous content or remains absent
+    And a newer selection from the operator stays in place
+
+  Scenario: Parity needs two stable readings
+    Given two hosts render the requested frame
+    When a host has no Agent panel or its layout keeps changing
+    Then the gate rejects that comparison
+    And a conversation that fits exactly differs from a scrolling conversation
 
   Scenario: Composition checks the disconnected renderer
     Given the phone cannot reach the desk
