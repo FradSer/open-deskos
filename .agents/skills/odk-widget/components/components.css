@@ -34,7 +34,7 @@
 [data-odk-reading][data-odk-widget] { grid-template-rows: auto minmax(0, 1fr) auto; }
 [data-odk-widget] [data-odk-reading] { padding: 0; }
 
-[data-odk-widget] > h1 { line-height: 1.2; }
+[data-odk-widget] > h1 { line-height: 1.35; }
 [data-odk-widget] :is(h1, [data-odk-status], [data-odk-metric]:not([data-odk-primary])) {
   font-size: clamp(18px, 9.25cqi, 26px);
 }
