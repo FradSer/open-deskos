@@ -235,16 +235,15 @@ func (h *host) send(method string, args []any, done func(any, error)) {
 		done(nil, service.ErrOffline)
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		result, err := c.Call(ctx, method, args)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	c.Send(ctx, method, args, func(result any, err error) {
+		cancel()
 		h.ui.Post(func() {
 			if c == h.client {
 				done(result, err)
 			}
 		})
-	}()
+	})
 }
 func (h *host) network() {
 	// Report a local connection only. No probes go to external services.

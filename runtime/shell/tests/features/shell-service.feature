@@ -23,6 +23,14 @@ Feature: The native Display Shell owns one private service process
     And a failed method cannot disclose internal details
     And an oversized reply does not corrupt the next record
 
+  Scenario: Desktop requests reach the service in the order of submission
+    Given the native desk sends a sequence of changes without waiting for replies
+    When a page changes or a package closes immediately after its mount request
+    Then the service receives each change in order and releases the correct package
+    And each reply can finish independently of earlier requests
+    And the queue rejects excess work and never replays cancelled operations
+    And a blocked write cannot prevent the caller from timing out
+
   Scenario: Closing the Shell stops its services
     Given a running service with pending provider operations
     When the parent closes its input stream or leaves during startup

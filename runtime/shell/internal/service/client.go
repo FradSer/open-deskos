@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 )
 
 const (
@@ -37,20 +38,38 @@ type frame struct {
 
 type EventHandler func(string, []any)
 
+type pending struct {
+	ctx   context.Context
+	id    uint64
+	body  []byte
+	reply chan frame
+}
+
+type deadlineWriter interface {
+	SetWriteDeadline(time.Time) error
+}
+
 type Client struct {
-	in    io.WriteCloser
-	done  chan struct{}
-	stop  sync.Once
-	write chan struct{}
-	mu    sync.Mutex
-	next  uint64
-	calls map[uint64]chan frame
-	wait  func()
+	in          io.WriteCloser
+	done        chan struct{}
+	stop        sync.Once
+	queue       chan *pending
+	queuedBytes int
+	writing     uint64
+	mu          sync.Mutex
+	next        uint64
+	calls       map[uint64]chan frame
+	wait        func()
 }
 
 func connect(out io.Reader, in io.WriteCloser, onEvent EventHandler) *Client {
-	c := &Client{in: in, done: make(chan struct{}), write: make(chan struct{}, 1), calls: make(map[uint64]chan frame)}
+	c := &Client{
+		in: in, done: make(chan struct{}),
+		queue: make(chan *pending, maxPending),
+		calls: make(map[uint64]chan frame),
+	}
 	go c.read(out, onEvent)
+	go c.write()
 	return c
 }
 
@@ -96,66 +115,117 @@ func (c *Client) read(out io.Reader, onEvent EventHandler) {
 	}
 }
 
+// Send reserves the request's place in the queue before returning. Only
+// replies run independently, so a slow handler cannot hold up later requests.
+func (c *Client) Send(ctx context.Context, method string, args []any, done func(any, error)) {
+	p, err := c.enqueue(ctx, method, args)
+	if err != nil {
+		done(nil, err)
+		return
+	}
+	go func() { done(c.await(p)) }()
+}
+
 // Call never retries. A cancelled request can already have changed service state.
 func (c *Client) Call(ctx context.Context, method string, args []any) (any, error) {
+	p, err := c.enqueue(ctx, method, args)
+	if err != nil {
+		return nil, err
+	}
+	return c.await(p)
+}
+
+func (c *Client) enqueue(ctx context.Context, method string, args []any) (*pending, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	if len(c.calls) >= maxPending {
-		c.mu.Unlock()
-		return nil, ErrBusy
-	}
-	c.next++
-	id := c.next
-	reply := make(chan frame, 1)
-	c.calls[id] = reply
-	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.calls, id); c.mu.Unlock() }()
 	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	case <-c.done:
 		return nil, ErrOffline
-	case c.write <- struct{}{}:
+	default:
+	}
+	if len(c.calls) >= maxPending || len(c.queue) >= maxPending {
+		return nil, ErrBusy
 	}
 	if args == nil {
 		args = []any{}
 	}
-	body, err := json.Marshal(request{ID: id, Method: method, Args: args})
+	c.next++
+	body, err := json.Marshal(request{ID: c.next, Method: method, Args: args})
 	if err != nil || len(body) >= maxFrame {
-		<-c.write
 		return nil, errors.New("invalid request")
 	}
-	// A stalled pipe must not hold a caller past its deadline. Only one
-	// writer can exist, and a partial frame invalidates the transport.
-	written := make(chan error, 1)
-	go func() {
-		_, err := c.in.Write(append(body, 10))
+	// Bound retained bytes as well as request count, like the service bridge.
+	if c.queuedBytes+len(body)+1 > 2*maxFrame {
+		return nil, ErrBusy
+	}
+	p := &pending{ctx: ctx, id: c.next, body: append(body, 10), reply: make(chan frame, 1)}
+	c.queuedBytes += len(p.body)
+	c.calls[p.id] = p.reply
+	c.queue <- p
+	return p, nil
+}
+
+func (c *Client) write() {
+	for {
+		var p *pending
+		select {
+		case <-c.done:
+			return
+		case p = <-c.queue:
+		}
+		c.mu.Lock()
+		c.queuedBytes -= len(p.body)
+		if p.ctx.Err() != nil {
+			c.mu.Unlock()
+			continue
+		}
+		c.writing = p.id
+		c.mu.Unlock()
+		_, err := c.in.Write(p.body)
+		p.body = nil
+		c.mu.Lock()
+		c.writing = 0
+		if p.ctx.Err() != nil {
+			if pipe, ok := c.in.(deadlineWriter); ok {
+				pipe.SetWriteDeadline(time.Time{})
+			}
+		}
+		c.mu.Unlock()
 		if err != nil {
 			c.disconnect()
+			return
 		}
-		<-c.write
-		written <- err
-	}()
-	select {
-	case err := <-written:
-		if err != nil {
-			return nil, ErrOffline
-		}
-	case <-ctx.Done():
-		c.disconnect()
-		return nil, ctx.Err()
-	case <-c.done:
 	}
+}
+
+func (c *Client) await(p *pending) (any, error) {
 	select {
-	case f := <-reply:
+	case f := <-p.reply:
 		return result(f)
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-p.ctx.Done():
+		c.mu.Lock()
+		abort := false
+		if c.writing == p.id && c.calls[p.id] != nil {
+			// Interrupt a stalled pipe. If the peer already read the whole
+			// frame, Write can still succeed and the connection stays usable.
+			pipe, ok := c.in.(deadlineWriter)
+			abort = !ok || pipe.SetWriteDeadline(time.Now()) != nil
+		}
+		delete(c.calls, p.id)
+		c.mu.Unlock()
+		if abort {
+			c.disconnect()
+		}
+		return nil, p.ctx.Err()
 	case <-c.done:
+		c.mu.Lock()
+		delete(c.calls, p.id)
+		c.mu.Unlock()
 		select {
-		case f := <-reply:
+		case f := <-p.reply:
 			return result(f)
 		default:
 			return nil, ErrOffline

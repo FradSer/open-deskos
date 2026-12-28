@@ -134,3 +134,116 @@ func TestOfflineSmokeHandshake(t *testing.T) {
 		t.Fatal("unknown method accepted")
 	}
 }
+
+func TestMountAndReleaseDoNotWaitForEachOther(t *testing.T) {
+	server, conn := net.Pipe()
+	defer server.Close()
+	client := connect(conn, conn, nil)
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	server.SetDeadline(deadline)
+	const mount, release = "odk-user-apps-mount", "odk-user-apps-unmount"
+	results := make(chan string, 2)
+	for _, method := range []string{mount, release} {
+		client.Send(ctx, method, []any{map[string]any{"frameToken": "frame"}}, func(value any, err error) {
+			if err != nil || value != method {
+				results <- fmt.Sprintf("unexpected reply to %s: %v (%v)", method, value, err)
+				return
+			}
+			results <- method
+		})
+	}
+	reader := json.NewDecoder(server)
+	var first, second request
+	if err := reader.Decode(&first); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Decode(&second); err != nil {
+		t.Fatal(err)
+	}
+	if first.Method != mount || second.Method != release {
+		t.Fatalf("got %q then %q", first.Method, second.Method)
+	}
+	for _, r := range []request{second, first} {
+		if err := json.NewEncoder(server).Encode(frame{ID: r.ID, Result: r.Method}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case v := <-results:
+			if v != r.Method {
+				t.Fatalf("got %s before %s", v, r.Method)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func TestQueuedCancellationAndBackpressure(t *testing.T) {
+	server, conn := net.Pipe()
+	defer server.Close()
+	client := connect(conn, conn, nil)
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	server.SetDeadline(deadline)
+	waiting, drop := context.WithCancel(ctx)
+	defer drop()
+	finished := make(chan error, maxPending+1)
+	collect := func(_ any, err error) { finished <- err }
+	client.Send(ctx, "first", nil, collect)
+	for range maxPending - 2 {
+		client.Send(waiting, "cancelled", nil, collect)
+	}
+	client.Send(ctx, "last", nil, collect)
+	client.Send(ctx, "excess", nil, collect)
+	if err := <-finished; !errors.Is(err, ErrBusy) {
+		t.Fatalf("backpressure: %v", err)
+	}
+	drop()
+	for range maxPending - 2 {
+		if err := <-finished; !errors.Is(err, context.Canceled) {
+			t.Fatalf("queued cancellation: %v", err)
+		}
+	}
+	reader := json.NewDecoder(server)
+	for _, method := range []string{"first", "last"} {
+		var msg request
+		if err := reader.Decode(&msg); err != nil || msg.Method != method {
+			t.Fatalf("expected %q, got %q (%v)", method, msg.Method, err)
+		}
+		if err := json.NewEncoder(server).Encode(frame{ID: msg.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBlockedWriteTimesOut(t *testing.T) {
+	server, conn := net.Pipe()
+	defer server.Close()
+	client := connect(conn, conn, nil)
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	// Consume a single byte so that the writer cannot finish a full frame.
+	server.SetReadDeadline(time.Now().Add(3 * time.Second))
+	finished := make(chan error, 1)
+	client.Send(ctx, "blocked", nil, func(_ any, err error) { finished <- err })
+	if _, err := server.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	select {
+	case <-client.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked write left the service connected")
+	}
+}

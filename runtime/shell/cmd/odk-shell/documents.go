@@ -71,11 +71,8 @@ func (h *host) mount(id, revision string, theme ui.Reader[string], back func()) 
 			web.Destroy()
 		}
 		if client != nil {
-			go func() {
-				timeout, stop := context.WithTimeout(context.Background(), 5*time.Second)
-				defer stop()
-				client.Call(timeout, "odk-user-apps-unmount", []any{packages.Object{"frameToken": token}})
-			}()
+			timeout, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			client.Send(timeout, "odk-user-apps-unmount", []any{packages.Object{"frameToken": token}}, func(any, error) { stop() })
 		}
 	}
 	ui.OnCleanup(release)
