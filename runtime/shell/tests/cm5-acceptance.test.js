@@ -364,6 +364,79 @@ test('CM5 acceptance accepts a display that answers even from a non-graphical se
   assert.equal(unanswered('display-mode').ok, false)
 })
 
+function displayReport(t, size, outputs, status = 0) {
+  const home = fixture(t, {
+    'bin/xrandr': `#!/bin/sh
+[ "$1" = --current ] || exit 2
+cat <<'RANDR'
+Screen 0: minimum 320 x 200, current ${size}, maximum 16384 x 16384
+${outputs}
+RANDR
+exit ${status}
+`,
+  })
+  return acceptance(home, { XDG_SESSION_TYPE: 'tty', DISPLAY: ':0' })
+}
+
+test('CM5 acceptance reports a virtual X desktop without accepting a disconnected panel', t => {
+  const check = displayReport(t, '3840 x 2160', `DP-1 disconnected 3840x2160+0+0 (normal left inverted right x axis y axis)
+   3840x2160     60.00
+HDMI-1 disconnected (normal left inverted right x axis y axis)`)
+  assert.equal(check('active-release').ok, false)
+  assert.equal(check('session-type').ok, true)
+  assert.match(check('session-type').detail, /3840x2160/)
+  assert.equal(check('display-mode').ok, false)
+  assert.match(check('display-mode').detail, /no active connected output/)
+  assert.equal(check('panel-resolution').ok, false)
+})
+
+test('CM5 acceptance ignores a marked mode on a disconnected output and a disabled primary', t => {
+  const check = displayReport(t, '1920 x 1280', `DP-1 disconnected 1920x1280+0+0
+   1920x1280     60.00*+
+HDMI-1 connected primary (normal left inverted right x axis y axis)
+   1920x1080     60.00+`)
+  assert.equal(check('session-type').ok, true)
+  assert.equal(check('display-mode').ok, false)
+  assert.equal(check('panel-resolution').ok, false)
+})
+
+test('CM5 acceptance uses the rotated primary output instead of a secondary mode or the combined desktop', t => {
+  const check = displayReport(t, '5120 x 2160', `DP-1 connected 3840x2160+0+0
+   3840x2160     60.00*+
+HDMI-1 connected primary 1280x1920+3840+0 left (normal left inverted right x axis y axis) 222mm x 148mm
+   1920x1280     60.00*+`)
+  assert.match(check('session-type').detail, /5120x2160/)
+  assert.match(check('display-mode').detail, /active mode 1280x1920 on HDMI-1/)
+  assert.equal(check('panel-resolution').ok, true)
+})
+
+test('CM5 acceptance never substitutes a supported secondary output for an unsupported primary', t => {
+  const check = displayReport(t, '5760 x 2160', `HDMI-1 connected 1920x1080+3840+0
+   1920x1080     60.00*+
+DP-1 connected primary 3840x2160+0+0
+   3840x2160     60.00*+`)
+  assert.equal(check('display-mode').ok, true)
+  assert.equal(check('panel-resolution').ok, false)
+  assert.match(check('panel-resolution').detail, /3840x2160 on DP-1/)
+})
+
+test('CM5 acceptance uses the first active connected output without an active primary', t => {
+  const check = displayReport(t, '4480 x 1440', `DP-1 disconnected primary 3840x2160+0+0
+HDMI-1 connected (normal left inverted right x axis y axis)
+HDMI-2 connected 1920x1280+0+0
+   custom-panel  60.00
+DP-2 connected 2560x1440+1920+0
+   2560x1440     60.00*+`)
+  assert.match(check('display-mode').detail, /active mode 1920x1280 on HDMI-2/)
+  assert.equal(check('panel-resolution').ok, true)
+})
+
+test('CM5 acceptance rejects a failed xrandr query even after a valid active mode', t => {
+  const check = displayReport(t, '1920 x 1280', `HDMI-1 connected primary 1920x1280+0+0
+   1920x1280     60.00*+`, 1)
+  for (const name of ['session-type', 'display-mode', 'panel-resolution']) assert.equal(check(name).ok, false, name)
+})
+
 // A stale copy of runtime code beside the release once made the release's own preflight read the
 // wrong tree. The report must name it instead of leaving it invisible.
 test('CM5 acceptance reports runtime code copied outside the release', t => {

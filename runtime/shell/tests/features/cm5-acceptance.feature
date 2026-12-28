@@ -40,6 +40,24 @@ Feature: CM5 acceptance reports the active release and the configured session
     Then checkout diagnostics remain available
     And the report cannot confirm an active release or kiosk
 
+  Scenario: An X11 session has no active connected output
+    Given the X11 desktop is 3840x2160 and the DisplayPort output is disconnected
+    When the operator runs the report through SSH
+    Then the report confirms the X11 session and gives the desktop size
+    And it does not confirm an active output or the panel resolution
+    And a marked mode on a disconnected output cannot confirm a panel
+
+  Scenario: The X11 desktop spans multiple outputs
+    Given the primary output is connected and active
+    When the report checks the panel resolution
+    Then it uses the dimensions of the primary output after rotation
+    And it uses the first active connected output if no primary output is active
+
+  Scenario: The display query fails after it prints a mode
+    Given xrandr reports an active panel and exits with an error
+    When the operator runs the report through SSH
+    Then the report rejects the incomplete output for the session and panel checks
+
   Scenario: A remote source is declared in runtime.env
     Given runtime.env declares ODK_PI_SSH_HOST
     And systemd does not repeat the variable in Environment

@@ -270,18 +270,27 @@ fi
 
 SESSION="${XDG_SESSION_TYPE:-unknown}"
 SESSION_DETAIL="XDG_SESSION_TYPE=${SESSION}; DISPLAY=${DISPLAY:-unset}; WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset}"
-# The acceptance run itself is often started over SSH, where the session type is the SSH session's,
-# not the desk's. A display that answers is the fact being accepted, so a working X session is a
-# working X session however this report was launched; the type is only the fallback when nothing
-# answers.
+# An X11 desktop can answer over SSH even when all outputs are disconnected.
+# Output headers give the dimensions after rotation. Prefer the active primary.
+SCREEN_MODE=""
+OUTPUT=""
 MODE=""
-if command -v xrandr >/dev/null 2>&1; then
-  MODE="$(xrandr --current 2>/dev/null | grep '\*' | head -n1 | awk '{print $1}')"
+if command -v xrandr >/dev/null 2>&1 && RANDR="$(LC_ALL=C xrandr --current 2>/dev/null)"; then
+  screen_pattern='^Screen [0-9]+: .*current ([1-9][0-9]*) x ([1-9][0-9]*),'
+  output_pattern='^([^[:space:]]+) connected (primary )?([1-9][0-9]*x[1-9][0-9]*)([+]-?[0-9]+|-[0-9]+){2}([[:space:]]|$)'
+  while IFS= read -r line; do
+    if [[ "$line" =~ $screen_pattern ]]; then
+      SCREEN_MODE="${BASH_REMATCH[1]}x${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ $output_pattern ]] && [[ -z "$MODE" || -n "${BASH_REMATCH[2]:-}" ]]; then
+      OUTPUT="${BASH_REMATCH[1]}"
+      MODE="${BASH_REMATCH[3]}"
+    fi
+  done <<< "$RANDR"
 fi
-if [ "$SESSION" = "x11" ] || [ "$SESSION" = "wayland" ]; then
+if [ -n "$SCREEN_MODE" ]; then
+  check "session-type" "true" "true" "hardware" "$SESSION_DETAIL; an X display answered with mode ${SCREEN_MODE}"
+elif [ "$SESSION" = "x11" ] || [ "$SESSION" = "wayland" ]; then
   check "session-type" "true" "true" "hardware" "$SESSION_DETAIL"
-elif [ -n "$MODE" ]; then
-  check "session-type" "true" "true" "hardware" "$SESSION_DETAIL; an X display answered with mode ${MODE}"
 else
   check "session-type" "false" "true" "hardware" "$SESSION_DETAIL"
 fi
@@ -291,8 +300,11 @@ if [ -n "$MODE" ]; then
     1920x1080|1080x1920|1920x1280|1280x1920) PANEL_OK="true" ;;
     *) PANEL_OK="false" ;;
   esac
-  check "display-mode" "true" "true" "hardware" "active mode ${MODE}"
-  check "panel-resolution" "$PANEL_OK" "true" "hardware" "active mode ${MODE}; expected 1920x1080/1920x1280 or rotated"
+  check "display-mode" "true" "true" "hardware" "active mode ${MODE} on ${OUTPUT}"
+  check "panel-resolution" "$PANEL_OK" "true" "hardware" "active mode ${MODE} on ${OUTPUT}; expected 1920x1080/1920x1280 or rotated"
+elif [ -n "$SCREEN_MODE" ]; then
+  check "display-mode" "false" "true" "hardware" "X11 desktop ${SCREEN_MODE} has no active connected output"
+  check "panel-resolution" "false" "true" "hardware" "no active connected output"
 else
   check "display-mode" "false" "true" "hardware" "no active mode detected (needs X11 + xrandr; record manually on Wayland)"
   check "panel-resolution" "false" "true" "hardware" "undetected"
