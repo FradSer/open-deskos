@@ -78,7 +78,11 @@ func (a *Screen) conversation() {
 					})
 				})
 			})
-		ui.Show(func() bool { return h.scroll.MaxY()-h.scroll.Y() > 40 }, func() {
+		viewport := feed.Size()
+		ui.Show(func() bool {
+			// The floating control and its bottom inset must fit inside the log.
+			return viewport.Get().Height >= 44+8 && h.scroll.MaxY()-h.scroll.Y() > 40
+		}, func() {
 			a.iconButton("arrow-down", "Latest", "Jump to latest", false, func() {
 				a.latest()
 				a.focus.Set("conversation")

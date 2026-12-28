@@ -204,13 +204,34 @@ func (a *Screen) caption() string {
 	return f.caption()
 }
 
+// Android resizes the surface when its input method opens. Collapse the
+// surrounding rows without remounting the editor or interrupting composition.
+func (a *Screen) compactLink() bool {
+	return a.link.Get() && ui.Current().Size().Get().Height < 360
+}
+
+func (a *Screen) compactHeader() {
+	ui.Text(func() string {
+		title := a.name.Get()
+		if reply := a.reply.Get(); reply != nil {
+			title = "Reply to " + reply.title.Get()
+		}
+		if status := first(a.notice.Get(), a.caption()); status != "" {
+			return title + " · " + status
+		}
+		return title
+	}).Role(ui.RoleStatus).Style(caption, s.NoShrink(true), s.MaxLines(1), s.Ellipsis("…"), s.TextAlign(s.Center))
+}
+
+func (a *Screen) threadBack() {
+	ui.Show(func() bool { return a.thread.Get() != "" && a.reply.Get() == nil }, func() {
+		a.iconButton("chevron-left", "Back", "Back to conversation", false, func() { a.openThread("") }).FocusBind(a.focus, "back")
+	})
+}
+
 func (a *Screen) header() {
 	ui.Row().Style(row, s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(56), s.Align(s.Start)).Children(func() {
-			ui.Show(func() bool { return a.thread.Get() != "" && a.reply.Get() == nil }, func() {
-				a.iconButton("chevron-left", "Back", "Back to conversation", false, func() { a.openThread("") }).FocusBind(a.focus, "back")
-			})
-		})
+		ui.Box().Style(s.Width(56), s.Align(s.Start)).Children(a.threadBack)
 		ui.Column().Style(fill, s.Align(s.Center), s.Gap(4)).Children(func() {
 			if a.Avatar != nil {
 				ui.DynamicOn(a.phase, func(phase string) { a.Avatar(phase) })
@@ -259,9 +280,10 @@ func (a *Screen) View() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Center)).
 		OnKey(func(k ui.KeyEvent) bool { return k.Key == ui.KeyEscape && k.Mods == 0 && !k.Repeat && a.Back() }).
 		Children(func() {
-			ui.Column().Style(stack, s.Width(s.Fill), s.MaxWidth(1040), s.Height(s.Fill), s.MinHeight(0), s.Padding(8, 12)).Children(func() {
+			ui.Column().Style(stack, s.Width(s.Fill), s.MaxWidth(1040), s.Height(s.Fill), s.MinHeight(0), s.Padding(8, 12),
+				s.When(a.compactLink, s.PaddingY(0), s.Gap(4))).Children(func() {
 				ui.Show(func() bool { return a.bots.mode.Get() != "" }, a.botsView, func() {
-					a.header()
+					ui.Show(a.compactLink, a.compactHeader, a.header)
 					a.conversation()
 					a.composerView()
 				})

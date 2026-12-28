@@ -252,3 +252,14 @@ Feature: Android uses the shared native MyGo desk
     Then the conversation, Overview and toolbar show the newer revision
     And the owner can send the next draft
     And a duplicate or older push cannot restore the running turn
+
+  Scenario: The input method reduces the window height
+    Given the owner edits a message or a task reply in landscape
+    When the system keyboard reduces the available height
+    Then the draft, caret and send button remain visible
+    And the owner can leave the task or cancel its reply
+    And the owner can check the status of a disconnected link
+    And the latest message shortcut stays inside the conversation
+    And Page Down still scrolls the conversation
+    When the keyboard closes
+    Then the regular header returns without losing the draft

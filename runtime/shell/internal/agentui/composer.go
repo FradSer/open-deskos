@@ -1,6 +1,7 @@
 package agentui
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -306,6 +307,22 @@ func messageField(d *draft, send func()) *ui.TextAreaElement {
 		})
 	end := utf8.RuneCountInString(d.value.Peek())
 	field.SetTextSelection(end, end)
+	// MyGo reveals the caret on edits, but shrinking a multiline field does
+	// not move the caret. Setting a selection would commit an active IME.
+	ui.Watch(field.Size().Get, func(size, old ui.Size) {
+		if (size.Width >= old.Width && size.Height >= old.Height) || !field.Focused() {
+			return
+		}
+		start, end := field.TextSelection()
+		if start != end {
+			return
+		}
+		if end == utf8.RuneCountInString(d.value.Peek()) {
+			field.ScrollTo(0, math.MaxFloat32)
+		} else if !field.Composing() {
+			field.SetTextSelection(start, end)
+		}
+	})
 	// TextArea starts at its top inset. The 44-unit field leaves 22 for
 	// one line after padding and borders. Scale that line with its font.
 	field.Style(fill, s.MinHeight(44), s.Padding(10), s.LineHeight(22.0/16),
@@ -319,7 +336,7 @@ func messageField(d *draft, send func()) *ui.TextAreaElement {
 	return field
 }
 
-func (a *Screen) composerView() {
+func (a *Screen) composerDetails() {
 	ui.Show(func() bool { return a.reply.Get() != nil }, func() {
 		ui.Row().Style(row).Label("Reply reference").Children(func() {
 			ui.Column().Style(fill, s.Gap(2)).Children(func() {
@@ -346,8 +363,24 @@ func (a *Screen) composerView() {
 			ui.Button("Check status").Style(control, s.PaddingX(8), s.NoShrink(true)).OnClick(a.checkStatus)
 		})
 	})
+}
+
+func (a *Screen) compactActions() {
+	a.threadBack()
+	ui.Show(func() bool { return a.reply.Get() != nil }, func() {
+		a.iconButton("x", "Cancel", "Cancel reply", false, a.clearReply).
+			Disabled(func() bool { return a.submission.Get() != nil })
+	})
+	ui.Show(func() bool { return a.notice.Get() != "" }, func() {
+		a.iconButton("refresh", "Check", "Check status", false, a.checkStatus)
+	})
+}
+
+func (a *Screen) composerView() {
+	ui.Show(func() bool { return !a.compactLink() }, a.composerDetails)
 	ui.Show(func() bool { return !a.link.Get() && a.keyboard.Get() && !a.Recording() }, a.commandMenu)
 	ui.Row().Style(row, s.NoShrink(true)).Children(func() {
+		ui.Show(a.compactLink, a.compactActions)
 		ui.Show(a.Recording, func() {
 			waiting := func() bool { return a.voiceCommand.Get() != "" }
 			a.iconButton("x", "Cancel", "Cancel recording", false, a.cancelVoice).
