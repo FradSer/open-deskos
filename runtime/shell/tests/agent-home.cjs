@@ -6,7 +6,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { integrationURL, reportSource } = require('./helpers/repo-root')
 const { randomUUID } = require('node:crypto')
 const { capturePaintedPage } = require('./helpers/native-page-capture')
 const { installGeometryFixtures, personalAgentIdentityScript } = require('./helpers/live-fixtures')
@@ -113,10 +113,10 @@ async function send(briefing) {
 }
 async function assertAllSourceOverview() {
   const previousView = await evaluate(`({width:innerWidth,height:innerHeight,theme:document.documentElement.dataset.theme})`)
-  const { HomeBriefing } = await import('../../../integrations/personal-agent/src/home-briefing.mjs')
-  const { generateHomeSelection } = await import('../../../integrations/personal-agent/src/home-template.mjs')
-  const { declaredSources } = await import('../../../integrations/personal-agent/tests/helpers/declared-sources.mjs')
-  const { createTaskReadings } = await import('../../../integrations/personal-agent/src/producer-readings.mjs')
+  const { HomeBriefing } = await import(integrationURL('personal-agent/src/home-briefing.mjs', __dirname))
+  const { generateHomeSelection } = await import(integrationURL('personal-agent/src/home-template.mjs', __dirname))
+  const { declaredSources } = await import(integrationURL('personal-agent/tests/helpers/declared-sources.mjs', __dirname))
+  const { createTaskReadings } = await import(integrationURL('personal-agent/src/producer-readings.mjs', __dirname))
   const { parseHomeBriefing } = require('../src/home-briefing-frame')
   const source = (id, label, icon, value) => ({ id, label, kind: 'app', state: 'live', value,
     home: { mode: 'optional', priority: 0, icon, fields: Object.keys(value) } })
@@ -173,7 +173,7 @@ async function assertAllSourceOverview() {
       assert.equal(result.overflow, false, theme)
       const captureDir=process.argv.find(arg=>arg.startsWith('--capture-dir='))?.slice('--capture-dir='.length)
       if (theme === 'pixel') fs.writeFileSync(path.join(os.tmpdir(), 'odk-overview-generated.png'), await capturePaintedFrame())
-      const { compileHomeSelection, homeFactVariables, resolveHomeTemplate } = await import('../../../integrations/personal-agent/src/home-template.mjs')
+      const { compileHomeSelection, homeFactVariables, resolveHomeTemplate } = await import(integrationURL('personal-agent/src/home-template.mjs', __dirname))
       const report = source('odk.remote.audit', 'Remote Pi report', 'sessions', { report: '**Permission gap** needs repair', verification: 'reported_unverified' })
       const facts = homeFactVariables([report])
       const raw = compileHomeSelection({ items: [{ sources: [facts.findIndex(fact => fact.factId.endsWith(':report'))] }] }, facts)
@@ -1250,7 +1250,7 @@ async function captureComposerInputs() {
     publishStatus({state:'idle',transcript:'帮我把语音和键盘输入统一起来。',message:'我会保留 Thinking...，统一发送入口，并为录音提供明确的取消操作。'});await shot('keyboard-ready')
     publishStatus({state:'unavailable'});await shot('keyboard-offline')
   }
-  fs.writeFileSync(path.join(directory,'report.json'),JSON.stringify({base:execFileSync('git',['rev-parse','HEAD'],{cwd:path.resolve(__dirname,'../../..'),encoding:'utf8'}).trim(),synthetic:true,realMicrophone:false,realModel:false,deviceAcceptance:false,records},null,2))
+  fs.writeFileSync(path.join(directory,'report.json'),JSON.stringify({...reportSource(__dirname),synthetic:true,realMicrophone:false,realModel:false,deviceAcceptance:false,records},null,2))
   console.log('COMPOSER_CAPTURE_PASS '+directory)
 }
 

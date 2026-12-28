@@ -5,6 +5,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { main, readConfig, resolveConfigPath, validateManifest } = require('../scripts/odk-plugin-cli')
 const { createPluginHost, validatePluginManifest } = require('../src/plugin-host')
+const { serviceRuntimeLauncher } = require('../src/service-runtime-client')
 
 test('CLI validate checks manifest schema version 1', t => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-cli-test-'))
@@ -139,8 +140,24 @@ function serviceFixture(t, { layout = 0, missing = false, real = false, fail = f
     clearTimeout(timer) { cleared.push(timer) },
   }, { filename })
   const env = { PATH: process.env.PATH, ODK_CONFIG_DIR: config, ODK_SERVICE_RUNTIME_PYTHON: process.execPath, PYTHONPATH: 'PRIVATE_OVERRIDE', UV_PROJECT: 'PRIVATE_OVERRIDE', DYLD_INSERT_LIBRARIES: 'PRIVATE_OVERRIDE', LD_PRELOAD: 'PRIVATE_OVERRIDE', LD_LIBRARY_PATH: 'PRIVATE_OVERRIDE', VIRTUAL_ENV: 'PRIVATE_OVERRIDE', NODE_OPTIONS: '--invalid-private-option' }
-  return { main: args => module.exports.main(args, env), launchers, logs, errors, runs, kills, timers, cleared, owner, get child() { return child } }
+  return { main: args => module.exports.main(args, env), shell: path.dirname(directory), launchers, logs, errors, runs, kills, timers, cleared, owner, get child() { return child } }
 }
+
+test('CLI and Shell use only the packaged Service Runtime in a release', async t => {
+  const f = serviceFixture(t, { layout: 1 })
+  fs.writeFileSync(path.join(f.shell, 'release.json'), JSON.stringify({ schemaVersion: 1, id: path.basename(f.shell) }))
+  for (const outer of [f.launchers[0], f.launchers[2]]) {
+    fs.mkdirSync(path.dirname(outer), { recursive: true })
+    fs.writeFileSync(outer, 'throw Error("External launcher")')
+  }
+  assert.equal(await f.main(['service', 'list']), 0)
+  assert.equal(f.runs[0].args[0], f.launchers[1])
+  assert.equal(serviceRuntimeLauncher(f.shell), f.launchers[1])
+  fs.unlinkSync(f.launchers[1])
+  assert.equal(await f.main(['service', 'list']), 1)
+  assert.equal(f.runs.length, 1)
+  assert.equal(serviceRuntimeLauncher(f.shell), undefined)
+})
 
 test('unified service commands work before plugin config reads in all three source/release layouts', async t => {
   for (let layout = 0; layout < 3; layout++) {

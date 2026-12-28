@@ -3,12 +3,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
+const { shellLayout } = require('./shell-layout')
 const execute = promisify(execFile)
 
-function serviceRuntimeLauncher() {
-  return [path.resolve(__dirname, '../../../integrations/service-runtime/service_runtime.py'),
-    path.resolve(__dirname, '../integrations/service-runtime/service_runtime.py'),
-    path.resolve(__dirname, '../../integrations/service-runtime/service_runtime.py')].find(file => fs.existsSync(file))
+function serviceRuntimeLauncher(shell = path.resolve(__dirname, '..')) {
+  const roots = shellLayout(shell) === 'release' ? [shell] : [path.resolve(shell, '../..'), shell, path.dirname(shell)]
+  return roots.map(root => path.join(root, 'integrations/service-runtime/service_runtime.py')).find(file => fs.existsSync(file))
 }
 
 function createServiceRuntimeClient({ stateDir, env = process.env, run = execute, launcher = serviceRuntimeLauncher() } = {}) {

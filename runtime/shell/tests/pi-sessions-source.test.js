@@ -8,6 +8,7 @@ const { execFile, spawnSync } = require('node:child_process')
 const { promisify } = require('node:util')
 const path = require('node:path')
 const { posixOnlyReason } = require('./not-ported')
+const { integrationPath } = require('./helpers/repo-root')
 
 const env = { ODK_PI_SSH_HOST: 'desk-mac', ODK_PI_SSH_NODE: '/opt/homebrew/bin/node', ODK_PI_SSH_COLLECTOR: '/Users/example/.local/share/odk/pi-sessions-snapshot.js' }
 function odkLinkScan(link) {
@@ -71,8 +72,37 @@ test('a failed ssh call reports what the CLI said', async () => {
   assert.match(data.error, /SSH scan unavailable/)
   assert.match(data.error, /Permission denied/)
 })
+test('a flat snapshot collector cannot run a Gateway from the enclosing checkout', t => {
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-snapshot-layout-'))
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true }))
+  const checkout = path.join(tree, 'runtime', 'shell')
+  const release = path.join(tree, 'releases', 'candidate')
+  const gateway = 'integrations/agent-gateway/src/snapshot-cli.cjs'
+  for (const [root, name] of [[tree, 'checkout'], [release, 'candidate']]) {
+    const shell = root === tree ? checkout : release
+    for (const file of ['src/agent-sessions-client.js', 'src/shell-layout.js', 'scripts/pi-sessions-snapshot.js']) {
+      fs.mkdirSync(path.dirname(path.join(shell, file)), { recursive: true })
+      fs.copyFileSync(path.join(__dirname, '..', file), path.join(shell, file))
+    }
+    fs.mkdirSync(path.dirname(path.join(root, gateway)), { recursive: true })
+    fs.writeFileSync(path.join(root, gateway), `exports.main = async () => (${JSON.stringify({ name })})`)
+  }
+  fs.writeFileSync(path.join(release, 'release.json'), JSON.stringify({ schemaVersion: 1, id: 'candidate' }))
+  const collect = cwd => spawnSync(process.execPath, ['scripts/pi-sessions-snapshot.js'], { cwd, encoding: 'utf8', timeout: 10000 })
+  for (const [shell, expected] of [[checkout, 'checkout'], [release, 'candidate']]) {
+    const result = collect(shell)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), { name: expected })
+  }
+  fs.unlinkSync(path.join(release, gateway))
+  const missing = collect(release)
+  assert.notEqual(missing.status, 0)
+  assert.match(missing.stderr, /Agent gateway client unavailable/)
+  assert.equal(missing.stdout, '')
+})
+
 test('deployed snapshot entry point reads the shared gateway and emits a snapshot accepted by SSH provider', { skip: posixOnlyReason('unix-socket') }, async t => {
-  const { startGatewayServer } = require('../../../integrations/agent-gateway/src/server.cjs')
+  const { startGatewayServer } = require(integrationPath('agent-gateway/src/server.cjs', __dirname))
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-'))
   const sessions = ['pi', 'codex', 'claude'].map((agent, index) => ({ agent, sessionId: `provider-${index}`, nativeSessionId: 'native', pid: null, isAlive: false, status: 'unknown', cwd: '/workspace', workspaceName: 'workspace' }))
   const server = await startGatewayServer({ stateDirectory: dir, gateway: { handle: async request => ({ version: 1, requestId: request.requestId, ok: true, sessions, scannedAt: Date.now() }), subscribe: () => () => {}, close: async () => {} } })

@@ -5,8 +5,9 @@ const os = require('node:os')
 const path = require('node:path')
 const { contentDigest, receiptPath, recordReceipt, main } = require('../scripts/release-host-preflight.js')
 
-function fixture() {
+function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-host-preflight-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, 'src'), { recursive: true })
   fs.mkdirSync(path.join(root, 'tests'), { recursive: true })
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true })
@@ -22,8 +23,8 @@ function fixture() {
 const environment = root => ({ ODK_HOST_PREFLIGHT_DIR: path.join(root, 'receipts'), HOME: root })
 const quiet = { write() { return true } }
 
-test('a host receipt is bound to the exact content digest', () => {
-  const root = fixture()
+test('a host receipt is bound to the exact content digest', t => {
+  const root = fixture(t)
   const env = environment(root)
   const first = contentDigest(root)
   fs.writeFileSync(path.join(root, 'src', 'shell.js'), 'module.exports = 2\n')
@@ -33,8 +34,8 @@ test('a host receipt is bound to the exact content digest', () => {
   assert.notEqual(receiptPath(root, first.digest, env), receiptPath(root, second.digest, env))
 })
 
-test('the receipt includes packaged gateway source and checks', () => {
-  const root = fixture(), gateway = path.join(root, 'integrations', 'agent-gateway')
+test('the receipt includes packaged gateway source and checks', t => {
+  const root = fixture(t), gateway = path.join(root, 'integrations', 'agent-gateway')
   fs.mkdirSync(path.join(gateway, 'src'), { recursive: true })
   fs.mkdirSync(path.join(gateway, 'tests'), { recursive: true })
   fs.writeFileSync(path.join(gateway, 'src', 'driver.cjs'), 'first')
@@ -47,8 +48,94 @@ test('the receipt includes packaged gateway source and checks', () => {
   assert.notEqual(second.digest, contentDigest(root).digest)
 })
 
-test('--require refuses staging without a passing receipt for this content', () => {
-  const root = fixture()
+test('checkout and release receipts track the same Personal Agent and Gateway inputs', t => {
+  const tree = fixture(t)
+  const checkout = path.join(tree, 'runtime', 'shell')
+  const release = path.join(tree, 'releases', 'candidate')
+  const env = environment(tree)
+  const requireReceipt = root => main(['--require'], { root, env, stdout: quiet, stderr: quiet })
+  fs.cpSync(path.join(tree, 'src'), path.join(checkout, 'src'), { recursive: true })
+  fs.cpSync(checkout, release, { recursive: true })
+  for (const base of [tree, release]) {
+    const bridge = path.join(base, base === tree ? 'runtime' : '', 'android/app/src/main/assets/host/odk-bridge.js')
+    fs.mkdirSync(path.dirname(bridge), { recursive: true })
+    fs.writeFileSync(bridge, 'bridge')
+    for (const integration of ['personal-agent', 'agent-gateway']) {
+      const source = path.join(base, 'integrations', integration, 'src')
+      fs.mkdirSync(source, { recursive: true })
+      fs.writeFileSync(path.join(source, 'entry.js'), integration)
+    }
+  }
+  const original = contentDigest(checkout)
+  assert.deepEqual(contentDigest(release), original)
+  recordReceipt(checkout, original, env)
+  for (const root of [checkout, release]) {
+    const base = root === checkout ? tree : release
+    fs.mkdirSync(path.join(base, 'integrations/other/src'), { recursive: true })
+    fs.writeFileSync(path.join(base, 'integrations/other/src/entry.js'), 'unrelated')
+    assert.equal(requireReceipt(root), 0)
+    const file = path.join(base, 'integrations/personal-agent/src/entry.js')
+    fs.writeFileSync(file, 'new agent')
+    assert.equal(requireReceipt(root), 1)
+    fs.writeFileSync(file, 'personal-agent')
+    const bridge = path.join(base, base === tree ? 'runtime' : '', 'android/app/src/main/assets/host/odk-bridge.js')
+    fs.writeFileSync(bridge, 'different')
+    assert.equal(requireReceipt(root), 1)
+    fs.writeFileSync(bridge, 'bridge')
+  }
+  fs.rmSync(path.join(release, 'integrations'), { recursive: true })
+  assert.equal(requireReceipt(release), 1, 'the parent checkout must not supply either missing integration')
+  const incomplete = contentDigest(release)
+  fs.writeFileSync(path.join(tree, 'integrations/agent-gateway/src/entry.js'), 'new gateway')
+  assert.equal(requireReceipt(checkout), 1)
+  assert.deepEqual(contentDigest(release), incomplete)
+})
+
+test('preflight usage and missing receipts identify the executable script', t => {
+  const root = fixture(t)
+  for (const flag of ['--invalid', '--require']) {
+    let message = ''
+    const stderr = { write(value) { message += value } }
+    assert.notEqual(main([flag], { root, env: environment(root), stdout: quiet, stderr }), 0)
+    assert.match(message, /release-host-preflight\.js\b/)
+    if (flag === '--require') assert.match(message, /node scripts\/release-host-preflight\.js --run/)
+  }
+})
+
+test('host receipts cover the tested service units and Python sources without caching generated bytecode', t => {
+  const root = fixture(t)
+  const original = contentDigest(root)
+  for (const name of ['DESIGN.md', '.agents/skills/odk-widget/components/inline.cjs', 'peripherals/hydra/src/wire.h',
+    'peripherals/esp32-p4-camera/main/p4_uvc_stream.c', 'android/app/src/main/assets/host/odk-bridge.js',
+    'systemd/odk-link.service', 'integrations/personal-agent/systemd/odk-personal-agent.service',
+    'integrations/remote-bridge/lib/remote-bridge.js', 'integrations/service-runtime/service_runtime.py',
+    'integrations/service-runtime/odk_service_runtime/manager.py']) {
+    const file = path.join(root, name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, 'source')
+    assert.notDeepEqual(contentDigest(root), original, name)
+    fs.unlinkSync(file)
+  }
+  const cache = path.join(root, 'integrations/service-runtime/odk_service_runtime/__pycache__')
+  fs.mkdirSync(cache)
+  fs.writeFileSync(path.join(cache, 'manager.pyc'), 'cache')
+  assert.deepEqual(contentDigest(root), original)
+})
+
+test('a change during the host tests prevents a receipt for the original content', t => {
+  const root = fixture(t)
+  const env = environment(root)
+  const before = contentDigest(root)
+  const run = () => {
+    fs.writeFileSync(path.join(root, 'src', 'shell.js'), 'module.exports = "other release"\n')
+    return { status: 0 }
+  }
+  assert.equal(main(['--run'], { root, env, run, stdout: quiet, stderr: quiet }), 1)
+  for (const { digest } of [before, contentDigest(root)]) assert.equal(fs.existsSync(receiptPath(root, digest, env)), false)
+})
+
+test('--require refuses staging without a passing receipt for this content', t => {
+  const root = fixture(t)
   const env = environment(root)
   const status = main(['--require'], { root, env, stdout: quiet, stderr: quiet })
   assert.equal(status, 1)
@@ -57,8 +144,8 @@ test('--require refuses staging without a passing receipt for this content', () 
   assert.equal(main(['--require'], { root, env, stdout: quiet, stderr: quiet }), 0)
 })
 
-test('--run records a receipt only after the host tests pass', () => {
-  const root = fixture()
+test('--run records a receipt only after the host tests pass', t => {
+  const root = fixture(t)
   const env = environment(root)
   const failed = main(['--run'], { root, env, stdout: quiet, stderr: quiet, run: () => ({ status: 1 }) })
   assert.equal(failed, 1)

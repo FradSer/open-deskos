@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { integrationPath } = require('./helpers/repo-root')
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const { createHash } = require('node:crypto')
@@ -79,7 +80,7 @@ async function finish(code, error) {
 
 async function startResident(resume = false) {
   exited = false; diagnostics = ''; messages.length = 0
-  child = spawn('node', [path.resolve(__dirname, '../../../integrations/personal-agent/tests/helpers/agent-avatar-resident.mjs'), directory, socketPath,
+  child = spawn('node', [integrationPath('personal-agent/tests/helpers/agent-avatar-resident.mjs', __dirname), directory, socketPath,
     ...(resume ? ['--resume'] : []), ...(resume && process.argv.includes('--stall-resident-close') ? ['--stall-close'] : [])], {
     env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, TMPDIR: directory, TEMP: directory, TMP: directory,
       PI_CODING_AGENT_DIR: path.join(directory, 'agent-settings'),

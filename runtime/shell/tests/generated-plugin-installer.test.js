@@ -9,8 +9,9 @@ const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
 const { createUserAppStore } = require('../src/user-app-store')
 const { createGeneratedPluginInstaller } = require('../src/generated-plugin-installer')
+const { integrationPath } = require('./helpers/repo-root')
 const run = promisify(execFile), hash = bytes => createHash('sha256').update(bytes).digest('hex')
-const runtimeRoot = path.resolve(__dirname, '../../../integrations/service-runtime')
+const launcher = integrationPath('service-runtime/service_runtime.py', __dirname)
 
 async function setup(t, overrides = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'odk-inst-')))
@@ -25,7 +26,7 @@ async function setup(t, overrides = {}) {
   await fs.writeFile(path.join(candidate, 'plugin.json'), JSON.stringify({ schemaVersion: 1, id: 'portfolio', name: 'Portfolio', ui: [{ id: 'portfolio-ui', path: 'ui' }], services: [{ id: 'odk.portfolio', path: 'service', contract: 'count' }], contracts: [{ id: 'count', readings: [{ id: 'odk.portfolio.count', label: 'Count', schema: { type: 'object', properties: { count: { type: 'number' } } } }] }], dependencies: [] }))
   const approvalFile = path.join(privateDir, 'approval.json'), binding = path.join(privateDir, 'binding.json')
   await fs.writeFile(binding, JSON.stringify({ uid: process.getuid(), gid: process.getgid() }), { mode: 0o600 })
-  const capture = async directory => JSON.parse((await run('python3', [path.join(runtimeRoot, 'service_runtime.py'), 'candidate', directory], { timeout: 5000, maxBuffer: 65536 })).stdout)
+  const capture = async directory => JSON.parse((await run('python3', [launcher, 'candidate', directory], { timeout: 5000, maxBuffer: 65536 })).stdout)
   const calls = [], records = new Map()
   let verifications = 0
   const catalog = createUserAppStore({ stateDir: path.join(root, 'catalog'), verify: () => { verifications++; return true } })

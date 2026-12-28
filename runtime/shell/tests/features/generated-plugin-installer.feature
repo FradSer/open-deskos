@@ -1,4 +1,11 @@
 Feature: Concrete generated plugin installation
+  Scenario: Generated plugin checks use the packaged Service Runtime
+    Given a flat release and an enclosing checkout contain different Service Runtime launchers
+    When the CLI, Shell client or candidate check selects a launcher
+    Then each uses the launcher inside the release
+    And a missing launcher makes the release unavailable
+    And the CLI still supports all three source and package layouts
+
   Scenario: Install exact captured UI and Service revisions through existing owners
     Given an operator approves the exact candidate and supplies private Service bindings
     When the installer rechecks the candidate before each lifecycle effect

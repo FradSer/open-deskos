@@ -116,6 +116,48 @@ Feature: Immutable runtime release deployment
     When runtime contract tests load an integration module or publisher
     Then they resolve that integration inside the same artifact
     And they do not depend on an ambient checkout outside the release
+    And a missing Remote Bridge module cannot select an older copy outside the release
+    And the Hydra Main check loads the same Remote Bridge
+    And the User App and Portfolio checks use the Widget components from the same artifact
+    And the host receipt includes the Widget components and Hydra headers that those checks use
+    And it includes the packaged Android bridge and P4 contract sources
+
+  Scenario: Acceptance starts in an unrelated working directory
+    Given the release has its own design tokens and configuration inventory
+    And the enclosing checkout contains a different design and workflow
+    When the operator checks the tokens, configuration and matrix from another directory
+    Then each check reads the selected artifact
+    And the smoke check fails if the selected design is missing
+
+  Scenario: A minimal release has no peripheral source tree
+    Given the release has package metadata and a design file
+    And a nested checkout contains an unrelated Android bridge
+    When the operator checks the Shell colors and Android bridge
+    Then the color check runs without the camera sources
+    And Android checks use only the bridge in the release
+
+  Scenario: Host preflight follows the Shell and its integration inputs
+    Given a checkout and a flat release contain the same Shell, Personal Agent, Remote Bridge, Agent Gateway and Service Runtime inputs
+    When the operator checks their host test receipts
+    Then both layouts have the same digest
+    And a change to a tested integration or its service unit invalidates the receipt
+    And unrelated integration files do not invalidate the receipt
+    And a missing integration does not select an external copy
+    And the recovery message names the installed preflight script
+
+  Scenario: A host test cannot certify mixed versions
+    Given the operator starts the host tests for one release
+    When a tested file changes before the tests finish
+    Then the command fails without a new receipt
+
+  Scenario: Shell checks load the candidate Personal Agent and Agent Gateway
+    Given another checkout contains different versions of the same integrations
+    When a test starts in the candidate checkout or flat release
+    Then Home, Hydra, Futu and the task pipeline use the candidate Personal Agent
+    And Pi Sessions uses the candidate Agent Gateway
+    And the Hydra compiler reads the candidate firmware headers
+    And the Home report never attributes a release to an enclosing checkout
+    And the Home report uses the source revision in the release metadata when available
 
   Scenario: Candidate production dependencies load before activation
     Given a release with pnpm-linked production dependencies

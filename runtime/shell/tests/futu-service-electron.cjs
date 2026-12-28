@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain } = require('electron')
 if (process.platform === 'darwin') app.dock.hide()
 const path = require('node:path')
+const { integrationURL } = require('./helpers/repo-root')
 const os = require('node:os')
 const assert = require('node:assert/strict')
 const suppliedProfile = process.env.ODK_FUTU_FIXTURE_PROFILE
@@ -68,8 +69,8 @@ app.whenReady().then(async () => {
       setImmediate(timedOut)
       await new Promise(() => {})
     }
-    const { HomeBriefing } = await import('../../../integrations/personal-agent/src/home-briefing.mjs')
-    const { homeFactVariables, compileHomeSelection } = await import('../../../integrations/personal-agent/src/home-template.mjs')
+    const { HomeBriefing } = await import(integrationURL('personal-agent/src/home-briefing.mjs', __dirname))
+    const { homeFactVariables, compileHomeSelection } = await import(integrationURL('personal-agent/src/home-template.mjs', __dirname))
     const snapshot = { totals: { plRatio: 0.0123 }, positions: [{ code: 'US.TEST', price: 42.5, dayRatio: -0.0234 }] }
     await peer.send({ type: 'data', snapshot, updatedAt: current.now() })
     let selections = 0

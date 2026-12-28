@@ -6,9 +6,11 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
+const { shellLayout } = require('../src/shell-layout')
 
-const DIGEST_INPUTS = ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml', 'uno.config.mjs']
-const SKIP = new Set(['node_modules', '.git'])
+const INTEGRATION_INPUTS = ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml']
+const DIGEST_INPUTS = [...INTEGRATION_INPUTS, 'uno.config.mjs', 'systemd', 'docs/CONFIGURATION.md']
+const SKIP = new Set(['node_modules', '.git', '__pycache__'])
 
 function walk(absolute, relative, files) {
   const stat = fs.lstatSync(absolute)
@@ -20,36 +22,49 @@ function walk(absolute, relative, files) {
     }
     return
   }
-  if (stat.isFile()) files.push(relative)
+  if (stat.isFile()) files.set(relative, absolute)
 }
 
 /** One digest for every input that can change test behaviour. */
 function contentDigest(root) {
-  const files = []
-  const external = new Map()
+  const files = new Map()
   for (const entry of DIGEST_INPUTS) {
     const absolute = path.join(root, entry)
     if (fs.existsSync(absolute)) walk(absolute, entry, files)
   }
-  const integration = [path.join(root, 'integrations', 'agent-gateway'), path.resolve(root, '../../integrations/agent-gateway')].find(directory => fs.existsSync(directory))
-  if (integration) {
-    const related = []
-    for (const entry of ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml']) {
-      if (fs.existsSync(path.join(integration, entry))) walk(path.join(integration, entry), entry, related)
-    }
-    for (const relative of related) {
-      const name = 'integrations/agent-gateway/' + relative
-      files.push(name); external.set(name, path.join(integration, relative))
+  // Only a checkout keeps integrations above the Shell. A release owns its
+  // inputs even when an enclosing checkout contains a copy of a missing file.
+  const shell = path.resolve(root)
+  const checkout = shellLayout(shell) === 'checkout'
+  const base = checkout ? path.resolve(shell, '../..') : shell
+  const android = 'android/app/src/main'
+  const camera = 'peripherals/esp32-p4-camera'
+  for (const relative of ['DESIGN.md', '.agents/skills/odk-widget', 'peripherals/hydra/src', android,
+    ...['main', 'tests/features', 'README.md', 'sdkconfig.defaults', 'partitions.csv'].map(entry => `${camera}/${entry}`)]) {
+    const absolute = path.join(base, checkout && relative === android ? 'runtime' : '', relative)
+    if (fs.existsSync(absolute)) walk(absolute, relative, files)
+  }
+  const integrations = {
+    'agent-gateway': INTEGRATION_INPUTS,
+    'personal-agent': [...INTEGRATION_INPUTS, 'systemd'],
+    'remote-bridge': ['bin', 'lib', 'systemd'],
+    'service-runtime': ['service_runtime.py', 'odk_service_runtime'],
+  }
+  for (const [name, entries] of Object.entries(integrations)) {
+    for (const entry of entries) {
+      const relative = `integrations/${name}/${entry}`
+      const absolute = path.join(base, relative)
+      if (fs.existsSync(absolute)) walk(absolute, relative, files)
     }
   }
   const digest = createHash('sha256')
-  for (const file of files.sort()) {
+  for (const file of [...files.keys()].sort()) {
     digest.update(file)
     digest.update('\0')
-    digest.update(fs.readFileSync(external.get(file) || path.join(root, file)))
+    digest.update(fs.readFileSync(files.get(file)))
     digest.update('\0')
   }
-  return { digest: digest.digest('hex'), files: files.length }
+  return { digest: digest.digest('hex'), files: files.size }
 }
 
 function receiptRoot(root, env = process.env) {
@@ -84,14 +99,18 @@ function main(args = process.argv.slice(2), { root = path.resolve(__dirname, '..
   } = {}) {
   const mode = args.find(argument => argument.startsWith('--')) ?? '--status'
   if (!['--status', '--require', '--run'].includes(mode) || args.length > 1) {
-    stderr.write('usage: release-host-preflight.mjs [--status|--require|--run]\n')
+    stderr.write(`usage: ${path.basename(__filename)} [--status|--require|--run]\n`)
     return 64
   }
   const { digest, files } = contentDigest(root)
   if (mode === '--run') {
     const result = run()
     if (result.status !== 0) { stdout.write(`${JSON.stringify({ ok: false, digest, reason: 'host tests failed' })}\n`); return 1 }
-    const receipt = recordReceipt(root, { digest, files }, env)
+    if (contentDigest(root).digest !== digest) {
+      stdout.write(`${JSON.stringify({ ok: false, digest, reason: 'host test inputs changed' })}\n`)
+      return 1
+    }
+    recordReceipt(root, { digest, files }, env)
     stdout.write(`${JSON.stringify({ ok: true, digest, receipt: receiptPath(root, digest, env) })}\n`)
     return 0
   }
@@ -100,7 +119,7 @@ function main(args = process.argv.slice(2), { root = path.resolve(__dirname, '..
   stdout.write(`${JSON.stringify({ ok: present, digest, files, receipt: present ? receiptPath(root, digest, env) : null })}\n`)
   if (present) return 0
   if (mode === '--status') return 0
-  stderr.write('No host test receipt for this content. Run:\n  cd runtime/shell && node scripts/release-host-preflight.mjs --run\n')
+  stderr.write(`No host test receipt for this content. Run this command in the Shell directory.\n  node scripts/${path.basename(__filename)} --run\n`)
   return 1
 }
 
