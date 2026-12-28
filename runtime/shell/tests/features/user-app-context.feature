@@ -27,6 +27,9 @@ Feature: Package appearance context
     When the Shell switches theme
     Then the frame is told the new theme
     And the package's appearance attribute follows without a reload
+    When the Shell selects Pixel for an App or Widget
+    Then the rendered corner radius is zero pixels
+    And the browser loads Zpix from the local package host
 
   Scenario: Installed Widgets and Apps show the selected card material
     Given a Widget and an App that declare black document backgrounds

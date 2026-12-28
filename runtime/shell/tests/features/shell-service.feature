@@ -43,6 +43,7 @@ Feature: The native Display Shell owns one private service process
     When the Shell closes its input before the verifier exits
     Then the service has time to receive the verdict and release the verifier
     And the native parent waits for service cleanup before it enforces its own deadline
+    And cleanup works if the output pipe closes before the input stream ends
 
   Scenario: Only a mounted package has a frame identity
     Given the verified revision of an installed package

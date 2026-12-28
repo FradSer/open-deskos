@@ -102,6 +102,18 @@ test('bounded concurrency rejects duplicate work and disconnect revokes peer ide
   await settle()
   assert.equal(records.some(record => record.id === 1), false)
 })
+
+test('losing the output pipe cancels the service before input ends', async t => {
+  const { bridge, input, output, ready } = fixture(t)
+  ready()
+  output.destroy(new Error('pipe closed'))
+  await settle()
+  assert.equal(bridge.signal.aborted, true)
+  assert.equal(input.readableEnded, false)
+  assert.ok(input.isPaused())
+  input.destroy()
+})
+
 test('built-in and replacement holdings pass through the same public projection', async t => {
   const f = fixture(t)
   const snapshot = { totals: { plRatio: .0123, marketVal: 1240000 }, positions: [{ code: 'US.TEST', price: '42.50', qty: 2, dayRatio: -.0234 }] }

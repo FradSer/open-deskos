@@ -38,9 +38,9 @@ const { EventEmitter } = require('node:events')
 const { createUserAppVerifier } = createRequire(process.argv[1])('./user-app-verifier')
 const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter() })
 const verifier = createUserAppVerifier({ spawnProcess: () => child })
-const verdict = verifier.verify({ html: '<p>Clock</p>' })
-process.stdin.once('end', async () => {
-  const result = await verdict
+// A broken output pipe can stop the bridge before stdin emits 'end'.
+// The verifier process closes after its own deadline in either order.
+verifier.verify({ html: '<p>Clock</p>' }).then(async result => {
   setTimeout(() => child.emit('close', null, 'SIGKILL'), 100)
   await verifier.close()
   require('node:fs').writeFileSync('released', result.error)

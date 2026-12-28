@@ -9,6 +9,7 @@ const widget = { ...app, kind: 'widget', id: 'read-only' }
 const catalog = [app, widget]
 const html = `<body><p>Mounted package</p><input id="draft"><script>
 const root = document.documentElement
+root.style.borderRadius = 'var(--odk-radius-tile, 99px)'
 let previous = ''
 async function report() {
   const theme = root.dataset.theme
@@ -18,11 +19,12 @@ async function report() {
   const field = document.querySelector('#draft')
   field.focus()
   const focused = document.activeElement === field
+  const faces = theme === 'pixel' ? await document.fonts.load('16px Zpix') : []
   const allowed = await odkPackageData.read('desk.sample')
   const denied = await odkPackageData.read('desk.private')
   odkPackageData.publish({
     draft: field.value, theme, focused, inert: root.inert, scheme: getComputedStyle(root).colorScheme,
-    radius: getComputedStyle(root).getPropertyValue('--odk-radius-tile'),
+    radius: getComputedStyle(root).borderTopLeftRadius, pixelFont: faces.length === 1 && faces[0].status === 'loaded',
     allowed: allowed.reading?.value, denied: denied.error,
     isolated: self.origin === 'null' && !window.odkPlatform,
   })

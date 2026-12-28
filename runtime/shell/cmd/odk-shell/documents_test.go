@@ -92,8 +92,8 @@ func checkDocument() error {
 				theme.Set(phase)
 				return
 			}
-			if data["radius"] != "0.00px" {
-				finish(fmt.Errorf("pixel radius %v", data["radius"]))
+			if data["radius"] != "0px" || data["pixelFont"] != true {
+				finish(fmt.Errorf("pixel radius %v, font loaded %v", data["radius"], data["pixelFont"]))
 				return
 			}
 			phase = "closing"
