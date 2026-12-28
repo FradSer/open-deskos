@@ -62,7 +62,6 @@ test('OPTIONAL installed Windows coding tools continue an isolated original Mac 
   // All deployment/configuration and ownership checks precede fixture writes.
   const { packageDir, root, runtimeDir } = await checkedNativeAcceptancePaths()
   const helper = await checkedSessionControl(packageDir)
-  assert.ok(Buffer.byteLength(join(runtimeDir, `${'0'.repeat(36)}.sock`)) < 104)
   const destination = process.env.ODK_NATIVE_WINDOWS_HOST
   const macHost = process.env.ODK_NATIVE_MAC_HOST
   assert.ok(destination && macHost, 'Set ODK_NATIVE_WINDOWS_HOST and ODK_NATIVE_MAC_HOST to authorized SSH destinations')

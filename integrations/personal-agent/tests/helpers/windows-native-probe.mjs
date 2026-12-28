@@ -1,7 +1,7 @@
 // Sent on stdin to the Windows Node process. Keep imports here limited to built-ins.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, realpath } from 'node:fs/promises'
+import { readdir, readFile, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, posix, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -49,19 +49,25 @@ async function installedTools(inspect) {
   const capabilities = join(src, 'capabilities.mjs')
   const metadata = join(root, 'release.json')
   if (relative(display, await realpath(displayEntry))) throw Error('Running display does not match the selected release')
-  const files = [metadata, join(root, 'package.json'), display, client, capabilities]
-  for (const file of files) {
+  // Include transitive modules such as the SSH transport, even when the entry points stay unchanged.
+  const entries = await readdir(src, { recursive: true, withFileTypes: true })
+  if (entries.some(entry => entry.isSymbolicLink())) throw Error('Unexpected link in the installed release')
+  const modules = entries.filter(entry => entry.isFile() && /\.(?:[cm]?[jt]s|json|node|wasm)$/i.test(entry.name))
+    .map(entry => join(entry.parentPath, entry.name)).sort()
+  const files = [metadata, join(root, 'package.json'), ...modules]
+  const contents = await Promise.all(files.map(async file => {
     if (relative(file, await realpath(file))) throw Error('Unexpected link in the installed release')
-  }
-  const contents = await Promise.all([...files, config].map(file => readFile(file)))
+    return readFile(file)
+  }))
+  const targetBytes = await readFile(config)
   const { schemaVersion, id, sourceRevision } = JSON.parse(contents[0])
   if (schemaVersion !== 1 || id !== basename(root) || !id
     || (sourceRevision !== undefined && (typeof sourceRevision !== 'string' || !/^[a-f0-9]{40}$/i.test(sourceRevision)))) {
     throw Error('Invalid release metadata')
   }
-  const hash = createHash('sha256').update(JSON.stringify([root, config]))
-  for (const bytes of contents) hash.update('\0').update(bytes)
-  return { client, capabilities, config, targetBytes: contents.at(-1), releaseId: id, sourceRevision, fingerprint: hash.digest('hex') }
+  const hash = createHash('sha256').update(JSON.stringify([root, config, files]))
+  for (const bytes of contents) hash.update(String(bytes.length)).update('\0').update(bytes)
+  return { client, capabilities, config, targetBytes, releaseId: id, sourceRevision, fingerprint: hash.update(targetBytes).digest('hex') }
 }
 
 export async function runWindowsProbe(request, inspect = readWindowsDeployment) {

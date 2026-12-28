@@ -37,6 +37,12 @@ Feature: Continue the original native Pi session
     And otherwise the session directory follows the current runtime directory or home directory
     And the read-only plan rejects missing or shared directories before any provider call
 
+  Scenario: A private session directory must fit the native socket path
+    Given a private session directory with a multibyte name
+    When the socket path with a session UUID exceeds the host byte limit
+    Then the read-only plan and the handoff refuse the directory before a provider call
+    And the longest supported socket path passes the same check
+
   Scenario: Both ends of a native handoff use the approved project root
     Given the operator configures a private Mac project root on both hosts
     When a request identifies a disposable project
