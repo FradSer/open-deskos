@@ -1,6 +1,33 @@
-Feature: CM5 acceptance reports the configured Pi Sessions source
+Feature: CM5 acceptance reports the active release and the configured session
 
-  The report inspects the environment that the kiosk service loads.
+  Scenario: The report starts from another checkout
+    Given current links to an installed release with matching metadata
+    When the CM5 acceptance report runs from a different checkout
+    Then the GPU verifier, Electron version and smoke test use that release
+    And a missing release verifier cannot pass with the checkout verifier
+
+  Scenario: An old kiosk continues to run after activation
+    Given a kiosk process uses an older release executable or working directory
+    When the report checks the kiosk
+    Then only a kiosk with the current executable and working directory passes
+    And a commented launcher for current cannot pass the service check
+
+  Scenario: The active release changes during the smoke test
+    Given current links to a valid release when the report starts
+    When the smoke test finishes after current changes
+    Then the report rejects the kiosk from the previous release
+
+  Scenario: The release pointers do not identify valid releases
+    Given a release pointer resolves outside the release directory or has inconsistent metadata
+    When the report inspects current and previous
+    Then it rejects the invalid release
+    And it does not count the current release as a rollback option
+
+  Scenario: A developer runs the report without an installed release
+    Given there is no current link
+    When the report runs in a checkout
+    Then checkout diagnostics remain available
+    And the report cannot confirm an active release or kiosk
 
   Scenario: A remote source is declared in runtime.env
     Given runtime.env declares ODK_PI_SSH_HOST
