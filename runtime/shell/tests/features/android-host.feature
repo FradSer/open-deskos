@@ -193,3 +193,23 @@ Feature: Android Shell Host renders the shared Personal Agent
     And legacy recommendations do not acquire a memory refinement status
     And feedback, recovery, and typed input keep their existing contracts
     And response and presentation authority remain unavailable
+
+  Scenario: Android checks require a selected device and development state
+    Given the operator did not select a device or a parity selection file
+    When an Android acceptance check starts
+    Then it stops before changing files or contacting ADB
+    And the gate passes each explicit selection to the device check
+    And the check can use ANDROID_SERIAL and ODK_LINK_PERSONAL_AGENT_SELECTED
+    And each check leaves other ADB forwards intact
+
+  Scenario: Android parity reads the current Personal Agent frame
+    Given the Android host exposes the asynchronous Personal Agent bridge
+    When the desk publishes the selected state
+    Then the check awaits getStatus on that bridge
+
+  Scenario: Composition preserves the selected device configuration
+    Given a test needs to replace the app configuration temporarily
+    When it checks the device with a temporary configuration
+    Then a backup failure stops the test before the configuration changes
+    And a later test failure restores the original from app storage
+    And no configuration copy enters shared storage

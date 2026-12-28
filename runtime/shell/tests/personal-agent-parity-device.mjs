@@ -16,6 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { androidDevice, selectionFile } from './helpers/android-acceptance.mjs'
 import { connectShell, launchShell } from '../scripts/lib/android-webview-cdp.mjs'
 import { VIEWPORTS, parityScript, parityPrepareScript } from './helpers/personal-agent-parity.js'
 
@@ -34,9 +35,9 @@ const args = new Map(process.argv.slice(2).filter((value) => value.startsWith('-
 const stateName = args.get('state') ?? 'idle-empty'
 const viewportName = args.get('viewport') ?? 'redroid'
 const viewport = VIEWPORTS[viewportName]
-const device = args.get('device') ?? '10.10.0.195:5555'
+const device = androidDevice(args)
 const out = args.get('out') ?? ''
-const selectedFile = args.get('selected') ?? '/tmp/odk-dev/selected'
+const selectedFile = selectionFile(args)
 const nativeViewport = args.get('native-viewport') === 'true'
 const fixture = JSON.parse(readFileSync(path.join(here, 'fixtures', 'personal-agent-v1.json'), 'utf8'))
 const status = fixture.states[stateName]
@@ -70,7 +71,6 @@ const expected = projectPersonalAgentFrame(status)
 writeFileSync(selectedFile, stateName + '\n')
 await new Promise((resolve) => setTimeout(resolve, 900))
 
-await adb('forward', '--remove-all')
 await launchShell(device)
 await waitForDevtools(Date.now() + 20000)
 
@@ -100,12 +100,12 @@ try {
   const deadline = Date.now() + 20000
   let received = null
   while (Date.now() < deadline) {
-    received = JSON.parse(await shell.evaluate('window.ODKAndroid.status("{}")'))
+    received = await shell.evaluate('window.odkPersonalAgent.getStatus()')
     if (sameJson(received, expected)) break
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
   if (!sameJson(received, expected)) {
-    throw new Error('the phone never showed state ' + stateName + '; it held ' + JSON.stringify(received).slice(0, 200))
+    throw new Error('the phone never showed state ' + stateName)
   }
   await shell.evaluate(parityPrepareScript())
   // Compare a settled document: a reading taken while the reply was still

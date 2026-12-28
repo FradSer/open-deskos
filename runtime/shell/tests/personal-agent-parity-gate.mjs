@@ -7,13 +7,15 @@
 // what the desk produced rather than a fixture of its own.
 //
 // Usage: node tests/personal-agent-parity-gate.mjs [--viewport=redroid|sony]
-//        [--device=<adb serial>] [--report=<json>]
+//        [--device=<adb serial>] [--selected=<selection file>] [--report=<directory>]
 import { execFile } from 'node:child_process'
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { androidDevice, selectionFile } from './helpers/android-acceptance.mjs'
 import { connectShell, launchShell } from '../scripts/lib/android-webview-cdp.mjs'
 import { STATES, VIEWPORTS, compareParity } from './helpers/personal-agent-parity.js'
 
@@ -28,11 +30,12 @@ const args = new Map(process.argv.slice(2).filter((value) => value.startsWith('-
 
 const viewportName = args.get('viewport') ?? 'redroid'
 if (!VIEWPORTS[viewportName]) throw new Error('unknown viewport ' + viewportName)
-const device = args.get('device') ?? '10.10.0.195:5555'
+const device = androidDevice(args)
+const selectedFile = selectionFile(args)
 // A viewport the device does not have must be set on the display, so the Shell
 // boots into it exactly as it boots on a phone of that size.
 const NATIVE_VIEWPORTS = { redroid: { size: '720x1280', density: 240 }, sony: { size: '540x960', density: 240 } }
-const reportDir = args.get('report') ?? '/tmp/odk-parity'
+const reportDir = args.get('report') ?? mkdtempSync(path.join(tmpdir(), 'odk-parity-'))
 mkdirSync(reportDir, { recursive: true })
 const readingsFile = path.join(reportDir, 'readings.jsonl')
 writeFileSync(readingsFile, '')
@@ -41,7 +44,7 @@ async function reading(host, state, extra = []) {
   const out = path.join(reportDir, host + '-' + state + '.png')
   const list = host === 'electron'
     ? [path.join(shellRoot, 'node_modules/.bin/electron'), [path.join(shellRoot, 'tests/personal-agent-parity.cjs'), '--state=' + state, '--viewport=' + viewportName, '--out=' + out]]
-    : [process.execPath, [path.join(shellRoot, 'tests/personal-agent-parity-device.mjs'), '--state=' + state, '--viewport=' + viewportName, '--device=' + device, '--out=' + out, ...extra]]
+    : [process.execPath, [path.join(shellRoot, 'tests/personal-agent-parity-device.mjs'), '--state=' + state, '--viewport=' + viewportName, '--device=' + device, '--selected=' + selectedFile, '--out=' + out, ...extra]]
   const { stdout } = await run(list[0], list[1], { maxBuffer: 32 * 1024 * 1024, timeout: 120000 })
   const line = stdout.split('\n').find((value) => value.startsWith('PERSONAL_AGENT_PARITY'))
   if (!line) throw new Error(host + ' produced no reading for ' + state)
