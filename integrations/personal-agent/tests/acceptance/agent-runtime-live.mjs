@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { generationDeadlineMs } from '../../src/alma/isolated-generation.mjs'
 import { toolAnalysisDeadlineMs } from '../../src/alma/tool-analysis.mjs'
@@ -43,7 +44,7 @@ const controller = new AbortController(), deadline = setTimeout(() => controller
 const bots = new Set()
 const usageReports = []
 let ownerReceipts = []
-let phase = 'initializing', phaseStarted = performance.now(), retrievals = 0
+let phase = 'initializing', phaseStarted = performance.now(), seededId
 const reportByPhase = new Map()
 report.phaseDurationsMs = {}
 // A synchronous callback can finish after the deadline before the timer runs.
@@ -69,7 +70,7 @@ function enterPhase(next) {
   phase = next
   ownerReceipts = []
 }
-const retrieved = new Set()
+const restartReads = new Set()
 const base = offline ? credentials.fixtureDirectory : '/tmp/agent-runtime-live', candidates = join(base, 'candidates')
 process.env.PI_CODING_AGENT_DIR = join(base, 'agent-settings')
 const plugins = ['experience', 'completion', 'learning', 'catalog', 'mcp', 'subagents']
@@ -101,10 +102,18 @@ function pluginInput(context) {
 }
 function recordReceipts(receipts) {
   // Only the coordinator can delegate. Keep its receipts in memory until the host grades this phase.
-  if (!reportByPhase.has(phase) || receipts.some(receipt => receipt.kind === 'child_result')) ownerReceipts = receipts
+  if (!reportByPhase.has(phase) || receipts.some(receipt => receipt.kind === 'child_result')) {
+    ownerReceipts = receipts
+    return
+  }
+  if (phase !== 'saved-restart') return
+  const prefix = 'Tool output:\n'
   for (const receipt of receipts.filter(fullExperienceReceipt)) {
-    const key = `${phase}:${receipt.id}:${receipt.text}`
-    if (!retrieved.has(key)) { retrieved.add(key); retrievals++ }
+    if (!receipt.text.startsWith(prefix)) continue
+    try {
+      const entry = JSON.parse(receipt.text.slice(prefix.length)).referenceData
+      if (entry?.id === seededId && entry.body === reportProcedure) restartReads.add(receipt.id)
+    } catch { /* Malformed evidence cannot prove retrieval. */ }
   }
 }
 async function createRuntime() {
@@ -191,7 +200,8 @@ async function delegated(bot, text, id, identity = null) {
   assert.equal(parent?.status, 'passed', 'The parent must check the returned child result')
   const review = report.pluginChecks.findLast(item => item.phase === phase)
   const results = ownerReceipts.filter(receipt => receipt.kind === 'child_result' && receipt.status === 'succeeded' && !receipt.truncated
-    && receipt.child.taskId === task.taskId && receipt.child.turn === task.turn && receipt.text === task.response)
+    && receipt.child.taskId === task.taskId && receipt.child.turn === task.turn
+    && isDeepStrictEqual(receipt.child.identity, task.identity) && receipt.text === task.response)
   const cited = review?.validation === 'valid' && parent.checks.some(check => check.status === 'passed' && check.scope === 'completion'
     && check.evidence.some(citation => results.some(receipt => receipt.id === citation.id && receipt.text.includes(citation.quote))))
   assert(cited, 'The parent must cite the result of the admitted child turn')
@@ -308,19 +318,22 @@ async function run() {
   assert.deepEqual((await store.load()).entries, [], 'Ordinary report output cannot create automatic experience')
   const ids = await store.append([{ title: 'Desk report conversion', body: reportProcedure,
     sources: [{ tool: 'fixture', digest: createHash('sha256').update(reportProcedure).digest('hex') }] }])
+  assert.equal(ids.length, 1)
+  seededId = ids[0]
   childStore.close()
   report.restartExperience = { source: 'host_fixture', entries: ids.length }
   mark(phase, { score: training.score, activeAvatarMetadata: true })
   await close(bot)
   enterPhase('saved-restart')
   bot = await newBot(stateDir, config)
-  const beforeRestartRetrieval = retrievals
   const restarted = await delegated(bot, '让固化子代理 reporter 使用 learning-reports 分析 restart 报告。', 'restart', reporter)
-  assert(retrievals > beforeRestartRetrieval, 'A restarted saved child must retrieve the full experience fixture')
-  mark(phase, { score: restarted.score, experienceReads: retrievals - beforeRestartRetrieval })
-  report.taskChecks.at(-1).experienceReads = retrievals - beforeRestartRetrieval
+  assert(restartReads.size, 'A restarted saved child must retrieve the full experience fixture')
+  mark(phase, { score: restarted.score, experienceReads: restartReads.size })
+  report.taskChecks.at(-1).experienceReads = restartReads.size
   enterPhase('temporary-child')
+  const saved = bot.agentTasks.identities()
   const temporary = await delegated(bot, '请用临时子代理分析 learning-reports 的 temporary 报告。不要使用或创建固化身份。', 'temporary')
+  assert(isDeepStrictEqual(bot.agentTasks.identities(), saved), 'A temporary assignment must leave saved identities unchanged')
   mark(phase, { score: temporary.score })
   await close(bot)
 }

@@ -251,6 +251,16 @@ Feature: Personal Agent owns a bounded plugin runtime
     And a restarted saved child retrieves a full seeded experience fixture
     And plan inspection makes no external request and reads no credentials
 
+  Scenario: Restart evidence identifies the seeded procedure
+    Given the host seeded a procedure for the saved reporter
+    When a successful experience read returns another entry or a different procedure
+    Then the host rejects the restart even if both result scores pass
+
+  Scenario: A temporary assignment leaves saved identities unchanged
+    Given the request prohibits saved identity creation
+    When the coordinator saves an identity and also runs a temporary child
+    Then the host rejects the assignment even if the temporary child returns the correct result
+
   Scenario: Installation still needs the independent completion check
     Given the delivery core has installed the staged MCP connector
     When the completion request stops without a verdict
@@ -380,7 +390,8 @@ Feature: Personal Agent owns a bounded plugin runtime
   Scenario: Live acceptance binds the parent citation to the admitted result
     Given the parent can read verified results from more than one child turn
     When the parent cites a child result in a passed completion check
-    Then the cited receipt must match the admitted task, turn and complete child answer
+    Then the cited receipt must match the admitted task, turn, identity and complete child answer
+    And the receipt must identify the same saved revision or the absence of a saved identity
     And a different result cannot verify the handoff even if the two report scores agree
     And the report excludes the receipt text and task handle
 

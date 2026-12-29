@@ -523,6 +523,8 @@ function replaceInFixture(path, before, after) {
 for (const [field, fault] of [
   ['task', "receipt.child.taskId = '00000000-1111-2222-3333-444444444444'"],
   ['turn', 'receipt.child.turn++'],
+  ['identity', 'receipt.child.identity = null'],
+  ['identity revision', "receipt.child.identity.revision = '0'.repeat(64)"],
   ['answer', "receipt.text += ' other-fixture-answer'"],
 ]) test(`live acceptance rejects a valid citation for a different child ${field}`, { timeout: 60000 }, async t => {
   const kind = "receipt.kind = 'child_result'"
@@ -536,6 +538,37 @@ for (const [field, fault] of [
   assert.equal(report.failure.phase, 'saved-training')
   assert.equal(report.externalRequests, 0)
   assert.doesNotMatch(JSON.stringify(report), /00000000-1111|other-fixture-answer|RESULT=/)
+})
+
+for (const field of ['id', 'body']) test(`restart rejects a complete read with the wrong seeded ${field}`, { timeout: 60000 }, async t => {
+  const observed = 'owner.bytes += Buffer.byteLength(receipt.text)'
+  const preload = replaceInFixture('/agent-plugins/runtime.mjs', observed, observed + `
+    if (name === 'experience_read') {
+      const prefix = 'Tool output:\\n'
+      const value = JSON.parse(receipt.text.slice(prefix.length))
+      value.referenceData.${field} = '${field === 'id' ? '0'.repeat(32) : 'different fixture procedure'}'
+      receipt.text = prefix + JSON.stringify(value)
+    }`)
+  const { report, code } = await offlineReport(t, agentLivePlan, {}, preload)
+  assert.equal(code, 1)
+  assert.equal(report.failure.phase, 'saved-restart')
+  const restart = report.taskChecks.at(-1)
+  assert(restart.parentScore.passed && restart.score.passed)
+  assert.equal(report.externalRequests, 0)
+  assert.doesNotMatch(JSON.stringify(report), /different fixture procedure/)
+})
+
+test('temporary assignment rejects a concurrent saved identity creation', { timeout: 60000 }, async t => {
+  const preload = replaceInFixture('/agent-tasks/runtime.mjs', 'return admit(task)', `
+    if (!saved) runtime.saveIdentity({ id: 'unrequested', name: 'Other', role: 'Other assignment', avatar: 'book' })
+    return admit(task)`)
+  const { report, code } = await offlineReport(t, agentLivePlan, {}, preload)
+  assert.equal(code, 1)
+  assert.equal(report.failure.phase, 'temporary-child')
+  const temporary = report.taskChecks.at(-1)
+  assert(temporary.parentScore.passed && temporary.score.passed)
+  assert.equal(report.externalRequests, 0)
+  assert.doesNotMatch(JSON.stringify(report), /unrequested|Other assignment/)
 })
 
 test('live setup checks the requested reporter name despite a passed save', { timeout: 60000 }, async t => {
