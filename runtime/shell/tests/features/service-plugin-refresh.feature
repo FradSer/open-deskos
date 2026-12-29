@@ -121,3 +121,20 @@ Feature: A Service Plugin's data keeps arriving for as long as the service does
     When no newer measurement arrives for more than three minutes
     Then the Shell reports the old measurement as stale
     And a new measurement after a clock correction can restore the live state
+
+  Scenario: A clock correction cannot make an old measurement current
+    Given the Shell received a normal measurement and then several measurements dated one hour ahead
+    When the poller reports an error or disconnects
+    Then replaying the normal measurement cannot restore the live state
+    And a new measurement from the corrected clock can restore it
+    When the Shell clock reaches the time of each earlier fast measurement
+    Then replaying any of those measurements still cannot clear an error
+    And a new measurement between those times restores the live state
+
+  Scenario: A replacement listener waits for a new measurement
+    Given a service has a live reading
+    When its revision or endpoint changes
+    Then the Shell stops showing the previous reading as live
+    And it reports syncing even if it cannot resolve the new endpoint yet
+    And a new connection cannot restore it by replaying the previous measurement
+    And a new measurement restores the live state

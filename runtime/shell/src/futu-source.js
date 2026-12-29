@@ -5,6 +5,8 @@ const { isNamedPipe, isTcpEndpoint } = require('./local-channel')
 const { createServicePluginSocket } = require('./service-plugin-socket')
 
 const STALE_MS = 3 * 60 * 1000
+// Bound clock skew history even if a peer keeps publishing far-future times.
+const MAX_AHEAD_TIMES = 4096
 
 /**
  * Where a declared service actually listens. A plugin declares one endpoint: an
@@ -19,8 +21,20 @@ function resolveEndpoint(def, runtimeDir) {
   return path.join(runtimeDir, declared)
 }
 
+function acceptMeasurement(clock, updatedAt, receivedAt) {
+  // A corrected clock can produce fresh readings between earlier fast ones.
+  // Advance the cutoff as local time reaches each of those measurements.
+  while (clock.ahead.length && clock.ahead[0] <= receivedAt) clock.cutoff = clock.ahead.shift()
+  if (updatedAt <= clock.cutoff) return false
+  if (updatedAt > receivedAt) {
+    if (clock.ahead.length >= MAX_AHEAD_TIMES || updatedAt <= (clock.ahead.at(-1) ?? -1)) return false
+    clock.ahead.push(updatedAt)
+  } else clock.cutoff = updatedAt
+  return true
+}
+
 function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken = '', stateDir = '', onReject = () => {}, onRefuse = () => {}, onUpdate = (_id) => {}, now = () => Date.now() } = {}) {
-  const latest = new Map()
+  const clocks = new Map()
   const servers = new Map()
   // A refresh can be waiting for an asynchronous bind when shutdown starts.
   // Serialize every lifecycle operation so stop observes the completed start,
@@ -41,8 +55,13 @@ function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken
   function snapshot(service) {
     const def = declared()[service]
     if (!def) return { state: 'unconfigured', service }
-    const record = latest.get(service)
-    if (!record) return { state: 'syncing', service }
+    const listener = servers.get(service)
+    let endpoint
+    try { endpoint = resolveEndpoint(def, runtimeDir) } catch { endpoint = null }
+    if (!listener?.record || listener.revision !== def.revision || listener.endpoint !== endpoint) {
+      return { state: 'syncing', service }
+    }
+    const record = listener.record
     if (record.status === 'auth-required') {
       return { state: 'needs-auth', service, secrets: record.secrets || [], updatedAt: record.updatedAt }
     }
@@ -96,20 +115,21 @@ function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken
       }
       // Nothing to listen for, or already listening on exactly this declaration.
       if (servers.has(id) || endpoint === null) continue
-      let lastMeasurement = -1
-      const server = createServicePluginSocket({
+      // A replacement listener inherits the service's clock, never its reading.
+      const clock = clocks.get(id) ?? { cutoff: -1, ahead: [] }
+      clocks.set(id, clock)
+      const listener = { endpoint, revision: def.revision }
+      listener.server = createServicePluginSocket({
         endpoint,
         channelToken,
         stateDir,
         services: { [id]: { revision: def.revision } },
         onReject,
         onSnapshot(record) {
+          if (record.service !== id || servers.get(id) !== listener) return
           const receivedAt = now()
-          // A replay cannot undo a disconnect or an error. Allow a fast clock to return to local time.
-          const corrected = lastMeasurement > receivedAt && record.updatedAt <= receivedAt
-          if (!record.snapshot || record.updatedAt > lastMeasurement || corrected) {
-            if (record.snapshot) lastMeasurement = record.updatedAt
-            latest.set(record.service, { ...record, receivedAt })
+          if (!record.snapshot || acceptMeasurement(clock, record.updatedAt, receivedAt)) {
+            listener.record = { ...record, receivedAt }
           }
           onUpdate(record.service)
         },
@@ -118,15 +138,12 @@ function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken
           // record clears it. Reopening the socket is not a reading: a plugin
           // that reconnects and then stalls would otherwise put a snapshot from
           // before the outage back on the desk as live.
-          if (status.service && status.state === 'disconnected') {
-            const current = latest.get(status.service)
-            latest.set(status.service, { ...(current || {}), dropped: true })
-          }
+          if (status.service === id && status.state === 'disconnected' && listener.record) listener.record.dropped = true
         },
       })
-      servers.set(id, { server, endpoint, revision: def.revision })
+      servers.set(id, listener)
       try {
-        await server.start()
+        await listener.server.start()
       } catch (error) {
         // A bind that failed is not a running listener, so this service is taken
         // back out of the registry: keeping it there is what left the tile
@@ -144,6 +161,9 @@ function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken
     // else would ever withdraw its endpoint.
     for (const id of [...servers.keys()]) {
       if (!declaredServices[id]) await stopServer(id)
+    }
+    for (const id of clocks.keys()) {
+      if (!declaredServices[id]) clocks.delete(id)
     }
   }
 

@@ -7,7 +7,7 @@ const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 
-const { readOrCreateToken } = require('../src/local-channel')
+const { readOrCreateToken, writeHandshake } = require('../src/local-channel')
 const { createServicePluginSocket } = require('../src/service-plugin-socket')
 const { posixOnlyReason } = require('./not-ported')
 
@@ -160,21 +160,21 @@ test('an endpoint that is not a path, a pipe, or tcp is refused with a reason', 
   await assert.rejects(server.start(), /endpoint/i)
 })
 
-test('an OpenD rejection clears the live reading until a fresh snapshot arrives', { timeout: 15000 }, async t => {
-  const { createFutuSource, STALE_MS } = require('../src/futu-source')
+async function futuChannel(t, now) {
+  const { createFutuSource } = require('../src/futu-source')
   const dir = await temporaryDir(t)
   const windows = process.platform === 'win32'
   const channelToken = windows ? await readOrCreateToken({ stateDir: dir }) : ''
   const service = 'futu-poller'
   const endpoint = windows ? '\\\\.\\pipe\\odk-futu-' + crypto.randomUUID() : path.join(dir, 'futu-poller.sock')
-  let updated, now = 1000
+  const declaration = { revision: 'r1', endpoint }
+  let updated, socket
   const source = createFutuSource({
-    runtimeDir: dir, stateDir: dir, channelToken, now: () => now,
-    services: () => ({ [service]: { revision: 'r1', endpoint } }),
+    stateDir: dir, channelToken, now,
+    services: () => ({ [service]: declaration }),
     onUpdate: () => updated?.resolve(source.snapshot(service)),
   })
   await source.start()
-  const socket = net.connect(endpoint)
   t.after(async () => { socket.destroy(); await source.stop() })
   const send = record => socket.write(`${JSON.stringify({ v: 1, service, ...record })}\n`)
   const read = record => {
@@ -182,10 +182,28 @@ test('an OpenD rejection clears the live reading until a fresh snapshot arrives'
     send(record)
     return updated.promise
   }
-  if (windows) socket.write(`${JSON.stringify({ v: 1, token: channelToken })}\n`)
-  send(HELLO)
+  const connect = () => {
+    socket = net.connect(declaration.endpoint)
+    socket.resume()
+    if (windows) writeHandshake(socket, channelToken)
+    send({ ...HELLO, revision: declaration.revision })
+  }
+  const disconnect = () => new Promise(resolve => {
+    socket.once('close', resolve)
+    socket.end()
+  })
+  connect()
+  return { source, declaration, connect, disconnect, read, snapshot: () => source.snapshot(service) }
+}
+
+const reading = updatedAt => ({ type: 'data', snapshot: { ...DATA.snapshot, updatedAt } })
+
+test('an OpenD rejection clears the live reading until a fresh snapshot arrives', { timeout: 15000 }, async t => {
+  const { STALE_MS } = require('../src/futu-source')
+  let now = 1000
+  const { read, snapshot } = await futuChannel(t, () => now)
   // PollLoop timestamps the snapshot before the transport adds the envelope.
-  const data = { type: 'data', snapshot: { ...DATA.snapshot, updatedAt: now } }
+  const data = reading(now)
   assert.equal((await read(data)).state, 'live')
   const message = 'OpenD client handshake rejected'
   now += 100
@@ -195,7 +213,6 @@ test('an OpenD rejection clears the live reading until a fresh snapshot arrives'
   assert.equal(failed.snapshot, undefined)
   now += 100
   assert.deepEqual(await read(data), failed)
-  const reading = updatedAt => ({ type: 'data', snapshot: { ...DATA.snapshot, updatedAt } })
   assert.deepEqual(await read(reading(data.snapshot.updatedAt - 1)), failed)
   now += STALE_MS + 1
   const earlier = reading(now - STALE_MS - 1)
@@ -208,10 +225,68 @@ test('an OpenD rejection clears the live reading until a fresh snapshot arrives'
   const future = reading(now + 3600000)
   assert.equal((await read(future)).state, 'live')
   now += STALE_MS + 1
-  assert.equal(source.snapshot(service).error, 'stale snapshot')
+  assert.equal(snapshot().error, 'stale snapshot')
   assert.equal((await read(future)).error, 'stale snapshot')
   assert.equal((await read(reading(now))).state, 'live')
 })
+
+for (const interruption of ['error', 'disconnect']) {
+  test('a clock correction cannot replay readings after ' + interruption, { timeout: 15000 }, async t => {
+    let now = 1000
+    const { read, connect, disconnect } = await futuChannel(t, () => now)
+    const initial = reading(now)
+    const fast = reading(now + 3600000)
+    const error = { type: 'error', code: 'gateway-incompatible' }
+    assert.equal((await read(initial)).state, 'live')
+    assert.equal((await read(fast)).updatedAt, fast.snapshot.updatedAt)
+    if (interruption === 'disconnect') {
+      await disconnect()
+      connect()
+    } else await read(error)
+    now += 100
+    assert.equal((await read(initial)).state, 'unavailable')
+    assert.equal((await read(reading(now))).state, 'live')
+  })
+}
+
+test('a clock correction cannot revive fast readings when local time catches up', { timeout: 15000 }, async t => {
+  let now = 1000
+  const { read } = await futuChannel(t, () => now)
+  const ahead = [reading(now + 3600000), reading(now + 3660000)]
+  for (const fast of ahead) assert.equal((await read(fast)).updatedAt, fast.snapshot.updatedAt)
+  now += 100
+  assert.equal((await read(reading(now))).updatedAt, now)
+  for (const fast of ahead) {
+    const failed = await read({ type: 'error', code: 'gateway-incompatible' })
+    assert.deepEqual(await read(fast), failed)
+    now = fast.snapshot.updatedAt + 1
+    assert.deepEqual(await read(fast), failed)
+    assert.equal((await read(reading(now))).state, 'live')
+  }
+})
+
+for (const change of ['revision', 'endpoint']) {
+  test('a changed service ' + change + ' requires a new measurement', { timeout: 15000 }, async t => {
+    let now = 1000
+    const { declaration, source, snapshot, connect, disconnect, read } = await futuChannel(t, () => now)
+    const previous = reading(now)
+    assert.equal((await read(previous)).state, 'live')
+    if (change === 'revision') declaration.revision = 'r2'
+    else {
+      const original = declaration.endpoint
+      declaration.endpoint = 'unresolved.sock' // No runtime directory for bare names.
+      assert.equal(snapshot().state, 'syncing')
+      declaration.endpoint = original + '2'
+    }
+    assert.equal(snapshot().state, 'syncing')
+    await disconnect()
+    await source.refreshServices()
+    connect()
+    assert.equal((await read(previous)).state, 'syncing')
+    now += 100
+    assert.equal((await read(reading(now))).state, 'live')
+  })
+}
 
 test('the declared service timestamp takes precedence and malformed times are not published', async t => {
   const dir = await temporaryDir(t)
