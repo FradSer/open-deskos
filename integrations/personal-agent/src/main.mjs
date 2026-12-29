@@ -11,7 +11,7 @@ import { realpath, access } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createPersonalAgent } from './agent.mjs'
 import { record } from './recorder.mjs'
-import { transcribe, transcriptionProvider, transcriptionLanguage, transcriptionPrompt, isLoopbackUrl, isDeviceLocalStt } from './transcribe.mjs'
+import { transcribe, transcriptionProvider, transcriptionLanguage, transcriptionPrompt, transcriptionBridge, isTranscriptionEndpoint, isDeviceLocalStt } from './transcribe.mjs'
 import { PersonalAgentService } from './service.mjs'
 import { channelTokenFile, listen, personalAgentEndpoint, personalAgentControlEndpoint } from './socket.mjs'
 import { prepareHostDirectories } from './host-paths.mjs'
@@ -44,34 +44,24 @@ async function initialize(env, report, onRideUpdate, platform = process.platform
     // sends JSON instead of a multipart upload, or the other way round, is a stated
     // configuration rather than a guess made from a URL.
     const provider = transcriptionProvider(env.ODK_PERSONAL_AGENT_STT_PROVIDER)
+    // A malformed declaration must never send local audio to the cloud default.
+    voiceReport('Set ODK_STT_PORT to a decimal port from 1 to 65535. Restart the service.')
+    const bridge = transcriptionBridge(env.ODK_STT_PORT)
     voiceReport(provider === 'aliyun'
       ? 'Set ODK_PERSONAL_AGENT_STT_URL to a DashScope multimodal-generation endpoint, and ALIYUNCS_TOKEN to its bearer credential; restart service'
       : 'Set ODK_PERSONAL_AGENT_STT_URL to an HTTPS transcription endpoint, or ODK_STT_PORT for the device-local bridge; no URL credentials')
-    // A malformed declaration must never send local audio to the cloud default.
-    const sttPort = env.ODK_STT_PORT
-    if (sttPort !== undefined && (!/^\d{1,5}$/.test(sttPort) || Number(sttPort) < 1 || Number(sttPort) > 65535)) {
-      voiceReport('Set ODK_STT_PORT to a decimal port from 1 to 65535. Restart the service.')
-      throw Error('Invalid transcription port')
-    }
     const url = new URL(env.ODK_PERSONAL_AGENT_STT_URL || (provider === 'aliyun'
       ? 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
-      : sttPort ? `http://127.0.0.1:${sttPort}/inference` : 'https://api.openai.com/v1/audio/transcriptions'))
-    if (url.username || url.password || url.port === '0') throw Error('Invalid transcription URL')
-    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackUrl(url))) throw Error('Invalid transcription URL')
-    // The device-local bridge ignores a bearer, so a desk that transcribes through it needs no
-    // credential file at all. Every other endpoint still proves its credential before starting.
-    if (!isDeviceLocalStt(url)) {
-      if (provider === 'aliyun') {
-        // The cloud provider's own bearer is one device-local environment value, so
-        // a desk carries it where its other cloud credentials already live instead
-        // of restating it in a second file only this service can read.
-        voiceReport('Set ALIYUNCS_TOKEN to the Alibaba Cloud bearer credential; restart service')
-        if (!env.ALIYUNCS_TOKEN || !env.ALIYUNCS_TOKEN.trim()) throw Error('Credential missing')
-      } else {
-        voiceReport('Set ODK_PERSONAL_AGENT_STT_KEY_FILE to a readable credential file; restart service')
-        if (!env.ODK_PERSONAL_AGENT_STT_KEY_FILE) throw Error('Credential missing')
-        await access(env.ODK_PERSONAL_AGENT_STT_KEY_FILE)
-      }
+      : bridge || 'https://api.openai.com/v1/audio/transcriptions'))
+    if (!isTranscriptionEndpoint(url)) throw Error('Invalid transcription URL')
+    // A loopback proxy still uses the declared cloud provider's bearer.
+    if (provider === 'aliyun') {
+      voiceReport('Set ALIYUNCS_TOKEN to the Alibaba Cloud bearer credential; restart service')
+      if (!env.ALIYUNCS_TOKEN?.trim()) throw Error('Credential missing')
+    } else if (!isDeviceLocalStt(url)) {
+      voiceReport('Set ODK_PERSONAL_AGENT_STT_KEY_FILE to a readable credential file; restart service')
+      if (!env.ODK_PERSONAL_AGENT_STT_KEY_FILE) throw Error('Credential missing')
+      await access(env.ODK_PERSONAL_AGENT_STT_KEY_FILE)
     }
     voiceReport('Set ODK_PERSONAL_AGENT_STT_LANGUAGE to a two or three lowercase letter language code such as zh or en, or auto; restart service')
     const language = transcriptionLanguage(env.ODK_PERSONAL_AGENT_STT_LANGUAGE)

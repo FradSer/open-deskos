@@ -1,7 +1,8 @@
 # Device-local speech-to-text bridge
 
-Loopback-only transcription for the resident Personal Agent, so voice commands work without cloud STT credentials.
-A statically linked `whisper.cpp` server (`ggml-base`) listens on `127.0.0.1` (`ODK_STT_PORT`, default `17840`) as a kiosk-user service and answers OpenAI-style multipart uploads at `/inference` with `{"text": "..."}`.
+The Personal Agent can use a local `whisper.cpp` server without cloud speech credentials.
+The kiosk user service listens on `127.0.0.1`.
+The `/inference` endpoint accepts multipart audio and returns a JSON object with a `text` field.
 
 ## Install or update the bridge on the CM5
 
@@ -12,13 +13,48 @@ Run the script as root.
 bash integrations/local-stt-bridge/scripts/provision-stt-bridge.sh
 ```
 
-The script builds the server if the installed revision differs from the specified revision.
-It checks the source revision before the build.
-It verifies the checksum of a new model and keeps an installed model.
-It installs `systemd/odk-stt-bridge.service` for the kiosk user.
-It restarts the service after it replaces the server.
-It checks `/health` and loopback-only binding.
-If the sample WAV file exists, the script checks the transcript against `features/local-stt-bridge.feature`.
+The default command selects `base`.
+For the larger model, add `--model small` to each installation or update command.
+To select the default again, use `--model base`.
+The script keeps both model files after a change.
+
+The script checks the SHA-256 digest of the selected file before use.
+It builds the specified server revision only if necessary.
+It restarts the service after a change to the server, model, or unit.
+It checks the health response and the service process that owns the loopback socket.
+If the sample WAV file exists, the script verifies a [nonempty transcript](features/local-stt-bridge.feature) within 45 seconds.
+The sample request bypasses HTTP proxies.
+
+## Model selection on CM5
+
+The table shows median request times for eight synthetic Mandarin samples on the RK3588S CPU.
+The samples used the Tingting voice and lasted 2.6 to 3.9 seconds.
+The server used four threads.
+Peak memory is the maximum resident size of the server process.
+
+| Model | Optional vocabulary | `zh` | `auto` | Peak memory |
+|---|---|---:|---:|---:|
+| `base` | None | 3.66 s | 6.89 s | 254 MiB |
+| `small` | None | 13.61 s | 26.69 s | 649 MiB |
+| `small` | Operator vocabulary | 14.23 s | 27.27 s | 665 MiB |
+
+Without vocabulary, both models missed the Mandarin term for soil moisture at three speech rates.
+In each language mode, `base` matched none of the eight reference texts and `small` matched three.
+The comparison ignored punctuation, spaces, and letter case but kept differences between Chinese scripts.
+With the test vocabulary, `small` matched all eight reference texts in each language mode.
+The vocabulary included separate terms for temperature, humidity, soil, plants, air, timers, and meetings.
+The resident has no default vocabulary.
+The `large-v3-turbo-q5_0` model exceeded the 45-second deadline in both language modes on CM5.
+
+Four additional Mandarin and English samples used `small` with automatic language identification.
+Three transcripts matched without the test vocabulary and all four matched with it.
+In a separate intent check, `group/lite` selected the expected label for all 21 distinct transcripts across both sample sets.
+That check used fixed labels and did not execute tools.
+
+Use short commands.
+Check the selected vocabulary with additional commands before production use.
+These measurements do not predict the accuracy of live microphone input or the response time for long recordings.
+The deadline applies to transcription only.
 
 ## Personal Agent configuration
 
@@ -47,9 +83,6 @@ For this loopback `/inference` endpoint, `ODK_PERSONAL_AGENT_STT_LANGUAGE=auto` 
 Local transcription sends `translate=false`; it must not translate English words into another language.
 Use `zh`, not the unsupported locale tag `zh-CN`.
 
-These changes correct request semantics and output script, not proven model accuracy.
-Compare actual Chinese/English commands before upgrading the model or claiming improved recognition.
-
 After a port change, get authorization to restart both services.
 
 ## Notes
@@ -58,9 +91,4 @@ After a port change, get authorization to restart both services.
   audio encoder loads, but `language_model.rkllm` requires rknpu driver
   >= 0.9.7 while the shipped kernel carries builtin 0.9.6, and no vendor kernel
   update is available. Revisit after a firmware upgrade.
-- `whisper.cpp` base on RK3588 CPU transcribes faster than realtime
-  (~6 s wall for ~11 s of audio including model load), inside the voice
-  agent's 45 s transcription deadline.
-- The bridge holds no conversation state and never leaves the device. Keep the
-  model audible-quality expectations at short-command level; upgrade to a larger
-  `ggml` model only after measuring the deadline on real command audio.
+- The local bridge keeps no conversation state.

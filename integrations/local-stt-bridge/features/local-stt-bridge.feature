@@ -29,9 +29,37 @@ Feature: Device-local speech-to-text bridge
     And it restarts the service only after it replaces the server
     And both runs keep the existing model
 
+  Scenario: Reject an unexpected installed model
+    Given the installed model does not match the expected SHA-256 digest
+    When an authorized operator runs provisioning
+    Then provisioning fails before it changes the server or service
+    And it keeps the installed file
+
+  Scenario: An operator selects the small model for local speech
+    Given the default base model is installed
+    When an authorized operator selects the small model twice
+    Then the script verifies the selected model on both runs
+    And it changes the service to use the small model and restarts it once
+    And it keeps the base model for a later switch
+    And unsupported model names fail before installation
+
+  Scenario: Verify local speech with the same limits as the resident
+    Given a synthetic WAV file and a healthy loopback listener
+    When provisioning verifies transcription
+    Then the health and audio requests bypass HTTP proxies
+    And the sample uses automatic language detection without translation
+    And the request deadline is 45 seconds
+    And only a JSON object with non-blank text passes
+
+  Scenario: Reject a misleading health response
+    Given an HTTP service replies with an unrelated field that contains "ok"
+    When provisioning verifies the listener
+    Then it rejects the service without uploading the sample
+
   Scenario: Loopback-only exposure
     Given the bridge is provisioned as a user service
     When its listening socket is inspected
     Then it binds 127.0.0.1 only and never a wildcard or external interface
     And the Personal Agent reaches it over plain HTTP loopback without cloud credentials
     And provisioning fails if there is no matching listener
+    And a listener owned by another process cannot receive the sample

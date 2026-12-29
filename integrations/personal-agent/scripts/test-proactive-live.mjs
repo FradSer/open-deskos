@@ -2,9 +2,9 @@ import { checkedLivePayload } from '../tests/helpers/agent-live-contract.mjs'
 // Live Pi acceptance with a private, temporary resident and synthetic source ports.
 // No microphone, real connector, owner file or execution tool is available here.
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { openLiveData } from '../tests/helpers/live-data.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -45,9 +45,8 @@ const pluginTimeoutMs = generationDeadlineMs(process.env.ODK_AGENT_PLUGIN_TIMEOU
 const output = process.env.ODK_PROACTIVE_LIVE_OUTPUT || await mkdtemp(join(tmpdir(), 'proactive-report-'))
 await mkdir(output, { recursive: true, mode: 0o700 })
 const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'pa-')))
-const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\odk-proactive-' + randomUUID() : join(stateDir, 'data.sock')
 const ordinary = process.env.ODK_JEV_PROVIDER === 'disabled'
-const env = { ODK_DATA_SOCKET: socketPath, ODK_JEV_PROVIDER: ordinary ? 'disabled' : 'typesafe', TYPESAFE_API_KEY: process.env.TYPESAFE_API_KEY,
+const env = { ODK_JEV_PROVIDER: ordinary ? 'disabled' : 'typesafe', TYPESAFE_API_KEY: process.env.TYPESAFE_API_KEY,
   ODK_AGENT_PLUGIN_TIMEOUT_MS: String(pluginTimeoutMs),
   ODK_PROACTIVE_GENERATION_TIMEOUT_MS: process.env.ODK_PROACTIVE_GENERATION_TIMEOUT_MS ?? '60000' }
 const report = { synthetic: true, pluginTimeoutMs, externalActions: 0, requests: 0, classifications: 0, scenarios: [], passed: false }
@@ -65,24 +64,7 @@ const readings = {
   weather: { temperatureC: 37 },
   [calendar]: { coverageStart: instant(-1), coverageEnd: instant(8), events: [event('meeting', 1), event('occupied', 2.5)] },
 }
-let row, agent, watch
-const server = createServer(socket => {
-  let data = ''
-  socket.setEncoding('utf8')
-  socket.on('error', () => {})
-  socket.on('data', chunk => {
-    data += chunk
-    if (data.length > 4096) return socket.destroy()
-    if (!data.includes('\n')) return
-    try {
-      const { command, id, readingId } = JSON.parse(data)
-      if (command !== 'read' || !Object.hasOwn(readings, readingId)) return socket.destroy()
-      row.readings++
-      const reading = { id: readingId, kind: 'service', state: 'live', value: { ...readings[readingId], asOf: new Date().toISOString() } }
-      socket.end(JSON.stringify({ v: 1, ok: true, id, reading }) + '\n')
-    } catch { socket.destroy() }
-  })
-})
+let row, agent, watch, server
 
 // The connector schema, private observer and proposal source are the production adapters.
 const mail = createGmailTools({
@@ -305,7 +287,16 @@ async function run(name) {
 }
 
 try {
-  await new Promise((resolve, reject) => server.once('error', reject).listen(socketPath, resolve))
+  server = await openLiveData(stateDir, {
+    list: () => [],
+    read(id) {
+      if (!row || !Object.hasOwn(readings, id)) return { ok: false, error: 'unknown-reading' }
+      row.readings++
+      return { ok: true, reading: { id, kind: 'service', state: 'live', value: { ...readings[id], asOf: new Date().toISOString() } } }
+    },
+  })
+  Object.assign(env, server.env)
+  Object.assign(process.env, server.env)
   agent = await createPersonalAgent({ stateDir, model: process.env.ODK_PERSONAL_AGENT_MODEL, env,
     personal: { profile: 'personal', skillPaths: [], memoryFile: join(stateDir, 'memory.json'),
       agentPlugins: { enabled: ['intent'], autoLearn: false } } }, { createRuntime, createSession,
@@ -333,8 +324,7 @@ try {
 } catch { report.failure = 'setup' }
 finally {
   try { await agent?.close() } finally {
-    await new Promise(resolve => server.close(resolve))
-    await rm(stateDir, { force: true, recursive: true })
+    try { await server?.close() } finally { await rm(stateDir, { force: true, recursive: true }) }
   }
   if (corpus && report.passed && frames.length === cases.length) {
     await writeFile(join(output, 'corpus.json'), JSON.stringify({ frames }), { mode: 0o600, flag: 'wx' })

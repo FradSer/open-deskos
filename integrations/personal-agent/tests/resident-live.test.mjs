@@ -50,19 +50,45 @@ test('voice checks declare a credential-free local WAV upload only for an explic
     return Response.json({ text: '土壤湿度' })
   }, { ALIYUNCS_TOKEN: 'offline-only' })
   assert.equal(result, '土壤湿度')
+  const prompt = '  Cedar, Juniper  '
+  const local = await voiceConfig({ ODK_PERSONAL_AGENT_STT_URL: url, ODK_PERSONAL_AGENT_STT_PROMPT: prompt })
+  await transcribe(file, local, undefined, async (address, { body }) => {
+    assert.equal(address, url)
+    assert.equal(body.get('prompt'), prompt)
+    return Response.json({ text: 'sample' })
+  })
+  assert.deepEqual(await voiceConfig({ ODK_PERSONAL_AGENT_STT_URL: url, ODK_PERSONAL_AGENT_STT_PROMPT: '' }), config)
+  assert.deepEqual(await voiceConfig({ ODK_PERSONAL_AGENT_STT_PROMPT: prompt }), await voiceConfig({}))
+  await assert.rejects(voiceConfig({ ODK_PERSONAL_AGENT_STT_URL: url, ODK_PERSONAL_AGENT_STT_PROMPT: prompt.repeat(100) }),
+    { message: 'Invalid transcription prompt' })
   assert.deepEqual(await voiceConfig({ ODK_PERSONAL_AGENT_STT_URL: 'http://[::1]/inference', ODK_PERSONAL_AGENT_STT_MODEL: 'local' }),
     { provider: 'openai', language: 'zh', model: 'local', url: 'http://[::1]/inference' })
   assert.deepEqual(await voiceConfig({}), { provider: 'aliyun', language: 'zh',
     url: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation' })
-  for (const invalid of ['', 'https://example.invalid/inference', 'http://localhost/data',
+  for (const invalid of ['', 'https://example.invalid/inference', 'http://localhost/data', 'http://127.0.0.1:0/inference',
     'http://operator:private@localhost/inference', url + '?secret=private', url + '#private']) {
     await assert.rejects(voiceConfig({ ODK_PERSONAL_AGENT_STT_URL: invalid }), /Invalid local transcription URL/)
   }
 })
 
-// Stub only HTTP. Exercise the resident, its tool authorization and the actual Intent store.
-function offlineIntent() {
-  const scripts = [
+test('voice checks honor the resident bridge port and reject invalid declarations before upload', async () => {
+  const { voiceConfig } = await import('../scripts/test-resident-live.mjs')
+  for (const port of ['1', '01784', '65535']) {
+    const url = `http://127.0.0.1:${Number(port)}/inference`
+    assert.deepEqual(await voiceConfig({ ODK_STT_PORT: port }), await voiceConfig({ ODK_PERSONAL_AGENT_STT_URL: url }))
+  }
+  const explicit = { ODK_PERSONAL_AGENT_STT_URL: 'http://[::1]:17841/inference' }
+  assert.deepEqual(await voiceConfig({ ...explicit, ODK_STT_PORT: '17840' }), await voiceConfig(explicit))
+  for (const port of ['0', '00000', '65536', '99999', 'not-a-port', '']) {
+    await assert.rejects(voiceConfig({ ODK_STT_PORT: port }), { message: 'Invalid transcription port' })
+    await assert.rejects(voiceConfig({ ...explicit, ODK_STT_PORT: port }), { message: 'Invalid transcription port' })
+  }
+})
+
+// Stub only HTTP. Exercise the resident, its tool authorization and the actual stores.
+function offlineResident() {
+  const reading = process.env.TEST_READING
+  const scripts = reading ? [null] : [
     'text(await tools.intent_save({wish:"浇水",condition:"每天提醒",at:"09:15",timeZone:"Asia/Shanghai",memoryKeys:[],observations:[]}))',
     'text(await tools.intent_list({}))',
     'const {id,revision}=JSON.parse(await tools.intent_list({})).intents[0];text(await tools.intent_mute({id,revision}))',
@@ -73,32 +99,59 @@ function offlineIntent() {
       change: { type: 'choice', choice: 'approve', confidence: 1, probabilities: { approve: 1, reject: 0, unclear: 0 } },
     } })
     if (String(url) !== 'https://example.invalid/v1/chat/completions') throw Error('Unexpected endpoint')
-    const code = body.tools?.length && body.messages.at(-1).role !== 'tool' && scripts.shift()
-    const raw = JSON.stringify(body.messages.findLast(message => message.role === 'user').content)
-    const content = body.tools?.length ? '09:15' : raw.includes('questions')
-      ? JSON.stringify({ answers: { change: { type: 'choice', choice: 'approve', confidence: 1 } } })
-      : JSON.stringify({ tools: ['intent_save', 'intent_list', 'intent_mute'] })
-    const delta = code ? { tool_calls: [{ index: 0, type: 'function', id: 'call-' + scripts.length,
-      function: { name: 'codemode', arguments: JSON.stringify({ code }) } }] } : { content }
+    const call = body.tools?.length && body.messages.at(-1).role !== 'tool' && scripts.length
+    let delta
+    if (call) {
+      const code = scripts.shift()
+      delta = { tool_calls: [{ index: 0, type: 'function', id: 'call-' + scripts.length,
+        function: reading ? { name: 'odk_data', arguments: JSON.stringify({ id: reading }) }
+          : { name: 'codemode', arguments: JSON.stringify({ code }) } }] }
+    } else if (body.tools?.length) {
+      delta = { content: reading ? process.env.TEST_PERCENTAGE : '09:15' }
+    } else if (reading) {
+      delta = { content: JSON.stringify(scripts.length ? { tools: ['odk_data'] } : {
+        status: 'passed', summary: 'Checked', checks: [{ requirement: 'Read', scope: 'completion', status: 'passed',
+          evidence: [{ id: 'tool-1', quote: reading === 'plant.soil' ? '37' : 'null' }] }],
+      }) }
+    } else {
+      const raw = JSON.stringify(body.messages.findLast(message => message.role === 'user').content)
+      delta = { content: raw.includes('questions')
+        ? JSON.stringify({ answers: { change: { type: 'choice', choice: 'approve', confidence: 1 } } })
+        : JSON.stringify({ tools: ['intent_save', 'intent_list', 'intent_mute'] }) }
+    }
     const chunk = { id: 'synthetic', object: 'chat.completion.chunk', created: 0, model: body.model,
-      choices: [{ index: 0, delta, finish_reason: code ? 'tool_calls' : 'stop' }] }
+      choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] }
     return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
   }
 }
 
-test('the full Intent check uses the selected judge for both changes', t => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'intent-')))
+function offlineCheck(t, scenario) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'resident-')))
   t.after(() => rmSync(dir, { force: true, recursive: true }))
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({ defaultProvider: 'synthetic', defaultModel: 'group/test', retry: { enabled: false } }))
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { synthetic: { api: 'openai-completions',
     baseUrl: 'https://example.invalid/v1', apiKey: 'offline-only', models: [{ id: 'group/test' }] } } }))
+  return extra => spawnSync(process.execPath,
+    ['--import', 'data:text/javascript,' + encodeURIComponent('(' + offlineResident.toString() + ')()'), cli, '--live', scenario], {
+      encoding: 'utf8', timeout: 24000, env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, PI_OFFLINE: '1',
+        TYPESAFE_API_KEY: 'offline-only', PI_CODING_AGENT_DIR: dir, ...extra },
+    })
+}
+
+test('completion requires the requested sensor even when the model guesses the value and cites null', t => {
+  const run = offlineCheck(t, 'completion')
+  for (const [id, answer, expected] of [['plant.soil', '37%', true], ['plant.soil', '137%', false], ['missing.id', '37%', false]]) {
+    const result = run({ TEST_READING: id, TEST_PERCENTAGE: answer })
+    assert.equal(result.status, expected ? 0 : 1, result.stdout)
+    assert.equal(JSON.parse(result.stdout).passed, expected)
+  }
+})
+
+test('the full Intent check uses the selected judge for both changes', t => {
+  const run = offlineCheck(t, 'intent')
   for (const extra of [{ ODK_JEV_PROVIDER: 'disabled', ODK_AGENT_PLUGIN_TIMEOUT_MS: '180000' }, {},
     { JEV_DOWN: '1' }, { ODK_TOOL_ANALYSIS_TIMEOUT_MS: '999' }, { ODK_AGENT_PLUGIN_TIMEOUT_MS: '180001' }]) {
-    const result = spawnSync(process.execPath,
-      ['--import', 'data:text/javascript,' + encodeURIComponent('(' + offlineIntent.toString() + ')()'), cli, '--live', 'intent'], {
-        encoding: 'utf8', timeout: 24000, env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, PI_OFFLINE: '1',
-          TYPESAFE_API_KEY: 'offline-only', PI_CODING_AGENT_DIR: dir, ...extra },
-      })
+    const result = run(extra)
     const invalidTimeout = extra.ODK_TOOL_ANALYSIS_TIMEOUT_MS || extra.ODK_AGENT_PLUGIN_TIMEOUT_MS === '180001'
     assert.equal(result.status, extra.JEV_DOWN || invalidTimeout ? 1 : 0, result.stdout)
     const report = JSON.parse(result.stdout)

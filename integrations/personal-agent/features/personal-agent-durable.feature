@@ -423,6 +423,14 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And missing references stop the check without starting a provider call
     And the host never runs commands from the verification configuration
 
+  Scenario: Resident and proactive checks use an isolated Data Link
+    Given a temporary desk on Unix or Windows
+    When the live checks start the Shell Data Link
+    Then they use a private Unix socket or a unique Windows named pipe
+    And Windows refuses an incorrect token before the synthetic registry receives a request
+    And each check uses only its temporary channel file and application endpoint
+    And the Data Link refuses new requests after cleanup
+
   Scenario: Live verification records the result of the owner turn
     Given a temporary desk has synthetic readings, applications and a generated speech sample
     When the operator enables live verification
@@ -430,6 +438,29 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And each tool check requires a host receipt and a matching result
     And the report excludes private prompts, provider output and credentials
     And the temporary desk cannot access an owner channel or a real microphone
+
+  Scenario: A guessed value cannot replace a successful sensor read
+    Given the temporary desk exposes only the plant soil reading
+    When the model reads an unknown identifier but replies with the expected percentage
+    Then the voice and completion checks must reject that read
+    And quoting a null result cannot make the completion check pass
+    And the measured percentage must match a whole number in the reply
+
+  Scenario: Live speech verification isolates local recognition context
+    Given the operator supplies a recognition prompt for a loopback transcription server
+    When the resident verifies the synthetic sample
+    Then it sends that prompt unchanged only to the selected local server
+    And an empty prompt adds no vocabulary
+    And an oversized prompt fails without exposing its content
+    And the cloud verification case never receives the local prompt
+
+  Scenario: Live speech verification respects the local bridge port
+    Given the operator sets a bridge port for the resident
+    When the operator runs the synthetic voice check
+    Then the check uses the same loopback address as the resident
+    And an explicit local URL takes precedence over a valid port
+    And an invalid port stops the check before any cloud request
+    And both speech transports reject port zero before reading a recording
 
   Scenario: A deletion receipt distinguishes an absent note from a removed note
     Given an owner saves a named note

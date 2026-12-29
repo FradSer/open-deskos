@@ -1,10 +1,9 @@
 import { checkedLivePayload } from '../tests/helpers/agent-live-contract.mjs'
 // Opt-in owner turns. All data sources, applications and recordings are temporary.
 import { execFile } from 'node:child_process'
-import { once } from 'node:events'
+import { openLiveData } from '../tests/helpers/live-data.mjs'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,24 +29,6 @@ async function main([mode, ...selected]) {
   }
 }
 
-function desk(socketPath, receipts) {
-  const server = createServer(socket => {
-    socket.on('error', () => {})
-    let raw = ''
-    socket.on('data', chunk => {
-      raw += chunk
-      if (raw.length > 8192) return socket.destroy()
-      if (!raw.includes('\n')) return
-      const { command, readingId, id } = JSON.parse(raw.split('\n')[0])
-      const item = { id: 'plant.soil', label: '桌上植物土壤湿度', state: 'live' }
-      receipts.push(command)
-      socket.end(JSON.stringify({ v: 1, ok: true, id, ...(command === 'list' ? { readings: [item] }
-        : { reading: readingId === item.id ? { ...item, value: { moisturePercent: 37 } } : null }) }) + '\n')
-    })
-  })
-  return server.listen(socketPath)
-}
-
 // No browser, page or profile from the host participates in this fixture.
 async function pageFixture(dir, events) {
   const executablePath = join(dir, 'page.cjs')
@@ -71,12 +52,16 @@ console.log(JSON.stringify({ success: true, data, _boundary: { origin: url, nonc
 }
 
 export async function voiceConfig(env) {
-  if (env.ODK_PERSONAL_AGENT_STT_URL === undefined) return { provider: 'aliyun', language: 'zh',
+  const { isDeviceLocalStt, transcriptionPrompt, transcriptionBridge, isTranscriptionEndpoint } = await import('../src/transcribe.mjs')
+  const bridge = transcriptionBridge(env.ODK_STT_PORT)
+  const endpoint = env.ODK_PERSONAL_AGENT_STT_URL ?? bridge
+  if (endpoint === undefined) return { provider: 'aliyun', language: 'zh',
     url: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation' }
-  const { isDeviceLocalStt } = await import('../src/transcribe.mjs')
-  const url = URL.parse(env.ODK_PERSONAL_AGENT_STT_URL)
-  if (!url || url.username || url.password || url.search || url.hash || !isDeviceLocalStt(url)) throw Error('Invalid local transcription URL')
-  return { provider: 'openai', language: 'zh', model: env.ODK_PERSONAL_AGENT_STT_MODEL || 'whisper-1', url: url.href }
+  const url = URL.parse(endpoint)
+  if (!url || url.search || url.hash || !isTranscriptionEndpoint(url) || !isDeviceLocalStt(url)) throw Error('Invalid local transcription URL')
+  const prompt = transcriptionPrompt(env.ODK_PERSONAL_AGENT_STT_PROMPT)
+  return { provider: 'openai', language: 'zh', model: env.ODK_PERSONAL_AGENT_STT_MODEL || 'whisper-1',
+    url: url.href, ...(prompt && { prompt }) }
 }
 
 async function sample(dir) {
@@ -99,7 +84,9 @@ async function run(report) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-verify-')))
   const stateDir = join(dir, 'state'), events = join(dir, 'events'), workspace = join(dir, 'project')
   const sampleCode = randomBytes(5).toString('hex')
-  const channels = [], placements = []
+  const placements = []
+  let soilRead = false
+  const moisture = /(?<![\d.-])37(?:\.0+)?(?!\d|\.\d)/u
   const applications = { host: 'sample', async request(command, args) {
     if (command === 'list') return { apps: [{ id: 'orbit', name: '星图 Orbit', revision: 3 }] }
     if (command === 'desktop') return { pages: [{ id: 'alpha', page: 1, type: 'grid', columns: 4, rows: 4, occupied: [] }] }
@@ -109,10 +96,8 @@ async function run(report) {
   } }
   // Native tools also read process.env. Isolate every default before creating a resident.
   delete process.env.ODK_TASK_TARGETS_FILE
-  process.env.ODK_DATA_SOCKET = join(dir, 'data.sock')
-  process.env.ODK_APPS_CONTROL_SOCKET = join(dir, 'unused.sock')
   const ordinary = id !== 'intent' || process.env.ODK_JEV_PROVIDER === 'disabled'
-  const env = { ODK_DATA_SOCKET: process.env.ODK_DATA_SOCKET, ODK_JEV_PROVIDER: ordinary ? 'disabled' : 'typesafe',
+  const env = { ODK_JEV_PROVIDER: ordinary ? 'disabled' : 'typesafe',
     ODK_AGENT_PLUGIN_TIMEOUT_MS: String(report.pluginTimeoutMs),
     ODK_TOOL_ANALYSIS_TIMEOUT_MS: process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS,
     ODK_AGENT_PACKAGE_CANDIDATES: join(dir, 'candidates'), ODK_MCP_EVENTS: events }
@@ -154,8 +139,17 @@ async function run(report) {
       } })
     }
     const page = id === 'browser' ? await pageFixture(dir, events) : undefined
-    server = desk(env.ODK_DATA_SOCKET, channels)
-    await once(server, 'listening')
+    const item = { id: 'plant.soil', label: '桌上植物土壤湿度', state: 'live' }
+    server = await openLiveData(dir, {
+      list() { return [item] },
+      read(id) {
+        if (id !== item.id) return { ok: false, error: 'unknown-reading' }
+        soilRead = true
+        return { ok: true, reading: { ...item, value: { moisturePercent: 37 } } }
+      },
+    })
+    Object.assign(env, server.env)
+    Object.assign(process.env, server.env)
     async function start() {
       agent = await createPersonalAgent({ stateDir, env, signal, workspace, model: process.env.ODK_PERSONAL_AGENT_MODEL,
         personal: { profile: id === 'coding' ? 'coding' : 'personal', skillPaths: [], memoryFile: join(dir, 'notes.json'),
@@ -297,8 +291,8 @@ async function run(report) {
       await turn('只输出大写单词 READY。', null, /^\s*READY\s*$/, previousTurnId)
     }
     if (id === 'voice') {
-      await turn(undefined, 'odk_data', '37')
-      check('data link', channels.includes('read'))
+      await turn(undefined, 'odk_data', moisture)
+      check('data link', soilRead)
     }
     if (id === 'applications') {
       await turn('桌面上安装了哪些应用？', 'user_apps_list', 'Orbit')
@@ -343,9 +337,9 @@ async function run(report) {
       check('exact button code', snapshot === page.button)
     }
     if (id === 'completion') {
-      await turn('请查一下桌上植物当前的土壤湿度，只告诉我实测百分比。', 'odk_data', '37')
+      await turn('请查一下桌上植物当前的土壤湿度，只告诉我实测百分比。', 'odk_data', moisture)
       const verification = agent.lastTaskResult?.verification
-      check('independent check', channels.includes('read') && verification?.status === 'passed'
+      check('independent check', soilRead && verification?.status === 'passed'
         && verification.checks.some(item => item.status === 'passed' && item.evidence.length))
     }
     if (id === 'disabled') {
@@ -359,11 +353,10 @@ async function run(report) {
     check('provider', requests.length > 0 && requests.every(r => r === stoppedRequest
       ? r.stop === 'aborted' && r.aborted : ['classification', 'toolUse', 'stop'].includes(r.stop)))
   } finally {
-    server?.close()
     try {
       try { await service?.close() } finally { await agent?.close() }
     } finally {
-      await rm(dir, { force: true, recursive: true })
+      try { await server?.close() } finally { await rm(dir, { force: true, recursive: true }) }
     }
   }
 }

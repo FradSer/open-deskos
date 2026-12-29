@@ -35,6 +35,12 @@ Feature: Declared Aliyun/Qwen cloud transcription
     And a configured ODK_PERSONAL_AGENT_STT_KEY_FILE is not read and not sent on this transport
     And a missing or blank token fails with the missing credential error before any request
 
+  Scenario: A loopback proxy does not change the cloud credential requirement
+    Given the host declares aliyun with a loopback URL that ends in /inference
+    When the Agent starts without ALIYUNCS_TOKEN
+    Then voice is unavailable and the Agent can still answer text
+    And the voice diagnostic identifies the missing token
+
   Scenario: Provider language codes are sent unchanged
     Given ODK_PERSONAL_AGENT_STT_LANGUAGE is a two or three lowercase letter language code
     When captured audio is sent to the cloud provider
