@@ -189,9 +189,9 @@ Private judgments and recommendation generation use isolated memory stores.
 The [bot guide](docs/AGENT_TASKS.md#bot-conversations) describes direct messages, assignments, and discussion rooms.
 Hosted Pi retains its task-control protocol and Console history positions.
 The [runtime contract](docs/CONTRACT.md#durable-runtime) owns storage, legacy context, recovery authority, and provider tool visibility.
-The [Mem0 contract](docs/CONTRACT.md#mem0-setup) gives configuration, scope, and migration instructions.
+The [SAG2 contract](docs/CONTRACT.md#sag2-memory) describes retrieval, access and storage.
 The [memory evaluation](docs/MEMORY_EVALUATION.md) gives the public dataset test and its limits.
-The [design research](docs/PERSONAL_AGENT_RESEARCH.md) records 24 surveyed repositories, Pi integration choices, and remaining host acceptance.
+The [design research](docs/PERSONAL_AGENT_RESEARCH.md) describes the repository survey, Pi integration choices, and remaining host acceptance.
 Read its [SSH acceptance procedure](docs/PERSONAL_AGENT_RESEARCH.md#ssh-acceptance) to test the isolated real SSH transport.
 Project settings are untrusted; only the operator agent directory supplies session configuration.
 The [tool selection contract](docs/CONTRACT.md#tool-selection) defines the current tools and their access limits.
@@ -216,7 +216,7 @@ Set `ODK_PERSONAL_AGENT_STT_PROMPT` to provide up to 1,024 UTF-16 code units of 
 An empty value omits the prompt.
 The provider receives the exact configured text.
 Restart the service after configuration changes.
-The local mapping to `initial_prompt` follows [whisper.cpp v1.8.2 server source](https://github.com/ggml-org/whisper.cpp/blob/v1.8.2/examples/server/server.cpp#L551-L553).
+The [whisper.cpp v1.9.6 server](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/examples/server/server.cpp#L571-L574) reads `prompt` and sets [`initial_prompt`](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/examples/server/server.cpp#L955).
 
 The resident validates the complete transcript and trims surrounding whitespace.
 It preserves the original characters, punctuation, and internal line breaks.

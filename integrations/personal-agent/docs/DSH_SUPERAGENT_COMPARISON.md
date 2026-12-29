@@ -72,7 +72,7 @@ This is the largest design difference. Upstream puts team policy in editable tex
 
 Upstream defines no persistent owner memory entity. `src/core/memory.ts` supplies in-memory repositories for domain tests (`docs/007-architecture.md:314`). Cross-Source identity mapping is prompt text (`docs/001-domain.md:39`). Completion relies on structured worker Reports, Ticket stages, and human review. The prompt says a draft is unfinished and a UI change without a real screenshot is not ready (`docs/004-prompts.md:85`).
 
-See the [memory contract](CONTRACT.md#mem0-setup) for current Personal Agent storage.
+See the [memory contract](CONTRACT.md#sag2-memory) for current Personal Agent storage.
 A zero-tool verifier checks bounded tool receipts from the host.
 Automatic learning requires a passed completion check and validated receipt citations.
 The [plugin contract](AGENT_PLUGINS.md) defines the completion and learning rules.

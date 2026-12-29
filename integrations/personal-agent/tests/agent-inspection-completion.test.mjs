@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { createAgentPluginRuntime } from '../src/agent-plugins/runtime.mjs'
-import { fixtureExperience } from './fixtures/mem0.mjs'
+import { fixtureExperience } from './fixtures/sag2.mjs'
 import { assistant, fixtureModel } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 

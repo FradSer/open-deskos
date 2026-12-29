@@ -1056,3 +1056,9 @@ Feature: Independent resident Personal Agent
     When the check exits after success or failure
     Then the temporary profile is removed
     And only the requested captures remain in the output directory
+
+  Scenario: Routine acceptance checks the resident's complete SAG2 notebook
+    Given a Gmail or Weather routine runs in a private test directory
+    When the check verifies that saving the routine did not edit the owner's notes
+    Then it compares every current SAG2 note with the expected names and values
+    And a missing database or an unexpected note fails the check even if a legacy file is empty

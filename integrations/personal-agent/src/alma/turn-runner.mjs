@@ -145,7 +145,7 @@ function responseSnapshots(onSnapshot) {
           if (event.message.stopReason === 'stop' && getFinalResponseText(event.message).trim()) completed.length = 0
           // Never retain thinking, arguments or the contents of a tool result.
           for (const part of event.message.content) {
-            if (part.type === 'text') completed.push({ type: 'text', text: part.text })
+            if (part.type === 'text') completed.push({ type: 'text', text: part.text, textSignature: part.textSignature })
             else if (part.type === 'toolCall') completed.push({ type: 'toolCall' })
           }
           committed = getFinalResponseText({ content: completed })

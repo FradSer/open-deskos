@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { mkdtemp, realpath, writeFile, readFile, rm, symlink, chmod, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fixtureNotes } from './fixtures/mem0.mjs';
+import { fixtureNotes } from './fixtures/sag2.mjs';
 import { loadPersonalConfig } from '../src/personal-config.mjs';
 import { createPersonalTools } from '../src/personal-tools.mjs';
 
@@ -33,7 +33,7 @@ test('Given current-turn permission When replayed concurrently or through quoted
   assert.equal(await memory.read(), '{"note":"tea"}');
 });
 
-test('Given bounded memory When oversized mutation fails Then the Mem0 note remains exact', async (t) => {
+test('Given bounded memory When oversized mutation fails Then the SAG2 note remains exact', async (t) => {
   const dir = await fixture(t);
   const file = join(dir, 'MEMORY.json');
   const memory = fixtureNotes(file);

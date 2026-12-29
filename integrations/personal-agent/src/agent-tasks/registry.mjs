@@ -1,43 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, lstatSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { checkProactivePath, openProactiveTemporary } from '../proactive-private.mjs'
-import { ACTIVE, TASK, boundedHistory, now, pendingVerification, privateDirectory,
+import { openPrivateDatabase, transaction } from '../private-sqlite.mjs'
+import { ACTIVE, TASK, boundedHistory, now, pendingVerification,
   readLegacyDirect, readLegacyRegistry, validateHistory, validateState } from './records.mjs'
 
 // Adapted from Alma's bot registry. Profiles, direct threads, and room
 // membership have separate identities. Model context stays in Pi Durable.
-function openDatabase(directory) {
-  privateDirectory(directory)
-  const file = join(directory, 'bots.sqlite')
-  for (const suffix of ['', '-journal', '-wal', '-shm']) {
-    const path = file + suffix
-    let info
-    try { info = lstatSync(path) } catch (error) {
-      if (error.code !== 'ENOENT') throw error
-      if (!suffix) closeSync(openProactiveTemporary(file))
-      continue
-    }
-    if (!info.isFile() || info.nlink !== 1 || realpathSync(path) !== path || (process.platform !== 'win32'
-      && (info.uid !== process.getuid() || (info.mode & 0o077)))) throw Error('Unsafe bot registry')
-    checkProactivePath(path)
-  }
-  return new DatabaseSync(file)
-}
-
-function transaction(db, action) {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const result = action()
-    db.exec('COMMIT')
-    return result
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
-  }
-}
-
 // Keep the old files inert. A failed import cannot publish a partial registry.
 function install(db, directory) {
   const previous = readLegacyRegistry(directory)
@@ -62,7 +29,7 @@ function install(db, directory) {
 }
 
 export function openBotRegistry(directory) {
-  const db = openDatabase(directory)
+  const db = openPrivateDatabase(directory, 'bots.sqlite')
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL')
     const version = db.prepare('PRAGMA user_version').get().user_version

@@ -5,12 +5,13 @@ const { spawn } = require('node:child_process')
 const { once } = require('node:events')
 const { createInterface } = require('node:readline')
 const { createRequire } = require('node:module')
-const { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } = require('node:fs/promises')
+const { lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { integrationPath, integrationURL } = require('./repo-root')
 const { createPersonalAgentClient } = require('../../src/personal-agent-client')
 const { personalAgentService } = require('./personal-agent-service')
+const { assertRoutineNotes } = require('./routine-notes')
 const { randomUUID } = require('node:crypto')
 
 const ownerText = '请保存为我的关注规则：工作日 9:00–18:00，每 15 分钟检查一次 Gmail 的「工作」标签。发现需要我处理的新邮件，就在 Personal Agent 对话列表里提醒我一次，并给一个下一步。'
@@ -31,9 +32,10 @@ async function verifyGmailRoutine() {
   assert.ok(release && process.env.ODK_MCP_GMAIL_CREDENTIALS_FILE, 'Set the private Gmail credential path and test email release path')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-gr-')))
   const state = join(root, 'state')
-  const agentState = join(state, 'odk-personal-agent', 'personal-agent')
-  const config = join(root, 'personal.json'), memoryFile = join(root, 'memory.json')
-  const routine = join(agentState, ROUTINE_FILENAME), checkpoint = join(state, 'odk-personal-agent', 'proactive', 'state.json')
+  const stateDir = join(state, 'odk-personal-agent')
+  const agentState = join(stateDir, 'personal-agent')
+  const config = join(root, 'personal.json')
+  const routine = join(agentState, ROUTINE_FILENAME), checkpoint = join(stateDir, 'proactive', 'state.json')
   const clock = join(root, 'clock.json'), trace = join(root, 'requests.jsonl')
   const node = process.env.ODK_TEST_NODE || process.execPath
   const env = { ...process.env, XDG_RUNTIME_DIR: root, XDG_STATE_HOME: state, ODK_CONFIG_DIR: root,
@@ -93,15 +95,7 @@ async function verifyGmailRoutine() {
   }
   try {
     await setClock(weekday + 'T08:59:00+08:00')
-    await Promise.all([
-      writeFile(config, JSON.stringify({ profile: 'personal', memoryFile, agentPlugins: { enabled: ['intent', 'catalog', 'mcp'] } }), { mode: 0o600 }),
-      writeFile(memoryFile, '{}', { mode: 0o600 }),
-    ])
-    if (env.ODK_PERSONAL_AGENT_MEM0_CONFIG && env.ODK_INTENT_E2E_MEM0_CACHE) {
-      const mem0 = join(agentState, 'mem0')
-      await mkdir(mem0, { recursive: true, mode: 0o700 })
-      await cp(env.ODK_INTENT_E2E_MEM0_CACHE, join(mem0, 'embedding-cache'), { recursive: true, verbatimSymlinks: true })
-    }
+    await writeFile(config, JSON.stringify({ profile: 'personal', agentPlugins: { enabled: ['intent', 'catalog', 'mcp'] } }), { mode: 0o600 })
     const { openAgentCatalog } = await import(integrationURL('personal-agent/src/agent-catalog/catalog.mjs'))
     const { createGmailManifest } = await import(integrationURL('gmail/src/manifest.mjs'))
     const catalog = await openAgentCatalog(join(agentState, 'packages'))
@@ -139,7 +133,7 @@ async function verifyGmailRoutine() {
     assert.match(source.binding.labelId, /^Label_/)
     assert.equal(entry.then.type, 'suggestion')
     assert.match(await readFile(routine, 'utf8'), /^version: 2\nentries:\n/)
-    assert.deepEqual(await readJSON(memoryFile), {})
+    await assertRoutineNotes(stateDir, {})
     assert.equal(await requests('gmail_labels', 200), 1)
     assert.equal(await requests('gmail_history'), 0)
     report('routine-saved', { model, when: entry.when, label: source.selection.name, routineFile: ROUTINE_FILENAME, release })
@@ -212,6 +206,7 @@ async function verifyGmailRoutine() {
     await pause(1500)
     assert.equal(await requests('gmail_history'), checked)
     assert.equal(pending().length, 0)
+    await assertRoutineNotes(stateDir, {})
     report('passed', { model, gmailHistoryReads: checked, modelRequests: await requests('model', 200), paused: true })
   } catch (error) {
     const lastSlot = routineId ? (await progress(routineId).catch(() => undefined))?.slot : undefined

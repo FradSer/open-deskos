@@ -1,4 +1,10 @@
 Feature: Personal Agent delegates general tasks to DeskOS child agents
+  Scenario: A delegated report follows a requested template
+    Given a worker has obtained the required evidence
+    When the next model step can deliver the answer
+    Then the worker must fill the requested template once and omit the example
+    And it must disclose missing evidence instead of guessing a value
+
   Scenario: One registry links bots to stable direct conversations
     Given a saved identity, an assigned task, and a direct conversation in the previous store
     When the resident upgrades and reopens its private registry
@@ -342,6 +348,16 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     When the operator previews the checks
     Then the plan lists the selected paths and their call limits
     And the check opens no account, conversation or gateway
+
+  Scenario: Verify all delegation paths with one private Pi model
+    Given a private Pi directory selects one declared chat model with a literal test key
+    When the operator starts the configured live delegation check
+    Then the child, direct message, room, Hosted Pi and native gateway use that provider, model and endpoint
+    And a model-specific thinking level takes precedence over the default level
+    And the check loads no operator extensions, skills, commands or existing sessions
+    And the report excludes credentials and the endpoint
+    When the selection is ambiguous or HTTP targets a host outside loopback
+    Then the check stops before any provider request
 
   Scenario: A saved identity receives a new assignment after a restart
     Given the parent and a saved child finished an earlier assignment

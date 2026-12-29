@@ -18,6 +18,14 @@ const TECHNICAL_DETAIL = /sha[\s_-]*256|[0-9a-f]{32,}/i
 class MissingAdviceError extends Error {
   constructor() { super('Invalid generated suggestion: advice is required'); this.code = 'advice_required' }
 }
+
+function readingUnit({ field, value }) {
+  if (typeof value !== 'number') return ''
+  const name = String(field ?? '').split('.').at(-1)
+  if (['temperatureC', 'lowC', 'highC'].includes(name)) return '°C'
+  return name?.endsWith('Percent') ? '%' : ''
+}
+
 /**
  * The model sees only what it needs to write a candidate. Host bookkeeping and
  * per-observation metadata repeated on every row stay with the host; a reading's
@@ -38,8 +46,14 @@ export function modelInput(input) {
       ...(uniform && state !== undefined ? { state } : {}),
       ...(uniform && measuredAt !== undefined ? { measuredAt } : {}),
       evidence: rows.map(row => {
-        const { ruleId, ...rowKeep } = row
-        return uniform ? (({ state: _s, measuredAt: _m, ...bare }) => bare)(rowKeep) : rowKeep
+        const { ruleId, ...reading } = row
+        if (uniform) {
+          delete reading.state
+          delete reading.measuredAt
+        }
+        const unit = readingUnit(row)
+        if (unit) reading.unit = unit
+        return reading
       }) }
   })
   return { ...rest, topics: projected, ...(formatCorrection ? { formatCorrection } : {}) }
@@ -85,15 +99,7 @@ function evidenceGrounds(entry) {
 }
 
 function validateReadingUnits(ui, cited) {
-  const sources = cited.map(entry => {
-    let unit = ''
-    if (typeof entry.value === 'number') {
-      const field = String(entry.field ?? '').split('.').at(-1)
-      if (['temperatureC', 'lowC', 'highC'].includes(field)) unit = '°C'
-      else if (field?.endsWith('Percent')) unit = '%'
-    }
-    return { unit, values: evidenceGrounds(entry) }
-  })
+  const sources = cited.map(entry => ({ unit: readingUnit(entry), values: evidenceGrounds(entry) }))
   if (!sources.some(source => source.unit)) return
   walkUi(ui, node => {
     if (node.type !== 'Reading' && node.type !== 'Metric') return

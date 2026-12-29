@@ -167,6 +167,7 @@ test('provider traces stay with the engine during an estimate and later account 
   const estimate = await call('didi_estimate')
   assert.doesNotMatch(JSON.stringify(estimate), /INTERNAL_HANDLE|PRIVATE_TRACE/)
   assert.deepEqual(estimate.structuredContent.result.items, quote.items)
+  assert.deepEqual(estimate.structuredContent, JSON.parse(estimate.content[0].text))
   for (const phase of ['quoted', 'proposed']) {
     state.phase = phase
     if (phase === 'proposed') state.proposal = { kind: 'create', quoteId: quote.id, confirmationPhrase: 'fixture' }

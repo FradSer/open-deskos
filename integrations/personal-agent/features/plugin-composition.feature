@@ -291,8 +291,10 @@ Feature: Personal Agent plugin composition
 
   Scenario: Resident startup inspection does not execute external entries
     Given a startup selection references trusted native CommonJS entries
+    And the inspection user has no home directory or runtime state
     When the operator validates its declarations
     Then no entry or operational provider executes
+    And the declaration catalog includes the resident control component
     And operational startup loads entries only when their components initialize
 
   Scenario: Hosted Pi selects trusted external component factories

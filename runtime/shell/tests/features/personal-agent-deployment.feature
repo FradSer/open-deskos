@@ -119,3 +119,8 @@ Feature: Independent CM5 Personal Agent service deployment
     And provider credentials and local agent migration are not required
     And a missing entry, SSH executable, or invalid alias prevents registration
     And missing microphone capture dependencies do not block keyboard display
+
+  Scenario: Configure the Personal Agent with the file the host reads
+    Given the CM5 user service and Windows launcher read perosnal-agent.env
+    When the operator looks up the tool selection deadline
+    Then the inventory identifies the same file for Personal Agent settings

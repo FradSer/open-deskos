@@ -81,7 +81,7 @@ const modes = new Map([
   ['--weather-intent-only', () => require('./helpers/weather-intent').verifyWeatherIntent()],
   ['--weather-routine-idea-only', () => require('./helpers/weather-intent').verifyWeatherIntent({ pinIdea: true })],
   ['--weather-interval-routine-only', () => require('./helpers/weather-intent').verifyWeatherIntent({ pinIdea: true, useInterval: true })],
-  ['--weather-mem0-routine-only', () => require('./helpers/weather-intent').verifyWeatherIntent({ pinIdea: true, useInterval: true, useMem0: true })],
+  ['--weather-sag2-routine-only', () => require('./helpers/weather-intent').verifyWeatherIntent({ pinIdea: true, useInterval: true, useNamedNotes: true })],
 ])
 
 const mode = process.argv[2] ?? ''

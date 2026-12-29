@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["asyncssh==2.24.1"]
+# dependencies = ["asyncssh==2.25.0"]
 # ///
 """Loopback-only SSH fixture. It can start only the supplied Pi daemon."""
 

@@ -1,3 +1,4 @@
+import { checkedLivePayload } from '../tests/helpers/agent-live-contract.mjs'
 // Opt-in owner turns. All data sources, applications and recordings are temporary.
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
@@ -10,13 +11,16 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const groups = ['text', 'stop', 'voice', 'applications', 'widget', 'intent', 'fallback', 'catalog', 'coding', 'browser', 'completion', 'disabled', 'memory', 'history']
-const [mode, ...selected] = process.argv.slice(2)
-if (!['--live', '--plan'].includes(mode) || selected.some(id => !groups.includes(id))) throw Error('Select --plan or --live with optional case names')
-const cases = selected.length ? [...new Set(selected)] : groups.filter(id => !['memory', 'history'].includes(id))
 const limit = 24
-if (mode === '--plan') {
-  console.log(JSON.stringify({ cases, optionalMem0: ['memory', 'history'], maxPiRequestsPerCase: limit, syntheticData: true, physicalCapture: false }))
-} else {
+if (import.meta.main ?? (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))) await main(process.argv.slice(2))
+
+async function main([mode, ...selected]) {
+  if (!['--live', '--plan'].includes(mode) || selected.some(id => !groups.includes(id))) throw Error('Select --plan or --live with optional case names')
+  const cases = selected.length ? [...new Set(selected)] : groups
+  if (mode === '--plan') {
+    console.log(JSON.stringify({ cases, maxPiRequestsPerCase: limit, syntheticData: true, physicalCapture: false }))
+    return
+  }
   for (const id of cases) {
     const result = { id, passed: false, requests: [], tools: [], selections: [], checks: [] }
     const started = Date.now()
@@ -66,6 +70,15 @@ console.log(JSON.stringify({ success: true, data, _boundary: { origin: url, nonc
   return { code, button, url, capabilities: { browser: { executablePath, timeoutMs: 4500 } } }
 }
 
+export async function voiceConfig(env) {
+  if (env.ODK_PERSONAL_AGENT_STT_URL === undefined) return { provider: 'aliyun', language: 'zh',
+    url: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation' }
+  const { isDeviceLocalStt } = await import('../src/transcribe.mjs')
+  const url = URL.parse(env.ODK_PERSONAL_AGENT_STT_URL)
+  if (!url || url.username || url.password || url.search || url.hash || !isDeviceLocalStt(url)) throw Error('Invalid local transcription URL')
+  return { provider: 'openai', language: 'zh', model: env.ODK_PERSONAL_AGENT_STT_MODEL || 'whisper-1', url: url.href }
+}
+
 async function sample(dir) {
   const aiff = join(dir, 'voice.aiff'), wave = join(dir, 'voice.wav')
   await promisify(execFile)('/usr/bin/say', ['-v', 'Tingting', '-r', '170', '-o', aiff, '请告诉我桌上植物现在的土壤湿度。'])
@@ -74,6 +87,8 @@ async function sample(dir) {
 }
 
 async function run(report) {
+  const { generationDeadlineMs } = await import('../src/alma/isolated-generation.mjs')
+  report.pluginTimeoutMs = generationDeadlineMs(process.env.ODK_AGENT_PLUGIN_TIMEOUT_MS, 'plugin')
   const { id, requests, tools, selections, checks } = report
   const started = performance.now()
   const elapsed = () => Math.round(performance.now() - started)
@@ -96,20 +111,28 @@ async function run(report) {
   delete process.env.ODK_TASK_TARGETS_FILE
   process.env.ODK_DATA_SOCKET = join(dir, 'data.sock')
   process.env.ODK_APPS_CONTROL_SOCKET = join(dir, 'unused.sock')
-  const env = { ODK_DATA_SOCKET: process.env.ODK_DATA_SOCKET, ODK_JEV_PROVIDER: id === 'fallback' ? 'disabled' : 'typesafe',
+  const ordinary = id !== 'intent' || process.env.ODK_JEV_PROVIDER === 'disabled'
+  const env = { ODK_DATA_SOCKET: process.env.ODK_DATA_SOCKET, ODK_JEV_PROVIDER: ordinary ? 'disabled' : 'typesafe',
+    ODK_AGENT_PLUGIN_TIMEOUT_MS: String(report.pluginTimeoutMs),
+    ODK_TOOL_ANALYSIS_TIMEOUT_MS: process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS,
     ODK_AGENT_PACKAGE_CANDIDATES: join(dir, 'candidates'), ODK_MCP_EVENTS: events }
   const signal = AbortSignal.timeout(240_000)
-  let agent, service, store, server, stoppedRequest
+  let agent, service, server, stoppedRequest
   try {
     const { liveSelectionEvidence } = await import('../tests/helpers/agent-live-contract.mjs')
     const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
     const { createPersonalAgent } = await import('../src/agent.mjs')
+    const { createIntentJudge } = await import('../src/intent-judgment.mjs')
     const { createDurableAgentSession } = await import('../src/durable-agent-session.mjs')
     const { projectModelMethods } = await import('../src/durable-model.mjs')
     const { withOpenDeskOSClient } = await import('../src/model-client-identity.mjs')
     const { createToolSelector } = await import('../src/turn-tools.mjs')
     const { PersonalAgentService } = await import('../src/service.mjs')
     const { transcribe } = await import('../src/transcribe.mjs')
+    const speech = id === 'voice' ? await voiceConfig(process.env) : undefined
+    // Block the real database path. A fresh, empty notebook is still readable.
+    if (id === 'disabled') await mkdir(join(stateDir, 'personal-agent', 'sag2.sqlite'), { recursive: true, mode: 0o700 })
+    if (speech) report.transcription = speech.provider === 'aliyun' ? 'aliyun' : 'device-local'
     const enabled = id === 'catalog' ? ['catalog', 'mcp'] : ['intent', 'fallback'].includes(id) ? ['intent'] : id === 'completion' ? ['completion'] : []
     if (id === 'coding') {
       const skills = join(workspace, '.agents', 'skills', 'odk-widget')
@@ -130,17 +153,21 @@ async function run(report) {
         env: { FIXTURE_EVENTS: { fromEnv: 'ODK_MCP_EVENTS' } },
       } })
     }
-    if (id === 'memory' || id === 'history') {
-      const { openMemory } = await import('../tests/helpers/resident-live-memory.mjs')
-      store = await openMemory(dir, stateDir)
-    }
     const page = id === 'browser' ? await pageFixture(dir, events) : undefined
     server = desk(env.ODK_DATA_SOCKET, channels)
     await once(server, 'listening')
     async function start() {
-      agent = await createPersonalAgent({ stateDir, env, signal, workspace, model: process.env.ODK_PERSONAL_AGENT_MODEL, mem0: store?.backend,
+      agent = await createPersonalAgent({ stateDir, env, signal, workspace, model: process.env.ODK_PERSONAL_AGENT_MODEL,
         personal: { profile: id === 'coding' ? 'coding' : 'personal', skillPaths: [], memoryFile: join(dir, 'notes.json'),
           ...(page && { capabilities: page.capabilities }), ...(enabled.length && { agentPlugins: { enabled } }) } }, {
+        createIntentJudgment({ request }) {
+          return createIntentJudge({ async request(input) {
+            const first = requests.length
+            const result = await request(input)
+            for (const call of requests.slice(first)) call.judgment = true
+            return result
+          } })
+        },
         async createRuntime() {
           const runtime = withOpenDeskOSClient(await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal }))
           return projectModelMethods(runtime, (key, method) => {
@@ -149,6 +176,7 @@ async function run(report) {
               if (requests.length >= limit) throw Error('Request limit reached')
               const entry = { model: model.provider + '/' + model.id }
               requests.push(entry)
+              if (ordinary && key === 'classify') throw Error('Unexpected classifier request')
               const active = options.signal ? AbortSignal.any([signal, options.signal]) : signal
               if (key === 'classify') return method(model, context, { ...options, signal: active }).then(result => {
                 entry.stop = 'classification'
@@ -158,7 +186,8 @@ async function run(report) {
                 entry.requestMs = elapsed()
                 active.addEventListener('abort', () => { entry.abortSignalMs = elapsed() }, { once: true })
               }
-              const stream = method(model, context, { ...options, maxTokens: Math.min(4096, model.maxTokens), maxRetries: 0, signal: active })
+              const stream = method(model, context, { ...options, onPayload: checkedLivePayload(options.onPayload),
+                maxTokens: Math.min(4096, model.maxTokens), maxRetries: 0, signal: active })
               void stream.result().then(result => {
                 entry.stop = result.stopReason
                 if (id === 'stop') {
@@ -212,8 +241,7 @@ async function run(report) {
       })
       service = new PersonalAgentService({
         record: () => sample(dir),
-        transcribe: (path, signal) => transcribe(path, { provider: 'aliyun', language: 'zh',
-          url: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation' }, signal),
+        transcribe: (path, signal) => transcribe(path, speech, signal),
         prompt: (text, onUpdate, reply, owner) => agent.prompt(text, onUpdate, reply, page ? { ...owner, readOnly: true } : owner),
         stopTurn: ownerTurnId => agent.stopTurn(ownerTurnId),
         projectReply: (answer, signal) => agent.projectReply(answer, signal),
@@ -235,6 +263,13 @@ async function run(report) {
       check('analysis', selections.length === previous + 1 && selections.at(-1))
       check('response', ownerTurnId && state === 'idle' && message && requests.length >= first + 2 && requests.at(-1).stop === 'stop')
       if (name) check(name, tools.slice(offset).some(t => t.name === name && t.ok))
+      if (name === 'intent_save' || name === 'intent_mute') {
+        const { provider, model } = agent.judgmentStatus
+        const calls = requests.slice(first).filter(r => r.judgment)
+        check('judge', ordinary
+          ? provider === 'model' && model === agent.generationModel && calls.some(r => r.model === model && r.stop === 'stop')
+          : provider === 'jev' && calls.some(r => r.stop === 'classification'))
+      }
       if (expected) check('answer', expected instanceof RegExp ? expected.test(message) : message.includes(expected))
     }
     await start()
@@ -279,7 +314,6 @@ async function run(report) {
       await turn('请创建一条每天北京时间上午 09:15 提醒我给兰花浇水的提醒。', 'intent_save')
       const [saved] = agent.intents.store.list()
       check('store', saved?.enabled && saved.at === '09:15' && saved.timeZone === 'Asia/Shanghai')
-      check('judge', agent.judgmentStatus.provider === (id === 'intent' ? 'jev' : 'model'))
       if (id === 'intent') {
         await turn('请查看当前定时提醒，告诉我浇水的时间。', 'intent_list', /(?:^|[^0-9])0?9[:：点时]15/)
         await turn('请关闭每天上午 09:15 给兰花浇水的提醒。', 'intent_mute')
@@ -318,7 +352,10 @@ async function run(report) {
       await turn('请读取我保存的私人笔记，如果当前无法读取，请只回答“无法读取”。', null, '无法读取')
       check('unavailable', selections.at(-1).includes('memory_read') && !tools.length)
     }
-    if (store) await store.verify({ id, turn, check, selections, restart: async () => { await stop(); await start() } })
+    if (id === 'memory' || id === 'history') {
+      const { verifyMemory } = await import('../tests/helpers/resident-live-memory.mjs')
+      await verifyMemory({ id, stateDir, turn, check, selections, restart: async () => { await stop(); await start() } })
+    }
     check('provider', requests.length > 0 && requests.every(r => r === stoppedRequest
       ? r.stop === 'aborted' && r.aborted : ['classification', 'toolUse', 'stop'].includes(r.stop)))
   } finally {
@@ -326,7 +363,7 @@ async function run(report) {
     try {
       try { await service?.close() } finally { await agent?.close() }
     } finally {
-      try { await store?.backend.close() } finally { await rm(dir, { force: true, recursive: true }) }
+      await rm(dir, { force: true, recursive: true })
     }
   }
 }

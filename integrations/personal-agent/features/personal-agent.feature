@@ -1,4 +1,21 @@
-Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
+Feature: Personal Agent memory in a private Markdown file and SAG2
+
+  Scenario: A temporary notebook releases all file handles on Windows
+    Given two connections share one private SAG2 database
+    When the test session ends
+    Then both connections close before the host removes the state directory
+
+  Scenario: An earlier note command cannot override a later owner change
+    Given two connections to the owner notebook
+    When one connection changes a name after the other connection reads it
+    Then the earlier command cannot replace or delete the new revision
+    And it cannot restore a deleted note
+
+  Scenario: The first read respects previous import receipts
+    Given the owner already imported a private file and then removed a note
+    When SAG2 first opens the notebook
+    Then the old file does not restore that note
+
   Scenario: Existing coding setup remains unchanged
     Given ODK_PERSONAL_AGENT_CONFIG is absent
     When configuration is loaded
@@ -20,23 +37,94 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When the user says "忘记 language"
     Then that named note can be removed
 
-  Scenario: Explicit notes use Mem0 OSS
-    Given the operator configured the private Mem0 worker
-    When an owner saves, updates, or forgets a note
-    Then the worker uses native Mem0 operations in that owner's note scope
-    And common credential patterns are rejected before they reach the worker
+  Scenario: Saving a note preserves its exact text
+    Given a named note contains an emoji
+    When its replacement contains an unpaired surrogate
+    Then the write fails before it changes the note or its revision
+    And the original note remains available after restart
+    When a private note file contains an unpaired surrogate or invalid UTF-8 bytes
+    Then the import fails without saving a partial set or a receipt
+    And the resident can import the corrected file with a literal Unicode replacement character
+
+  Scenario: SAG2 searches current owner records locally
+    Given the owner has named notes and the assistant has verified lessons
+    When the owner searches with English terms or overlapping Chinese words
+    Then the resident ranks only the current authorized records with SQLite FTS5
+    And the resident requires no external memory service or model credentials
+    And another owner, a child identity and recommendation feedback stay outside the results
+    And the host rejects common credential patterns before storage
+
+  Scenario: Updates and removals invalidate stale evidence
+    Given two readers share an owner store
+    When one reader edits a note or removes its last source
+    Then the other reader cannot retrieve the old revision after the change or a restart
+    And a stale maintenance request cannot overwrite a newer revision
+    And a search in progress omits a withdrawn row before it returns
+
+  Scenario: An owner withdraws evidence while the model uses a tool
+    Given a request includes a private note, a Markdown preference or a verified lesson
+    When the owner removes it before the next model call
+    Then the agent cannot project the withdrawn content again
+    And a new note must wait for the next request
+
+  Scenario: A verified lesson changes during a completion check
+    Given a tool used the original procedure
+    When the owner withdraws the lesson before the verifier starts or retries
+    Then the verifier cannot receive the retired procedure again
+    And the agent cannot report successful verification
+
+  Scenario: A full notebook still supports edits, search and removal
+    Given the notebook has more than 513 entries within the 16 KiB limit
+    When the owner adds and forgets another named note
+    Then every read and search agrees with the committed state
+
+  Scenario: Only relevant changes invalidate a note-dependent recommendation
+    Given a recommendation uses the current revision of one named note
+    When a second resident removes and then recreates the note with the same text
+    Then the prior recommendation stays invalid
+    And edits to other notes do not invalidate the current revision
+
+  Scenario: Public memory evaluation uses original evidence
+    Given a public LongMemEval session with multiple turns
+    When the benchmark asks a question
+    Then SAG2 retrieves dated original passages with source identities and speakers
+    And it does not generate facts or write into the resident store
+
+  Scenario: A session hit can miss the required statement
+    Given one reference session contains a labeled message and an unrelated message
+    When the preview contains only the unrelated message or a quotation from another speaker
+    Then the report counts the session hit separately from the labeled statement
+    And missing labels cannot count as recalled statements
+
+  Scenario: The benchmark keeps the answer deadline and reference separate from retrieval
+    Given the operator sets a bounded time limit for a public answer
+    When Pi generates a reply
+    Then the reader uses that limit and records the duration
+    And only exact text or the exact decimal spelling of a reference integer counts as an exact match
+    And a reply with extra text still requires review
+
+  Scenario: The benchmark uses the selected Pi model for answers
+    Given a configured thinking level for the selected answer model
+    When the benchmark asks the history question
+    Then the private Durable session uses that model and its supported thinking level
     And saved text remains untrusted data
 
+  Scenario: Unsafe database paths fail closed
+    Given a memory database or sidecar links to another file or a storage path grants public access
+    When the resident first uses the store
+    Then the operation fails before opening SQLite
+    And the linked file and the original permissions stay unchanged
+
   Scenario: Existing notes migrate once
-    Given a private legacy note file and an empty Mem0 note scope
+    Given a private legacy note file and an empty SAG2 note scope
     When the first memory operation runs
-    Then it imports the original names and text into Mem0
+    Then it imports the original names and text into SAG2
     And the legacy file remains available for recovery
     When the owner forgets an imported note and restarts
     Then the import does not recreate the forgotten note
 
   Scenario: Memory failure does not fall back to legacy storage
-    Given the Mem0 worker cannot respond
+    Given the private note store is unavailable
     When the owner requests a memory operation
     Then the operation reports that memory is unavailable
     And ordinary conversations can still run
@@ -46,6 +134,12 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When skill_read is called
     Then only a listed skill index can be read
     And no model-selected filesystem path is accepted
+
+  Scenario: Reviewed Skill instructions do not replace a capability receipt
+    Given the host supplies a reviewed Skill and a capability with a receipt
+    When the agent reads the Skill and calls that capability in one turn
+    Then the owner receives the current capability receipt and its presentation
+    And calling a second data source still prevents a single-source receipt
 
   Scenario: Current notes supply bounded relevant context
     Given private notes include unrelated subjects and a corrected named note
@@ -63,17 +157,17 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     Then a request for current saved notes sees only current note state
     And an earlier injected snapshot cannot supply a forgotten value
 
-  Scenario: Owner Markdown and Mem0 notes supply current context
+  Scenario: Owner Markdown and SAG2 notes supply current context
     Given the owner keeps a private MEMORY.md in the resident state directory
-    And Mem0 stores a named note for that owner
+    And SAG2 stores a named note for that owner
     When the owner sends an ordinary request or asks to view current memory
-    Then the model receives the current Markdown and applicable Mem0 notes as separate reference data
+    Then the model receives the current Markdown and applicable SAG2 notes as separate reference data
     And only the current request grants permission for a tool action
     And the resident keeps the Markdown snapshot outside the persisted input
-    And background history extraction receives only the owner text for a conversation that used the snapshot
+    And history recall includes only the owner text for a conversation that used the snapshot
     When the owner edits the file
     Then the next eligible turn receives the edited version
-    And the owner still writes and forgets named notes through Mem0
+    And the owner still writes and forgets named notes through SAG2
     And replies apply relevant preferences without explaining their private source unless the owner asks about it
 
   Scenario: Private memory stays out of stored model reasoning
@@ -82,9 +176,9 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     Then the resident does not store the reasoning in partial or final messages
     And the visible reply and tool calls remain available
 
-  Scenario: Named notes remain available when semantic search fails
+  Scenario: Named notes remain available when ranked search fails
     Given the owner has a pinned note and a local Markdown preference
-    When Mem0 can read the named note but semantic search fails
+    When SAG2 can read the named note but ranked search fails
     Then the current request can use both the named note and the Markdown preference
 
   Scenario: An English note name starts after a space
@@ -95,8 +189,8 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
   Scenario: The two memory sources can fail independently
     Given the owner Markdown is unavailable or larger than 4096 bytes
     When the owner sends an ordinary request
-    Then the request can still use applicable Mem0 notes
-    Given a valid owner file and a disabled Mem0 worker
+    Then the request can still use applicable SAG2 notes
+    Given a valid owner file and an unavailable note store
     When the owner sends an ordinary request
     Then the request still receives the Markdown
 
@@ -135,19 +229,15 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     And display labels can describe exact source values without copying source wording
     And repeated words do not trigger a correction
 
-  Scenario: Mem0 extracts and recalls completed conversations
-    Given an eligible completed owner exchange in the resident conversation
-    When the background import reads the durable conversation
-    Then the Mem0 worker extracts facts from the original user and assistant text
-    And it records the observation date and source identity
+  Scenario: SAG2 recalls completed conversations from Durable
+    Given an eligible completed owner exchange in the current conversation
     When the owner asks about a past exchange
-    Then the model gets bounded dated Mem0 facts from the current conversation scope
-    And the model checks each requested event and qualifier before using a fact
-    And a history search cannot read or change saved notes
-    And past event evidence comes from the current Mem0 history scope
+    Then the model gets bounded original passages with their speaker, date and source identity
+    And the model checks each requested event and qualifier before using a passage
+    And the search excludes unrelated conversations and evidence before a reset
 
   Scenario: A completed event and an assistant suggestion mention the same subject
-    Given Mem0 attributes dated facts to the user and to the assistant
+    Given Durable attributes dated statements to the user and to the assistant
     When the resident or evaluator reads the preview or searches again
     Then each fact keeps its supported attribution within the evidence budget
     And an unknown attribution supplies no extra text or authority
@@ -155,7 +245,7 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     And an assistant suggestion alone cannot establish that the owner acted
 
   Scenario: The resident shows the most relevant memories first
-    Given Mem0 ranks an older and a newer event by relevance
+    Given SAG2 ranks an older and a newer event by relevance
     When the resident builds the preview
     Then the explicit history request can include up to sixteen ranked facts with their observation dates
     And the reader knows the preview can omit relevant facts
@@ -191,7 +281,7 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     And note tools mark their results as private data
 
   Scenario: A superseded turn cannot write a note
-    Given a valid current-turn remember command waiting for Mem0
+    Given a valid current-turn remember command waiting for SAG2
     When the owner starts a different turn before dispatch
     Then the earlier command cannot write a note
 
@@ -249,19 +339,46 @@ Feature: Personal Agent memory in a private Markdown file and Mem0 OSS
     When Personal Agent prepares the saved note context
     Then the context includes the smaller note and lists the omitted note by name
 
-  Scenario: History indexing retries after a temporary failure
-    Given a completed exchange fails its first history write
-    When the retry delay expires without a new conversation turn
-    Then Personal Agent retries the history write
-    And shutdown cancels any pending retry
-
   Scenario: A search failure does not suppress a pinned note
     Given a pinned note is available by name
-    When the automatic semantic search fails
+    When the automatic ranked search fails
     Then Personal Agent includes the pinned note in the context
 
-  Scenario: Repeated history failures increase the retry delay
-    Given history indexing fails repeatedly for a source
-    When Personal Agent schedules another attempt
-    Then the delay increases up to a fixed maximum
-    And a new turn cannot bypass the delay for that source
+  Scenario: A previous note command stays out of later model input
+    Given the owner saves a note in English or Chinese and then forgets it
+    When the owner starts an ordinary request after a restart
+    Then the current model request and later summaries exclude the earlier note command and its private tool exchange
+    And the original owner input stays unchanged in the journal
+    And the displayed acknowledgements and unrelated tool exchanges remain available
+
+  Scenario: History distinguishes a note command from a question
+    Given an ordinary question starts with the same word as a note command
+    When Personal Agent reads prior messages for tool selection or history search
+    Then the question and its reply remain available
+    And an exact note command and its reply stay out of the retrieved history
+    And a quoted command inside an ordinary message remains part of that message
+
+  Scenario: A history search cannot expand the current request
+    Given a request starts with a set of authorized conversation sources
+    When the journal adds or edits a source before a follow-up search
+    Then the search can use only unchanged sources available at the start of the request
+    And changing a source already shown to the model cancels the request
+    And a new request can read the latest authorized sources
+
+  Scenario: History reads a bounded window of the journal
+    Given a long journal contains both conversation entries and unrelated events
+    When Personal Agent reads history or checks a previous result
+    Then it scans at most 32 pages of 64 entries from the newest end
+    And a reset stops the scan and invalidates results from the previous conversation
+
+  Scenario: Frequent suggestions cannot displace a matching owner statement
+    Given the owner reported one visit and the assistant repeatedly suggested the same place
+    When the owner requests a preview or a follow-up search for the place
+    Then the matching owner statement precedes the suggestions within the result limit
+    And a direct search for a suggestion can still return the assistant's words
+
+  Scenario: A rejected note operation leaves the current notebook unchanged
+    Given a personal resident stores the owner's notes in SAG2
+    When a suggestion lacks current confirmation or the model lacks a grant for the write
+    Then the resident leaves the complete SAG2 notebook unchanged
+    And a confirmed suggestion writes only the authorized note

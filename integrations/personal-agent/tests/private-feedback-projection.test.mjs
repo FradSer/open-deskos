@@ -1,4 +1,4 @@
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { projectPrivateFeedback, privateFeedbackSignalsSafe } from '../src/recommendations/index.mjs'
@@ -32,7 +32,7 @@ function learningFixture() {
   Object.assign(f.watch, { proposals: [f.proposal], feedbackMemory: { version: 1, entries: [], jobs: [] }, feedbackMemoryEnabled: true,
     now: () => Date.parse('2026-10-25T10:00:00Z'), closed: false, storageFailure: false, controller: new AbortController(), interactionRevision: 0,
     canRefineFeedbackMemory: () => true, persist() {}, emit() {},
-    feedbackStore: fixtureMem0({ beforePut: input => inputs.push(input) }).scope('owner', 'feedback') })
+    feedbackStore: fixtureSAG2({ beforePut: input => inputs.push(input) }).scope('owner', 'feedback') })
   return { ...f, inputs }
 }
 async function settle(watch) {

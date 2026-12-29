@@ -31,7 +31,7 @@ import { loadOwnerMarkdownPreferences } from './overview-preferences.mjs'
 
 async function initialize(env, report, onRideUpdate, platform = process.platform, getWatch = undefined, signal = undefined, onAgentUpdate = undefined, onRemoteUpdate = undefined) {
   signal?.throwIfAborted()
-  report('Check the Personal Agent profile, reviewed Skills, Mem0 configuration and DiDi credential path.')
+  report('Check the Personal Agent profile, reviewed Skills, private state directory and DiDi credential path.')
   const personal = await loadPersonalConfig(env)
   signal?.throwIfAborted()
   report('Set ODK_WORKSPACE to the shared Open DeskOS writable checkout; restart service')
@@ -131,11 +131,10 @@ async function main() {
     ? loadPersonalAgentReplacements(values['plugin-selection'], { trusted: values['trust-plugins'] }) : []
   const env = personalAgentEnvironment(process.env)
   const platform = process.platform
-  const control = { endpoint: personalAgentControlEndpoint(env, platform), stateDir: dirname(channelTokenFile(env, platform)), platform }
   const disabled = loadPersonalAgentPluginConfig().resolveStartupDisabled(env)
   if (values.plugins) {
     const unavailable = () => { throw Error('inspection must not start providers') }
-    const inspection = createPersonalAgentComposition({ replacementPlugins, disabled, control,
+    const inspection = createPersonalAgentComposition({ replacementPlugins, disabled, control: { platform },
       createService: unavailable, openChannel: unavailable, initialize: unavailable,
       createTaskReadings: unavailable, createRemoteReadings: unavailable,
       createHome: unavailable, createWatch: unavailable,
@@ -152,6 +151,7 @@ async function main() {
   // that a channel token authenticates.
   const endpoint = personalAgentEndpoint(env, platform)
   if (!endpoint) throw Error('Runtime directory required')
+  const control = { endpoint: personalAgentControlEndpoint(env, platform), stateDir: dirname(channelTokenFile(env, platform)), platform }
   const directories = await prepareHostDirectories(env, platform)
   const directory = await realpath(directories.captures)
   let runtime

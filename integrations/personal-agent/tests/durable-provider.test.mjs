@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { createPersonalAgent } from '../src/agent.mjs'
+import { createSAG2 } from '../src/sag2.mjs'
 import { createHostedSession } from '../src/task-agent.mjs'
 import { withOpenDeskOSClient } from '../src/model-client-identity.mjs'
 import { guardDurableTurn } from '../src/alma/durable-turn.mjs'
@@ -83,6 +84,10 @@ async function fixture(t) {
 test('native Pi HTTP transport keeps owner, bot, room, suggestion, and Hosted Pi grants separate', async t => {
   const { root, owner, received } = await fixture(t)
   assert.equal(await owner.prompt('OWNER_ONLY'), 'Native reply 1')
+  const stateDir = join(root, 'state')
+  const store = createSAG2({ stateDir })
+  try { store.scope(stateDir, 'notes').put('DIRECT_ONLY', 'OWNER_NOTE_MARKER') }
+  finally { store.close() }
   const tasks = owner.agentTasks
   const command = (action, data) => tasks.botCommand({ action, ...data })
   for (const id of ['first', 'second']) tasks.saveIdentity({ id, name: id, avatar: 'book', role: 'ROLE_' + id })
@@ -107,10 +112,10 @@ test('native Pi HTTP transport keeps owner, bot, room, suggestion, and Hosted Pi
     assert.equal(call.authenticated, true)
   }
   assert.deepEqual(received[0].tools, ['codemode', 'widgetReadme', 'widgetRenderer'])
-  assert.deepEqual(received[1].tools, ['codemode', 'odk_data', 'user_apps_list', 'user_apps_desktop', 'coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'skill_read'].sort())
+  assert.deepEqual(received[1].tools, ['codemode', 'odk_data', 'user_apps_list', 'user_apps_desktop', 'coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'skill_read', 'memory_read'].sort())
   assert.match(received[0].messages, /OWNER_ONLY/)
   assert.match(received[1].messages, /DIRECT_ONLY/)
-  for (const call of received.slice(1)) assert.doesNotMatch(call.messages, /OWNER_ONLY/)
+  for (const call of received.slice(1)) assert.doesNotMatch(call.messages, /OWNER_ONLY|OWNER_NOTE_MARKER/)
   for (const call of received.slice(2)) assert.doesNotMatch(call.messages, /DIRECT_ONLY/)
   for (const call of received.slice(2, 5)) assert.deepEqual(call.tools, [])
   for (const call of received.slice(2, 4)) {

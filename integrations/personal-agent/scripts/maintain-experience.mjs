@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createExperienceStore, experienceRevision } from '../src/agent-plugins/experience.mjs'
-import { createMem0Backend } from '../src/mem0.mjs'
+import { createSAG2 } from '../src/sag2.mjs'
 import { isLocalAbsolutePath } from '../src/local-file.mjs'
 
 const usage = 'Usage: pnpm agent:experience --state-dir=ABSOLUTE_PATH list | show ID | withdraw ID REVISION | replace ID REVISION REPLACEMENT_ID | restore ID REVISION'
@@ -13,7 +13,7 @@ if (values.help) {
 } else {
   if (!isLocalAbsolutePath(values['state-dir'])) throw Error(usage)
   const stateDir = values['state-dir']
-  const backend = createMem0Backend({ stateDir })
+  const backend = createSAG2({ stateDir })
   const store = createExperienceStore({ scope: backend.scope(stateDir, 'experience'), stateDir,
     legacyFile: join(stateDir, 'personal-agent', 'experience.json') })
   try {

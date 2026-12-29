@@ -1,4 +1,4 @@
-import { fixtureExperience } from './fixtures/mem0.mjs'
+import { fixtureExperience } from './fixtures/sag2.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm, readFile, writeFile, chmod, symlink, link } from 'node:fs/promises'
@@ -402,7 +402,7 @@ test('learning can be disabled while completion and retrieval stay available', a
 })
 
 
-test('Mem0 experience writes keep distinct and duplicate entries consistent', async t => {
+test('SAG2 experience writes keep distinct and duplicate entries consistent', async t => {
   const directory = await fixture(t)
   const file = join(directory, 'experience.json')
   const a = fixtureExperience(file), b = fixtureExperience(file)
@@ -705,6 +705,23 @@ test('an unverified child status can substantiate its state but never its respon
   const { receipts, verification } = await checkDelegation([['agent_status', unverifiedChild]], [[1, 'needs_review']])
   assert.equal(verification.status, 'passed')
   assert.doesNotMatch(JSON.stringify(receipts), /Child observation/)
+})
+
+test('an unresolved foreground handoff keeps the review notice separate from the answer', async () => {
+  const review = { status: 'needs_review', summary: 'Check the calculation.', checks: [
+    { requirement: 'Confirm total=77', status: 'needs_review', scope: 'completion', evidence: [] },
+  ] }
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] }, infer: async () => review })
+  runtime.beginTurn('Get a calculation from a temporary child.')
+  const [tool] = runtime.observeTools([{ name: 'agent_start', execute: async () => ({
+    content: [{ type: 'text', text: JSON.stringify(unverifiedChild) }], structuredContent: { value: unverifiedChild },
+  }) }])
+  await tool.execute('id', {})
+  const { verification } = await runtime.finishTurn('total=77')
+  assert.equal(verification.status, 'needs_review')
+  assert.deepEqual(verification.checks, review.checks)
+  assert.doesNotMatch(completionNotice(verification), /total=77/)
+  assert.match(completionNotice(verification), /子任务/)
 })
 
 test('foreground work cannot pass on a parent read or an admission after an unverified child result', async () => {

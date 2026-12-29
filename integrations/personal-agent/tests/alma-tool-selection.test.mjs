@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { createToolSelector, createToolTurn, guardTurnTools, proposalConfirmations } from '../src/turn-tools.mjs'
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { callableNames, fixtureModel, offlineRuntime, assistant, visibleTools } from './helpers/pi-fixture.mjs'
@@ -42,7 +42,7 @@ async function resident(t, plans, agentPlugins) {
     generations.push(context)
     return assistant('Done.')
   })
-  const bot = await createPersonalAgent({ stateDir, mem0: fixtureMem0(), env: { ODK_JEV_PROVIDER: 'disabled' },
+  const bot = await createPersonalAgent({ stateDir, sag2: fixtureSAG2(), env: { ODK_JEV_PROVIDER: 'disabled' },
     personal: { profile: 'personal', agentPlugins, memoryFile: join(stateDir, 'memory.json'), skillPaths: [] } },
   { createRuntime: async () => models, createSession: async options => {
     const result = await createDurableAgentSession(options)
@@ -271,7 +271,7 @@ test('Alma selector reads the previous public exchange from Durable after reopen
   const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'odk-previous-')))
   await isolateAgentDirectory(t, stateDir)
   t.after(() => rm(stateDir, { recursive: true, force: true }))
-  const config = { stateDir, mem0: fixtureMem0(), personal: { profile: 'personal', skillPaths: [] }, env: {} }
+  const config = { stateDir, sag2: fixtureSAG2(), personal: { profile: 'personal', skillPaths: [] }, env: {} }
   const inputs = []
   let answer = 'previous', picks = []
   const open = () => createPersonalAgent(config, { createRuntime: async () => offlineRuntime(() => assistant(answer)),
@@ -292,7 +292,7 @@ test('Alma selector reads the previous public exchange from Durable after reopen
   assert.deepEqual(inputs.at(-1).history, [])
 })
 
-test('the Alma provider deadline aborts the selector before the turn budget expires', async t => {
+for (const analysisTimeoutMs of [undefined, 60_000]) test(`the provider deadline aborts selection inside the turn budget (${analysisTimeoutMs ?? 'Alma default'})`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const ready = Promise.withResolvers(), response = Promise.withResolvers()
   const models = offlineRuntime(() => response.promise)
@@ -302,10 +302,10 @@ test('the Alma provider deadline aborts the selector before the turn budget expi
     return stream(model, context)
   }
   const select = createToolSelector({ models, model: () => fixtureModel })
-  const turn = createToolTurn({ select, catalog: () => [{ name: 'intent_save' }] })
+  const turn = createToolTurn({ select, analysisTimeoutMs, catalog: () => [{ name: 'intent_save' }] })
   const task = turn.prepare('Save a ROUTINE')
   const signal = await ready.promise
-  t.mock.timers.tick(24_999)
+  t.mock.timers.tick((analysisTimeoutMs ?? 25_000) - 1)
   assert.equal(signal.aborted, false)
   t.mock.timers.tick(1)
   const aborted = signal.aborted
@@ -313,6 +313,23 @@ test('the Alma provider deadline aborts the selector before the turn budget expi
   await task
   assert.equal(aborted, true)
   assert.equal(turn.getSelected().has('intent_save'), false)
+})
+
+test('a longer host budget permits late valid picks and still honors stop', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const response = Promise.withResolvers()
+  const turn = createToolTurn({ catalog: () => [{ name: 'intent_save' }], analysisTimeoutMs: 60_000,
+    select: () => response.promise })
+  const first = turn.prepare('Save a routine')
+  t.mock.timers.tick(31_000)
+  response.resolve({ tools: ['intent_save', 'unknown'] })
+  await first
+  assert.deepEqual([...turn.getSelected()], ['intent_save'])
+  const stop = new AbortController()
+  const second = turn.prepare('Save another routine', stop.signal)
+  stop.abort()
+  await assert.rejects(second, { name: 'AbortError' })
+  assert.equal(turn.getSelected(), undefined)
 })
 
 test('the catalog names ROUTINE without authorizing tools by a keyword', async t => {

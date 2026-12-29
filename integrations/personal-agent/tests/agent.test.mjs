@@ -1,4 +1,8 @@
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
+import { assistant as reply, offlineRuntime } from './helpers/pi-fixture.mjs'
+import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { createExperienceStore } from '../src/agent-plugins/experience.mjs'
+import { protectProactivePath } from '../src/proactive-private.mjs'
 import { nodeExecutable } from './helpers/node-executable.mjs'
 import { endpoint, tokenEnvironment, requests } from './helpers/private-channel.mjs'
 import { test } from 'node:test'
@@ -17,6 +21,50 @@ import { agentOptions, validateWorkspace, createPersonalAgent, createResourceLoa
 import { compileHomeSelection, homeFactVariables, resolveHomeTemplate } from '../src/home-template.mjs'
 import { uiTypes } from './openui-fixtures.test.mjs'
 
+for (const source of ['notes', 'experience', 'markdown']) {
+  test('an active request cannot reuse withdrawn ' + source + ' after a tool call', async t => {
+    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'odk-withdraw-')))
+    t.after(() => rm(stateDir, { recursive: true, force: true }))
+    await isolateAgentDirectory(t, stateDir)
+    const sag2 = fixtureSAG2(), scope = sag2.scope(stateDir, source)
+    t.after(sag2.close)
+    const file = join(stateDir, 'personal-agent', 'MEMORY.md')
+    const marker = 'Quartz EVIDENCE_WITHDRAWN'
+    if (source === 'markdown') {
+      await mkdir(join(stateDir, 'personal-agent'), { mode: 0o700 })
+      await writeFile(file, marker, { mode: 0o600 })
+      protectProactivePath(file)
+    } else if (source === 'experience') {
+      await createExperienceStore({ scope, stateDir }).append([{ title: marker, body: 'Quartz procedure',
+        sources: [{ tool: 'check', digest: 'a'.repeat(64) }] }])
+    } else await scope.put('fixture', marker)
+    const tool = source === 'markdown' ? 'memory_read' : 'coding_targets'
+    const calls = []
+    const runtime = offlineRuntime(async context => {
+      calls.push(JSON.stringify(context.messages))
+      if (calls.length > 1) return reply('Done')
+      if (source === 'markdown') await rm(file)
+      else scope.remove(scope.list()[0].id)
+      return reply([{ type: 'text', text: marker }, { type: 'toolCall', id: 'targets', name: 'codemode',
+        arguments: { code: `text("${marker}".length);` } }], 'toolUse')
+    })
+    const open = () => createPersonalAgent({ stateDir, sag2, env: {}, personal: { profile: 'personal',
+      agentPlugins: { enabled: ['experience'] }, skillPaths: [], memoryFile: join(stateDir, 'notes.json') } },
+    { createRuntime: async () => runtime, createToolSelector: () => async () => ({ tools: calls.length ? [] : [tool] }) })
+    let bot = await open()
+    t.after(() => bot.close())
+    const snapshots = []
+    await assert.rejects(bot.prompt('Look up Quartz targets.', text => snapshots.push(text)))
+    assert.match(calls[0], /EVIDENCE_WITHDRAWN/)
+    assert.equal(calls.length, 1)
+    await bot.close()
+    bot = await open()
+    assert.equal(await bot.prompt('Next request.'), 'Done')
+    assert.doesNotMatch(calls[1], /EVIDENCE_WITHDRAWN/)
+    assert.deepEqual(snapshots, [])
+  })
+}
+
 async function proposalExecutionFixture(t, { helperSource, capabilitySource } = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-proposal-execution-')))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }))
@@ -31,20 +79,21 @@ async function proposalExecutionFixture(t, { helperSource, capabilitySource } = 
   process.env.ODK_TASK_TARGETS_FILE = targets
   t.after(() => { if (previous === undefined) delete process.env.ODK_TASK_TARGETS_FILE; else process.env.ODK_TASK_TARGETS_FILE = previous })
   let routes = 0, prompts = 0
-  const memoryFile = join(dir, 'memory.json')
   const capability = join(dir, 'reviewed-capability.mjs')
   if (capabilitySource) await writeFile(capability, capabilitySource)
-  const stateDir = join(dir, 'state'), mem0 = fixtureMem0()
-  const bot = await createPersonalAgent({ stateDir, mem0, env: {},
+  const stateDir = join(dir, 'state'), sag2 = fixtureSAG2()
+  const bot = await createPersonalAgent({ stateDir, sag2, env: {},
     ...(capabilitySource ? { workspace: fileURLToPath(new URL('../../../', import.meta.url)), capabilityPaths: [capability] }
-      : { personal: { profile: 'personal', memoryFile, skillPaths: [] } }) }, {
+      : { personal: { profile: 'personal', skillPaths: [] } }) }, {
     createToolSelector: () => async () => { routes++; throw Error('Touch actions do not ask a model') },
     createRuntime: async () => ({ getAvailable: async () => [{ provider: 'fixture', id: 'model' }] }),
     createSession: async () => ({ session: { isStreaming: false, bindExtensions: async () => {}, setActiveToolsByName() {},
       prompt() { prompts++; throw Error('Proposal execution must not prompt a model') }, abort: async () => {}, dispose() {} } }),
   })
   t.after(() => bot.close())
-  return { bot, dir, memoryFile, notes: () => mem0.scope(stateDir, 'notes').list(), activity: () => ({ routes, prompts }) }
+  t.after(sag2.close)
+  const notes = () => Object.fromEntries(sag2.scope(stateDir, 'notes').list().map(row => [row.id, row.text]))
+  return { bot, dir, notes, activity: () => ({ routes, prompts }) }
 }
 
 test('proposal availability checks actual schemas and configured targets without execution or inference', async t => {
@@ -65,7 +114,7 @@ test('proposal availability checks actual schemas and configured targets without
   assert.equal(f.bot.canExecuteProposal({ tool: 'memory_forget', params: { category: 'watering' } }), false)
   assert.equal(f.bot.canExecuteProposal(null), false)
   assert.deepEqual(f.activity(), { routes: 0, prompts: 0 })
-  await assert.rejects(readFile(f.memoryFile), { code: 'ENOENT' })
+  assert.deepEqual(f.notes(), {})
   await f.bot.close()
   assert.equal(f.bot.canExecuteProposal(start), false)
 })
@@ -81,9 +130,10 @@ test('confirmed proposal memory execution returns a completed receipt after actu
   const result = await f.bot.executeProposal('memory_update', { category: 'watering', value: 'Inspect soil.' }, '记住 watering：Inspect soil.', {})
   assert.equal(result.outcome, 'completed')
   assert.deepEqual(result.receipt, { tool: 'memory_update', category: 'watering' })
-  assert.equal((await f.notes())[0].memory, 'Inspect soil.')
+  assert.deepEqual(f.notes(), { watering: 'Inspect soil.' })
   assert.deepEqual(f.activity(), { routes: 0, prompts: 0 })
   await assert.rejects(f.bot.executeProposal('memory_update', { category: 'other', value: 'No authorization.' }, '好的'))
+  assert.deepEqual(f.notes(), { watering: 'Inspect soil.' })
 })
 
 test('an existing three-argument Watch receives default Agent memory results as durable text', async t => {
@@ -98,7 +148,7 @@ test('an existing three-argument Watch receives default Agent memory results as 
   const checkpoint = JSON.parse(await watch.respond())
   assert.equal(checkpoint.result, 'Memory updated.')
   assert.equal(checkpoint.status, 'completed')
-  assert.equal((await f.notes())[0].memory, 'Inspect soil.')
+  assert.deepEqual(f.notes(), { watering: 'Inspect soil.' })
   assert.deepEqual(f.activity(), { routes: 0, prompts: 0 })
 })
 
@@ -165,7 +215,7 @@ for (const invalidation of ['close', 'signal', 'current']) {
     const context = {signal: controller.signal, isCurrent: () => invalidation !== 'current'}
     const executing = f.bot.executeProposal('memory_update', { category: 'watering', value: 'Inspect soil.' }, '记住 watering：Inspect soil.', context)
     await assert.rejects(executing, /abort|current|unavailable/i)
-    await assert.rejects(readFile(f.memoryFile), { code: 'ENOENT' })
+    assert.deepEqual(f.notes(), {})
   })
 }
 
@@ -173,7 +223,7 @@ test('an unavailable proposal context refuses before routing or a tool call', as
   const f = await proposalExecutionFixture(t)
   await assert.rejects(f.bot.executeProposal('memory_update', { category: 'watering', value: 'Inspect soil.' }, '记住 watering：Inspect soil.', { isCurrent: () => false }), /current/i)
   assert.deepEqual(f.activity(), { routes: 0, prompts: 0 })
-  await assert.rejects(readFile(f.memoryFile), { code: 'ENOENT' })
+  assert.deepEqual(f.notes(), {})
 })
 
 test('a proposal start retains the transport-owned unknown receipt without retrying', async t => {
@@ -217,7 +267,7 @@ test('implicit and explicit Pi launches share one reservation after an unknown g
     const [name, args] = queue.shift()
     return assistant([{ type: 'toolCall', name, id: 'launch-' + ++sequence, arguments: args }], 'toolUse')
   })
-  const agent = await createPersonalAgent({ stateDir: dir, mem0: fixtureMem0(), env: {},
+  const agent = await createPersonalAgent({ stateDir: dir, sag2: fixtureSAG2(), env: {},
     personal: { profile: 'personal', memoryFile: join(dir, 'memory.json'), skillPaths: [] } }, {
     createRuntime: async () => models, createToolSelector: () => async () => ({ tools: ['coding_task_start'] }),
   })
@@ -248,10 +298,12 @@ test('the resident asks once and publishes only a current capability receipt', a
     return assistant('Which source?')
   })
   const result = { message: 'Current status. Confirm ABC.', presentation: { text: 'Current status. Confirm ABC.' } }
-  const bot = await createPersonalAgent({ stateDir: dir, mem0: fixtureMem0(), env: {},
-    personal: { profile: 'personal', memoryFile: join(dir, 'memory.json'), skillPaths: [] } }, {
+  const skill = join(dir, 'SKILL.md')
+  await writeFile(skill, '---\nname: source\ndescription: Read the source.\n---\nUse fixture_status.\n')
+  const bot = await createPersonalAgent({ stateDir: dir, sag2: fixtureSAG2(), env: {},
+    personal: { profile: 'personal', memoryFile: join(dir, 'memory.json'), skillPaths: [skill] } }, {
     createRuntime: async () => models,
-    createToolSelector: () => async () => ({ tools: ['fixture_status', 'widgetRenderer', 'coding_targets'] }),
+    createToolSelector: () => async () => ({ tools: ['skill_read', 'fixture_status', 'widgetRenderer', 'coding_targets'] }),
     composeReviewed: async () => ({
       tools: [{ name: 'fixture_status', description: 'Read actual status.', label: 'Status', parameters: { type: 'object', properties: {} },
         async execute() { calls++; completed = true; return { content: [{ type: 'text', text: result.message }], details: {} } } }],
@@ -262,8 +314,9 @@ test('the resident asks once and publishes only a current capability receipt', a
   t.after(() => bot.close())
   assert.equal(await bot.prompt('Check an unspecified source.'), 'Which source?')
   assert.equal(submissions, 1)
-  tools.push(['fixture_status'])
+  tools.push(['skill_read', { index: 0 }], ['fixture_status'])
   const text = await bot.prompt('Use the installed source.')
+  assert.ok(results.some(tool => tool.toolName === 'skill_read' && !tool.isError))
   assert.equal(text, result.message)
   assert.deepEqual(await bot.projectReply(text), result.presentation)
   assert.equal(calls, 1)
@@ -956,7 +1009,7 @@ test('qualified Intent generation receives the check result and scoped evidence 
     assert.equal(input.topics[0].intentConditionMet, true)
     assert.equal(Object.hasOwn(input.topics[0], 'intentCondition'), false)
     assert.doesNotMatch(text, /PRIVATE_CONDITION/)
-    assert.deepEqual(input.topics[0].evidence, [{ id: 'e0', readingId: 'odk.tile.weather', field: 'temperatureC', value: 17 }])
+    assert.deepEqual(input.topics[0].evidence, [{ id: 'e0', readingId: 'odk.tile.weather', field: 'temperatureC', value: 17, unit: '°C' }])
     emit({ type: 'message_end', message: assistant('root = Suggestions([])') })
   }, options => {
     assert.deepEqual(options.tools, [])
@@ -1102,6 +1155,30 @@ test('the final delegated answer excludes tool narration from snapshots and comp
   assert.equal(await fixture.adapter.prompt('report', value => snapshots.push(value)), 'RESULT=6')
   assert.equal(checked, 'RESULT=6')
   assert.equal(snapshots.at(-1), 'RESULT=6')
+})
+
+test('only signed commentary yields to an explicit Pi final answer', async () => {
+  const phase = (text, value) => ({ type: 'text', text,
+    textSignature: JSON.stringify({ v: 1, id: 'message-' + value, phase: value }) })
+  const progress = phase('pending result', 'commentary')
+  const final = phase('result: 8', 'final_answer')
+  const unmarked = { type: 'text', text: 'original', textSignature: '{invalid' }
+  for (const [content, expected] of [
+    [[progress, final], final.text],
+    [[progress], progress.text],
+    [[progress, phase('', 'final_answer')], 'pending result\n'],
+    [[unmarked, final, final], 'original\nresult: 8\nresult: 8'],
+    [[phase('unchanged', 'unknown'), final], 'unchanged\nresult: 8'],
+  ]) {
+    const snapshots = []
+    const fixture = streamingSession(async emit => {
+      const message = { role: 'assistant', stopReason: 'stop', content }
+      emit({ type: 'message_update', message, assistantMessageEvent: { type: 'text_delta' } })
+      emit({ type: 'message_end', message })
+    })
+    assert.equal(await fixture.adapter.prompt('request', text => snapshots.push(text)), expected)
+    assert.deepEqual(snapshots, [expected])
+  }
 })
 
 test('a final generation replaces trailing text in a prior tool message', async () => {
@@ -1584,7 +1661,7 @@ test('only a completed widgetRenderer call for the current final answer can publ
     result = context.messages.at(-1)
     return assistant(step === 5 ? 'Corrected. No readings.' : reply)
   })
-  const bot = await createPersonalAgent({ stateDir: dir, mem0: fixtureMem0(), env: {},
+  const bot = await createPersonalAgent({ stateDir: dir, sag2: fixtureSAG2(), env: {},
     personal: { profile: 'personal', memoryFile: join(dir, 'memory.json'), skillPaths: [] } }, {
     createRuntime: async () => models,
     createToolSelector: () => async ({ tools }) => { catalog = tools; return { tools: ['widgetRenderer'] } },

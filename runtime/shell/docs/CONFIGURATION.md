@@ -23,7 +23,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 
 | Variable | Layer | Owner | Consumer | Default | Purpose |
 | --- | --- | --- | --- | --- | --- |
-| `ALIYUNCS_TOKEN` | L3 device (sensitive) | personal-agent.env | integrations/personal-agent/src/transcribe.mjs | — | DashScope bearer credential. Only the aliyun provider reads it. OpenAI uses ODK_PERSONAL_AGENT_STT_KEY_FILE. |
+| `ALIYUNCS_TOKEN` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/transcribe.mjs | — | DashScope bearer credential. Only the aliyun provider reads it. OpenAI uses ODK_PERSONAL_AGENT_STT_KEY_FILE. |
 | `DISPLAY` | Environment | Graphical session | runtime/shell/scripts/start-kiosk.sh | — | The graphical session imports this value into the user systemd environment. |
 | `DOCKER_HOST` | External tool | Operator Docker context | integrations/service-runtime/odk_service_runtime/builder.py | Current Docker context | Select the local Unix Docker daemon for template builds. Remote transports are refused. |
 | `GOOS` | Build | Development host | runtime/shell/scripts/build-shell.mjs | Host OS | Select the target operating system for the Go executable. |
@@ -43,7 +43,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_GENERATED_PLUGIN_CONFIG` | L3 device (sensitive) | Private plugin selection | runtime/shell/src/generated-plugin-command.js, runtime/shell/src/service.js | Unset | Select private composition grants and source declarations. Missing selection disables generated plugin admission. |
 | `ODK_MCP_GMAIL_CREDENTIALS_FILE` | L3 device (sensitive) | Gmail operator binding | integrations/gmail/src/server.mjs, integrations/gmail/src/daemon.mjs | Unset | Private OAuth credentials for the direct stdio server or daemon. Socket-mode Agent bridges do not receive this path. |
 | `ODK_MCP_GMAIL_SOCKET` | L3 device (sensitive) | Gmail bridge binding | integrations/gmail/src/socket-bridge.mjs, integrations/gmail/src/manifest.mjs | Unset | Select the private service socket for the Agent bridge. The bridge receives no credential path or token. |
-| `ODK_PRIVATE_RECOMMENDATIONS_FILE` | L3 device (sensitive) | personal-agent.env | integrations/personal-agent/src/recommendations/private-recommendation-sources.mjs | Unset | Select private background sources and [Gmail calendar conflicts](../../../integrations/personal-agent/docs/CONTRACT.md#gmail-calendar-conflicts). An absent selection gives no background connector access. |
+| `ODK_PRIVATE_RECOMMENDATIONS_FILE` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/recommendations/private-recommendation-sources.mjs | Unset | Select private background sources and [Gmail calendar conflicts](../../../integrations/personal-agent/docs/CONTRACT.md#gmail-calendar-conflicts). An absent selection gives no background connector access. |
 | `HOME` | Environment | Login session | runtime/shell/src/opencode-go.js, runtime/shell/src/plugin-config.js | — | Find host configuration and credentials. |
 | `LIBGL_ALWAYS_SOFTWARE` | Environment | Operator | runtime/shell/scripts/start-kiosk.sh | — | Force software rendering for diagnosis. |
 | `ODK_AGENT_BROWSER_PROBE_TIMEOUT` | L2 install | Installer override | runtime/shell/scripts/cm5-agent-browser.sh | 120 | Deadline in seconds for each browser verification command. |
@@ -86,27 +86,22 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_TAILSCALE_BIN` | L3 device | Operator | runtime/shell/scripts/provision-tailscale.sh | /usr/bin/tailscale | Override a nonstandard Tailscale executable path. Reuse an existing host installation. |
 | `ODK_TASK_CONFIG` | L2 install | pi-tasks unit | integrations/personal-agent/src/task-store.mjs | %h/.config/odk/pi-tasks.json | Private Hosted Pi daemon configuration. Only the daemon reads and checks ownership/mode. Clients read its published endpoint descriptor. |
 | `ODK_TASK_TARGETS_FILE` | L3 device | Personal Agent environment or drop-in | integrations/personal-agent/src/task-client.mjs | Unset | Personal Agent target list. If absent, report that configuration is required. |
-| `ODK_PROACTIVE_CONFIG` | L3 device (sensitive) | personal-agent.env | integrations/personal-agent/src/recommendations/proactive-startup.mjs | Unset | Private owner rules and limits for recommendations. Use file mode 0600. |
+| `ODK_PROACTIVE_CONFIG` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/recommendations/proactive-startup.mjs | Unset | Private owner rules and limits for recommendations. Use file mode 0600. |
 | `ODK_PACKAGE_API_PUBLIC_DNS` | L3 device | runtime.env | runtime/shell/src/user-app-system.js | Unset | Set cloudflare to resolve package API hostnames through public HTTPS DNS. See USER_APPLICATIONS.md#public-api-data. |
-| `ODK_PERSONAL_AGENT_CONFIG` | L3 device (sensitive) | personal-agent.env | integrations/personal-agent/src/personal-config.mjs | coding profile | Private profile, reviewed capability declarations, Skill paths, and fixed plugin selection. |
-| `ODK_PERSONAL_AGENT_MEM0_CONFIG` | L3 device (sensitive) | personal-agent.env | integrations/personal-agent/src/mem0.mjs | Unset | Absolute path to the private Mem0 provider configuration. Use file mode 0600. |
-| `ODK_PERSONAL_AGENT_MEM0_PYTHON` | L3 device | personal-agent.env | integrations/personal-agent/src/mem0.mjs | Mem0 package virtual environment | Absolute path to the Python executable for the Mem0 worker. |
-| `ODK_REPLY_PROJECTION_TIMEOUT_MS` | L3 device | personal-agent.env | integrations/personal-agent/src/remote-generation.mjs | 15000 for reply projection, 30000 for native layouts | Time limit for the optional OpenUI reply projection in milliseconds. |
-| `MEM0_DIR` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | Private Mem0 state directory | The worker sets the path for its state. |
-| `MEM0_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | false | The worker disables Mem0 telemetry. |
-| `HF_HUB_DISABLE_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | 1 | The worker disables Hugging Face Hub telemetry. |
-| `FASTEMBED_CACHE_PATH` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | embedding-cache in the private Mem0 state directory | The worker sets the path for the FastEmbed model cache. |
+| `ODK_PERSONAL_AGENT_CONFIG` | L3 device (sensitive) | perosnal-agent.env | integrations/personal-agent/src/personal-config.mjs | coding profile | Private profile, reviewed capability declarations, Skill paths, and fixed plugin selection. |
+| `ODK_REPLY_PROJECTION_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/remote-generation.mjs | 15000 for reply projection, 30000 for native layouts | Time limit for the optional OpenUI reply projection in milliseconds. |
 | `ODK_AGENT_CATALOG_DIR` | CLI | Operator | integrations/personal-agent/src/agent-catalog/cli.mjs | Unset | CLI catalog path. The resident uses its private state directory. |
-| `ODK_AGENT_PACKAGE_CANDIDATES` | L3 device | personal-agent.env | integrations/personal-agent/src/agent.mjs | Unset | Private staged package candidates. Required only for candidate inspection and installation. |
-| `ODK_AGENT_PLUGIN_TIMEOUT_MS` | L3 device | personal-agent.env | integrations/personal-agent/src/agent.mjs | 90000 | Completion and learning deadline. Accepts 1000 through 180000 milliseconds. |
-| `ODK_PERSONAL_AGENT_AUDIO_DEVICE` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | default | ALSA capture device. Windows requires the exact DirectShow device name. |
-| `ODK_PERSONAL_AGENT_CAPABILITIES` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | Empty | Paths to trusted capability modules. |
-| `ODK_PERSONAL_AGENT_STT_KEY_FILE` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | Unset | Required only for a nonlocal transcription endpoint. |
-| `ODK_PERSONAL_AGENT_STT_LANGUAGE` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | auto | Use `auto` or a two-letter or three-letter lowercase language code. |
-| `ODK_PERSONAL_AGENT_STT_MODEL` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | whisper-1 | The local bridge ignores this value. No setting is required. |
-| `ODK_PERSONAL_AGENT_STT_PROMPT` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | Unset | Maximum 1024 UTF-16 code units. An empty value disables the context. |
-| `ODK_PERSONAL_AGENT_STT_PROVIDER` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | openai | Declared request shape: openai uses multipart audio; aliyun uses DashScope JSON with inline audio. Never infer the provider from the URL. |
-| `ODK_PERSONAL_AGENT_STT_URL` | L3 device | personal-agent.env | integrations/personal-agent/src/main.mjs | Cloud OpenAI endpoint | Explicit endpoint. If absent, derive a loopback endpoint from ODK_STT_PORT. |
+| `ODK_AGENT_PACKAGE_CANDIDATES` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | Unset | Private staged package candidates. Required only for candidate inspection and installation. |
+| `ODK_AGENT_PLUGIN_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | 90000 | Completion and learning deadline. Accepts 1000 through 180000 milliseconds. |
+| `ODK_TOOL_ANALYSIS_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | 25000 | Tool selection deadline. Accepts 1000 through 180000 milliseconds. |
+| `ODK_PERSONAL_AGENT_AUDIO_DEVICE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | default | ALSA capture device. Windows requires the exact DirectShow device name. |
+| `ODK_PERSONAL_AGENT_CAPABILITIES` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Empty | Paths to trusted capability modules. |
+| `ODK_PERSONAL_AGENT_STT_KEY_FILE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Unset | Required only for a nonlocal transcription endpoint. |
+| `ODK_PERSONAL_AGENT_STT_LANGUAGE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | auto | Use `auto` or a two-letter or three-letter lowercase language code. |
+| `ODK_PERSONAL_AGENT_STT_MODEL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | whisper-1 | The local bridge ignores this value. No setting is required. |
+| `ODK_PERSONAL_AGENT_STT_PROMPT` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Unset | Maximum 1024 UTF-16 code units. An empty value disables the context. |
+| `ODK_PERSONAL_AGENT_STT_PROVIDER` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | openai | `openai` uses multipart audio. `aliyun` uses DashScope JSON with inline audio. Never infer the provider from the URL. |
+| `ODK_PERSONAL_AGENT_STT_URL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Cloud OpenAI endpoint | Explicit endpoint. If absent, derive a loopback endpoint from ODK_STT_PORT. |
 | `ODK_WORKSPACE` | L3 device | runtime.env | runtime/shell/src/service.js, runtime/shell/src/user-app-system.js, integrations/personal-agent/src/main.mjs | — | Writable checkout shared by Shell and Personal Agent. |
 | `ODK_CANDIDATE_RELEASE` | L2 install | cm5-install.sh → update-runtime.js | runtime/shell/scripts/update-runtime.js | — | Absolute candidate release path for this activation transaction. |
 | `ODK_CLIPROXY_MANAGEMENT_KEY` | L3 device (sensitive) | runtime.env | runtime/shell/src/opencode-go.js | — | Management key value. Prefer the file form. |
@@ -173,14 +168,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `WEREAD_API_KEY` | L3 device (sensitive) | runtime.env | runtime/shell/src/weread-source.js | — | WeRead synchronization credential. |
 | `XDG_RUNTIME_DIR` | Environment | Login session | runtime/shell/src/platform/index.js, runtime/shell/src/service.js, runtime/shell/src/remote-bridge-client.js, integrations/remote-bridge/lib/remote-bridge.js, integrations/personal-agent/src/runtime-channel.mjs, integrations/personal-agent/src/host-paths.mjs | — | Unix IPC/runtime root. The platform names local endpoints; Windows uses token-authenticated named pipes. |
 | `XDG_STATE_HOME` | Environment | Login session | runtime/shell/src/platform/index.js, integrations/personal-agent/src/host-paths.mjs | ~/.local/state | Persistent state directory. |
-| `ODK_PERSONAL_AGENT_MEM0_CONFIG` | L3 device (sensitive) | Resident service environment | integrations/personal-agent/src/mem0.mjs | Unset | Enable Mem0 with an absolute path to its private configuration file. |
-| `ODK_PERSONAL_AGENT_MEM0_PYTHON` | L3 device | Resident service environment | integrations/personal-agent/src/mem0.mjs | Release Mem0 environment | Use an absolute Python path for a separately prepared Mem0 environment. |
-| `MEM0_DIR` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | Private worker directory | Store Mem0 data in the worker directory. |
-| `MEM0_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | false | Disable Mem0 telemetry. |
-| `HF_HUB_DISABLE_TELEMETRY` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | 1 | Disable Hugging Face Hub telemetry. |
-| `FASTEMBED_CACHE_PATH` | Internal | Mem0 worker | integrations/personal-agent/mem0/worker.py | Worker embedding cache | Store embedding models in the private worker directory. |
-| `ODK_AGENT_LIVE_IMAGE` | Test | Live Agent verifier environment | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | node:24-trixie-slim | Select the live verifier image. Core mode requires an explicit image with the locked Mem0 environment. |
-| `ODK_AGENT_LIVE_MEM0_PYTHON` | Test | Live Agent verifier environment | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | Unset | Select the Mem0 Python executable in the core verifier image. |
+| `ODK_AGENT_LIVE_IMAGE` | Test | Live Agent verifier environment | integrations/personal-agent/scripts/test-agent-runtime-live.mjs | node:26.15.1-trixie-slim (pinned digest) | Select the live verifier image. Core mode uses the built-in Node.js SQLite module. |
 
 ## Weather location and privacy
 

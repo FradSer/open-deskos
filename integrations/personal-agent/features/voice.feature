@@ -1,4 +1,15 @@
 Feature: Resident push-to-talk coding agent
+  Scenario: Verify a generated voice sample with a local transcription service
+    Given the operator sets ODK_PERSONAL_AGENT_STT_URL to a loopback /inference endpoint
+    When the resident runs the live voice check
+    Then the resident sends the generated WAV to that endpoint without credentials
+    And the check requires the transcript, the data read and the answer from the selected Pi model
+    And no microphone or Jev classifier participates
+    When the operator specifies an invalid or remote URL
+    Then the check fails without sending audio to another provider
+    When the operator omits the URL
+    Then the check keeps the Aliyun transcription service
+
   Scenario: A typed follow-up after restart retains a spoken turn
     Given the resident transcribes a spoken request and returns a reply
     When the owner restarts the resident and types another request

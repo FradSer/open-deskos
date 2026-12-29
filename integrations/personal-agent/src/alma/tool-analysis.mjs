@@ -1,9 +1,14 @@
 // Ported from yetone/alma electron/tool-analysis.ts and server-go/internal/toolanalysis/toolanalysis.go
 // at 45ee5e9600dd29d1c85a0ca3a645c7e33705a02b. See ../agent-tasks/ALMA-LICENSE.
 import { excerptText } from './pre-turn.mjs'
+import { generationDeadlineMs } from './isolated-generation.mjs'
 
 // Alma stops the provider before the enclosing pre-turn deadline.
 export const TOOL_ANALYSIS_TIMEOUT_MS = 25_000
+
+export function toolAnalysisDeadlineMs(value = TOOL_ANALYSIS_TIMEOUT_MS) {
+    return generationDeadlineMs(value, 'tool analysis')
+}
 
 function extractJsonObjects(text) {
     const objects = [];

@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createProactiveDirectory, checkProactivePath, readProactiveFile, protectProactivePath } from '../src/proactive-private.mjs'
 import { proposalStateStore } from '../src/recommendations/index.mjs'
-import { fixtureNotes } from './fixtures/mem0.mjs'
+import { fixtureNotes } from './fixtures/sag2.mjs'
 import { openuiSuggestion, uiNodes } from './openui-fixtures.test.mjs'
 
 const windows = process.platform === 'win32'
@@ -85,7 +85,7 @@ test('Windows native ACL checks reject unsafe descriptors and directory aliases'
   assert.throws(() => checkProactivePath(join(dir, 'missing')))
 })
 
-test('Mem0 notes preserve exact grants and persist across store instances', async t => {
+test('SAG2 notes preserve exact grants and persist across store instances', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'odk-memory-native-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   protectProactivePath(dir)

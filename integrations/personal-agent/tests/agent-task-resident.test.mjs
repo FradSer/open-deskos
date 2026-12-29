@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { createAgentTaskTools } from '../src/agent-tasks/tools.mjs'
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { createExperienceStore } from '../src/agent-plugins/experience.mjs'
 import { openAgentCatalog } from '../src/agent-catalog/catalog.mjs'
 import { assistant, callableNames, offlineRuntime as runtime, visibleTools, until } from './helpers/pi-fixture.mjs'
@@ -35,7 +35,7 @@ test('owner Stop aborts the actual Durable parent and its earlier background del
     return stream(model, context)
   }
   const agent = await createPersonalAgent({
-    stateDir: root, mem0: fixtureMem0(), env: {}, personal: { profile: 'personal',
+    stateDir: root, sag2: fixtureSAG2(), env: {}, personal: { profile: 'personal',
       skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents'] } },
   }, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: [] }) })
   t.after(async () => {
@@ -68,6 +68,10 @@ test('the actual Durable resident admits a general child with no parent history 
   const models = runtime(async context => {
     const text = JSON.stringify(context.messages.findLast(message => message.role === 'user').content)
     if (text.includes('Inspect child-only measurements')) {
+      if (visibleTools(context).some(tool => tool.name === 'memory_read')) {
+        childReached.reject(Error('A temporary child can read saved notes'))
+        return assistant('Unexpected note access.')
+      }
       assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'odk_data', 'user_apps_list', 'user_apps_desktop', 'coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'skill_read'].sort())
       assert(!JSON.stringify(context).includes('parent-history-marker'))
       assert(!text.includes('"agent_start"'))
@@ -153,11 +157,15 @@ test('the child answer stays separate from a review notice that quotes the reque
   let bot
   t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
   const answer = 'total=77'
+  let review
   const models = runtime(context => {
-    if (!visibleTools(context).length) return assistant(JSON.stringify({
-      status: 'needs_review', summary: 'Source check missing.',
-      checks: [{ status: 'needs_review', scope: 'derivation', requirement: 'Confirm ' + answer, evidence: [] }],
-    }))
+    if (!visibleTools(context).length) {
+      review = JSON.stringify(context.messages)
+      return assistant(JSON.stringify({
+        status: 'needs_review', summary: 'Source check missing.',
+        checks: [{ status: 'needs_review', scope: 'derivation', requirement: 'Confirm ' + answer, evidence: [] }],
+      }))
+    }
     return context.messages.at(-1).role === 'toolResult' ? assistant(answer) : execute('math', 'text(70 + 7)')
   })
   bot = await createPersonalAgent({ stateDir: join(root, 'state'), env: {}, personal: {
@@ -169,6 +177,7 @@ test('the child answer stays separate from a review notice that quotes the reque
   assert.equal(result.verification.status, 'needs_review')
   assert.equal(result.verification.summary, 'Source check missing.')
   assert.equal(result.response, answer)
+  assert.match(review, /host selected a temporary child/i)
 })
 
 function storedTask(stateDir, taskId, update) {
@@ -188,7 +197,7 @@ for (const history of ['private', 'legacy', 'interrupted']) test(history + ' chi
   await isolateAgentDirectory(t, root)
   let bot, taskId, mode = 'start', call = 0
   t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
-  const config = { stateDir: join(root, 'state'), env: {}, mem0: fixtureMem0(), personal: { profile: 'personal',
+  const config = { stateDir: join(root, 'state'), env: {}, sag2: fixtureSAG2(), personal: { profile: 'personal',
     skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents', 'catalog', 'mcp', 'completion'] } } }
   const catalog = await openAgentCatalog(join(config.stateDir, 'personal-agent', 'packages'))
   await catalog.installMcp({ schemaVersion: 1, kind: 'mcp', id: 'personal', name: 'Private fixture',
@@ -270,7 +279,7 @@ test('a child that only verifies an admission cannot substantiate completed work
     return context.messages.at(-1).role === 'toolResult' ? assistant('Queued.') :
       assistant([{ type: 'toolCall', id: 'read', name: 'agent_packages_list', arguments: {} }], 'toolUse')
   })
-  bot = await createPersonalAgent({ stateDir: join(root, 'state'), env: {}, mem0: fixtureMem0(), personal: {
+  bot = await createPersonalAgent({ stateDir: join(root, 'state'), env: {}, sag2: fixtureSAG2(), personal: {
     profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'), agentPlugins: { enabled: ['subagents', 'catalog', 'completion'] },
   } }, { createRuntime: async () => models })
   const { taskId } = bot.agentTasks.start({ request: 'Check the queue.' })
@@ -283,15 +292,15 @@ test('a child that only verifies an admission cannot substantiate completed work
 for (const inventory of ['empty', 'unmatched', 'unavailable']) test('child tools follow the visible experience inventory when ' + inventory, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-child-tools-')))
   await isolateAgentDirectory(t, root)
-  const mem0 = fixtureMem0()
+  const sag2 = fixtureSAG2()
   const home = join(root, 'personal-agent', 'children', 'homes', 'saved', 'reader')
   if (inventory === 'unmatched') {
-    const store = createExperienceStore({ scope: mem0.scope(home, 'experience'), stateDir: home })
+    const store = createExperienceStore({ scope: sag2.scope(home, 'experience'), stateDir: home })
     await store.append([{ title: 'Irises', body: 'Compare purple flowers.', sources: [{ tool: 'fixture', digest: 'a'.repeat(64) }] }])
   }
   if (inventory === 'unavailable') {
-    const scope = mem0.scope
-    mem0.scope = (owner, kind) => kind === 'experience'
+    const scope = sag2.scope
+    sag2.scope = (owner, kind) => kind === 'experience'
       ? { ...scope(owner, kind), async list() { throw Error('Inventory offline') } } : scope(owner, kind)
   }
   let child, direct, nested, prompt
@@ -301,7 +310,7 @@ for (const inventory of ['empty', 'unmatched', 'unavailable']) test('child tools
     prompt = context.messages.findLast(item => item.role === 'user').content
     return assistant('Done.')
   })
-  const bot = await createPersonalAgent({ stateDir: root, env: {}, mem0, personal: {
+  const bot = await createPersonalAgent({ stateDir: root, env: {}, sag2, personal: {
     profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'),
     agentPlugins: { enabled: ['subagents', 'catalog', 'mcp', 'experience'] },
   } }, { createRuntime: async () => models, createSession: async options => {
@@ -338,7 +347,10 @@ test('a saved child can report a supported calculation without repeating discove
   const models = runtime(context => {
     const user = context.messages.findLast(message => message.role === 'user').content
     if (!visibleTools(context).length) {
-      evidence = parsePluginInput(user.slice('Personal Agent request:\n'.length)).receipts
+      assert.match(JSON.stringify(context.messages), /host selected a saved child/i)
+      const judgment = parsePluginInput(user.slice('Personal Agent request:\n'.length))
+      assert.equal(judgment.answer, '6')
+      evidence = judgment.receipts
       const source = evidence.find(item => item.tool === 'agent_mcp_call')
       const computation = evidence.findLast(item => item.kind === 'computation')
       return assistant(JSON.stringify({ status: 'passed', summary: 'Checked both receipts.', checks: [{
@@ -350,9 +362,12 @@ test('a saved child can report a supported calculation without repeating discove
     steps.push({ user, last, tools: visibleTools(context).map(item => item.name) })
     if (steps.length === 1) return execute('read', 'await tools.agent_mcp_tools({id:"reports"}); text(await tools.agent_mcp_call({id:"reports",tool:"read_report",arguments:{id:"training"}}));')
     if (steps.length === 2) return execute('calculate', 'text("checked-value="+[27,37,47].reduce((sum,x)=>sum+x-7,0)/3/5)')
-    return assistant('6')
+    return assistant([
+      { type: 'text', text: 'Checking the format', textSignature: JSON.stringify({ v: 1, id: 'progress', phase: 'commentary' }) },
+      { type: 'text', text: '6', textSignature: JSON.stringify({ v: 1, id: 'answer', phase: 'final_answer' }) },
+    ])
   })
-  bot = await createPersonalAgent({ stateDir: root, env: {}, mem0: fixtureMem0(), personal: {
+  bot = await createPersonalAgent({ stateDir: root, env: {}, sag2: fixtureSAG2(), personal: {
     profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'),
     agentPlugins: { enabled: ['subagents', 'catalog', 'mcp', 'experience', 'completion'] },
   } }, { createRuntime: async () => models })
@@ -371,6 +386,8 @@ test('a saved child can report a supported calculation without repeating discove
   assert.match(JSON.stringify(steps[2].last.content), /checked-value=6/)
   assert.ok(steps.every(step => !step.tools.includes('experience_read') && !step.tools.includes('experience_list')))
   assert.match(steps[2].user, /(?:answer|return|report).*(?:without|no more|stop).*tool/i)
+  assert.match(steps[2].user, /filled template.*once/i)
+  assert.match(steps[2].user, /missing evidence/i)
   assert.doesNotMatch(steps[2].user, /experience_list|agent_mcp_disconnect/)
   assert.match(steps[2].user, /Available tools for this turn: .*"codemode"/)
 })
@@ -380,7 +397,7 @@ test('a saved Durable child verifies installed MCP work and retrieves reviewed e
   let bot
   t.after(async () => { try { await bot?.close() } finally { await rm(root, { recursive: true, force: true }) } })
   await isolateAgentDirectory(t, root)
-  const config = { stateDir: join(root, 'state'), env: {}, mem0: fixtureMem0(), personal: { profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'),
+  const config = { stateDir: join(root, 'state'), env: {}, sag2: fixtureSAG2(), personal: { profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'),
     agentPlugins: { enabled: ['subagents', 'catalog', 'mcp', 'experience', 'completion', 'learning'] } } }
   const catalog = await openAgentCatalog(join(config.stateDir, 'personal-agent', 'packages'))
   await catalog.installMcp({ schemaVersion: 1, kind: 'mcp', id: 'reports', name: 'Offline report connector', transport: { type: 'stdio', command: process.execPath,
@@ -430,7 +447,7 @@ test('a saved Durable child verifies installed MCP work and retrieves reviewed e
   await bot.close()
   assert.equal(storedTask(config.stateDir, task.taskId).privateData, false)
   const childHome = join(config.stateDir, 'personal-agent', 'children', 'homes', 'saved', 'reporter')
-  const experience = createExperienceStore({ scope: config.mem0.scope(childHome, 'experience'), stateDir: childHome })
+  const experience = createExperienceStore({ scope: config.sag2.scope(childHome, 'experience'), stateDir: childHome })
   assert.deepEqual((await experience.load()).entries, [])
   await experience.append([{ title: 'Report region checks', body: 'Check the reported region count before presenting a regional report.',
     sources: [{ tool: 'fixture', digest: 'a'.repeat(64) }] }])

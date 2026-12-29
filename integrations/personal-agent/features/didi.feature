@@ -1,4 +1,10 @@
 Feature: Confirmed personal DiDi rides
+  Scenario: A current quote reaches Pi Durable
+    Given the ride provider returns an estimate without optional restrictions
+    When the host passes the quote to Pi Durable
+    Then its structured result equals its JSON representation
+    And the quote omits absent restrictions and private provider handles
+
   Scenario: Buttons complete the owner-confirmed ride workflow
     Given a current quote and the resident host's available reply actions
     When the owner selects a product and presses its later confirmation button

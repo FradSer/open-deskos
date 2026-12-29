@@ -124,7 +124,7 @@ const HOST_RULES = [
   'State only what the approved observations report. Never invent a cause, deadline, location, permission, completed action, comparison, trend or outcome that no observation states.',
   'Never introduce a person or proper name beyond supplied evidence. Never assert that the owner was notified, that an action already happened, or that permission was granted.',
   'Never claim certainty or a guaranteed outcome. A recommendation proposes a future step; it does not assert completion, authorization or a guaranteed result.',
-  'Preserve the sign and unit of each measurement. Use the goal language and do not introduce unsupported dates or counts.',
+  'When evidence supplies a unit, include it with the value in Reading and Metric. Use the goal language and do not introduce unsupported dates or counts.',
   'The host binds evidence, freshness, actions and visible measured values. It does not judge usefulness or presentation.',
 ]
 

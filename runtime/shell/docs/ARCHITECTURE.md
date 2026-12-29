@@ -197,7 +197,8 @@ The host reports unreadable, unstable or oversized samples as unavailable.
 Check results stay in the tool history. Request digests identify repeated requests.
 `finished` describes the turn outcome. `verification: not_run` means that no independent verifier ran.
 A successful command alone cannot establish test coverage.
-Mem0 OSS stores searchable Personal Agent memory.
+SAG2 searches authorized originals from Pi Durable and current owner records with local SQLite FTS5.
+The [Personal Agent memory contract](../../../integrations/personal-agent/docs/CONTRACT.md#sag2-memory) defines the storage and access rules.
 The private owner `MEMORY.md` supplies standing preferences.
 Named notes require an explicit command in the current turn.
 [Personal Agent operations](PERSONAL_AGENT_DEPLOYMENT.md) defines the control procedures.

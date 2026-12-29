@@ -1,3 +1,4 @@
+import { checkedLivePayload } from '../tests/helpers/agent-live-contract.mjs'
 // Explicit live-provider acceptance. No microphone, task submission, or owner-state writes.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -44,7 +45,7 @@ try {
       if (key !== 'streamSimple') return
       return (model, context, options = {}) => stream(model, context, {
         ...options, onPayload: async (payload, activeModel) => {
-          const body = await options.onPayload?.(payload, activeModel) ?? payload
+          const body = await checkedLivePayload(options.onPayload)(payload, activeModel)
           assert.ok(providerRequests < 24, 'Live request budget exceeded')
           providerRequests++
           current.controls.push({ model: model.id, provider: model.provider,

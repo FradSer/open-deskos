@@ -91,7 +91,7 @@ Ordinary owner turns use `codemode` with the current selection.
 Generic shell and source mutation tools remain outside the resident coordinator.
 Hosted Pi handles authorized source work on an explicit target and project.
 
-A private Mem0 OSS worker supplies notes, conversation recall, experience, and recommendation feedback.
+[SAG2](CONTRACT.md#sag2-memory) retrieves original conversation evidence, current notes, verified lessons and recommendation feedback.
 The personal resident also reads the private owner `MEMORY.md` for standing preferences.
 Notes retain explicit owner memory commands.
 The runtime supplies notes and a bounded experience index as untrusted model context.
@@ -106,7 +106,7 @@ They are DeskOS modules, not native Pi plugin packages.
 
 Completion uses a separate session with zero tools and checks actual execution receipts.
 A finished response, admission receipt, or model claim cannot prove completed work.
-Mem0 extracts procedural lessons from verified host check facts.
+SAG2 records verified host observations with source receipts.
 Learning cannot accept an admission-only result as completed work.
 Learned procedures remain reference data and require later retrieval and independent evaluation before a benefit claim.
 

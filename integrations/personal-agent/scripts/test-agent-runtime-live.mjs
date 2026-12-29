@@ -1,5 +1,6 @@
 import { parseLiveOptions, normalizeLiveModel, finalizeAgentAcceptanceFile } from '../tests/helpers/agent-live-contract.mjs'
 import { generationDeadlineMs } from '../src/alma/isolated-generation.mjs'
+import { toolAnalysisDeadlineMs } from '../src/alma/tool-analysis.mjs'
 import { openLiveHostRelay } from '../tests/helpers/agent-live-relay.mjs'
 
 let options
@@ -18,13 +19,8 @@ if (!options.live) {
   let relay
   try {
     const pluginTimeoutMs = generationDeadlineMs(process.env.ODK_AGENT_PLUGIN_TIMEOUT_MS)
-    const needsMem0 = selection.mode === 'core'
-    const mem0Python = needsMem0 ? process.env.ODK_AGENT_LIVE_MEM0_PYTHON : undefined
-    const image = process.env.ODK_AGENT_LIVE_IMAGE ?? 'node:24-trixie-slim'
-    if (needsMem0 && (!process.env.ODK_PERSONAL_AGENT_MEM0_CONFIG || !mem0Python || !process.env.ODK_AGENT_LIVE_IMAGE)) {
-      throw Error('The selected live mode requires a Mem0 configuration and an image with the locked Python environment.')
-    }
-    const mem0Config = needsMem0 ? JSON.parse((await import('../src/proactive-private.mjs')).readProactiveFile(process.env.ODK_PERSONAL_AGENT_MEM0_CONFIG, 32768)) : undefined
+    const analysisTimeoutMs = toolAnalysisDeadlineMs(process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS)
+    const image = process.env.ODK_AGENT_LIVE_IMAGE ?? 'node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e'
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
     const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi/agent')
     const settings = JSON.parse(await readFile(join(agentDir, 'settings.json'), 'utf8'))
@@ -33,11 +29,14 @@ if (!options.live) {
     const selected = source?.models?.find(model => model.id === settings.defaultModel)
     if (!selected || typeof source?.apiKey !== 'string' || !source.apiKey || source.apiKey.startsWith('!')) throw Error('A configured custom model with a literal or environment credential is required')
     const probe = selection.scenario === 'provider-health'
-    const jevKey = probe ? process.env.TYPESAFE_API_KEY?.trim() : undefined
-    if (probe && !jevKey) throw Error('The explicit Jev health check requires TYPESAFE_API_KEY')
+    const modelJudgment = probe && process.env.ODK_JEV_PROVIDER === 'disabled'
+    const jevKey = probe && !modelJudgment ? process.env.TYPESAFE_API_KEY?.trim() : undefined
+    if (probe && !modelJudgment && !jevKey) throw Error('The explicit Jev health check requires TYPESAFE_API_KEY')
     const api = selected.api ?? source.api
     if (!['openai-responses', 'openai-completions', 'anthropic-messages'].includes(api)) throw Error('This verifier requires a fetch-based custom model API')
-    const { model, pricingKnown, providerConfig } = await normalizeLiveModel({ modelsPath: join(agentDir, 'models.json'), provider, selected, source, limit: plan.maxOutputTokens })
+    const { model, pricingKnown, providerConfig, thinkingLevel } = await normalizeLiveModel({
+      modelsPath: join(agentDir, 'models.json'), provider, selected, source, settings, limit: plan.maxOutputTokens,
+    })
     if (options.hostRelay) {
       relay = await openLiveHostRelay(selected.baseUrl ?? source.baseUrl)
       providerConfig.baseUrl = relay.baseUrl
@@ -49,7 +48,7 @@ if (!options.live) {
     if (requested) await mkdir(output, { mode: 0o700 })
     async function fingerprint() {
       const files = ['integrations/personal-agent/package.json', 'integrations/personal-agent/pnpm-lock.yaml', 'runtime/shell/package.json', 'runtime/shell/pnpm-lock.yaml',
-        ...['mem0/pyproject.toml', 'mem0/uv.lock', 'mem0/worker.py'].map(path => `integrations/personal-agent/${path}`),
+        ...['pnpm-workspace.yaml', 'patches/pi-durable-1.12.0.patch'].map(path => `integrations/personal-agent/${path}`),
         ...['scripts/test-agent-runtime-live.mjs', 'tests/acceptance/agent-runtime-live.mjs', 'tests/helpers/agent-live-contract.mjs', 'tests/helpers/agent-live-relay.mjs', 'tests/helpers/agent-live-plugin-evidence.mjs',
           'tests/fixtures/agent-learning-reports.mjs', 'tests/fixtures/agent-learning-server.mjs',
           'tests/fixtures/live-jev-response.mjs'].map(path => `integrations/personal-agent/${path}`)]
@@ -71,7 +70,7 @@ if (!options.live) {
       return result
     }
     const fingerprints = await fingerprint()
-    const envelope = { provider, providerConfig, model, pricingKnown, jevKey, plan, pluginTimeoutMs, fingerprints, mem0Config, mem0Python, evaluation: selection, hostValidationRequired: true, transport: relay ? 'private_host_relay' : 'direct',
+    const envelope = { provider, providerConfig, model, thinkingLevel, pricingKnown, jevKey, modelJudgment, plan, pluginTimeoutMs, analysisTimeoutMs, fingerprints, evaluation: selection, hostValidationRequired: true, transport: relay ? 'private_host_relay' : 'direct',
       candidate: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim() }
     const container = `odk-agent-live-${process.pid}-${createHash('sha256').update(output).digest('hex').slice(0, 12)}`
     console.log(JSON.stringify({ evidence: output, container, maxRequests: plan.maxRequests, maxOutputTokens: plan.maxOutputTokens, deadlineMs: plan.deadlineMs, transport: envelope.transport }))

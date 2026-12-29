@@ -51,6 +51,12 @@ Feature: Check results carry host-observed source evidence
     Then its observed outcome is distinct from exit zero
     And evidence is bounded and private in the existing session log
 
+  Scenario: A background process keeps the output pipe open
+    Given the shell exits before the deadline and a background process still holds its output pipe
+    When the Pi shell reports a timeout and the earlier shell exit
+    Then the check retains the timeout and bounded partial output
+    And the diagnostic includes the observed shell exit without marking the check as complete
+
   Scenario: Windows executes checks with the SDK shell contract
     Given private Windows state and available Git and Bash executables
     When a coding check executes a command in a scratch Git project

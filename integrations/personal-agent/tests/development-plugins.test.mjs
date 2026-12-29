@@ -1291,10 +1291,17 @@ test('actual resident inspection validates without executing entries or requirin
   const { promisify } = await import('node:util')
   const selected = await selection(t, 'home', "throw Error('private entry must not execute')")
   const entry = new URL('../src/main.mjs', import.meta.url)
-  const result = await promisify(execFile)(process.execPath, [fileURLToPath(entry), '--plugin-selection', selected.config, '--trust-plugins', '--plugins', 'validate'], {
+  // A container can run under a numeric UID without a passwd entry or HOME.
+  const noHome = `import os from 'node:os'
+    import { syncBuiltinESMExports } from 'node:module'
+    os.homedir = () => { throw Error('No home directory') }
+    syncBuiltinESMExports()`
+  const result = await promisify(execFile)(process.execPath, ['--import=data:text/javascript,' + encodeURIComponent(noHome),
+    fileURLToPath(entry), '--plugin-selection', selected.config, '--trust-plugins', '--plugins', 'validate'], {
     timeout: 10000, env: { PATH: process.env.PATH, ODK_CONFIG_DIR: selected.dir },
   })
   const report = JSON.parse(result.stdout)
+  assert.ok(report.plugins.some(plugin => plugin.manifest.id === 'odk.personal-agent.control'))
   assert.equal(report.scope, 'declarations')
   assert.equal(report.plugins.find(item => item.manifest.id === 'odk.personal-agent.home').manifest.version, '2.0.0')
   assert.equal(result.stderr, '')
