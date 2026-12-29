@@ -1,9 +1,59 @@
 Feature: Futu poller Open DeskOS Links
+  Scenario: Build the image from a private checkout
+    Given the Python sources have mode 0600
+    When Docker builds the image and switches to the worker account
+    Then the worker can load the health check and validate the plugins offline
+    And it cannot modify the application sources
+
   Scenario: Keep the portfolio daily ratio independent of the published row limit
     Given the account has more positions than one snapshot can publish
     When the poller builds a snapshot
     Then the published positions remain in descending absolute market value order
     And the daily ratio includes positions outside the published rows
+
+  Scenario: Keep available quotes when OpenD omits optional values
+    Given OpenD supplies a position market and marks the cost or profit as unavailable
+    When the poller builds the snapshot
+    Then the quote and the position market remain available
+    And each missing value and each aggregate that depends on it is null
+    And complete currency groups retain their daily profit
+
+  Scenario: Reject invalid numbers before publication
+    Given a position or cash balance has an invalid required number
+    When the gateway polls the account
+    Then the poller reports poll-failed without a new snapshot
+    And no channel can send a non-finite JSON number
+
+  Scenario: A replacement gateway returns an invalid reading
+    Given two connected desks and one unavailable target
+    When a replacement gateway returns a non-finite amount between valid polls
+    Then both desks receive poll-failed without a snapshot or timestamp
+    And the next valid poll reaches both desks
+
+  Scenario: The serialized reading exceeds the Shell frame limit
+    Given two desks can accept a JSON line of at most 64 KiB before its newline
+    When the encoded data exceeds that limit
+    Then each reachable desk receives poll-failed instead of a rejected data frame
+    And an exact 64 KiB line remains valid
+
+  Scenario: Two market filters select the same account
+    Given the first real account has both Hong Kong and US market access
+    When both SDK contexts select the same account, trading market and currency
+    Then the poller counts the cash balance once
+    And it keeps holdings in both markets without duplication
+    And the published record contains no account or position identifiers
+
+  Scenario: Independent holdings share a symbol or an amount
+    Given two real accounts have the same cash balance and hold the same symbol
+    When the poller reads the first real account for each market
+    Then it includes both cash balances and both positions
+    And it rejects the entire reading if either position has an invalid required amount
+
+  Scenario: An account changes during a poll
+    Given the poller selected the first real account for a market
+    When the SDK lists another account first during the subsequent queries
+    Then positions and cash still refer to the selected account
+    And a missing account or market fails the poll
 
   Scenario: A real gateway requires an explicit private destination
     Given trade credentials without an explicit nonempty FUTU_HOST
@@ -28,6 +78,7 @@ Feature: Futu poller Open DeskOS Links
     And shutdown skips the next publication wait
     And the supervisor owns the final shutdown timeout
     And signals during an event critical section cannot deadlock owner cleanup
+    And raising either signal inside a Windows worker exercises its installed cleanup handler
 
   Scenario: SDK import preserves supervisor interrupt cleanup
     Given the supervisor has installed its interrupt handler
@@ -38,6 +89,7 @@ Feature: Futu poller Open DeskOS Links
     Given a target requires a channel token
     When the file is public, linked, oversized, nonregular, or invalid
     Then the poller refuses it before connecting
+    And Windows rejects inherited access even for an otherwise valid token
     And diagnostics exclude token contents
 
   Scenario: Build an isolated repeatable worker package
@@ -74,6 +126,44 @@ Feature: Futu poller Open DeskOS Links
     And disable and enable replace the publisher and its dependent loop
     And the control channel and independent gateway retain their identities
     And control self-disable is refused without changing saved preferences
+
+  Scenario: Interrupt a Windows management wait
+    Given the worker owns a named pipe with a pending operation
+    When SIGINT interrupts the native wait
+    Then control returns to the owner to check for shutdown
+    And the owner keeps the operation until it closes the channel
+    And other wait failures remain visible
+
+  Scenario: Unix management checks run under a long host temporary directory
+    Given the default test directory exceeds the Unix socket path limit
+    When a management test starts the poller
+    Then it uses a private short directory and removes it after the check
+
+  Scenario: Select management for each host
+    Given a Windows Host with a private token or a Unix Host with a private runtime directory
+    When the operator starts the poller with management enabled
+    Then the host retains its native control channel through lifecycle changes
+    And a Windows channel without a token fails before opening a pipe
+    And an explicit empty control endpoint excludes the control plugin on both hosts
+
+  Scenario: Preserve a clean environment for the copied worker
+    Given a copied worker without user credentials or provider configuration
+    When the worker starts as a child process
+    Then the host can load its system networking libraries
+    And the worker reports a missing publication target without disclosing a reading
+
+  Scenario: Check publication and replies on both hosts
+    Given two local test desks and an unavailable target
+    When the poller sends records and reads replies
+    Then both desks receive the same readings despite the unavailable target
+    And the worker consumes each reply without waiting for the connection to close
+    And teardown closes all client connections and waits for the test desks to stop
+
+  Scenario: Recover a separate worker with the Shell CLI
+    Given a worker with an isolated Unix socket or Windows named pipe
+    When the Shell CLI enables a failed loop and restarts selected components
+    Then the worker resumes the selected loop and publishes to its own desk
+    And shutdown releases the native control endpoint without changing preferences
 
   Scenario: Failed management startup preserves independent polling
     Given the selected management endpoint cannot start safely
@@ -207,6 +297,39 @@ Feature: Futu poller Open DeskOS Links
     Then the open context and publisher close
     And the original initialization error reaches the caller
 
+  Scenario: The SDK cannot create its local control sockets
+    Given a gateway with no active trade contexts
+    When the SDK cannot start its network manager
+    Then startup fails before a trade context starts a callback thread
+    And the operator can retry after the local sockets become available
+    And shutdown releases both market contexts from the retry
+
+  Scenario: OpenD rejects the client during initialization
+    Given a publisher and a gateway with one open context
+    When OpenD rejects the next client handshake with an InitConnect check sha error
+    Then the publisher reports an incompatible gateway without the SDK reply
+    And the gateway closes all open contexts and never publishes a fresh snapshot
+
+  Scenario: The SDK retries a rejected connection internally
+    Given the SDK returns an InitConnect rejection before the context constructor returns
+    When the poller creates the gateway
+    Then it stops the initial retry and closes the rejected context
+    And a rejection during a later reconnect prevents polling until the handshake succeeds
+    And the SDK receives a disconnect notification and can schedule another connection
+
+  Scenario: A poll cannot cross OpenD connections
+    Given each market has a connection and the SDK does not wait for a disconnected context
+    When a connection closes or changes during the last query
+    Then the poller discards the entire reading
+    And a disconnected market prevents the next poll from starting
+    And a new poll can succeed after all markets reconnect
+
+  Scenario: OpenD rejects a poll after a connection change
+    Given a running poller with a connected publisher
+    When the SDK reports an incompatible handshake or another query error
+    Then the publisher sends an error without account details or a snapshot timestamp
+    And only the next successful poll can publish fresh data
+
   Scenario: One cleanup fails
     Given running publisher and gateway plugins
     When a gateway cleanup fails
@@ -307,6 +430,11 @@ Feature: Futu poller Open DeskOS Links
     And diagnosis does not invoke the gateway or change data publication
     When the connection closes or an older Shell omits the capability
     Then no diagnosis report is sent
+
+  Scenario: A reconnect starts with an empty reply buffer
+    Given the Shell disconnects in the middle of a reply
+    When the new connection receives a complete diagnosis acknowledgement
+    Then the publisher negotiates diagnosis on the new connection
 
   Scenario: The default publisher uses a replaceable connection transport
     Given a replacement transport supplies the declared connect operation

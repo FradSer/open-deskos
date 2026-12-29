@@ -269,6 +269,22 @@ Use the locked environment below.
 The recorded gateway used Futu OpenD 10.2.6208 and required a client from the same release family.
 Before deployment, verify that the selected gateway accepts the locked client.
 An incompatible gateway can reject the connection with `InitConnect check sha error`.
+The locked SDK retries the initial connection internally.
+The poller stops that retry for a recognized handshake rejection and reports `gateway-incompatible`.
+During a reconnect, the poller withholds readings until the handshake succeeds.
+The poller does not wait for a disconnected market during a query.
+It discards the reading if any market changes its connection during the poll.
+The poller selects the first real account for each market filter.
+It queries each combination of account, trading market and funds currency once.
+It keeps separate holdings of the same symbol and excludes account identifiers from the published data.
+Missing optional amounts stay unknown. A required amount must be finite.
+Other poll failures report `poll-failed`.
+Neither error includes the SDK reply or a holdings snapshot.
+Only a new successful poll restores live data.
+The Shell uses the record time or, if absent, the measurement time in `snapshot.updatedAt`.
+The Shell expires a reading three minutes after measurement or receipt, whichever comes first.
+The poller rejects a serialized record above 64 KiB before it adds the newline.
+Test initialization and reconnection with each SDK update. The adapter uses the SDK method `_send_init_connect_sync`.
 
 ## Endpoints
 

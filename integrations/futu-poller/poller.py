@@ -39,6 +39,7 @@ never printed, logged, or placed in the package.
 
 import dataclasses
 import json
+import math
 import os
 import ntpath
 import re
@@ -57,6 +58,7 @@ from plugin_config import read_config, update_enabled, resolve_shared_disabled
 
 PROTO_VERSION = 1
 MAX_POSITIONS = 64
+MAX_FRAME_BYTES = 64 * 1024
 # One answer is a short line. The cap and the timeout keep a chatty or hostile
 # peer from growing this process or from stalling the poll loop.
 MAX_REPLY_BYTES = 4096
@@ -96,7 +98,10 @@ PIPE_PATTERN = re.compile(r"^\\\\.\\pipe\\", re.IGNORECASE)
 
 
 def frame(record):
-    return (json.dumps(record) + "\n").encode("utf-8")
+    payload = json.dumps(record, allow_nan=False).encode("utf-8")
+    if len(payload) > MAX_FRAME_BYTES:
+        raise ValueError("Service record exceeds the Shell frame limit")
+    return payload + b"\n"
 
 
 def handshake_frame(token):
@@ -310,10 +315,13 @@ class ShellLink:
         return True
 
     def send(self, record):
+        return self.send_frame(frame(record))
+
+    def send_frame(self, packet):
         try:
             if not self.ensure():
                 return False
-            self.conn.sendall(frame(record))
+            self.conn.sendall(packet)
             if not self._read_replies():
                 # The answer never arrived because the link went away mid-record.
                 # The write is not a delivery, so this poll is not a success: a
@@ -346,6 +354,7 @@ class ShellLink:
 
     def close(self) -> None:
         self._runtime_negotiated = False
+        self._replies = b""
         if self._close_failure is not None:
             raise self._close_failure
         if self.conn is not None:
@@ -490,10 +499,12 @@ class LinkSet:
 
     def send(self, record):
         record.update({"v": 1, "service": self.service})
+        # A bad reading belongs to the poll. Only delivery failures belong to a desk.
+        packet = frame(record)
         if not self.links:
             if self.stdout is None:
                 raise ValueError("No valid desk targets configured.")
-            self.stdout.write(json.dumps(record) + "\n")
+            self.stdout.write(packet.decode("utf-8"))
             self.stdout.flush()
             return
         for link in self.links:
@@ -503,7 +514,10 @@ class LinkSet:
             # loop had not reached yet, so a single dead desk would stop feeding
             # every desk after it in the list.
             try:
-                link.send(record)
+                if hasattr(link, "send_frame"):
+                    link.send_frame(packet)
+                else:
+                    link.send(record)
             except Exception as exc:  # noqa: BLE001 - one desk must not end the fan-out
                 _warn("%s: cannot publish: %s: %s" % (link.target.label, type(exc).__name__, exc))
 
@@ -660,61 +674,121 @@ def create_links(env=None, service="futu-poller", revision="dev", warn=None):
             for target in load_targets(env, warn)]
 
 
+def _amount(row, key, *, optional=False):
+    raw = row.get(key)
+    if optional and (not row.get(key + "_valid", True) or raw in (None, "N/A", "")):
+        return None
+    if raw is None or isinstance(raw, bool):
+        raise ValueError("Invalid OpenD amount")
+    value = float(raw)
+    if not math.isfinite(value):
+        if optional:
+            return None
+        raise ValueError("Non-finite OpenD amount")
+    return value
+
+
+def _total(values):
+    amounts = list(values)
+    return None if None in amounts else math.fsum(amounts)
+
+
+def _day_ratio(market, profit):
+    if profit is None or market == profit:
+        return None
+    ratio = profit / (market - profit)
+    return ratio if math.isfinite(ratio) else None
+
+
 def snapshot_from_frames(position_frames, fund_frames):
     positions = []
-    seen = set()
     for entry in position_frames:
         code = str(entry.get("code", ""))
-        if not code or code in seen:
+        if not code:
             continue
-        seen.add(code)
         positions.append({
             "code": code,
             "name": str(entry.get("stock_name", "")),
-            "market": str(entry.get("market", "")),
-            "qty": float(entry.get("qty", 0) or 0),
-            "cost": float(entry.get("cost_price", 0) or 0),
-            "price": float(entry.get("nominal_price", 0) or 0),
-            "marketVal": float(entry.get("market_val", 0) or 0),
-            "plVal": float(entry.get("pl_val", 0) or 0),
-            "plRatio": float(entry.get("pl_ratio", 0) or 0),
-            "dayPlVal": float(entry.get("today_pl_val", 0) or 0),
+            "market": str(entry.get("position_market", "")),
+            "qty": _amount(entry, "qty"),
+            "cost": _amount(entry, "cost_price", optional=True),
+            "price": _amount(entry, "nominal_price"),
+            "marketVal": _amount(entry, "market_val"),
+            "plVal": _amount(entry, "pl_val", optional=True),
+            "plRatio": _amount(entry, "pl_ratio", optional=True),
+            "dayPlVal": _amount(entry, "today_pl_val", optional=True),
             "currency": str(entry.get("currency", "") or "").upper(),
         })
     positions.sort(key=lambda p: abs(p["marketVal"]), reverse=True)
     published = positions[:MAX_POSITIONS]
     for p in published:
-        base = p["marketVal"] - p["dayPlVal"]
-        p["dayRatio"] = (p["dayPlVal"] / base) if base else 0.0
+        p["dayRatio"] = _day_ratio(p["marketVal"], p["dayPlVal"])
     # Today ratio: the day's profit over yesterday's base. It freezes at close,
     # so a closed market honestly reports the finished session.
-    day_pl = sum(p["dayPlVal"] for p in positions)
-    day_base = sum(p["marketVal"] - p["dayPlVal"] for p in positions)
+    market = math.fsum(p["marketVal"] for p in positions)
+    day_pl = _total(p["dayPlVal"] for p in positions)
     day_by_ccy = {}
     for p in positions:
-        day_by_ccy[p["currency"] or "?"] = day_by_ccy.get(p["currency"] or "?", 0.0) + p["dayPlVal"]
+        day_by_ccy.setdefault(p["currency"] or "?", []).append(p["dayPlVal"])
     totals = {
-        "marketVal": sum(p["marketVal"] for p in positions),
-        "plVal": sum(p["plVal"] for p in positions),
-        "cash": sum(float(f.get("cash", 0) or 0) for f in fund_frames),
+        "marketVal": market,
+        "plVal": _total(p["plVal"] for p in positions),
+        "cash": math.fsum(_amount(f, "cash") for f in fund_frames),
         "dayPlVal": day_pl,
-        "dayByCcy": day_by_ccy,
-        "plRatio": (day_pl / day_base) if day_base else 0.0,
+        "dayByCcy": {ccy: _total(values) for ccy, values in day_by_ccy.items()},
+        "plRatio": _day_ratio(market, day_pl),
     }
     return {"positions": published, "totals": totals}
 
 
+class OpenDHandshakeError(RuntimeError):
+    message = "OpenD client handshake rejected"
+
+    def __init__(self):
+        super().__init__(self.message)
+
+
+def handshake_rejected(error):
+    # The locked SDK identifies InitConnect by its protocol number.
+    return re.search(r"\b(?:InitConnect|proto_id:1001 conn_id:\d+) check sha error\b",
+                     str(error), re.IGNORECASE) is not None
+
+
+def gateway_error(error):
+    if isinstance(error, OpenDHandshakeError) or handshake_rejected(error):
+        return {"type": "error", "code": "gateway-incompatible", "message": OpenDHandshakeError.message}
+    return {"type": "error", "code": "poll-failed", "message": "Futu holdings unavailable"}
+
+
+def _query_rows(result):
+    ret, data = result
+    if ret != 0:
+        if handshake_rejected(data):
+            raise OpenDHandshakeError()
+        raise RuntimeError("OpenD query failed")
+    return data.to_dict(orient="records")
+
+
 def poll_once(trade_contexts):
+    from futu import Currency, TrdEnv
+
     position_frames, fund_frames = [], []
+    seen = set()
     for ctx in trade_contexts:
-        ret, data = ctx.position_list_query()
-        if ret != 0:
-            raise RuntimeError("position_list_query failed: %s" % data)
-        position_frames.extend(data.to_dict(orient="records"))
-        ret, funds = ctx.accinfo_query()
-        if ret != 0:
-            raise RuntimeError("accinfo_query failed: %s" % funds)
-        fund_frames.extend(funds.to_dict(orient="records"))
+        # The SDK filters accounts by market, then uses the first real account
+        # and its first authorized market for both queries. Filters can overlap.
+        accounts = _query_rows(ctx.get_acc_list())
+        account = next((row for row in accounts if row["trd_env"] == TrdEnv.REAL), None)
+        if not account or not account.get("acc_id") or not account.get("trdmarket_auth"):
+            raise RuntimeError("OpenD account unavailable")
+        account_id = int(account["acc_id"])
+        key = (account_id, account["trdmarket_auth"][0], Currency.HKD)
+        if key in seen:
+            continue
+        seen.add(key)
+        # Bind both queries to that selection. A symbol can occur in several accounts.
+        position_frames.extend(_query_rows(ctx.position_list_query(acc_id=account_id)))
+        fund_frames.extend(_query_rows(ctx.accinfo_query(acc_id=account_id, currency=Currency.HKD)))
     return snapshot_from_frames(position_frames, fund_frames)
 
 
@@ -745,6 +819,7 @@ class FutuGateway:
         try:
             from futu import (OpenSecTradeContext, RET_OK, SecurityFirm,
                               SysConfig, TrdMarket)
+            from futu.common.network_manager import CloseReason, NetManager
         finally:
             if on_main_thread:
                 signal.signal(signal.SIGINT, interrupt_handler)
@@ -752,19 +827,68 @@ class FutuGateway:
         if settings["rsa_file"]:
             SysConfig.enable_proto_encrypt(True)
             SysConfig.set_init_rsa_file(settings["rsa_file"])
+
+        # Create the shared control sockets before the SDK starts per-context
+        # callback threads. A failed constructor cannot return a context to close.
+        NetManager.default()
+
+        class TradeContext(OpenSecTradeContext):
+            # The locked SDK retries inside its constructor and consumes the
+            # InitConnect diagnostic. Observe it before the retry loop.
+            initialized = False
+            incompatible = False
+
+            def _send_init_connect_sync(self):
+                ret, message = super()._send_init_connect_sync()
+                if ret == RET_OK:
+                    self.incompatible = False
+                    return ret, message
+                if handshake_rejected(message):
+                    self.incompatible = True
+                    if not self.initialized:
+                        self.close()
+                        raise OpenDHandshakeError()
+                    message = OpenDHandshakeError.message
+                if self.initialized:
+                    from futu import ContextStatus
+                    # A silent SDK close leaves CONNECTED without a retry timer.
+                    if self.status == ContextStatus.CONNECTED:
+                        self.close(reason=CloseReason.ReadFail)
+                return ret, message
+
         for market in (TrdMarket.HK, TrdMarket.US):
-            trade = OpenSecTradeContext(
-                filter_trdmarket=market, host=destination, port=settings["port"],
-                security_firm=SecurityFirm.FUTUSECURITIES,
-            )
+            try:
+                trade = TradeContext(
+                    filter_trdmarket=market, host=destination, port=settings["port"],
+                    security_firm=SecurityFirm.FUTUSECURITIES,
+                )
+            except Exception as error:
+                if handshake_rejected(error):
+                    raise OpenDHandshakeError() from None
+                raise
+            trade.initialized = True
             self.contexts.append(trade)
+            trade.set_sync_query_connect_timeout(0)
+
+    def _connections(self):
+        if any(trade.incompatible for trade in self.contexts):
+            raise OpenDHandshakeError()
+        return tuple(trade.get_sync_conn_id() for trade in self.contexts)
 
     def snapshot(self) -> dict:
+        connections = self._connections()
+        if not connections or not all(connections):
+            raise RuntimeError("OpenD connection unavailable")
         for trade in self.contexts:
-            ret, _ = trade.unlock_trade(self.trade_pwd)
+            ret, detail = trade.unlock_trade(self.trade_pwd)
             if ret != self.ret_ok:
+                if handshake_rejected(detail):
+                    raise OpenDHandshakeError()
                 raise RuntimeError("unlock_trade rejected")
-        return poll_once(self.contexts)
+        snapshot = poll_once(self.contexts)
+        if self._connections() != connections:
+            raise RuntimeError("OpenD connection changed during poll")
+        return snapshot
 
     def close(self) -> None:
         first_error = None
@@ -814,8 +938,7 @@ class PollLoop:
                 except Exception as exc:
                     if self._stopped():
                         return
-                    self.publisher.send({"type": "error", "code": "poll-failed",
-                                         "message": "%s: %s" % (type(exc).__name__, exc)})
+                    self.publisher.send(gateway_error(exc))
             if self._stopped():
                 return
             self.wait(self.settings["interval"])
@@ -980,12 +1103,19 @@ def create_poller(
                     stop_event.wait(min(remaining, 0.05)) if control is None else control.poll(min(remaining, 0.05))
         return wait(seconds)
 
+    def report_error(identity, error):
+        errors.append(error)
+        if identity == "odk.futu.gateway" and isinstance(error, OpenDHandshakeError):
+            publisher = host.get(PORTS["publisher"])
+            if publisher is not None:
+                publisher.send(gateway_error(error))
+
     host = PluginHost(disabled=disabled, capabilities={
         "desk.targets": targets, "desk.identity": (service, revision),
         "futu.credentials": credentials,
         "poll.settings": {"interval": interval, "authenticated": bool(credentials["password"]), "stop": stop_event},
         "poll.wait": wait_for_publication, "poll.clock": clock,
-    }, on_error=lambda identity, error: errors.append(error))
+    }, on_error=report_error)
 
     if control_endpoint:
         from management_channel import ManagementChannel, WindowsManagementChannel

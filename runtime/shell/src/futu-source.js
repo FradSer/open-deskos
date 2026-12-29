@@ -58,7 +58,7 @@ function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken
       if (record.dropped) {
         return { state: 'unavailable', service, error: 'plugin disconnected', updatedAt: record.updatedAt, snapshot: record.snapshot }
       }
-      if (now() - (record.updatedAt || 0) > STALE_MS) {
+      if (now() - Math.min(record.updatedAt, record.receivedAt) > STALE_MS) {
         return { state: 'unavailable', service, error: 'stale snapshot', updatedAt: record.updatedAt, snapshot: record.snapshot }
       }
       return { state: 'live', service, snapshot: record.snapshot, updatedAt: record.updatedAt }
@@ -96,13 +96,23 @@ function createFutuSource({ runtimeDir = '', services = () => ({}), channelToken
       }
       // Nothing to listen for, or already listening on exactly this declaration.
       if (servers.has(id) || endpoint === null) continue
+      let lastMeasurement = -1
       const server = createServicePluginSocket({
         endpoint,
         channelToken,
         stateDir,
         services: { [id]: { revision: def.revision } },
         onReject,
-        onSnapshot: (record) => { latest.set(record.service, { dropped: false, ...record }); onUpdate(record.service) },
+        onSnapshot(record) {
+          const receivedAt = now()
+          // A replay cannot undo a disconnect or an error. Allow a fast clock to return to local time.
+          const corrected = lastMeasurement > receivedAt && record.updatedAt <= receivedAt
+          if (!record.snapshot || record.updatedAt > lastMeasurement || corrected) {
+            if (record.snapshot) lastMeasurement = record.updatedAt
+            latest.set(record.service, { ...record, receivedAt })
+          }
+          onUpdate(record.service)
+        },
         onStatus: (status) => {
           // Only a dropped connection is recorded here, and only a published
           // record clears it. Reopening the socket is not a reading: a plugin

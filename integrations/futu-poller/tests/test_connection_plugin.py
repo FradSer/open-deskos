@@ -11,6 +11,57 @@ class Connection:
     def close(self): self.closed += 1
 
 
+def test_frame_limit_applies_to_the_serialized_line_before_its_delimiter():
+    size = 64 * 1024
+    padding = size - len(poller.frame({"text": ""})) + 1
+    assert len(poller.frame({"text": "a" * padding})) == size + 1
+    with pytest.raises(ValueError):
+        poller.frame({"text": "a" * (padding + 1)})
+
+
+@pytest.mark.parametrize("invalid", [float("inf"), "界" * 11000], ids=["non-finite", "oversized"])
+def test_invalid_gateway_data_reaches_every_available_desk_as_an_error(tmp_path, invalid):
+    desks = {"first": Connection(), "last": Connection()}
+    targets = tmp_path / "targets.json"
+    targets.write_text(json.dumps({"targets": [{"endpoint": name} for name in ("first", "offline", "last")]}))
+    prices = iter([10, invalid, 11])
+
+    class Transport:
+        def connect(self, endpoint):
+            if endpoint.raw == "offline":
+                raise OSError("desk unavailable")
+            return desks[endpoint.raw]
+
+    class Gateway:
+        def snapshot(self):
+            return {"positions": [{"code": "US.FIXTURE", "price": next(prices)}]}
+
+    polls = 0
+    def wait(_seconds):
+        nonlocal polls
+        polls += 1
+        if polls == 3:
+            raise KeyboardInterrupt
+
+    runtime = poller.create_poller(
+        {"ODK_FUTU_CONTROL": "", poller.TARGETS_ENV: str(targets), "FUTU_TRADE_PWD": "fixture"},
+        gateway_factory=lambda _: Gateway(), transport_factory=lambda _: Transport(), wait=wait)
+    runtime.run()
+    for desk in desks.values():
+        assert [record["type"] for record in desk.writes] == ["hello", "data", "error", "data"]
+        assert desk.writes[2] == {"v": 1, "service": "futu-poller", "type": "error",
+                                  "code": "poll-failed", "message": "Futu holdings unavailable"}
+        assert desk.writes[3]["snapshot"]["positions"][0]["price"] == 11
+
+
+def test_record_only_link_still_receives_a_mapping():
+    received = []
+    class Link:
+        def send(self, record): received.append(record)
+    poller.LinkSet([Link()], "fixture").send({"type": "auth-required"})
+    assert received == [{"v": 1, "service": "fixture", "type": "auth-required"}]
+
+
 @pytest.mark.parametrize("endpoint", ["/tmp/controlled.sock", "tcp://127.0.0.1:9876", r"\\.\pipe\controlled"])
 def test_replacement_transport_opens_each_endpoint_without_default_factory(monkeypatch, channel_file, endpoint):
     token = channel_file("controlled-token")

@@ -8,11 +8,9 @@ up in the socket until the desk's writes blocked.
 
 import io
 import json
-import os
+import select
 import socket
-import tempfile
 import threading
-import time
 
 import poller
 
@@ -23,71 +21,31 @@ class FakeDesk:
     def __init__(self, answers):
         self.answers = list(answers)
         self.received = []
-        self._ready = threading.Event()
-        self._thread = None
-        self._conn = None
-        self.address = None
-
-    def drop(self):
-        """The desk's side goes away, as an idle flow on a network path does."""
-        conn, self._conn = self._conn, None
-        if conn is not None:
-            try:
-                conn.close()
-            except OSError:
-                pass
-        time.sleep(0.05)
+        self.client, self.server = socket.socketpair()
+        self.client.settimeout(poller.CONNECT_TIMEOUT)
 
     def __enter__(self):
-        self._dir = tempfile.mkdtemp(prefix="futu-replies-")
-        self.address = os.path.join(self._dir, "desk.sock")
-        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._server.bind(self.address)
-        self._server.listen(1)
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-        self._thread.start()
-        self._ready.wait(timeout=5)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
         return self
 
     def __exit__(self, *_exc):
-        try:
-            self._server.close()
-        except OSError:
-            pass
-        if self._thread is not None:
-            self._thread.join(timeout=5)
+        self.client.close()
+        self.thread.join(timeout=5)
+        self.server.close()
+        assert not self.thread.is_alive()
 
     def _serve(self):
-        self._ready.set()
-        try:
-            conn, _ = self._server.accept()
-        except OSError:
-            return
-        self._conn = conn
-        with conn:
-            conn.settimeout(5)
-            buffer = b""
-            pending = list(self.answers)
-            while True:
-                try:
-                    chunk = conn.recv(4096)
-                except (socket.timeout, OSError):
-                    return
-                if not chunk:
-                    return
-                buffer += chunk
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    if not line.strip():
-                        continue
-                    self.received.append(json.loads(line.decode("utf-8")))
-                    answer = pending.pop(0) if pending else {"v": 1, "type": "ack", "ok": True}
-                    conn.sendall((json.dumps(answer) + "\n").encode("utf-8"))
+        with self.server.makefile("rb") as requests:
+            for line in requests:
+                self.received.append(json.loads(line))
+                answer = self.answers.pop(0) if self.answers else {"v": 1, "type": "ack", "ok": True}
+                self.server.sendall(poller.frame(answer))
 
 
 def link_for(desk, label="handheld"):
-    target = poller.Target(endpoint=desk.address, parsed=poller.parse_endpoint(desk.address), label=label)
-    return poller.ShellLink(target, "futu-poller", "dev")
+    target = poller.Target(endpoint="fixture", parsed=poller.parse_endpoint("fixture"), label=label)
+    return poller.ShellLink(target, "futu-poller", "dev", connector=lambda _: desk.client)
 
 
 def record():
@@ -138,8 +96,8 @@ def test_the_poller_does_not_accumulate_unread_answers(capsys):
         assert link.ensure() is True
         for _ in range(20):
             assert link.send(record()) is True
-        buffered = link.conn.recv(4096, socket.MSG_PEEK if hasattr(socket, "MSG_PEEK") else 0)
-        assert buffered == b"", "every answer the desk sent should already be read"
+        assert len(desk.received) == 21  # Hello and 20 records.
+        assert not select.select([link.conn], [], [], 0)[0], "unread answers remain on the open socket"
         assert capsys.readouterr().err == ""
         link.close()
 

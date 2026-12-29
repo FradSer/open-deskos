@@ -13,6 +13,8 @@ from plugin_control import dispatch_plugin_control
 import poller
 import management_channel
 
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="Unix socket management and POSIX ownership")
+
 
 def exchange(channel, endpoint, payload):
     peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -29,8 +31,8 @@ def exchange(channel, endpoint, payload):
     return result
 
 
-def test_channel_correlates_commands_on_owner_and_releases_endpoint(tmp_path):
-    directory = tmp_path / "private"
+def test_channel_correlates_commands_on_owner_and_releases_endpoint(socket_dir):
+    directory = socket_dir / "private"
     endpoint = directory / "control.sock"
     calls = []
     channel = ManagementChannel(str(endpoint), lambda request: calls.append(request) or {"ok": True, "scope": "python-agent", "plugins": []})
@@ -52,8 +54,8 @@ def test_channel_correlates_commands_on_owner_and_releases_endpoint(tmp_path):
     b'x' * 4097 + b'\n',
     b'{"v":1,"id":"x","command":"inventory"}\n{}\n',
 ])
-def test_invalid_token_or_envelope_never_dispatches(tmp_path, payload):
-    endpoint = tmp_path / "private" / "control.sock"
+def test_invalid_token_or_envelope_never_dispatches(socket_dir, payload):
+    endpoint = socket_dir / "private" / "control.sock"
     calls = []
     channel = ManagementChannel(str(endpoint), lambda request: calls.append(request) or {"ok": True}, token="correct", require_token=True)
     channel.start()
@@ -64,8 +66,8 @@ def test_invalid_token_or_envelope_never_dispatches(tmp_path, payload):
     channel.close()
 
 
-def test_token_handshake_and_command_can_share_one_write(tmp_path):
-    endpoint = tmp_path / "private" / "control.sock"
+def test_token_handshake_and_command_can_share_one_write(socket_dir):
+    endpoint = socket_dir / "private" / "control.sock"
     channel = ManagementChannel(str(endpoint), lambda request: {"ok": True}, token="correct", require_token=True)
     channel.start()
     packet = b'{"v":1,"token":"correct"}\n{"v":1,"id":"x","command":"inventory"}\n'
@@ -73,8 +75,8 @@ def test_token_handshake_and_command_can_share_one_write(tmp_path):
     channel.close()
 
 
-def test_idle_peer_does_not_block_authenticated_peer(tmp_path):
-    endpoint = tmp_path / "private" / "control.sock"
+def test_idle_peer_does_not_block_authenticated_peer(socket_dir):
+    endpoint = socket_dir / "private" / "control.sock"
     channel = ManagementChannel(str(endpoint), lambda request: {"ok": True})
     channel.start()
     idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -85,8 +87,8 @@ def test_idle_peer_does_not_block_authenticated_peer(tmp_path):
     idle.close()
 
 
-def test_foreign_thread_cannot_pump_or_close_channel(tmp_path):
-    endpoint = tmp_path / "private" / "control.sock"
+def test_foreign_thread_cannot_pump_or_close_channel(socket_dir):
+    endpoint = socket_dir / "private" / "control.sock"
     channel = ManagementChannel(str(endpoint), lambda request: {"ok": True})
     channel.start()
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -97,8 +99,8 @@ def test_foreign_thread_cannot_pump_or_close_channel(tmp_path):
     channel.close()
 
 
-def test_channel_refuses_existing_endpoint_without_removing_it(tmp_path):
-    directory = tmp_path / "private"
+def test_channel_refuses_existing_endpoint_without_removing_it(socket_dir):
+    directory = socket_dir / "private"
     directory.mkdir(mode=0o700)
     endpoint = directory / "control.sock"
     endpoint.write_text("preserved")
@@ -109,8 +111,8 @@ def test_channel_refuses_existing_endpoint_without_removing_it(tmp_path):
     assert endpoint.read_text() == "preserved"
 
 
-def test_failed_start_after_bind_releases_owned_path(tmp_path, monkeypatch):
-    endpoint = tmp_path / "private" / "control.sock"
+def test_failed_start_after_bind_releases_owned_path(socket_dir, monkeypatch):
+    endpoint = socket_dir / "private" / "control.sock"
     class FailedListener(socket.socket):
         def listen(self, backlog):
             raise OSError("fixture listen failure")
@@ -122,8 +124,8 @@ def test_failed_start_after_bind_releases_owned_path(tmp_path, monkeypatch):
     channel.close()
 
 
-def test_dispatch_duration_does_not_expire_successful_response(tmp_path, monkeypatch):
-    endpoint = tmp_path / "private" / "control.sock"
+def test_dispatch_duration_does_not_expire_successful_response(socket_dir, monkeypatch):
+    endpoint = socket_dir / "private" / "control.sock"
     now = [100.0]
     calls = []
     monkeypatch.setattr(management_channel.time, "monotonic", lambda: now[0])
@@ -138,8 +140,8 @@ def test_dispatch_duration_does_not_expire_successful_response(tmp_path, monkeyp
     channel.close()
 
 
-def test_channel_recovers_only_dead_owned_socket(tmp_path):
-    directory = tmp_path / "private"
+def test_channel_recovers_only_dead_owned_socket(socket_dir):
+    directory = socket_dir / "private"
     directory.mkdir(mode=0o700)
     endpoint = directory / "control.sock"
     stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -151,8 +153,8 @@ def test_channel_recovers_only_dead_owned_socket(tmp_path):
     channel.close()
 
 
-def test_channel_preserves_live_listener(tmp_path):
-    directory = tmp_path / "private"
+def test_channel_preserves_live_listener(socket_dir):
+    directory = socket_dir / "private"
     directory.mkdir(mode=0o700)
     endpoint = directory / "control.sock"
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -170,8 +172,8 @@ def test_channel_preserves_live_listener(tmp_path):
         endpoint.unlink()
 
 
-def test_actual_cli_changes_owned_python_resources_without_saved_preferences(tmp_path):
-    endpoint = tmp_path / "odk-futu" / "control.sock"
+def test_actual_cli_changes_owned_python_resources_without_saved_preferences(socket_dir):
+    endpoint = socket_dir / "odk-futu" / "control.sock"
     events = []
     class Publisher:
         def send(self, record):
@@ -184,8 +186,8 @@ def test_actual_cli_changes_owned_python_resources_without_saved_preferences(tmp
     channel.start()
     root = Path(poller.__file__).resolve().parents[2]
     cli = root / "runtime/shell/scripts/odk-plugin-cli.js"
-    env = {**os.environ, "XDG_RUNTIME_DIR": str(tmp_path), "XDG_STATE_HOME": str(tmp_path),
-           "ODK_CONFIG_DIR": str(tmp_path / "config")}
+    env = {**os.environ, "XDG_RUNTIME_DIR": str(socket_dir), "XDG_STATE_HOME": str(socket_dir),
+           "ODK_CONFIG_DIR": str(socket_dir / "config")}
     try:
         for command, state in [("disable", "disabled"), ("enable", "running")]:
             process = subprocess.Popen(["node", str(cli), command, "odk.futu.publisher", "--runtime"],
@@ -204,7 +206,7 @@ def test_actual_cli_changes_owned_python_resources_without_saved_preferences(tmp
                     process.kill()
                     process.communicate()
         assert events == ["close"]
-        assert not (tmp_path / "config/plugins.json").exists()
+        assert not (socket_dir / "config/plugins.json").exists()
     finally:
         channel.close()
         runtime.close()

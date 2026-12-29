@@ -367,7 +367,11 @@ class WindowsManagementChannel:
                 seconds = min(seconds, max(0, min(deadlines) - time.monotonic()))
             events = [state["operation"].event for state in self._states.values() if state["operation"] is not None]
             if events:
-                self._api.WaitForMultipleObjects(events, False, min(int(seconds * 1000), 60000))
+                try:
+                    self._api.WaitForMultipleObjects(events, False, min(int(seconds * 1000), 60000))
+                except InterruptedError:
+                    # SIGINT wakes the owner to check its stop flag. Pending I/O is still valid.
+                    return
 
     def close(self) -> None:
         self._require_owner()

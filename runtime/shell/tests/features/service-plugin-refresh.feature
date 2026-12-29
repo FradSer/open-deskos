@@ -101,3 +101,23 @@ Feature: A Service Plugin's data keeps arriving for as long as the service does
     And notifications retain reading identities and provider results
     And initial frame messages retain their destinations and unavailable states
     And stopped plugins reject updates from retained ports and callbacks
+
+  Scenario: An incompatible OpenD gateway invalidates the last reading
+    Given a poller has published a reading over a Unix socket or authenticated Windows pipe
+    When the poller reports a rejected OpenD handshake
+    Then the Shell shows an unavailable service without a current reading
+    And replaying the last successful reading cannot clear that error
+    And a delayed snapshot retains its measurement time and stays unavailable
+    And only a fresh data record restores the live state
+
+  Scenario: A service reports its measurement time
+    Given the poller places the time in its snapshot
+    When a data record arrives
+    Then the Shell uses the record time if present and otherwise uses the snapshot time
+    And an invalid timestamp cannot replace the last accepted measurement
+
+  Scenario: The poller clock runs ahead of the Shell clock
+    Given the poller sent a measurement dated one hour ahead
+    When no newer measurement arrives for more than three minutes
+    Then the Shell reports the old measurement as stale
+    And a new measurement after a clock correction can restore the live state

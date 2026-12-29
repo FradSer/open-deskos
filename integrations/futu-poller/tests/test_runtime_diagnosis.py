@@ -12,7 +12,7 @@ def test_diagnosis_tracks_real_lifecycle_without_provider_or_cleanup_work():
     class Publisher:
         def send(self, _record): pass
         def close(self): events.append("close")
-    runtime = poller.create_poller({"FUTU_TRADE_PWD": "private-fixture-password"},
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": "", "FUTU_TRADE_PWD": "private-fixture-password"},
                                   publisher_factory=lambda ctx: Publisher(), disabled=("odk.futu.gateway",))
     report = runtime.diagnose()
     assert report["host"] == "python-agent"
@@ -35,7 +35,7 @@ def test_diagnosis_tracks_real_lifecycle_without_provider_or_cleanup_work():
 
 def test_failed_runtime_report_excludes_errors_and_extra_manifest_fields():
     def fail(_context): raise RuntimeError("private-fixture-password /private/channel")
-    runtime = poller.create_poller({}, publisher_factory=fail)
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""}, publisher_factory=fail)
     record = next(iter(runtime.host._records.values()))
     record.manifest["entry"] = "/private/module.py"
     record.manifest["metadata"] = {"secret": "private-fixture-password"}
@@ -48,7 +48,7 @@ def test_failed_runtime_report_excludes_errors_and_extra_manifest_fields():
 
 
 def test_python_report_passes_real_shell_validator():
-    runtime = poller.create_poller({})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""})
     report = runtime.diagnose()
     source = Path(poller.__file__).resolve().parents[2] / "runtime/shell/src/plugin-runtime-report.js"
     code = "const fs=require('node:fs'); const {sanitizeRuntimePlugins}=require(process.argv[1]); const report=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify(sanitizeRuntimePlugins(report,'python-agent')));"
@@ -60,7 +60,7 @@ def test_python_report_passes_real_shell_validator():
 
 
 def test_oversized_public_report_is_unavailable_without_content():
-    runtime = poller.create_poller({})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""})
     next(iter(runtime.host._records.values())).manifest["name"] = "private-oversized" * 2000
     assert runtime.diagnose() == {"host": "python-agent", "instance": "futu-poller", "state": "unavailable",
                                  "reason": "report-invalid", "plugins": []}
@@ -73,7 +73,7 @@ def test_diagnosis_keeps_cleanup_failure_state_without_retrying_cleanup():
         def close(self):
             calls.append("close")
             raise RuntimeError("private cleanup failure")
-    runtime = poller.create_poller({}, publisher_factory=lambda context: Publisher())
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""}, publisher_factory=lambda context: Publisher())
     runtime.start()
     with pytest.raises(RuntimeError, match="private cleanup failure"):
         runtime.close()
@@ -84,7 +84,7 @@ def test_diagnosis_keeps_cleanup_failure_state_without_retrying_cleanup():
 
 
 def test_diagnosis_tracks_local_enable_changes_without_creating_resources():
-    runtime = poller.create_poller({})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""})
     runtime.set_enabled("odk.futu.gateway", False)
     gateway = next(item for item in runtime.diagnose()["plugins"] if item["manifest"]["id"] == "odk.futu.gateway")
     assert gateway["enabled"] is False
@@ -96,7 +96,7 @@ def test_diagnosis_tracks_local_enable_changes_without_creating_resources():
 
 def test_oversized_public_value_is_rejected_before_copying_or_serializing(monkeypatch):
     import plugin_host
-    runtime = poller.create_poller({})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""})
     next(iter(runtime.host._records.values())).manifest["name"] = "x" * 16385
     def forbidden(*_args, **_kwargs): raise AssertionError("oversized metadata was copied or serialized")
     monkeypatch.setattr(plugin_host, "deepcopy", forbidden)
@@ -106,14 +106,14 @@ def test_oversized_public_value_is_rejected_before_copying_or_serializing(monkey
 
 
 def test_report_budget_counts_utf8_bytes_instead_of_characters():
-    runtime = poller.create_poller({})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""})
     next(iter(runtime.host._records.values())).manifest["name"] = "\U00010000" * 4096
     assert runtime.diagnose() == {"host": "python-agent", "instance": "futu-poller", "state": "unavailable",
                                  "reason": "report-invalid", "plugins": []}
 
 
 def test_report_budget_counts_all_plugins_and_fields():
-    runtime = poller.create_poller({})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""})
     for record in runtime.host._records.values():
         record.manifest["name"] = "x" * 6000
     assert runtime.diagnose()["state"] == "unavailable"
@@ -122,7 +122,7 @@ def test_report_budget_counts_all_plugins_and_fields():
 
 def test_report_rejects_excessive_plugin_count_before_encoding(monkeypatch):
     import plugin_host
-    runtime = poller.create_poller({})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""})
     record = next(iter(runtime.host._records.values()))
     runtime.host._records = {str(index): record for index in range(129)}
     def forbidden(*_args, **_kwargs): raise AssertionError("excessive catalog was serialized")

@@ -84,7 +84,7 @@ def test_excluded_factories_never_import(tmp_path, component):
     runtime.close()
 
 
-def test_cli_inspection_and_operational_selection(tmp_path):
+def test_cli_inspection_and_operational_selection(tmp_path, worker_env):
     root, marker, grants = package(tmp_path)
     args = [sys.executable, poller.__file__, "--plugin-directory", str(root), "--trust-plugins"]
     for grant in grants:
@@ -95,7 +95,7 @@ def test_cli_inspection_and_operational_selection(tmp_path):
     assert next(item["manifest"]["version"] for item in report["plugins"] if item["manifest"]["id"] == "odk.futu.loop") == "2.0.0"
     assert not marker.exists()
     ran = subprocess.run(args, capture_output=True, text=True, timeout=10,
-                         env={"PATH": str(Path(sys.executable).parent), "FUTU_INTERVAL": "60", "ODK_FUTU_SOCKET": "/tmp/odk-fixture-unbound.sock"})
+                         env={**worker_env, "FUTU_INTERVAL": "60", "ODK_FUTU_SOCKET": "/tmp/odk-fixture-unbound.sock"})
     assert ran.returncode == 0, ran.stderr
     assert marker.exists()
     assert "replacement ran" in ran.stdout
@@ -303,7 +303,7 @@ def test_windows_extended_selected_path_matches_opened_handle(tmp_path, monkeypa
      "    def close(self): Path(CLEANUP).write_text('released')\n"
      "def create(context): return Component()\n", "synthetic loop failure", True),
 ])
-def test_operational_cli_fails_and_releases_selected_entry(tmp_path, entry, expected, cleanup):
+def test_operational_cli_fails_and_releases_selected_entry(tmp_path, worker_env, entry, expected, cleanup):
     released = tmp_path / "released"
     if cleanup:
         entry = "from pathlib import Path\n" + f"CLEANUP = {str(released)!r}\n" + entry
@@ -312,7 +312,7 @@ def test_operational_cli_fails_and_releases_selected_entry(tmp_path, entry, expe
     for grant in grants:
         args.extend(["--grant-plugin", grant])
     result = subprocess.run(args, capture_output=True, text=True, timeout=10,
-                            env={"PATH": str(Path(sys.executable).parent), "ODK_FUTU_SOCKET": "/tmp/odk-fixture-unbound.sock"})
+                            env={**worker_env, "ODK_FUTU_SOCKET": "/tmp/odk-fixture-unbound.sock"})
     assert result.returncode != 0
     assert expected in result.stderr
     assert released.exists() == cleanup

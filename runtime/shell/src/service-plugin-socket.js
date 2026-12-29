@@ -101,11 +101,13 @@ function createServicePluginSocket({ socketPath, endpoint, channelToken = '', st
       return
     }
     if (record.type === 'data') {
-      if (!record.snapshot || typeof record.snapshot !== 'object') {
+      // PollLoop timestamps the reading before the transport adds the envelope.
+      const updatedAt = record.updatedAt ?? record.snapshot?.updatedAt ?? Date.now()
+      if (!record.snapshot || typeof record.snapshot !== 'object' || !Number.isSafeInteger(updatedAt) || updatedAt < 0) {
         send(socket, { v: 1, type: 'ack', ok: false, error: 'malformed-record' })
         return
       }
-      onSnapshot({ service: state.peer.service, revision: state.peer.revision, snapshot: record.snapshot, updatedAt: record.updatedAt ?? Date.now() })
+      onSnapshot({ service: state.peer.service, revision: state.peer.revision, snapshot: record.snapshot, updatedAt })
       send(socket, { v: 1, type: 'ack', ok: true })
       return
     }

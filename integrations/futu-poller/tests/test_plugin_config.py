@@ -41,7 +41,7 @@ def test_saved_selection_controls_operational_composition_without_opening_disabl
     def forbidden(_context): raise AssertionError("disabled provider ran")
     class Publisher:
         def send(self, _record): pass
-    runtime = poller.create_poller({"FUTU_TRADE_PWD": "fixture", "ODK_FUTU_PLUGIN_CONFIG": str(file)},
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": "", "FUTU_TRADE_PWD": "fixture", "ODK_FUTU_PLUGIN_CONFIG": str(file)},
                                   gateway_factory=forbidden, publisher_factory=lambda ctx: Publisher())
     states = {item["manifest"]["id"]: item["state"] for item in runtime.start()}
     assert states == {"odk.futu.publisher": "running", "odk.futu.gateway": "disabled", "odk.futu.loop": "blocked", "odk.futu.transport": "running"}

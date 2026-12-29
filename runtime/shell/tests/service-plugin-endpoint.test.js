@@ -159,6 +159,73 @@ test('an endpoint that is not a path, a pipe, or tcp is refused with a reason', 
 
   await assert.rejects(server.start(), /endpoint/i)
 })
+
+test('an OpenD rejection clears the live reading until a fresh snapshot arrives', { timeout: 15000 }, async t => {
+  const { createFutuSource, STALE_MS } = require('../src/futu-source')
+  const dir = await temporaryDir(t)
+  const windows = process.platform === 'win32'
+  const channelToken = windows ? await readOrCreateToken({ stateDir: dir }) : ''
+  const service = 'futu-poller'
+  const endpoint = windows ? '\\\\.\\pipe\\odk-futu-' + crypto.randomUUID() : path.join(dir, 'futu-poller.sock')
+  let updated, now = 1000
+  const source = createFutuSource({
+    runtimeDir: dir, stateDir: dir, channelToken, now: () => now,
+    services: () => ({ [service]: { revision: 'r1', endpoint } }),
+    onUpdate: () => updated?.resolve(source.snapshot(service)),
+  })
+  await source.start()
+  const socket = net.connect(endpoint)
+  t.after(async () => { socket.destroy(); await source.stop() })
+  const send = record => socket.write(`${JSON.stringify({ v: 1, service, ...record })}\n`)
+  const read = record => {
+    updated = Promise.withResolvers()
+    send(record)
+    return updated.promise
+  }
+  if (windows) socket.write(`${JSON.stringify({ v: 1, token: channelToken })}\n`)
+  send(HELLO)
+  // PollLoop timestamps the snapshot before the transport adds the envelope.
+  const data = { type: 'data', snapshot: { ...DATA.snapshot, updatedAt: now } }
+  assert.equal((await read(data)).state, 'live')
+  const message = 'OpenD client handshake rejected'
+  now += 100
+  const failed = await read({ type: 'error', code: 'gateway-incompatible', message })
+  assert.equal(failed.state, 'unavailable')
+  assert.equal(failed.error, message)
+  assert.equal(failed.snapshot, undefined)
+  now += 100
+  assert.deepEqual(await read(data), failed)
+  const reading = updatedAt => ({ type: 'data', snapshot: { ...DATA.snapshot, updatedAt } })
+  assert.deepEqual(await read(reading(data.snapshot.updatedAt - 1)), failed)
+  now += STALE_MS + 1
+  const earlier = reading(now - STALE_MS - 1)
+  const delayed = await read(earlier)
+  assert.equal(delayed.state, 'unavailable')
+  assert.equal(delayed.error, 'stale snapshot')
+  assert.equal(delayed.updatedAt, earlier.snapshot.updatedAt)
+  assert.deepEqual(delayed.snapshot, earlier.snapshot)
+  assert.equal((await read(reading(now))).state, 'live')
+  const future = reading(now + 3600000)
+  assert.equal((await read(future)).state, 'live')
+  now += STALE_MS + 1
+  assert.equal(source.snapshot(service).error, 'stale snapshot')
+  assert.equal((await read(future)).error, 'stale snapshot')
+  assert.equal((await read(reading(now))).state, 'live')
+})
+
+test('the declared service timestamp takes precedence and malformed times are not published', async t => {
+  const dir = await temporaryDir(t)
+  const token = await readOrCreateToken({ stateDir: dir })
+  const endpoint = `tcp://127.0.0.1:${await freePort()}`
+  const sink = await servePlugin(t, { endpoint, token })
+  await push(endpoint, [
+    HELLO, { ...DATA, updatedAt: 42, snapshot: { updatedAt: 1 } },
+    { ...DATA, updatedAt: -1 }, { ...DATA, updatedAt: 1.5 },
+    { ...DATA, updatedAt: undefined, snapshot: { updatedAt: 'invalid' } },
+  ], { token })
+  assert.deepEqual(sink.snapshots.map(record => record.updatedAt), [42])
+})
+
 test('a declared tcp endpoint carries a plugin snapshot all the way to the source', async (t) => {
   const { createFutuSource } = require('../src/futu-source')
   const dir = await temporaryDir(t)

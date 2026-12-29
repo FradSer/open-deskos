@@ -10,12 +10,10 @@ then pushes the protocol v1 records. Every target owns its connection, so one
 unreachable desk never takes the others down.
 """
 
+from contextlib import closing
 import json
 import os
-import pathlib
-import shutil
 import socket
-import tempfile
 import threading
 import time
 
@@ -28,16 +26,6 @@ REVISION = "r1-test"
 DATA = {"type": "data", "snapshot": {"positions": [], "totals": {}}, "updatedAt": 1}
 
 
-@pytest.fixture
-def socket_dir():
-    # A Unix socket path is length-limited, and pytest's tmp_path is long, so
-    # sockets live in a short directory of their own.
-    base = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
-    directory = tempfile.mkdtemp(prefix="odk-t-", dir=base)
-    yield pathlib.Path(directory)
-    shutil.rmtree(directory, ignore_errors=True)
-
-
 class LineServer:
     """A stand-in desk: accepts connections and records the JSON lines sent."""
 
@@ -47,13 +35,12 @@ class LineServer:
         self.connections = 0
         self._condition = threading.Condition()
         self._stop = threading.Event()
-        self._sockets = []
         self._readers = []
+        self.listener.settimeout(0.1)
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._accept_thread.start()
 
     def _accept_loop(self):
-        self.listener.settimeout(0.1)
         while not self._stop.is_set():
             try:
                 conn, _ = self.listener.accept()
@@ -63,7 +50,6 @@ class LineServer:
                 return
             with self._condition:
                 self.connections += 1
-            self._sockets.append(conn)
             reader = threading.Thread(target=self._read, args=(conn,), daemon=True)
             reader.start()
             self._readers.append(reader)
@@ -106,19 +92,18 @@ class LineServer:
             return list(self.lines)
 
     def close(self):
+        if self._stop.is_set():
+            return
         self._stop.set()
         try:
             self.listener.close()
         except OSError:
             pass
-        for conn in list(self._sockets):
-            try:
-                conn.close()
-            except OSError:
-                pass
         self._accept_thread.join(timeout=2)
-        for reader in list(self._readers):
+        assert not self._accept_thread.is_alive()
+        for reader in self._readers:
             reader.join(timeout=2)
+            assert not reader.is_alive()
 
 
 def unix_server(path):
@@ -171,6 +156,37 @@ def links_with_handheld_target(monkeypatch, tmp_path, port, token_file, *earlier
     ])
 
 
+def send_one_record(server, links, expected_lines):
+    with closing(server), closing(links):
+        assert len(links.links) == 1
+        links.send(dict(DATA))
+        assert server.wait_for(expected_lines), server.snapshot()
+        return server.snapshot()
+
+
+@pytest.fixture
+def local_desk(socket_dir, channel_file):
+    """Use Unix ownership or an authenticated loopback desk for multi-target checks."""
+    token = channel_file("local-secret\n", "local.token") if os.name == "nt" else None
+    servers = []
+
+    def start(name):
+        if token:
+            server, port = tcp_server()
+            target = {"name": name, "endpoint": f"tcp://127.0.0.1:{port}", "tokenFile": str(token)}
+        else:
+            path = socket_dir / (name + ".sock")
+            server = unix_server(path)
+            target = {"name": name, "endpoint": str(path)}
+        servers.append(server)
+        return server, target
+
+    yield start
+    for server in servers:
+        server.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="A Unix socket authenticates by ownership")
 def test_a_unix_socket_target_sends_hello_without_a_handshake(monkeypatch, tmp_path, socket_dir):
     isolate_home(monkeypatch, tmp_path)
     socket_path = socket_dir / "futu-poller.sock"
@@ -178,13 +194,8 @@ def test_a_unix_socket_target_sends_hello_without_a_handshake(monkeypatch, tmp_p
     monkeypatch.setenv("ODK_FUTU_SOCKET", str(socket_path))
 
     links = links_from_env()
-    assert len(links.links) == 1
     assert links.links[0].endpoint.kind == "unix"
-
-    links.send(dict(DATA))
-    assert server.wait_for(2), server.snapshot()
-    lines = server.snapshot()
-    server.close()
+    lines = send_one_record(server, links, 2)
 
     hello = json.loads(lines[0])
     assert hello == {"v": 1, "type": "hello", "service": SERVICE,
@@ -199,11 +210,7 @@ def test_a_tcp_target_sends_the_handshake_before_hello(monkeypatch, tmp_path, ch
     server, port = tcp_server()
     token_file = channel_file("handheld-secret\n", "handheld-channel.token")
     links = links_with_handheld_target(monkeypatch, tmp_path, port, token_file)
-    assert len(links.links) == 1
-    links.send(dict(DATA))
-    assert server.wait_for(3), server.snapshot()
-    lines = server.snapshot()
-    server.close()
+    lines = send_one_record(server, links, 3)
 
     # Byte for byte the desk's own handshakeFrame(): compact separators and
     # the same key order, so the line is identical on both sides.
@@ -221,12 +228,7 @@ def test_a_tcp_target_falls_back_to_the_shared_token_file(monkeypatch, tmp_path,
     monkeypatch.setenv("ODK_FUTU_TARGETS_FILE", targets_file)
     monkeypatch.setenv("ODK_CHANNEL_TOKEN_FILE", str(token_file))
 
-    links = links_from_env()
-    assert len(links.links) == 1
-    links.send(dict(DATA))
-    assert server.wait_for(3), server.snapshot()
-    lines = server.snapshot()
-    server.close()
+    lines = send_one_record(server, links_from_env(), 3)
 
     assert lines[0] == '{"v":1,"token":"shared-token"}'
 
@@ -284,58 +286,47 @@ def test_a_token_endpoint_with_no_token_configured_is_refused_by_name(
 
 
 def test_two_targets_receive_the_same_records_and_a_refused_one_does_not_stop_them(
-        monkeypatch, tmp_path, socket_dir, channel_file):
+        monkeypatch, tmp_path, local_desk, channel_file):
     isolate_home(monkeypatch, tmp_path)
-    local_path = socket_dir / "futu-poller.sock"
-    local_server = unix_server(local_path)
+    local_server, local = local_desk("local")
     handheld_server, port = tcp_server()
     token_file = channel_file("handheld-secret\n", "handheld-channel.token")
+    offline_server, offline = local_desk("offline")
+    offline_server.close()
+    # First on purpose: a refusal here must not cost the healthy desks.
+    links = links_with_handheld_target(monkeypatch, tmp_path, port, token_file, offline, local)
+    with closing(handheld_server), closing(links):
+        assert len(links.links) == 3
+        for record in (dict(DATA), {"type": "data", "snapshot": {"positions": []}, "updatedAt": 2}):
+            links.send(record)
+        assert links.links[0].conn is None
+        assert local_server.wait_for(3 + int("tokenFile" in local)), local_server.snapshot()
+        assert handheld_server.wait_for(4), handheld_server.snapshot()
+        local_lines = local_server.snapshot()
+        handheld_lines = handheld_server.snapshot()
 
-    links = links_with_handheld_target(
-        monkeypatch, tmp_path, port, token_file,
-        # First on purpose: a refusal here must not cost the healthy desks.
-        {"name": "offline", "endpoint": str(socket_dir / "nobody-listens.sock")},
-        {"name": "local", "endpoint": str(local_path)},
-    )
-    assert len(links.links) == 3
-
-    for record in (dict(DATA), {"type": "data", "snapshot": {"positions": []}, "updatedAt": 2}):
-        links.send(record)
-
-    assert local_server.wait_for(3), local_server.snapshot()
-    assert handheld_server.wait_for(4), handheld_server.snapshot()
-    local_lines = local_server.snapshot()
-    handheld_lines = handheld_server.snapshot()
-    local_server.close()
-    handheld_server.close()
-
+    if "tokenFile" in local:
+        assert local_lines.pop(0) == '{"v":1,"token":"local-secret"}'
     assert [json.loads(line)["type"] for line in local_lines] == ["hello", "data", "data"]
     assert handheld_lines[0] == '{"v":1,"token":"handheld-secret"}'
-    assert [json.loads(line)["type"] for line in handheld_lines[1:]] == \
-        ["hello", "data", "data"]
-    assert local_lines[1] == handheld_lines[2], "both desks receive the same record"
+    assert [json.loads(line)["type"] for line in handheld_lines[1:]] == ["hello", "data", "data"]
+    assert local_lines[1:] == handheld_lines[2:], "both desks receive the same records"
 
 
 def test_a_malformed_target_is_refused_by_name_while_the_others_run(
-        monkeypatch, tmp_path, socket_dir, capsys):
+        monkeypatch, tmp_path, local_desk, capsys):
     isolate_home(monkeypatch, tmp_path)
-    first_path = socket_dir / "first.sock"
-    second_path = socket_dir / "second.sock"
-    first_server = unix_server(first_path)
-    second_server = unix_server(second_path)
+    first_server, first = local_desk("first")
+    second_server, second = local_desk("second")
     links = links_with_targets(monkeypatch, tmp_path, [
-        {"name": "first", "endpoint": str(first_path)},
-        {"name": "broken", "endpoint": "udp://127.0.0.1:9999"},
-        {"name": "second", "endpoint": str(second_path)},
+        first, {"name": "broken", "endpoint": "udp://127.0.0.1:9999"}, second,
     ])
-    assert len(links.links) == 2, "the malformed entry is dropped, the others load"
-    links.send(dict(DATA))
-
-    assert first_server.wait_for(2), first_server.snapshot()
-    assert second_server.wait_for(2), second_server.snapshot()
-    first_server.close()
-    second_server.close()
-
+    with closing(links):
+        assert len(links.links) == 2, "the malformed entry is dropped, the others load"
+        links.send(dict(DATA))
+        for server, target in ((first_server, first), (second_server, second)):
+            assert server.wait_for(2 + int("tokenFile" in target)), server.snapshot()
+            assert json.loads(server.snapshot()[-1]) == {"v": 1, "service": SERVICE, **DATA}
     err = capsys.readouterr().err
     assert "broken" in err
 

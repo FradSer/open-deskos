@@ -19,7 +19,7 @@ def composition(failing=False):
             events.append("close")
             if failing:
                 raise RuntimeError("private cleanup error")
-    runtime = poller.create_poller({}, publisher_factory=lambda context: Publisher())
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": ""}, publisher_factory=lambda context: Publisher())
     runtime.start()
     return runtime, events
 

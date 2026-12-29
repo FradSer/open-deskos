@@ -21,7 +21,10 @@ def test_operator_inventory_and_validation_do_not_read_provider_settings():
         assert report["scope"] == "declarations"
         assert report["host"] == "python-agent"
         assert report["validated"] is (operation == "validate")
-        assert len(report["plugins"]) == 4
+        identities = ["odk.futu.gateway", "odk.futu.loop", "odk.futu.publisher", "odk.futu.transport"]
+        if sys.platform == "win32":
+            identities.append("odk.futu.control")
+        assert sorted(item["manifest"]["id"] for item in report["plugins"]) == sorted(identities)
         assert all(item["state"] == "registered" for item in report["plugins"])
         gateway = next(item for item in report["plugins"] if item["manifest"]["id"] == "odk.futu.gateway")
         assert gateway["enabled"] is False
