@@ -57,6 +57,15 @@ Feature: Personal Agent owns a bounded plugin runtime
     And Code Mode receives declared structured search and read results
     And experience supplies neither current observations nor action authorization
 
+  Scenario: Only the lessons shown to the model affect a reply
+    Given an experience query returns lessons for different profiles
+    When the resident builds an index, lists a page or reads one lesson
+    Then it tracks only the authorized entries in that result
+    And an availability check or a cancelled lookup does not track a lesson
+    When the operator withdraws an unrelated lesson during generation
+    Then the resident can deliver the reply
+    But withdrawal of a disclosed lesson still blocks delivery
+
   Scenario: Procedural learning uses only verified host check facts
     Given an eligible hosted check and a turn with private note context
     When the resident finishes the turn

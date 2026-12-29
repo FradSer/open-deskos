@@ -92,10 +92,10 @@ export function createExperienceStore({ scope, legacyFile = undefined, stateDir,
 
   const store = {
     async load() { return { version: 1, entries: (await records()).map(row => row.entry) } },
-    async search(query, signal = undefined) {
-      const rows = await records(query, signal)
-      onRead?.(scope, rows.filter(row => !row.entry.retired).map(row => row.item))
-      return rows.map(row => row.entry)
+    search: records,
+    // Keep the revision from the search snapshot. The caller selects the rows that reach the model.
+    recordRead(rows) {
+      if (rows.length) onRead?.(scope, rows.map(row => row.item))
     },
     /** Import host-verified fixture or operator records into the same private store. */
     async append(candidates, signal = undefined) {

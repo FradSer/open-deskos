@@ -1,11 +1,14 @@
-import { fixtureExperience } from './fixtures/sag2.mjs'
+import { fixtureExperience, fixtureSAG2 } from './fixtures/sag2.mjs'
+import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { assistant, offlineRuntime } from './helpers/pi-fixture.mjs'
+import { createPersonalAgent } from '../src/agent.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm, readFile, writeFile, chmod, symlink, link } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createAgentPluginRuntime, validateAgentPlugins } from '../src/agent-plugins/runtime.mjs'
-import { experienceDigest, experienceRevision } from '../src/agent-plugins/experience.mjs'
+import { createExperienceStore, experienceDigest, experienceRevision } from '../src/agent-plugins/experience.mjs'
 import { validateCompletion, completionInstructions, completionNotice, completionPrompt, AgentValidationError, pluginFormatCorrection } from '../src/agent-plugins/completion.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 
@@ -279,6 +282,62 @@ test('stored experience survives restart, injects only an index and retrieves fu
   await assert.rejects(tool.execute('read', { id: '../experience.json' }))
 })
 
+for (const withdrawn of ['Quartz', 'Violet']) test('a reply that reads only Quartz while the operator withdraws ' + withdrawn, async t => {
+  const stateDir = await fixture(t)
+  await isolateAgentDirectory(t, stateDir)
+  const sag2 = fixtureSAG2()
+  const store = createExperienceStore({ scope: sag2.scope(stateDir, 'experience'), stateDir })
+  const [id] = await store.append(['Quartz', 'Violet'].map(title => ({
+    title, body: title + ' procedure', sources: [{ tool: 'check', digest: 'a'.repeat(64) }],
+  })))
+  const requests = []
+  const models = offlineRuntime(async context => {
+    requests.push(JSON.stringify(context.messages))
+    if (requests.length === 1) return assistant([{ type: 'toolCall', name: 'experience_read', id: 'read', arguments: { id } }], 'toolUse')
+    const entry = (await store.load()).entries.find(item => item.title === withdrawn)
+    await store.maintain({ action: 'withdraw', id: entry.id, expectedRevision: experienceRevision(entry) })
+    return assistant('Quartz.')
+  })
+  const bot = await createPersonalAgent({ stateDir, sag2, env: {}, personal: {
+    profile: 'personal', skillPaths: [], agentPlugins: { enabled: ['experience'] },
+  } }, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: ['experience_read'] }) })
+  t.after(async () => { await bot.close(); sag2.close() })
+  const result = bot.prompt('Look up Quartz.')
+  if (withdrawn === 'Quartz') await assert.rejects(result, /request failed/)
+  else assert.equal(await result, 'Quartz.')
+  assert.equal(requests.length, 2)
+  assert.match(requests[1], /Quartz procedure/)
+  assert.doesNotMatch(requests.join(''), /Violet/)
+})
+
+test('experience tracking excludes other profiles, probes, pages and superseded reads', async t => {
+  const stateDir = await fixture(t)
+  const sag2 = fixtureSAG2(), reads = []
+  t.after(sag2.close)
+  const scope = sag2.scope(stateDir, 'experience')
+  const store = createExperienceStore({ stateDir, scope, onRead: (_, rows) => reads.push(...rows.map(row => row.id)) })
+  const receipt = { target: 'mac', project: stateDir, taskId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', toolCallId: 'test-call' }
+  const [first, second, hidden] = await store.append(['personal', 'personal', 'coding'].map((profile, index) => ({
+    title: 'Quartz ' + index, body: 'Procedure ' + index, scope: { kind: 'hosted_check', version: 1, profile },
+    sources: [{ tool: 'coding_check', digest: 'a'.repeat(64), receipt }],
+  })))
+  const runtime = createAgentPluginRuntime({ store, config: { enabled: ['experience'] }, infer: assert.fail })
+  const [list, read] = runtime.tools()
+  assert(await runtime.hasExperience())
+  runtime.beginTurn('Quartz')
+  await assert.rejects(read.execute('hidden', { id: hidden }), /unavailable/)
+  const pending = list.execute('superseded', {})
+  runtime.beginTurn('Quartz')
+  await assert.rejects(pending, /superseded/)
+  assert.deepEqual(reads, [])
+  await runtime.context()
+  assert.deepEqual(reads.splice(0).sort(), [first, second].sort())
+  await list.execute('page', { offset: 1, limit: 1 })
+  assert.deepEqual(reads.splice(0), [second])
+  await read.execute('read', { id: first })
+  assert.deepEqual(reads, [first])
+})
+
 test('retired experience stays inspectable but cannot be retrieved by the model', async t => {
   const directory = await fixture(t), store = fixtureExperience(join(directory, 'experience.json'))
   const receipt = { target: 'mac', project: directory, taskId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', toolCallId: 'test-call' }
@@ -422,8 +481,14 @@ test('experience omitted from the bounded prompt remains discoverable by search 
     body: `Reusable method ${index}`, sources: [{ tool: 'check', digest: 'a'.repeat(64) }], createdAt: new Date().toISOString() }))
   await writeFile(file, JSON.stringify({ version: 1, entries }), { mode: 0o600 })
   if (process.platform === 'win32') protectProactivePath(file)
-  const runtime = createAgentPluginRuntime({ store: fixtureExperience(file), config: { enabled: ['experience'] }, infer: async () => assert.fail('no model') })
-  assert(!(await runtime.context()).includes('255:'))
+  const sag2 = fixtureSAG2(), reads = []
+  t.after(sag2.close)
+  const store = createExperienceStore({ scope: sag2.scope(directory, 'experience'), stateDir: directory, legacyFile: file,
+    onRead: (_, rows) => reads.push(...rows.map(row => row.id)) })
+  const runtime = createAgentPluginRuntime({ store, config: { enabled: ['experience'] }, infer: async () => assert.fail('no model') })
+  const context = await runtime.context()
+  assert(!context.includes('255:'))
+  assert.deepEqual(reads, entries.filter(entry => context.includes(entry.id)).map(entry => entry.id))
   const list = runtime.tools().find(tool => tool.name === 'experience_list')
   const found = JSON.parse((await list.execute('search', { query: '255' })).content[0].text)
   assert.equal(found.entries[0].id, entries[255].id)
