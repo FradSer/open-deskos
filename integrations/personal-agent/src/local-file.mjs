@@ -24,7 +24,7 @@ export function readLocalFile(path, limit, privateFile = false) {
       size += count;
     }
     if (size > limit) throw new Error();
-    return buffer.subarray(0, size).toString('utf8');
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, size));
   } catch {
     throw new Error('Local file is unavailable or unsafe.');
   } finally {

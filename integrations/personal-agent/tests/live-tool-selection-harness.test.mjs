@@ -48,6 +48,15 @@ test('tool selection requires explicit live scope and validates every synthetic 
   }
 })
 
+test('an invalid tool deadline cannot dispatch a selection', async t => {
+  const env = await settings(t)
+  await assert.rejects(exec(['--live', 'query-cn'], { ...env, ODK_TOOL_ANALYSIS_TIMEOUT_MS: '999', FIXTURE_REPLY: '{"tools":[]}' }), error => {
+    assert.equal(error.code, 1)
+    assert.doesNotMatch(error.stdout, /FIXTURE_FETCH/)
+    return true
+  })
+})
+
 test('native Pi selects installed names or abstains without running tools or exposing analysis', async t => {
   const env = await settings(t)
   for (const tools of [['ODK_DATA', 'coding_tasks_list', 'odk_data', 'private-unknown'], []]) {

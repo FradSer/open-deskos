@@ -9,6 +9,52 @@ Feature: One native Display Shell on each host
     And the Shell builds and starts without a browser runtime or a CSS build
     And it starts no WebView for a built-in view
 
+  Scenario: The System toolbar shares the desktop window
+    Given a resizable desktop window with the System appearance
+    When the host draws its own window title
+    Then the toolbar does not repeat that title
+    When macOS places its window buttons in the toolbar
+    Then the title and actions clear the window buttons at each window size
+    And dragging empty toolbar space moves the window
+    And the controls still accept input at a width of 320
+    When the service disconnects with a gamepad connected and large text enabled
+    Then Reconnect and Appearance remain reachable beside the system buttons
+    When the host starts a Panel
+    Then the desk keeps its title and does not drag the Panel
+
+  Scenario: Show the host material only behind the System toolbar
+    Given macOS or Windows provides a window material
+    When System is active
+    Then the toolbar shows that material and the reading area remains opaque
+    When the host requests less transparency or more contrast
+    Then the toolbar has an opaque background
+    When the owner selects any custom theme
+    Then its original background covers the window material
+    And the toolbar follows the host again after the owner restores System and the original preferences
+
+  Scenario: Use system symbols on macOS without changing the desk
+    Given the host provides an SF Symbol for a System action or Widget heading
+    When the desk shows that icon
+    Then it uses the host symbol with the same size, accessible name and text alignment
+    And an unavailable symbol uses the bundled outline
+    When the owner switches themes and returns to System
+    Then Pixel uses Pixelarticons and the other custom themes use their original outlines
+    And the system symbols return without reopening the App
+
+  Scenario: Select an appearance from a desktop context menu
+    Given the Appearance button is available on the desktop
+    When the owner right-clicks it or presses Shift+F10 with the button in focus
+    Then the menu marks the selected theme and disables unavailable choices
+    And a menu drawn in the window follows changes to theme availability
+    And a choice that becomes unavailable while the menu is open cannot change the theme
+    When the owner selects an available theme
+    Then the desk saves it and keeps the current view
+    And a failed save opens Appearance with the error
+    When the owner selects the same menu item after storage recovers
+    Then the desk saves that selection and clears the error
+    And a normal click still opens the touch and keyboard dialog
+    And the choices also work when MyGo draws the menu inside the window
+
   Scenario: System uses MyGo controls without the custom theme treatment
     Given the desktop or phone shows Home with System selected
     When the host changes text size, contrast or appearance

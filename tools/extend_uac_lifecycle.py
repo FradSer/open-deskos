@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import sys
 
-REVIEWED_SHA256 = "5980c6c8445001e8728164e43a2371f9b306a005419b0f836d9b7729c26a05d5"
+REVIEWED_SHA256 = "a74ec3ce51c92e668d4f24a22cce7d8e11446cc83554a79078c0f0b05c00ac52"
 
 STATE = """
 #include <stdatomic.h>

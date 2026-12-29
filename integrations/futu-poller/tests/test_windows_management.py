@@ -229,11 +229,9 @@ def test_windows_defaults_match_shell_identity_and_token_location():
     assert poller.management_settings({"ODK_FUTU_CONTROL": ""}, "win32")[0] is None
 
 
-def test_windows_composition_selects_pipe_and_authenticates_before_lifecycle(tmp_path, monkeypatch):
+def test_windows_composition_selects_pipe_and_authenticates_before_lifecycle(channel_file, monkeypatch):
     api = Api()
-    token = tmp_path / "token"
-    token.write_text("correct\n")
-    token.chmod(0o600)
+    token = channel_file("correct\n")
     channel_type = WindowsManagementChannel
     monkeypatch.setattr(management_channel, "WindowsManagementChannel", lambda *args, **options: channel_type(*args, **options, api=api))
     class Publisher:
@@ -252,11 +250,9 @@ def test_windows_composition_selects_pipe_and_authenticates_before_lifecycle(tmp
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows named pipes")
-def test_native_windows_pipe_with_actual_node_client(tmp_path):
+def test_native_windows_pipe_with_actual_node_client(channel_file):
     endpoint = r"\\.\pipe\odk-futu-test-" + uuid.uuid4().hex
-    token = tmp_path / "token"
-    token.write_text("controlled-token\n")
-    token.chmod(0o600)
+    token = channel_file("controlled-token\n")
     calls = []
     channel = WindowsManagementChannel(endpoint, lambda request: calls.append(request) or {"ok": True, "scope": "python-agent"},
                                        token="controlled-token")
@@ -286,16 +282,12 @@ requestLocalControl({endpoint:process.argv[2],tokenFile:process.argv[3],platform
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows named pipes")
-def test_native_windows_management_preserves_composition_lifecycle(tmp_path):
+def test_native_windows_management_preserves_composition_lifecycle(tmp_path, channel_file):
     """Real pipe commands manage controlled resources on the composition owner."""
     prefix = r"\\.\pipe\odk-futu-lifecycle-" + uuid.uuid4().hex + "-"
     endpoint = prefix + "futu-plugin-control"
-    token = tmp_path / "token"
-    token.write_text("controlled-token\n")
-    token.chmod(0o600)
-    wrong_token = tmp_path / "wrong-token"
-    wrong_token.write_text("incorrect-token\n")
-    token.chmod(0o600)
+    token = channel_file("controlled-token\n")
+    wrong_token = channel_file("incorrect-token\n", "wrong-token")
     preferences = tmp_path / "preferences.json"
     preferences.write_text('{"version":1,"plugins":{}}')
     events = []
@@ -334,6 +326,7 @@ platform.resolveShellHost = options => {
 """ % json.dumps(str(source.parent / "platform")))
     runtime.start()
     channel = runtime.host.get(poller.CONTROL_PORT)
+    assert isinstance(channel, WindowsManagementChannel), runtime.host.failure("odk.futu.control")
     gateway = runtime.host.get(poller.PORTS["gateway"])
     original = runtime.host.get(poller.PORTS["publisher"])
     original_loop = runtime.host.get(poller.PORTS["loop"])

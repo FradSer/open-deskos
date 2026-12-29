@@ -1,10 +1,11 @@
 # CM5 Personal Agent service deployment
 
-The installer packages `integrations/personal-agent` inside each immutable runtime
-release and installs its production dependencies with the frozen pnpm lockfile
-and lifecycle scripts disabled. Node 22.19.0 or newer and a working pnpm/Corepack
-installation are required. The Pi SDK is a voice package dependency, not a global
-Pi executable copied from the development machine.
+The installer packages `integrations/personal-agent` inside each immutable runtime release.
+It installs production dependencies with the frozen pnpm lockfile and disables lifecycle scripts.
+The package includes the Pi SDK.
+
+Use Node 22.19.0 or later.
+Install Corepack beside Node or put the pnpm version from [package.json](../package.json) on the kiosk path.
 
 After shell activation, the installer provisions `alsa-utils` (`arecord`), grants
 the kiosk user membership in `audio` when that group exists, and enables/restarts
@@ -53,11 +54,8 @@ does not create or overwrite either file. Set actual absolute paths on the CM5:
   nothing. The name is what ffmpeg lists, without the `audio=` input prefix ffmpeg
   adds itself; a name this host does not know makes the capture report the
   microphone as unavailable rather than a recording that failed.
-- `ODK_PERSONAL_AGENT_STT_URL`: optional; defaults to
-  `https://api.openai.com/v1/audio/transcriptions`. Plain HTTP is accepted only
-  for loopback hosts when a device-local speech service (for example
-  `integrations/local-stt-bridge`) handles transcription; remote hosts still
-  require HTTPS and URLs never carry credentials.
+- To select a transcription endpoint, follow the [Personal Agent configuration](../../../integrations/personal-agent/README.md#install-and-configure).
+  Check `ODK_STT_PORT` and `ODK_PERSONAL_AGENT_STT_URL` before you enable voice input.
 - `ODK_PERSONAL_AGENT_STT_MODEL`: optional; defaults to `whisper-1` for the OpenAI
   provider and `qwen3-asr-flash` for the Aliyun one. The loopback bridge
   ignores the field, so a device-local endpoint has no reason to set it.
@@ -90,9 +88,9 @@ does not create or overwrite either file. Set actual absolute paths on the CM5:
   configure a Hosted Pi before they can implement spoken requests. This revision
   does not restrict the worker's full capability or add global second confirmation.
 
-Never copy the developer's `.pi`, auth files, `.env`, or `node_modules` to the
-CM5. Integration staging excludes these common private/local artifacts; release
-packaging copies only `package.json`, `pnpm-lock.yaml`, `src`, and `systemd`.
+Keep the developer's `.pi`, authentication files, `.env` and `node_modules` off the CM5.
+Use [the installer](../scripts/cm5-personal-agent.sh) to prepare the Personal Agent package.
+The frozen installation requires the pnpm workspace settings and the Pi Durable patch.
 Do not put secrets in source directories or systemd units.
 
 ## On a Windows Shell Host

@@ -12,7 +12,7 @@ import { validateAgentPlugins } from '../src/agent-plugins/selection.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 const candidate = { wish: '每天查看行程', condition: '每天提醒', at: '11:30', memoryKeys: [], observations: [] }
 function fixture(t, authorize = async () => true, read = async () => null, getWatch = () => undefined, memory = async () => {
-  throw Error('Mem0 worker unavailable')
+  throw Error('SAG2 worker unavailable')
 }) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'odk-intent-tools-'))); protectProactivePath(dir)
   t.after(() => rmSync(dir, { recursive: true, force: true }))

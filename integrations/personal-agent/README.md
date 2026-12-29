@@ -31,7 +31,7 @@ pnpm typecheck
 
 Configuration files are private (0600 on POSIX; protected user ACLs on Windows):
 
-- `~/.config/odk/runtime.env`: shared `ODK_WORKSPACE` and optional `ODK_STT_PORT` (default 17840).
+- `~/.config/odk/runtime.env` contains the shared `ODK_WORKSPACE` and optional `ODK_STT_PORT`.
 - `~/.config/odk/perosnal-agent.env`: Agent service and device settings. Pi owns model selection and credentials under `PI_CODING_AGENT_DIR`, which defaults to `~/.pi/agent`.
 - Typed judgments use the configured ordinary model when Jev is unavailable.
   Set `ODK_JEV_PROVIDER=disabled` to disable the optional classifier and its startup check.
@@ -40,10 +40,16 @@ Configuration files are private (0600 on POSIX; protected user ACLs on Windows):
   Dialogue, tool selection, Overview, and suggestions use the configured Pi generation model.
 - Jev credentials are optional. Opt into the personal profile through `ODK_PERSONAL_AGENT_CONFIG`; otherwise coding coordination is the default.
 
-STT defaults to the [device-local bridge](../local-stt-bridge/README.md) at `http://127.0.0.1:<ODK_STT_PORT>/inference`, which needs no key.
-An invalid port stops startup.
-Explicit `ODK_PERSONAL_AGENT_STT_URL` selects another endpoint: HTTPS required except loopback HTTP, redirects disabled.
-Only loopback `/inference` gets the credential-free whisper.cpp contract; other OpenAI-style endpoints require a separately provisioned nonempty `ODK_PERSONAL_AGENT_STT_KEY_FILE`.
+For the [device-local bridge](../local-stt-bridge/README.md), set `ODK_STT_PORT=17840` in `runtime.env`.
+Leave `ODK_PERSONAL_AGENT_STT_URL` unset.
+The default `openai` provider uses the shared port for local transcription.
+Without a port or URL, this provider selects the OpenAI cloud endpoint.
+An empty or invalid port disables voice input and keeps text input available.
+An explicit `ODK_PERSONAL_AGENT_STT_URL` selects the endpoint.
+Remote endpoints require HTTPS.
+The Personal Agent rejects redirects.
+Only the loopback `/inference` endpoint works without a key.
+Other OpenAI endpoints require a private key file in `ODK_PERSONAL_AGENT_STT_KEY_FILE`.
 
 ```sh
 ODK_PERSONAL_AGENT_STT_URL=https://api.openai.com/v1/audio/transcriptions
@@ -189,9 +195,9 @@ Private judgments and recommendation generation use isolated memory stores.
 The [bot guide](docs/AGENT_TASKS.md#bot-conversations) describes direct messages, assignments, and discussion rooms.
 Hosted Pi retains its task-control protocol and Console history positions.
 The [runtime contract](docs/CONTRACT.md#durable-runtime) owns storage, legacy context, recovery authority, and provider tool visibility.
-The [Mem0 contract](docs/CONTRACT.md#mem0-setup) gives configuration, scope, and migration instructions.
+The [SAG2 contract](docs/CONTRACT.md#sag2-memory) describes retrieval, access and storage.
 The [memory evaluation](docs/MEMORY_EVALUATION.md) gives the public dataset test and its limits.
-The [design research](docs/PERSONAL_AGENT_RESEARCH.md) records 24 surveyed repositories, Pi integration choices, and remaining host acceptance.
+The [design research](docs/PERSONAL_AGENT_RESEARCH.md) describes the repository survey, Pi integration choices, and remaining host acceptance.
 Read its [SSH acceptance procedure](docs/PERSONAL_AGENT_RESEARCH.md#ssh-acceptance) to test the isolated real SSH transport.
 Project settings are untrusted; only the operator agent directory supplies session configuration.
 The [tool selection contract](docs/CONTRACT.md#tool-selection) defines the current tools and their access limits.
@@ -216,7 +222,7 @@ Set `ODK_PERSONAL_AGENT_STT_PROMPT` to provide up to 1,024 UTF-16 code units of 
 An empty value omits the prompt.
 The provider receives the exact configured text.
 Restart the service after configuration changes.
-The local mapping to `initial_prompt` follows [whisper.cpp v1.8.2 server source](https://github.com/ggml-org/whisper.cpp/blob/v1.8.2/examples/server/server.cpp#L551-L553).
+The [whisper.cpp v1.9.6 server](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/examples/server/server.cpp#L571-L574) reads `prompt` and sets [`initial_prompt`](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/examples/server/server.cpp#L955).
 
 The resident validates the complete transcript and trims surrounding whitespace.
 It preserves the original characters, punctuation, and internal line breaks.

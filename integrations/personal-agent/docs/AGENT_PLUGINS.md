@@ -37,9 +37,9 @@ The [Intent contract](INTENTS.md) owns natural-language editing, condition judgm
 
 ## Experience
 
-Mem0 stores experience in a separate scope from explicit notes.
+SAG2 stores experience in a separate scope from explicit notes.
 The `experience` plugin adds a bounded list of matching titles to the model request.
-The `experience_list` tool searches with Mem0 or lists a page.
+The `experience_list` tool searches with SAG2 or lists a page.
 Pass the short `ref` or the full ID to `experience_read`.
 The host resolves the reference in the same turn and checks that the entry remains active.
 Both tools supply reference data to direct calls and Code Mode.
@@ -117,12 +117,12 @@ The Hosted Pi execution receipt retains its separate `verification: not_run` fie
 
 ## Automatic lessons
 
-The `learning` plugin sends verified host check facts to Mem0.
-The host check supplies the source locator for the extracted method.
+The `learning` plugin saves a verified host observation in SAG2.
+The host check supplies the source locator for the observation.
 Admission receipts and ordinary tool results cannot supply learning facts.
 The host keeps the original check limits with its evidence.
-A cancellation prevents a queued Mem0 write.
-A failed extraction preserves existing experience and reports that learning is incomplete.
+A cancellation prevents a queued SAG2 write.
+A failed write preserves existing experience. The host reports incomplete learning.
 
 Each model stage has a 90-second default deadline and permits one format correction.
 Correction feedback uses fixed host validation categories without provider errors or private receipt content.

@@ -98,9 +98,17 @@ Use the current theme for list rows, transcript text and controls.
 ## Themes
 
 Select a theme in **Appearance**.
+On a desktop, right-click **Appearance** to open the theme menu.
+For keyboard access, press `Shift+F10` when **Appearance** has focus.
 The Shell retains the selection, page and drafts.
 Return to **System** to follow the host again.
 See [launch options](runtime/shell/README.md#themes-and-geometry) for a session override.
+
+On macOS, the toolbar shares the title bar with the window controls.
+Windows and Linux keep their standard title bars.
+In **System**, use SF Symbols on macOS when available.
+Keep the toolbar opaque if the host requests high contrast or less transparency.
+On Android, **System** opens **Appearance** in a MyGo bottom sheet.
 
 | Appearance | Treatment |
 | --- | --- |

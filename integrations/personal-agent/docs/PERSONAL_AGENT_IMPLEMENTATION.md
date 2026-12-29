@@ -14,12 +14,12 @@ The checks used separate provider profiles, synthetic inputs, public weather dat
 
 | Path | Scope of the result |
 | --- | --- |
-| Resident | Qwen3.8-Flash passed 11 default cases and both Mem0 cases. Aliyun transcribed synthetic speech. Jev and the ordinary model handled separate Intent cases. |
+| Resident | Qwen3.8-Flash passed 11 default cases. Aliyun transcribed synthetic speech. Jev and the ordinary model handled separate Intent cases. |
 | Delegation | Child steering, direct messages, rooms, Hosted Pi and the gateway passed with Qwen3.8-Flash. |
 | Delivery core | Qwen3.8-Max passed six cases with 42 model requests. An earlier run rejected one citation before correction. |
 | Child answers | Parent and child results matched the three reference values. The saved child read one complete experience entry after restart. |
 | Home and suggestions | GPT-6-sol passed seven Home cases, six suggestion cases and four Data Link cases. The mail draft remained private and unsent. |
-| Timed suggestions | The resident saved a weather rule, generated read-only advice and invalidated the advice when its named note changed. Mem0 restored the note after restart. |
+| Timed suggestions | The resident saved a weather rule, generated read-only advice and invalidated the advice when its named note changed. |
 | Browser and desktop | The browser fixture returned both exact values. The separate desktop worker used simulated frames. |
 | Memory | The [Oracle sample](MEMORY_EVALUATION.md) returned all three reference sessions and the expected duration. |
 
@@ -86,9 +86,9 @@ Unknown actions remain protected.
 | Install Skills | Declarative candidate inspection, exact revisions, snapshots, and restart | Selected target-host installations |
 | Install MCP | Declarative packages, stdio and Streamable HTTP adapters, current schema discovery | Selected real connectors and target hosts |
 | Reviewed runtime modules | Fixed experience, completion, learning, catalog, MCP, and subagent identities | Installed host configuration |
-| Memory context | Mem0 supplies notes, conversation recall, experience, and recommendation feedback | [Public data verification](MEMORY_EVALUATION.md) |
+| Memory context | SAG2 supplies authorized originals, notes, experience and recommendation feedback | [Public data verification](MEMORY_EVALUATION.md) |
 | Completion harness | Zero-tool receipt checks; derived answers retain actual computation evidence | Model judgments do not replace independent grading |
-| Automatic procedural learning | Mem0 extracts facts from verified host checks | General benefit across task families |
+| Automatic procedural learning | SAG2 stores verified host observations with source receipts | General benefit across task families |
 | Temporary children | Separate Durable sessions and homes; controlled live execution passes | Broader live workloads |
 | Saved identities | Revision checks, persistent homes, and one active task per identity; controlled live restart passes | Broader live workloads and physical interaction |
 | Conversation avatars | Bounded activity through the resident, Shell service and native conversation | Physical-input acceptance |

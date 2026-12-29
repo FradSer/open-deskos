@@ -9,9 +9,6 @@ plugins {
 
 val shellRoot = rootProject.layout.projectDirectory.dir("../shell")
 
-// Match the NDK and page size that MyGo uses for Android c-shared builds.
-val deskNdk = "28.2.13676358"
-
 abstract class BuildDesk @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:Internal abstract val root: DirectoryProperty
     @get:Input abstract val ndkHome: Property<String>
@@ -57,29 +54,26 @@ val buildDesk = tasks.register<BuildDesk>("buildDesk") {
     inputs.files(shellRoot.file("go.mod"), shellRoot.file("go.sum"),
         shellRoot.dir("assets"), shellRoot.dir("cmd"), shellRoot.dir("internal"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
-    ndkHome.set(providers.environmentVariable("ANDROID_NDK_HOME")
-        .orElse(androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$deskNdk").asFile.path }))
+    ndkHome.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.path })
     libraries.set(layout.buildDirectory.dir("generated/shell"))
 }
-
-val noticeDir = layout.buildDirectory.dir("generated/deskNotices")
-val deskNotices = tasks.register<Sync>("deskNotices") {
-    from(shellRoot.dir("assets")) {
-        include("**/*LICENSE*.txt", "**/*NOTICE*.md")
-        into("notices")
-    }
-    into(noticeDir)
-}
-tasks.named("preBuild") { dependsOn(deskNotices) }
 
 androidComponents {
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(buildDesk, BuildDesk::libraries)
+        val notices = tasks.register<Sync>("sync${variant.name.replaceFirstChar { it.uppercase() }}DeskNotices") {
+            from(shellRoot.dir("assets")) {
+                include("**/*LICENSE*.txt", "**/*NOTICE*.md")
+                into("notices")
+            }
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(notices) { it.destinationDirectory }
     }
 }
 
 android {
-    ndkVersion = deskNdk
+    ndkVersion = "30.0.16248370"
+    ndkPath = providers.environmentVariable("ANDROID_NDK_HOME").orNull?.takeIf { it.isNotBlank() }
     namespace = "com.odk.shell"
     compileSdk = 36
 
@@ -97,11 +91,10 @@ android {
     }
 
     sourceSets {
-        getByName("main").assets.srcDir(noticeDir)
         getByName("test") {
             // The contract fixture stays where the desk keeps it, so both ends
             // answer to one file instead of two copies.
-            resources.srcDir(shellRoot.dir("tests/fixtures"))
+            resources.directories.add(shellRoot.dir("tests/fixtures").asFile.absolutePath)
         }
     }
 }

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Sourced by cm5-install.sh after resolving the kiosk user and release paths.
 
-RELEASE_PRIVATE_EXCLUDES=(--exclude '.env*' --exclude '*.env' --exclude 'auth.json' --exclude '.pi')
+RELEASE_PRIVATE_EXCLUDES=(
+  --exclude '.env*' --exclude '*.env' --exclude 'auth.json' --exclude '.pi'
+  --exclude '.venv' --exclude '__pycache__' --exclude '*.pyc'
+)
 # Anchor these paths at the Shell root. Production dependencies can contain dist directories.
 SHELL_BUILD_EXCLUDES=(
   --exclude '/dist' --exclude '/coverage' --exclude '/.nyc_output' --exclude '/.artifacts'
@@ -85,7 +88,7 @@ prepare_personal_agent_release() {
   local destination="${RELEASE_DIR}/integrations/personal-agent"
   run_as_target_user mkdir -p "${destination}"
   # Only deploy runtime inputs, never a developer's auth, state, or node_modules.
-  for entry in package.json pnpm-lock.yaml src systemd; do
+  for entry in package.json pnpm-lock.yaml pnpm-workspace.yaml patches src systemd; do
     copy_release_input "${PERSONAL_AGENT_SOURCE}/${entry}" "${destination}/"
   done
   (cd "${destination}" && run_as_target_user pnpm install --prod --frozen-lockfile --ignore-scripts)

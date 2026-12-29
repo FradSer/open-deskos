@@ -2,7 +2,7 @@ Feature: Private recommendation sources use reviewed read-only connectors
   Scenario: Explicit private feedback saves an abstract recommendation preference
     Given the owner responds to a current private review recommendation
     When the background worker saves that feedback
-    Then Mem0 receives the feedback decision and a fixed review stage
+    Then SAG2 receives the feedback decision and a fixed review stage
     And the memory contains no mail, derived advice, account, message identifier, or private link
     And later private events can use that topic preference
     And invalid source bindings cannot enable private learning

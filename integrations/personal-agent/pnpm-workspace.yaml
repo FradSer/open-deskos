@@ -1,18 +1,33 @@
 allowBuilds:
   '@google/genai': false
   '@openuidev/lang-core': false
-  esbuild: false
   koffi: false
   protobufjs: false
 minimumReleaseAgeExclude:
-  - '@earendil-works/chord@1.12.0'
-  - '@earendil-works/pi-agent-core@1.12.0'
-  - '@earendil-works/pi-ai@1.12.0'
-  - '@earendil-works/pi-codemode@1.12.0'
-  - '@earendil-works/pi-coding-agent@1.12.0'
-  - '@earendil-works/pi-mcp@1.12.0'
-  - '@earendil-works/pi-telemetry@1.12.0'
-  - '@earendil-works/pi-tui@1.12.0'
-  - '@earendil-works/pi-durable@1.12.0'
-  - '@earendil-works/pi-env@1.12.0'
-  - '@earendil-works/pi-schema@1.12.0'
+  - '@isaacs/nonrecursive-glob-match@1.1.14'
+  - '@koromix/koffi-android-arm64@3.6.0'
+  - '@koromix/koffi-android-x64@3.6.0'
+  - '@koromix/koffi-darwin-arm64@3.6.0'
+  - '@koromix/koffi-darwin-x64@3.6.0'
+  - '@koromix/koffi-freebsd-arm64@3.6.0'
+  - '@koromix/koffi-freebsd-ia32@3.6.0'
+  - '@koromix/koffi-freebsd-x64@3.6.0'
+  - '@koromix/koffi-linux-arm64@3.6.0'
+  - '@koromix/koffi-linux-arm@3.6.0'
+  - '@koromix/koffi-linux-ia32@3.6.0'
+  - '@koromix/koffi-linux-loong64@3.6.0'
+  - '@koromix/koffi-linux-ppc64@3.6.0'
+  - '@koromix/koffi-linux-riscv64@3.6.0'
+  - '@koromix/koffi-linux-x64@3.6.0'
+  - '@koromix/koffi-openbsd-arm64@3.6.0'
+  - '@koromix/koffi-openbsd-ia32@3.6.0'
+  - '@koromix/koffi-openbsd-x64@3.6.0'
+  - '@koromix/koffi-win32-arm64@3.6.0'
+  - '@koromix/koffi-win32-ia32@3.6.0'
+  - '@koromix/koffi-win32-x64@3.6.0'
+  - '@openuidev/lang-core@1.4.3'
+  - koffi@3.6.0
+  - minimatch@11.0.30
+# Backport https://github.com/earendil-works/pi/commit/7b169fb99184f0e89157807742ed3c215f0daa44
+patchedDependencies:
+  '@earendil-works/pi-durable@1.12.0': patches/pi-durable-1.12.0.patch

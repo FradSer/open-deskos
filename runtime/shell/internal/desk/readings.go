@@ -160,7 +160,7 @@ func (d *Desk) widget(id string, cell float32, card ui.Element) {
 }
 func (d *Desk) widgetHeading(name, icon string, cell float32) {
 	ui.Row().Style(row, s.Gap(6)).Children(func() {
-		d.icon(icon, min(24, cell*.105)).Style(s.TextColor(s.Palette.TextMuted))
+		d.mutedIcon(icon, min(24, cell*.105))
 		ui.Text(name).Style(grow, line, s.Dynamic(func() s.Attr {
 			return iconText(name, d.dataSize(min(20, max(14, cell*.074))))
 		}), d.heading())

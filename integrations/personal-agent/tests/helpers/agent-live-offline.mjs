@@ -9,6 +9,10 @@ export function createOfflineAcceptanceRuntime(phase) {
       if (options.maxTokens > model.maxTokens) throw Error('Acceptance exceeded the model output limit')
       const result = Promise.resolve().then(() => {
         if (phase() === 'provider-health:generation') return assistant('READY')
+        if (phase() === 'provider-health:judgment') {
+          if (visibleTools(context).length) throw Error('Health probes cannot use tools')
+          return assistant(JSON.stringify({ answers: { health: { type: 'choice', choice: 'ready', confidence: 1 } } }))
+        }
         const all = JSON.stringify(context.messages)
         const user = context.messages.findLast(message => message.role === 'user')
         const raw = typeof user?.content === 'string' ? user.content : user?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''

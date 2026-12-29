@@ -75,13 +75,16 @@ async function scopedFeedback(watch, ruleId, ruleVersionKey) {
   try {
     await migrateFeedback(watch)
     const rows = await watch.feedbackStore.list({ rule_id: ruleId, rule_version_key: ruleVersionKey }, 513, watch.controller.signal)
-    const items = rows.map(row => row.metadata).filter(item => {
+    // SQLite selects recent rows first. Restore insertion order to break ties
+    // when several decisions have the same timestamp.
+    const items = rows.reverse().map(row => row.metadata).filter(item => {
       if (item?.rule_id !== ruleId || item.rule_version_key !== ruleVersionKey || !Array.isArray(item.signals) || !item.signals.every(validSignal)) return false
       if (!item.proposal_id) return true
       const proposal = watch.proposals.find(proposal => proposal.id === item.proposal_id)
-      return !proposal || (proposal.feedbackLearning?.revision === item.revision && proposal.feedbackLearning.status === 'applied')
+      if (!proposal) return !watch.feedbackMemory.jobs.some(job => job.proposalId === item.proposal_id)
+      return proposal.feedbackLearning?.revision === item.revision && proposal.feedbackLearning.status === 'applied'
     })
-    const signals = items.flatMap(item => item.signals).sort((a, b) => a.at.localeCompare(b.at)).slice(-8)
+    const signals = items.flatMap(item => item.signals).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-8)
     return signals.length ? { revision: generationKey(signals), signals } : undefined
   } catch { return undefined }
 }
@@ -97,15 +100,24 @@ export async function feedbackFor(watch, rule) {
       && privateFeedbackSignalsSafe(entry.signals, current) && hostAllows(watch, proposal) ? entry : undefined
   }
   if (rule.privateSourceId !== undefined || rule.privateEventKey !== undefined) return undefined
-  const proposal = watch.proposals.findLast(item => item.ruleId === rule.id)
-  if (proposal && !allowed(watch, proposal)) return undefined
+  const proposal = watch.proposals.findLast(item => item.ruleId === rule.id) ?? { ruleId: rule.id, ruleVersion: JSON.stringify(rule) }
+  if (!allowed(watch, proposal)) return undefined
   const entry = await scopedFeedback(watch, rule.id, feedbackRuleKey(rule))
-  return !proposal || allowed(watch, proposal) ? entry : undefined
+  return allowed(watch, proposal) ? entry : undefined
 }
 
 /** Display-history eviction must not destroy acknowledged learning work or its policy context. */
 export function feedbackPending(watch, proposal) {
-  return watch.feedbackMemory.jobs.some(job => job.proposalId === proposal.id)
+  if (watch.feedbackMemory.jobs.some(job => job.proposalId === proposal.id)) return true
+  const state = proposal.feedbackLearning
+  if (!state || state.status === 'applied') return false
+  // Until deletion succeeds, this receipt prevents a withdrawn decision from
+  // looking like an applied one after display eviction.
+  if (!watch.feedbackStore) return state.revision > 1
+  try {
+    const [row] = watch.feedbackStore.list({ ids: [proposal.id] }, 1)
+    return row?.metadata.revision <= state.revision
+  } catch { return true }
 }
 
 /** Queue only an actual owner response, in the same checkpoint as that response. */
@@ -113,7 +125,7 @@ export function queueFeedback(watch, proposal, decision) {
   if (!Object.hasOwn(DIMENSIONS, decision) || (proposal.feedbackLearning?.decision === decision && ['queued', 'running', 'applied'].includes(proposal.feedbackLearning.status))) return
   const nextRevision = (proposal.feedbackLearning?.revision ?? 0) + 1
   if (!revision(nextRevision)) throw Error('Feedback revision limit exceeded')
-  const hadPending = feedbackPending(watch, proposal)
+  const hadPending = watch.feedbackMemory.jobs.some(job => job.proposalId === proposal.id)
   const projected = projectPrivateFeedback(watch, proposal)
   watch.feedbackMemory.jobs = watch.feedbackMemory.jobs.filter(job => job.proposalId !== proposal.id)
   const eligible = (watch.feedbackMemoryEnabled || hadPending) && allowed(watch, proposal) && watch.feedbackMemory.jobs.length < 64
@@ -123,9 +135,29 @@ export function queueFeedback(watch, proposal, decision) {
     advice: projected?.advice ?? proposal.advice, nextStep: projected?.nextStep ?? proposal.nextStep ?? '', at: new Date(watch.now()).toISOString(), status, attempts: 0 })
 }
 
-/** The timer boundary lets the persisted feedback receipt complete before the Mem0 write starts. */
+// One slot per proposal survives display eviction. A stale attempt must not
+// remove a later decision that already occupies the slot.
+function discard(watch, revisions) {
+  if (!watch.feedbackStore || !revisions.size) return
+  try {
+    const rows = watch.feedbackStore.list({ ids: [...revisions.keys()] }, revisions.size)
+    for (const { id, metadata, revision } of rows) {
+      if (metadata.proposal_id === id && metadata.revision <= revisions.get(id)) {
+        watch.feedbackStore.remove(id, undefined, revision)
+      }
+    }
+  } catch { /* feedbackPending keeps the receipt for a later cleanup attempt. */ }
+}
+
+/** Run after the feedback receipt commits, including recovery after a restart. */
 export function scheduleFeedback(watch) {
-  if (watch.closed || watch.storageFailure || watch.feedbackTimer || watch.feedbackInflight || !watch.feedbackMemory.jobs.some(job => job.status === 'queued')) return
+  if (watch.closed || watch.storageFailure) return
+  const obsolete = new Map()
+  for (const { id, feedbackLearning: state } of watch.proposals) {
+    if (state && !['applied', 'running'].includes(state.status)) obsolete.set(id, state.revision)
+  }
+  discard(watch, obsolete)
+  if (watch.feedbackTimer || watch.feedbackInflight || !watch.feedbackMemory.jobs.some(job => job.status === 'queued')) return
   watch.feedbackTimer = setTimeout(() => {
     watch.feedbackTimer = undefined
     if (watch.closed || watch.storageFailure) return
@@ -154,6 +186,17 @@ export function resumePrivateFeedback(watch) {
   }
 }
 
+async function saveDecision(store, value, metadata, signal) {
+  const id = metadata.proposal_id
+  const saved = await store.put(id, value, metadata, { replace: false, signal })
+  if (saved.created) return
+  // Another writer finished between the receipt and this write. Replace
+  // only the exact older version we read.
+  const [row] = store.list({ ids: [id] }, 1, signal)
+  if (row?.metadata.proposal_id !== id || !(row.metadata.revision < metadata.revision)) throw Error('Feedback revision changed')
+  await store.put(id, value, metadata, { expectedRevision: row.revision, signal })
+}
+
 async function drain(watch) {
   while (!watch.closed && !watch.storageFailure) {
     const job = watch.feedbackMemory.jobs.find(item => item.status === 'queued')
@@ -163,7 +206,7 @@ async function drain(watch) {
     const current = () => !watch.closed && !watch.controller.signal.aborted && watch.feedbackMemory.jobs.includes(job)
       && proposal?.feedbackLearning?.revision === job.revision && ruleCurrent()
     const checkpoint = () => {
-      try { watch.persist(); return true } catch { watch.storageFailure = true; return false }
+      try { watch.persist(job); return true } catch { watch.storageFailure = true; return false }
     }
     if (!current()) {
       if (privateFeedbackJobSafe(proposal, job)) {
@@ -193,22 +236,24 @@ async function drain(watch) {
     job.attempts++
     job.status = 'running'; proposal.feedbackLearning.status = 'running'
     if (!checkpoint()) return
-    const key = generationKey([job.proposalId, job.revision])
+    const key = job.proposalId
     try {
       await migrateFeedback(watch)
       if (current() && allowed(watch, proposal)) {
-        const subject = [job.advice, job.nextStep].map(value => value.split(/[\r\n]/, 1)[0].trim().slice(0, 120))
-          .find(value => text(value, 120) && !sensitiveMemoryPattern.test(value))
+        const subject = [job.advice, job.nextStep].map(value => {
+          const line = value.split(/[\r\n]/, 1)[0].trim()
+          return line.slice(0, line.codePointAt(119) > 0xffff ? 119 : 120)
+        }).find(value => text(value, 120) && !sensitiveMemoryPattern.test(value))
         if (!subject) throw Error('No safe feedback subject')
         const signal = { decision: job.decision, dimension: DIMENSIONS[job.decision], subject, at: job.at }
-        await watch.feedbackStore.put(key, job.decision + ': ' + subject, {
+        await saveDecision(watch.feedbackStore, job.decision + ': ' + subject, {
           rule_id: projected?.scopeId ?? job.ruleId,
           rule_version_key: projected?.scopeKey ?? feedbackRuleKey(watch.rules().find(rule => rule.id === job.ruleId)),
           proposal_id: job.proposalId, revision: job.revision, signals: [signal],
-        }, { replace: false, signal: watch.controller.signal })
+        }, watch.controller.signal)
       }
       if (!current() || !allowed(watch, proposal)) {
-        if (!watch.closed) await watch.feedbackStore.remove(key).catch(() => {})
+        discard(watch, new Map([[key, job.revision]]))
         if (!watch.closed && watch.feedbackMemory.jobs.includes(job)) {
           watch.feedbackMemory.jobs = watch.feedbackMemory.jobs.filter(item => item !== job)
           if (proposal?.feedbackLearning?.revision === job.revision) proposal.feedbackLearning.status = 'stale'
@@ -219,7 +264,12 @@ async function drain(watch) {
       const before = structuredClone(watch.feedbackMemory)
       watch.feedbackMemory.jobs = watch.feedbackMemory.jobs.filter(item => item !== job)
       proposal.feedbackLearning.status = 'applied'
-      if (!checkpoint()) { watch.feedbackMemory = before; proposal.feedbackLearning.status = 'running'; return }
+      if (!checkpoint()) {
+        watch.feedbackMemory = before
+        proposal.feedbackLearning.status = 'running'
+        discard(watch, new Map([[key, job.revision]]))
+        return
+      }
       // Generation already in progress cannot apply a result that predates this memory.
       watch.interactionRevision++
       watch.emit()

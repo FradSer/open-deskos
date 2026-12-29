@@ -10,7 +10,6 @@ typedef void *esp_codec_dev_handle_t;
 typedef void *i2s_chan_handle_t;
 typedef struct { int id; } audio_codec_data_if_t;
 typedef struct { int id; } audio_codec_ctrl_if_t;
-typedef struct { int id; } audio_codec_gpio_if_t;
 typedef struct { int id; } audio_codec_if_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
@@ -37,12 +36,11 @@ static int fail_codec_status, fail_read, fail_unbind, fail_disable, fail_delete,
 static unsigned reads, closes, device_deletes, interface_deletes, channel_deletes, binds;
 static audio_codec_data_if_t data_if={1};
 static audio_codec_ctrl_if_t ctrl_if={2};
-static audio_codec_gpio_if_t gpio_if={3};
 static audio_codec_if_t codec_if={4};
 static esp_err_t init_codec(i2c_master_bus_handle_t bus) {
     assert(bus==(void *)0x77);
     s_microphone=(void *)1; s_i2s_rx=(void *)2; s_i2s_enabled=true;
-    s_data_if=&data_if; s_control_if=&ctrl_if; s_gpio_if=&gpio_if; s_codec_if=&codec_if;
+    s_data_if=&data_if; s_control_if=&ctrl_if; s_codec_if=&codec_if;
     return fail_codec_status ? ESP_FAIL : ESP_OK;
 }
 static int esp_codec_dev_read(void *codec,uint8_t *buffer,int length) {
@@ -50,10 +48,15 @@ static int esp_codec_dev_read(void *codec,uint8_t *buffer,int length) {
 }
 static int esp_codec_dev_close(void *codec) { assert(bound==NULL && !s_active); ++closes; return 0; }
 static void esp_codec_dev_delete(void *codec) { assert(bound==NULL && !s_active); ++device_deletes; }
-static int delete_interface(const void *iface) { assert(!s_active && bound==NULL); ++interface_deletes; return fail_interface ? -1 : 0; }
+static int delete_interface(const void *iface) {
+    const void *order[]={&codec_if,&ctrl_if,&data_if};
+    assert(!s_active && bound==NULL && s_microphone==NULL && s_i2s_rx!=NULL);
+    assert(iface==order[interface_deletes%3]);
+    ++interface_deletes;
+    return fail_interface ? -1 : 0;
+}
 #define audio_codec_delete_codec_if delete_interface
 #define audio_codec_delete_ctrl_if delete_interface
-#define audio_codec_delete_gpio_if delete_interface
 #define audio_codec_delete_data_if delete_interface
 static esp_err_t i2s_channel_disable(void *channel) { return fail_disable ? ESP_FAIL : ESP_OK; }
 static esp_err_t i2s_del_channel(void *channel) { ++channel_deletes; return fail_delete ? ESP_FAIL : ESP_OK; }
@@ -89,7 +92,7 @@ int main(void) {
         assert(interface_deletes==interfaces_done);
         assert(p4_usb_microphone_deinit()==ESP_OK);
     }
-    assert(binds==3 && device_deletes==3 && interface_deletes==12 && reads==6);
+    assert(binds==3 && device_deletes==3 && interface_deletes==9 && reads==6);
     assert(p4_usb_microphone_init_with_transport((void *)0x77,&transport)==ESP_OK);
     fail_interface=1; assert(p4_usb_microphone_deinit()==ESP_FAIL);
     assert(s_release_failed && s_codec_if==NULL && s_control_if!=NULL);

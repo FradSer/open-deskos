@@ -72,9 +72,10 @@ export function createLivePlan({ maxRequests = agentLivePlan.maxRequests, deadli
   if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > MAX_LIVE_DEADLINE_MS) throw Error('Invalid live execution limit')
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > MAX_LIVE_OUTPUT_TOKENS) throw Error('Invalid live output limit')
   const selection = selectLiveEvaluation({ mode, scenario })
+  if (selection.scenario === 'provider-health') maxRequests = Math.min(2, maxRequests)
   const scenarios = mode === 'core' ? agentLivePlan.scenarios
     : selection.scenario === 'saved-report' ? ['saved report execution and completion with host-prepared setup']
-      : ['fixed tool-free model health', 'fixed Jev typed-choice health']
+      : ['fixed tool-free model health', 'fixed typed-choice judgment health']
   return { ...agentLivePlan, ...selection, maxRequests, deadlineMs, maxOutputTokens, scenarios }
 }
 
@@ -103,13 +104,14 @@ export function capLiveModelOutput(model, limit = agentLivePlan.maxOutputTokens)
 }
 
 /** Raw models.json entries are partial definitions, not complete SDK stream models. */
-export async function normalizeLiveModel({ modelsPath, provider, selected, source, limit = agentLivePlan.maxOutputTokens }) {
+export async function normalizeLiveModel({ modelsPath, provider, selected, source, settings, limit = agentLivePlan.maxOutputTokens }) {
   // The pinned SDK exports ModelRuntime publicly; its memory-only stores are adjacent modules.
   // Load them only for --live, so --plan never initializes models or credentials.
   const entry = import.meta.resolve('@earendil-works/pi-coding-agent')
-  const [{ ModelRuntime }, { AuthStorage }, { InMemoryCodingAgentModelsStore }, { isCommandConfigValue, resolveConfigValueOrThrow }] = await Promise.all([
+  const [{ ModelRuntime, SettingsManager }, { AuthStorage }, { InMemoryCodingAgentModelsStore }, { isCommandConfigValue, resolveConfigValueOrThrow }, { selectDurableModel }] = await Promise.all([
     import('@earendil-works/pi-coding-agent'), import(new URL('./core/auth-storage.js', entry).href),
     import(new URL('./core/models-store.js', entry).href), import(new URL('./core/resolve-config-value.js', entry).href),
+    import('../../src/durable-model.mjs'),
   ])
   // The isolated worker has no host environment. Resolve with Pi once and
   // escape values for registerProvider's second pass through Pi's parser.
@@ -128,9 +130,20 @@ export async function normalizeLiveModel({ modelsPath, provider, selected, sourc
     const model = runtime.getModel(provider, selected.id)
     if (!model || model.provider !== provider || model.id !== selected.id || model.api !== (selected.api ?? source.api)
       || model.baseUrl !== (selected.baseUrl ?? source.baseUrl)) throw Error('Configured live model is unavailable or changed')
-    return { model: capLiveModelOutput({ ...model, headers: modelHeaders }, limit), providerConfig,
+    const { thinkingLevel } = await selectDurableModel({ modelRuntime: runtime, model, settingsManager: SettingsManager.inMemory(settings) })
+    return { model: capLiveModelOutput({ ...model, headers: modelHeaders }, limit), providerConfig, thinkingLevel,
       pricingKnown: ['input', 'output', 'cacheRead', 'cacheWrite'].every(key => Number.isFinite(selected.cost?.[key]) && selected.cost[key] >= 0) }
   } finally { await runtime.dispose() }
+}
+
+// Pi merges provider sampling settings before this callback. Preserve any Durable request hook.
+export function checkedLivePayload(previous) {
+  return async (payload, selected) => {
+    const body = await previous?.(payload, selected) ?? payload
+    if (['openai-responses', 'openai-completions', 'anthropic-messages'].includes(selected.api)
+      && body.model !== selected.id) throw Error('Live generation changed its selected model')
+    return body
+  }
 }
 
 function validateGenerationOutput(body, limit) {
@@ -140,14 +153,21 @@ function validateGenerationOutput(body, limit) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIVE_OUTPUT_TOKENS || !limits.length
       || limits.some(value => !Number.isSafeInteger(value) || value < 1 || value > limit)
       || (payload.n !== undefined && payload.n !== 1)) throw Error()
+    return payload
   } catch { throw Error('Invalid live generation output limit') }
 }
 
-export function createBudgetedFetch({ budget, kind, phase, signal, maxOutputTokens, fetchImpl = fetch, onCall = () => {} }) {
+export function createBudgetedFetch({ budget, kind, phase, signal, modelId = undefined, maxOutputTokens, fetchImpl = fetch, onCall = () => {} }) {
   return async (input, options = {}) => {
     signal?.throwIfAborted()
-    if (kind === 'generation' && maxOutputTokens !== undefined) validateGenerationOutput(options.body, maxOutputTokens)
-    const call = budget.reserve(kind, phase()), started = performance.now()
+    const current = phase()
+    if (kind === 'generation' && maxOutputTokens !== undefined) {
+      const body = validateGenerationOutput(options.body, maxOutputTokens)
+      if (modelId !== undefined && body.model !== modelId) throw Error('Live generation changed its selected model')
+      if (current.startsWith('provider-health:') && [body.tools, body.functions].some(value =>
+        value !== undefined && (!Array.isArray(value) || value.length))) throw Error('Health probes cannot use tools')
+    }
+    const call = budget.reserve(kind, current), started = performance.now()
     onCall(call)
     const activeSignal = signal && options.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options.signal
     try {

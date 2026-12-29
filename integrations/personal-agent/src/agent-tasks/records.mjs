@@ -1,8 +1,8 @@
-import { lstatSync, realpathSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { validSubagentMaxSteps } from '../alma/subagent-budget.mjs'
-import { checkProactivePath, createProactiveDirectory, readProactiveFile } from '../proactive-private.mjs'
+import { readProactiveFile } from '../proactive-private.mjs'
 
 const LIMIT = 4 * 1024 * 1024
 export const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
@@ -61,13 +61,7 @@ export function validateState(state) {
   return state
 }
 
-export function privateDirectory(directory) {
-  createProactiveDirectory(directory)
-  const info = lstatSync(directory)
-  if (!info.isDirectory() || realpathSync(directory) !== directory || (process.platform !== 'win32'
-    && (info.uid !== process.getuid?.() || info.mode & 0o077))) throw Error('Agent task storage is unavailable or unsafe')
-  checkProactivePath(directory)
-}
+export { privateDirectory } from '../private-sqlite.mjs'
 
 function readRecord(directory, name, limit, empty) {
   const file = join(directory, name)

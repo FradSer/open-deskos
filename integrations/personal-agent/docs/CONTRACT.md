@@ -262,72 +262,26 @@ The personal profile needs no writable Git checkout.
 Widget/App drafts still need a configured Hosted Pi target and project.
 Invalid configuration reports an error instead of ready status.
 
-### Mem0 setup
+### SAG2 memory
 
-Personal Agent uses Mem0 OSS 2.2.1 for notes, conversation recall, experience, and recommendation feedback.
-A private Python process runs the Mem0 SDK on the service host.
-The host uses standard input and output to call the worker.
-The worker uses Qdrant and keeps its SDK history under `<stateDir>/personal-agent/mem0`.
+SAG2 retrieves authorized originals and current notes.
+Pi Durable owns the conversation.
+Each resident stores named notes, verified lessons and recommendation feedback in `<stateDir>/personal-agent/sag2.sqlite`.
+A saved child uses its own home. A temporary child cannot read saved notes.
+The coding profile has no owner notebook or conversation recall.
 
-1. Install the locked Python environment in `integrations/personal-agent/mem0`.
-2. Create a private Mem0 JSON configuration file.
-3. Set `ODK_PERSONAL_AGENT_MEM0_CONFIG` to its absolute path in the resident service environment.
-4. If the environment is outside the release, set `ODK_PERSONAL_AGENT_MEM0_PYTHON` to its Python executable.
+The host checks file ownership, permissions, links and SQLite sidecars before it opens the database.
+Keep the state directory private. Include the database in a consistent backup of the stopped resident.
+The host leaves earlier external data stores intact. It does not import them automatically.
+Local retrieval requires no separate service, credentials or model download.
 
-Use Python 3.12 or 3.13. Run this command in the Mem0 directory.
-
-```sh
-uv sync --locked --no-install-project --python 3.12
-```
-
-Use the [Mem0 provider configuration](https://docs.mem0.ai/open-source/configuration) format.
-Supply the extraction model, embedding model, and Qdrant collection in the file.
-The embedding dimensions must match the model.
-Set `embedder.max_batch_size` to the maximum number of texts per request if the endpoint has a lower limit than Mem0.
-The worker uses the SDK default when you omit this positive integer.
-For compatible endpoints, `llm.enable_thinking` sets the extraction request flag on the standard OpenAI API path.
-Omit this boolean to keep the provider default.
-This setting does not change the Pi model or the embedding requests.
-With no Qdrant host or URL, the worker stores vectors in its private state directory.
-Select a new collection for the native keyword and entity indexes.
-Use private model endpoints approved for the data in this service.
-Protect the configuration file with mode 0600 or a private Windows ACL.
-The SDK uses the configured models to process memory data.
-
-```json
-{
-  "llm": {
-    "provider": "openai",
-    "config": {
-      "model": "local-chat-model",
-      "api_key": "REPLACE_WITH_LOCAL_CREDENTIAL",
-      "openai_base_url": "http://127.0.0.1:8000/v1",
-      "temperature": 0
-    }
-  },
-  "embedder": {
-    "provider": "openai",
-    "config": {
-      "model": "local-embedding-model",
-      "embedding_dims": 384,
-      "api_key": "REPLACE_WITH_LOCAL_CREDENTIAL",
-      "openai_base_url": "http://127.0.0.1:8001/v1"
-    }
-  },
-  "vector_store": {
-    "provider": "qdrant",
-    "config": { "collection_name": "odk_memories_v3", "embedding_model_dims": 384 }
-  }
-}
-```
-
-The worker uses the package's English entity model and BM25 encoder.
-The encoder can download its public model data on first use.
-Keep the Mem0 state directory and the vector collection together when you back up the service.
-Keep the same absolute state path when you restore a backup.
-Mem0 scopes use the state path to isolate owners and saved children.
-A missing worker leaves memory operations unavailable.
-Ordinary conversation can continue without memory context.
+The [local search](../src/sag2.mjs) ranks eligible passages with SQLite FTS5.
+It segments normalized words and includes overlapping Chinese and Japanese character pairs.
+The search builds a temporary index from authorized originals.
+History searches share this index until the request ends.
+The index cannot grant access to a record.
+The selected Pi model receives bounded evidence under the normal conversation controls.
+A storage failure leaves ordinary conversation available.
 
 ### Explicit notes
 
@@ -342,19 +296,27 @@ A named write replaces the current note.
 An unnamed write uses `note` first and gives each different value its own name.
 The host returns the assigned name.
 The current-turn command permits one exact write.
-The worker stores the exact owner text and searches it with Mem0.
+SAG2 stores the exact owner text.
+The host rejects invalid UTF-8 files and unpaired Unicode surrogates before import.
+It also rejects unpaired surrogates before each write.
+The first notebook read records the target revision or its absence.
+An intervening edit prevents the older command from changing the note.
+After a verified change or a revision conflict, the final model step receives the result without earlier tool output.
+This step has no tools.
 The complete note map has a 16 KiB limit.
 Automatic note context has a 4096-byte limit.
 A saved-note request reads the current notes in isolation.
+The first inventory fixes the set of notes for the request, even when it is empty.
+If another writer changes this inventory, a new read requires a new request.
 Other requests can include up to eight `pinnedMemoryCategories`.
 The `memory_read` tool lists exact notes or searches them by query.
 Notes are reference data. Only the current owner command supplies permission.
 The host rejects common secret patterns before it writes a note.
-Forget removes the active note from Mem0 recall.
+Forget removes the active note from subsequent notebook searches.
 Durable transcripts and the Console history have separate retention rules.
 
 Retain `memoryFile` in an existing profile to import its private note map.
-The first memory operation imports each legacy name and value once.
+The first memory operation imports the names and text only if the source has no previous import receipt.
 The source file remains available for recovery.
 The import receipt prevents a restart from restoring a forgotten legacy note.
 
@@ -374,57 +336,58 @@ Use this file for standing preferences and facts that you maintain.
 ```
 
 The personal resident reads the current file for each ordinary turn and saved-note request.
-It uses the file alongside applicable Mem0 notes.
-The current request and current named Mem0 notes take priority over standing preferences in the file.
+It uses the file alongside applicable named notes.
+The current request and current named notes take priority over standing preferences in the file.
 Edit the file directly to change its content.
-The remember and forget commands change the named notes in Mem0.
+The remember and forget commands change only the named notes.
 
 The resident skips an empty, unsafe, or oversized file.
 It also skips a file that matches a common credential pattern or the configured legacy `memoryFile` path.
-Ordinary turns can use the file while Mem0 is unavailable.
-A request for disabled notes or history still uses one isolated Pi generation.
-The model receives the unavailable state without a grant to read or change the disabled store.
-The host cannot confirm a note action through a suggestion while Mem0 is disabled.
-The host passes the file to the model as private reference data for the current request.
+Ordinary turns can use the file if the database is unavailable.
+A failed private lookup stays isolated from unrelated history and actions.
+The file supplies private reference data for the current request.
 The snapshot stays outside the persisted input.
-Background history extraction receives only the owner text for a turn that uses the file.
-Conversation history provides dated Mem0 facts for past events.
+For a turn that uses the file, history retrieval includes only the owner's words.
 
 ### Conversation memory
 
-The resident sends eligible completed conversations to Mem0 in the background.
-It sends the original owner text and the final assistant text with a source date.
-It excludes tool turns, note commands, history questions, and turns with remote conversation context.
-When a turn uses private memory context, the worker receives only the owner's text.
-Durable keeps the original transcript.
-On start, the worker can import eligible retained turns from the latest 2048 transcript entries.
-The worker records completed source IDs to avoid duplicate imports.
-Each Durable reset selects a separate Mem0 scope.
+The resident reads completed exchanges from the latest 2048 journal events.
+It stops at the last Durable reset.
+It excludes tool turns, note commands, history questions and turns with remote conversation context.
+An exchange that used private memory supplies only the original owner text.
+Other eligible exchanges can also supply the final assistant reply.
+Each quotation keeps its source, speaker and observation date.
+The search ranks matching owner statements before matching assistant replies.
+If both speakers match, a result limit above one leaves room for the best matching reply.
+An assistant suggestion cannot establish that the owner completed an action.
 
-The `history_search` tool uses Mem0 search and dated facts.
-An explicit history request starts with up to 16 facts in relevance order.
-The model can make two more searches with five results by default and a maximum of 16 each.
+An explicit history request starts with up to 16 statements in relevance order.
+The model can call `history_search` twice for missing evidence.
+Each call returns five results by default and at most 16 results.
 The preview and both searches share a 32 KiB limit.
-The preview and search results keep the Mem0 `user` and `assistant` labels when available.
-Mem0 estimates the source. An assistant suggestion cannot establish that the owner completed an action.
-When the turn reaches either limit, the resident sends the collected facts once and removes the tools and scripts.
-The model must answer from the available evidence. The resident rejects further tool calls for that turn.
-The model checks the event and each required value before it gives an answer.
-It reports missing evidence when it cannot establish the requested fact.
-The automatic memory projection stays outside the transcript.
-A Hosted Pi session has a separate history tool.
+The host checks disclosed sources again before a follow-up search and each projection.
+A changed source, withdrawal or reset invalidates the earlier selection.
+New sources wait for the next request.
+The resident checks saved notes and lessons before each model step and before it accepts a private answer.
+It stops the request if a disclosed revision or the active Markdown reference changes.
+The display receives only the final answer for a private request.
+Later requests and compaction exclude intermediate calls that used private context.
+At either limit, the resident sends the collected evidence once and removes tools and scripts.
+The model must report missing evidence when it cannot establish a fact.
+The automatic preview stays outside the transcript.
+Durable retains visible replies and tool receipts under its own retention rules.
+Hosted Pi has a separate history tool.
 
 ### Experience and feedback
 
-Mem0 stores experience and feedback in separate scopes.
-The `experience` plugin uses Mem0 search for methods and reads a full entry by its ID.
-Mem0 extracts reusable methods only from verified host check facts.
-The host keeps source receipts and limits recall to the active profile.
-An upgrade can import the existing private `experience.json` file.
-The operator can inspect, withdraw, replace, or restore Mem0 experience by its current revision.
+SAG2 stores experience and feedback separately.
+The `experience` plugin searches verified entries by text and reads a full entry by ID.
+The learning plugin records bounded host observations with their check receipts and active profile.
+An upgrade can import an existing private `experience.json` file once.
+The operator can inspect, withdraw, replace or restore an entry by its current revision.
 
-Run the experience command while the resident is stopped.
-Set the same Mem0 configuration and Python executable as the resident.
+Stop the resident before you run the experience command.
+Use the state directory of the resident or saved child.
 
 ```sh
 pnpm agent:experience --state-dir=/absolute/state list
@@ -434,10 +397,10 @@ pnpm agent:experience --state-dir=/absolute/state replace ID REVISION REPLACEMEN
 pnpm agent:experience --state-dir=/absolute/state restore ID REVISION
 ```
 
-The Watch saves the owner decision before it writes a scoped feedback record to Mem0.
+The Watch saves the owner decision before it writes a scoped feedback record to SAG2.
 Private-source feedback uses a fixed host summary without source content.
 The Watch keeps pending work and delivery receipts in its own state.
-Mem0 keeps the imported feedback that later recommendations can use.
+The Watch rechecks the rule and source permissions before it uses feedback.
 
 The [memory evaluation](MEMORY_EVALUATION.md) gives the public dataset test and its limits.
 
@@ -608,7 +571,7 @@ The host controls access to data, tools, devices, and credentials.
 | Limit a temporary model request | `electron/network.ts`, `electron/pre-turn-analysis.ts` | [Deadline](../src/alma/isolated-generation.mjs) and [Durable session](../src/durable-generation.mjs) |
 | Accept speech and text | `electron/speech`, `electron/send-dedupe.ts`, `server-go/internal/threads/idleturn.go` | [Speech](../src/alma/speech.mjs), [request IDs](../src/alma/send-dedupe.mjs), and [resident input](../src/service.mjs) |
 | Analyze a request and restrict tools | `electron/tool-analysis.ts`, `pre-turn-analysis.ts`, `analysis-input.ts`, `turn-tool-gate.ts`, `server-go/internal/toolanalysis` | [Analysis](../src/alma/tool-analysis.mjs), [deadline](../src/alma/pre-turn.mjs), and [admission](../src/turn-tools.mjs) |
-| Retrieve private memory | `electron/pre-turn-analysis.ts`, `memory-service.ts`, `tools/recall.ts`, and `server-go/internal/memories/retrieve.go` | [Deadline](../src/alma/pre-turn.mjs), [history](../src/history-evidence.mjs), and [Mem0 worker](../mem0/worker.py) |
+| Retrieve private memory | `electron/pre-turn-analysis.ts`, `memory-service.ts`, `tools/recall.ts`, and `server-go/internal/memories/retrieve.go` | [Deadline](../src/alma/pre-turn.mjs), [history](../src/history-evidence.mjs), and [SAG2 search](../src/sag2.mjs) |
 | Place context and filter output | `electron/turnContext.ts`, `turn-prompt.ts`, `server.ts`, `assistantOutput.ts` | [Turn context](../src/alma/turn-context.mjs) and [assistant output](../src/alma/assistant-output.mjs) |
 | Set direct and script access | `electron/tools/activeToolSet.ts`, `ptcExecutorTool.ts` | [Active tools](../src/alma/active-tools.mjs) |
 | Wait for a child | `electron/tools/task.ts`, `taskOutput.ts`, `foregroundTaskPromotion.ts`, `agentExecutor.ts` | [Task output](../src/alma/task-output.mjs) |
@@ -630,8 +593,7 @@ It does not refresh the catalog during selection.
 An unavailable configured provider cannot redirect a request to another provider.
 
 The resident retrieves ordinary memory context once per turn with a 30-second deadline.
-An empty collection needs no embedding request.
-Explicit note operations read current data after changes.
+The host reads the current note after a write to verify the change.
 
 The [turn runner](../src/alma/turn-runner.mjs) reserves the thread before tool selection.
 The host submits each owner request once.
@@ -1219,7 +1181,7 @@ Authenticated `proactive_event` push carries at most 32 source IDs, never observ
 Coalesce pushes for one second without dropping remaining dependent rules.
 Reread authoritative sources and invalidate in-flight results after newer updates.
 Credentials, saved note maps, action parameters, and plugin instructions stay with the host.
-A generation topic can include feedback from its matching Mem0 scope.
+A generation topic can include feedback from the corresponding SAG2 scope.
 Missing, malformed, or timed-out generation reports unavailability.
 Suggestions queries join any current refresh and read the private store.
 Reading advice never accepts its action or substitutes old session tasks.

@@ -1,4 +1,15 @@
 Feature: Native peripheral plugin lifecycle
+  Scenario Outline: Compile the plugin host with the selected ESP-IDF release
+    Given ESP-IDF v6.1.1 targets <target> with a clean build directory
+    When the compiler builds <project> with its managed components and generated descriptors
+    Then the linked firmware includes the native plugin host and <component>
+    And the build produces the application, bootloader and partition table without a connected device
+
+    Examples:
+      | target  | project         | component     |
+      | esp32p4 | esp32-p4-camera | esp_video     |
+      | esp32s3 | esp32-s3-remote | cjson         |
+
   Scenario: Native runtime reports preserve generated declarations
     Given generated S3 or P4 descriptors with public manifest metadata
     When the owner serializes its current composition

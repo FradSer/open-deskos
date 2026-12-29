@@ -1,3 +1,4 @@
+import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { parsePluginInput } from '../src/agent-plugins/prompt.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,7 +10,7 @@ import { loadPersonalConfig } from '../src/personal-config.mjs'
 import { assistant, fixtureModel, offlineRuntime as offline, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { validateReplyProjection } from '../src/reply-projection.mjs'
 
 function withoutValidatedPresentations(value) {
@@ -28,7 +29,7 @@ async function fixture(t) {
   t.after(() => rm(directory, { recursive: true, force: true }))
   const stateDir = join(directory, 'state')
   await mkdir(stateDir, { mode: 0o700 })
-  return { directory, config: { stateDir, mem0: fixtureMem0(), personal: { profile: 'personal', skillPaths: [], memoryFile: join(directory, 'explicit-notes.json'),
+  return { directory, config: { stateDir, sag2: fixtureSAG2(), personal: { profile: 'personal', skillPaths: [], memoryFile: join(directory, 'explicit-notes.json'),
     agentPlugins: { enabled: ['experience', 'completion', 'learning'] } }, env: {} } }
 }
 
@@ -105,7 +106,7 @@ test('completion receives literal Durable tool receipts without promoting them t
   const bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: ['coding_task_start', 'coding_targets', 'coding_task_status', 'read', 'grep', 'ls', 'find', 'coding_task_verify'] }) })
   try {
     await bot.prompt('Read the supplied procedure.')
-    assert.equal(config.mem0.requests.filter(item => item.kind === 'experience' && item.operation === 'search').length, 1)
+    assert.equal(config.sag2.requests.filter(item => item.kind === 'experience' && item.operation === 'search').length, 1)
     assert.equal(literalObserved[0], true, 'The provider-visible user message must contain the original literal JSON')
     assert.deepEqual(seen, ['completion', 'completion'])
     assert.equal(bot.lastTaskResult.verification.status, 'passed')
@@ -113,58 +114,64 @@ test('completion receives literal Durable tool receipts without promoting them t
   } finally { await bot.close() }
 })
 
+function noteReceipt(context) {
+  const last = context.messages.at(-1)
+  if (last.role !== 'user' || typeof last.content !== 'string' || !last.content.startsWith('Note operation result: ')) return
+  assert.deepEqual(visibleTools(context), [])
+  assert.ok(context.messages.every(message => ['user', 'system'].includes(message.role)))
+  assert.doesNotMatch(JSON.stringify(context.messages), /Current saved MEMORY data|Learned experience index/)
+  const [line] = last.content.split('\n')
+  if (line === 'Note operation result: Memory updated.') return 'Note saved.'
+  assert.equal(line, 'Note operation result: The note existed and was deleted.')
+  return 'Note removed.'
+}
+
 test('explicit owner notes reach real Durable context after restart and reflect later updates and deletion', async t => {
   const { config } = await fixture(t)
   config.personal.agentPlugins = undefined
   let expected = {}, routed = 0, inspected = 0
   const modelRuntime = offline(context => {
+    inspected++
+    const receipt = noteReceipt(context)
+    if (receipt) return assistant(receipt)
     assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'memory_read', 'memory_update', 'memory_forget'].sort())
     const message = context.messages.findLast(message => message.role === 'user')
     const text = typeof message.content === 'string' ? message.content : message.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
     const currentMemory = /Current saved MEMORY data [^\n]*\n([^\n]*)\nEnd MEMORY data\./.exec(text)
     assert(currentMemory, 'The actual provider request must carry the current memory block')
     const request = text.split('Personal Agent request:\n').at(-1)
-    const afterMutation = {
-      'remember beverage: tea': { beverage: 'tea' },
-      'remember beverage: water': { beverage: 'water' },
-      'forget beverage': {},
-    }
-    const current = context.messages.at(-1).role === 'toolResult' ? afterMutation[request] ?? expected : expected
     const memory = JSON.parse(currentMemory[1])
-    assert.deepEqual(Object.fromEntries(memory.entries.map(entry => [entry.category, entry.value])), current)
-    assert.equal(memory.total, Object.keys(current).length)
+    assert.deepEqual(Object.fromEntries(memory.entries.map(entry => [entry.category, entry.value])), expected)
+    assert.equal(memory.total, Object.keys(expected).length)
     assert(memory.entries.every(entry => /^[a-f0-9]{64}$/.test(entry.revision)))
     assert(!text.includes('Learned experience index'))
-    inspected++
     if (request === 'Read my current saved notes after deletion.') {
       assert(!JSON.stringify(context.messages).includes('remember beverage: tea'))
       assert(!JSON.stringify(context.messages).includes('remember beverage: water'))
     }
-    if (context.messages.at(-1).role !== 'toolResult') {
-      const code = request === 'remember beverage: tea' ? 'text(await tools.memory_update({category:"beverage",value:"tea"}));'
-        : request === 'remember beverage: water' ? 'text(await tools.memory_update({category:"beverage",value:"water"}));'
-        : request === 'forget beverage' ? 'text(await tools.memory_forget({category:"beverage"}));' : undefined
-      if (code) return assistant([{ type: 'toolCall', id: `memory-${inspected}`, name: 'codemode', arguments: { code } }], 'toolUse')
-    } else assert.equal(context.messages.at(-1).isError, false)
-    return assistant(JSON.stringify(current))
+    const code = request === 'remember beverage: tea' ? 'text(await tools.memory_update({category:"beverage",value:"tea"}));'
+      : request === 'remember beverage: water' ? 'text(await tools.memory_update({category:"beverage",value:"water"}));'
+      : request === 'forget beverage' ? 'text(await tools.memory_forget({category:"beverage"}));' : undefined
+    if (code) return assistant([{ type: 'toolCall', id: `memory-${inspected}`, name: 'codemode', arguments: { code } }], 'toolUse')
+    return assistant(JSON.stringify(expected))
   })
   const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async () => { routed++; return { tools: ['memory_read', 'memory_update', 'memory_forget'] } } }
   let bot = await createPersonalAgent(config, dependencies)
   try {
-    await bot.prompt('remember beverage: tea')
-    assert.equal((await config.mem0.scope(config.stateDir, 'notes').list())[0].memory, 'tea')
+    assert.equal(await bot.prompt('remember beverage: tea'), 'Note saved.')
+    assert.equal((await config.sag2.scope(config.stateDir, 'notes').list())[0].text, 'tea')
   } finally { await bot.close() }
   expected = { beverage: 'tea' }
   bot = await createPersonalAgent(config, dependencies)
   try {
     assert.equal(await bot.prompt('Recall my saved beverage after restart.'), JSON.stringify(expected))
-    await bot.prompt('remember beverage: water')
+    assert.equal(await bot.prompt('remember beverage: water'), 'Note saved.')
     expected = { beverage: 'water' }
     assert.equal(await bot.prompt('Recall my updated beverage.'), JSON.stringify(expected))
-    await bot.prompt('forget beverage')
+    assert.equal(await bot.prompt('forget beverage'), 'Note removed.')
     expected = {}
     assert.equal(await bot.prompt('Read my current saved notes after deletion.'), '{}')
-    assert.deepEqual(await config.mem0.scope(config.stateDir, 'notes').list(), [])
+    assert.deepEqual(await config.sag2.scope(config.stateDir, 'notes').list(), [])
     assert.equal(routed, 6)
     assert.equal(inspected, 9)
   } finally { await bot.close() }
@@ -174,7 +181,51 @@ test('explicit owner notes reach real Durable context after restart and reflect 
   for (const file of files) assert.doesNotMatch(await readFile(join(state, file), 'utf8'), /Current saved MEMORY data/)
 })
 
-test('owner Markdown and Mem0 notes coexist in the active Durable request', async t => {
+test('ordinary requests after restart cannot replay forgotten owner note commands', async t => {
+  const { config } = await fixture(t)
+  config.personal.agentPlugins = undefined
+  const requests = [], selections = []
+  const commands = new Map([
+    ['remember drink: HIDDEN_OOLONG', ['memory_update', { category: 'drink', value: 'HIDDEN_OOLONG' }]],
+    ['forget drink', ['memory_forget', { category: 'drink' }]],
+    ['记住 城市：HIDDEN_HARBOR', ['memory_update', { category: '城市', value: 'HIDDEN_HARBOR' }]],
+    ['忘记 城市', ['memory_forget', { category: '城市' }]],
+  ])
+  const models = offline(context => {
+    requests.push(context.messages)
+    const receipt = noteReceipt(context)
+    if (receipt) return assistant(receipt)
+    const prompt = context.messages.findLast(item => item.role === 'user').content
+    const command = commands.get(prompt.split('Personal Agent request:\n').at(-1))
+    if (!command) return assistant('Ready.')
+    const [name, args] = command
+    return assistant([{ type: 'toolCall', id: 'private-note-' + requests.length, name, arguments: args }], 'toolUse')
+  })
+  const dependencies = { createRuntime: async () => models, createToolSelector: () => async ({ text, history }) => {
+    selections.push(history)
+    return { tools: commands.has(text) ? [commands.get(text)[0]] : [] }
+  } }
+  const bot = await createPersonalAgent(config, dependencies)
+  const notes = config.sag2.scope(config.stateDir, 'notes')
+  try {
+    for (const [command, [name, args]] of commands) {
+      assert.equal(await bot.prompt(command), name === 'memory_update' ? 'Note saved.' : 'Note removed.')
+      assert.deepEqual(notes.list().map(row => row.text), name === 'memory_update' ? [args.value] : [])
+    }
+  } finally { await bot.close() }
+  const resumed = await createPersonalAgent(config, dependencies)
+  try { assert.equal(await resumed.prompt('Another question.'), 'Ready.') } finally { await resumed.close() }
+  const view = JSON.stringify(requests.at(-1))
+  assert.equal(requests.length, 9)
+  assert.match(view, /Note saved/)
+  assert.match(view, /Note removed/)
+  assert.doesNotMatch(view, /HIDDEN_|private-note-|forget drink|忘记 城市/)
+  assert.deepEqual(selections.at(-1), [])
+  const journal = await readFile(join(config.stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8')
+  for (const command of commands.keys()) assert.ok(journal.includes(command))
+})
+
+test('owner Markdown and SAG2 notes coexist in the active Durable request', async t => {
   const { config } = await fixture(t)
   const directory = join(config.stateDir, 'personal-agent')
   await mkdir(directory, { mode: 0o700 })
@@ -184,7 +235,7 @@ test('owner Markdown and Mem0 notes coexist in the active Durable request', asyn
   const edited = '# Reply style\nUse the profile marker LOTUS_FORMAT.\n'
   await writeFile(file, initial, { mode: 0o600 })
   protectProactivePath(file)
-  const backend = config.mem0
+  const backend = config.sag2
   await backend.scope(config.stateDir, 'notes').put('format', 'Use the saved note marker COPPER_SUMMARY.')
   config.personal.pinnedMemoryCategories = ['format']
 
@@ -193,7 +244,12 @@ test('owner Markdown and Mem0 notes coexist in the active Durable request', asyn
     currentInput = context.messages.findLast(message => message.role === 'user').content
     return assistant('Fixture reply.')
   })
-  const dependencies = { createRuntime: async () => modelRuntime, createToolSelector: () => async ({ text }) => ({
+  let readHistory
+  const dependencies = { createSession: async options => {
+    const session = await createDurableAgentSession(options)
+    if (!options.ephemeral) readHistory = session.session.readHistory
+    return session
+  }, createRuntime: async () => modelRuntime, createToolSelector: () => async ({ text }) => ({
     tools: text === '查看你的记忆' ? ['memory_read'] : [],
   }) }
   let bot = await createPersonalAgent(config, dependencies)
@@ -201,10 +257,7 @@ test('owner Markdown and Mem0 notes coexist in the active Durable request', asyn
   await bot.prompt(first)
   assert.match(currentInput, /MEMORY\.md[^\n]*\n[^\n]*ORCHID_FORMAT/)
   assert.match(currentInput, /Current saved MEMORY data[^\n]*\n[^\n]*COPPER_SUMMARY/)
-  for (let attempt = 0; attempt < 100 && !backend.requests.some(row => row.operation === 'ingest'); attempt++) {
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
-  assert.deepEqual(backend.requests.find(row => row.operation === 'ingest')?.messages, [{ role: 'user', content: first }])
+  assert.deepEqual((await readHistory()).sources.map(row => row.messages), [[{ role: 'user', content: first }]])
 
   await writeFile(file, edited)
   await bot.prompt('查看你的记忆')
@@ -220,7 +273,7 @@ test('owner Markdown and Mem0 notes coexist in the active Durable request', asyn
   await bot.close()
 
   await writeFile(file, edited)
-  bot = await createPersonalAgent({ ...config, mem0: undefined }, dependencies)
+  bot = await createPersonalAgent({ ...config, sag2: undefined }, dependencies)
   await bot.prompt('Summarize with the file alone.')
   assert.match(currentInput, /LOTUS_FORMAT/)
   assert.doesNotMatch(currentInput, /COPPER_SUMMARY/)
@@ -228,12 +281,10 @@ test('owner Markdown and Mem0 notes coexist in the active Durable request', asyn
   assert.doesNotMatch(persisted, /ORCHID_FORMAT|LOTUS_FORMAT|OVERSIZE_PROFILE/)
 })
 
-test('Durable indexes eligible owner history through Mem0 and reuses it after restart', async t => {
+test('SAG2 retrieves original Durable history after restart without storing a second copy', async t => {
   const { config } = await fixture(t)
   const first = 'In the Atlas drawer discussion I selected the copper hinge.'
   const other = 'Unrelated fixture detail about a bicycle wheel.'
-  const fact = 'The Atlas drawer selection was a copper hinge.'
-  config.mem0 = fixtureMem0({ extract: messages => [messages[0].content === first ? fact : messages[0].content] })
   let calls = 0, modelError
   const modelRuntime = offline(context => {
     try {
@@ -243,10 +294,11 @@ test('Durable indexes eligible owner history through Mem0 and reuses it after re
       assert.match(raw, /Available tools for this turn: \["codemode","history_search"\]/)
       assert.doesNotMatch(JSON.stringify(context.messages), /independent note marker|local Markdown marker|bicycle wheel/)
       assert.equal(context.messages.filter(message => message.role === 'user').length, 1)
-      const preview = /Dated conversation memory[^\n]*\n([^\n]*)\nEnd conversation memory\./.exec(raw)
+      const preview = /Dated conversation memory[^\n]*\n([\s\S]*?)\nEnd conversation memory\./.exec(raw)
       assert(preview)
       const [hit] = JSON.parse(preview[1])
-      assert.equal(hit.text, fact)
+      assert.equal(hit.text, first)
+      assert.equal(hit.attributed_to, 'user')
       assert.match(hit.date, /^\d{4}-\d{2}-\d{2}/)
       assert.equal(typeof hit.source, 'string')
       calls++
@@ -263,13 +315,11 @@ test('Durable indexes eligible owner history through Mem0 and reuses it after re
   try {
     await bot.prompt(first)
     await bot.prompt(other)
-    for (let attempt = 0; attempt < 100 && config.mem0.requests.filter(row => row.operation === 'ingest').length < 2; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 10))
-    }
-    assert.equal(config.mem0.requests.filter(row => row.operation === 'ingest').length, 2)
+    assert(!config.sag2.requests.some(row => row.kind.startsWith('history')))
   } finally { await bot.close() }
-  await config.mem0.scope(config.stateDir, 'notes').put('fixture', 'independent note marker')
+  await config.sag2.scope(config.stateDir, 'notes').put('fixture', 'independent note marker')
   const file = join(config.stateDir, 'personal-agent', 'MEMORY.md')
+  await mkdir(join(config.stateDir, 'personal-agent'), { recursive: true, mode: 0o700 })
   await writeFile(file, 'local Markdown marker', { mode: 0o600 })
   protectProactivePath(file)
   bot = await createPersonalAgent(config, dependencies)
@@ -278,7 +328,7 @@ test('Durable indexes eligible owner history through Mem0 and reuses it after re
     assert.equal(bot.lastTaskResult.verification.status, 'not_run')
   } catch (error) { throw modelError ?? error } finally { await bot.close() }
   assert.equal(calls, 2)
-  assert.equal(config.mem0.requests.filter(row => row.operation === 'ingest').length, 2)
+  assert(!config.sag2.requests.some(row => row.kind.startsWith('history')))
   const state = join(config.stateDir, 'durable', 'personal')
   for (const file of (await readdir(state)).filter(name => name.endsWith('.jsonl'))) {
     assert.doesNotMatch(await readFile(join(state, file), 'utf8'), /Dated conversation memory/)
@@ -914,7 +964,7 @@ test('tool selection and private generations respect native provider settings', 
 
 test('a normal turn after restart retains the answer but cannot read a forgotten Code Mode result', async t => {
   const { config } = await fixture(t)
-  const notes = config.mem0.scope(config.stateDir, 'notes')
+  const notes = config.sag2.scope(config.stateDir, 'notes')
   const marker = 'ORCHID_RETIRED_FIXTURE'
   await notes.put('fixture', marker)
   config.personal.agentPlugins.enabled = []

@@ -85,7 +85,9 @@ esac
 
 test('CM5 acceptance matches the exact local STT listener in a complete socket report', t => {
   const home = fixture(t, {
-    '.config/odk/runtime.env': 'ODK_STT_PORT=1784\n',
+    '.config/odk/runtime.env': 'ODK_STT_PORT=01784\n',
+    '.config/odk/voice-agent.env': 'ODK_VOICE_STT_URL=http://127.0.0.1:17840/inference\n',
+    '.config/odk/perosnal-agent.env': 'ODK_PERSONAL_AGENT_STT_URL=http://127.0.0.1:1784/inference\n',
     'bin/ss': `#!/bin/sh
 echo 'LISTEN 0 128 127.0.0.1:17840 0.0.0.0:*'
 echo 'LISTEN 0 128 127.0.0.2:1784 127.0.0.1:1784'
@@ -97,8 +99,48 @@ fi
 `,
   })
   assert.equal(acceptance(home)('stt-bridge-listening').ok, false)
-  assert.equal(acceptance(home, { MATCH: 'complete' })('stt-bridge-listening').ok, true)
+  const complete = acceptance(home, { MATCH: 'complete' })
+  assert.equal(complete('stt-endpoint-consistency').ok, true)
+  assert.equal(complete('stt-bridge-listening').ok, true)
   assert.equal(acceptance(home, { MATCH: 'partial' })('stt-bridge-listening').ok, false)
+})
+
+test('CM5 acceptance rejects invalid STT ports without substituting the default listener', t => {
+  for (const port of ['', '0', '65536', 'private-value']) {
+    const check = acceptance(fixture(t, {
+      '.config/odk/runtime.env': `ODK_STT_PORT=${port}\n`,
+      'bin/ss': '#!/bin/sh\necho "LISTEN 0 128 127.0.0.1:17840 0.0.0.0:*"\n',
+    }))
+    const endpoint = check('stt-endpoint-consistency')
+    assert.equal(endpoint.ok, false)
+    assert.match(endpoint.detail, /ODK_STT_PORT/)
+    assert.doesNotMatch(endpoint.detail, /private-value/)
+    assert.equal(check('stt-bridge-listening').ok, false)
+  }
+  const explicit = acceptance(fixture(t, {
+    '.config/odk/perosnal-agent.env': 'ODK_PERSONAL_AGENT_STT_URL=http://127.0.0.1:0/inference\n',
+  }))('stt-endpoint-consistency')
+  assert.equal(explicit.ok, false)
+  assert.match(explicit.detail, /ODK_PERSONAL_AGENT_STT_URL/)
+})
+
+test('CM5 acceptance distinguishes the bridge listener from the selected STT endpoint', t => {
+  for (const [shared, agent, source] of [
+    ['', '', /cloud/],
+    ['ODK_STT_PORT=17840', 'ODK_PERSONAL_AGENT_STT_PROVIDER=aliyun', /cloud/],
+    ['ODK_STT_PORT=17840', 'ODK_PERSONAL_AGENT_STT_URL=https://example.org/private-value', /explicit/],
+  ]) {
+    const check = acceptance(fixture(t, {
+      '.config/odk/runtime.env': shared,
+      '.config/odk/perosnal-agent.env': agent,
+      'bin/ss': '#!/bin/sh\necho "LISTEN 0 128 127.0.0.1:17840 0.0.0.0:*"\n',
+    }))
+    const endpoint = check('stt-endpoint-consistency')
+    assert.equal(endpoint.ok, true)
+    assert.match(endpoint.detail, source)
+    assert.doesNotMatch(endpoint.detail, /derives port|private-value/)
+    assert.equal(check('stt-bridge-listening').ok, true)
+  }
 })
 
 test('CM5 acceptance reads the OS name without importing other os-release settings', t => {

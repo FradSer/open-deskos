@@ -5,12 +5,13 @@ const { spawn } = require('node:child_process')
 const { once } = require('node:events')
 const { createInterface } = require('node:readline')
 const { createRequire } = require('node:module')
-const { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } = require('node:fs/promises')
+const { lstat, mkdtemp, readFile, realpath, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { integrationPath, integrationURL } = require('./repo-root')
 const { createPersonalAgentClient } = require('../../src/personal-agent-client')
 const { personalAgentService } = require('./personal-agent-service')
+const { assertRoutineNotes } = require('./routine-notes')
 const { randomUUID } = require('node:crypto')
 const { createShellOdkData } = require('../../src/odk-data')
 const { listenOdkData } = require('../../src/odk-data-control')
@@ -37,7 +38,7 @@ async function until(check, message, timeout = 10000) {
   assert.fail(typeof message === 'function' ? message() : message)
 }
 
-async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMem0 = false } = {}) {
+async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useNamedNotes = false } = {}) {
   const started = performance.now()
   const report = (phase, detail = {}) => console.log('WEATHER_INTENT_E2E_PHASE ' + JSON.stringify({
     phase, elapsedMs: Math.round(performance.now() - started), ...detail,
@@ -46,7 +47,6 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
   const state = join(root, 'state')
   const endpoint = join(root, 'data.sock')
   const personalConfig = join(root, 'personal.json')
-  const memoryFile = join(root, 'memory.json')
   const stateDir = join(state, 'odk-personal-agent')
   const agentState = join(stateDir, 'personal-agent')
   const env = { ...process.env, XDG_RUNTIME_DIR: root, XDG_STATE_HOME: state, ODK_DATA_SOCKET: endpoint,
@@ -69,17 +69,6 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
   const generationReceipts = []
   try {
     const profile = { profile: 'personal', agentPlugins: { enabled: ['intent'] } }
-    if (useMem0) {
-      assert.ok(env.ODK_PERSONAL_AGENT_MEM0_CONFIG, 'Select a real isolated Mem0 backend')
-      if (env.ODK_INTENT_E2E_MEM0_CACHE) {
-        const mem0 = join(agentState, 'mem0')
-        await mkdir(mem0, { recursive: true, mode: 0o700 })
-        await cp(env.ODK_INTENT_E2E_MEM0_CACHE, join(mem0, 'embedding-cache'), { recursive: true, verbatimSymlinks: true })
-      }
-    } else {
-      profile.memoryFile = memoryFile
-      await writeFile(memoryFile, '{}', { mode: 0o600 })
-    }
     await writeFile(personalConfig, JSON.stringify(profile), { mode: 0o600 })
     await channel.start()
     await until(() => lstat(endpoint).then(stat => stat.isSocket(), error => {
@@ -159,10 +148,10 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
         'The model did not complete the exact note command', 180000)
       assert.match(reply, /已保存|已记住|已记录|已更新|saved|remembered|updated/i, 'The model must confirm that the note was saved')
     }
-    const idea = useMem0
+    const idea = useNamedNotes
       ? `我有个想法：名为 ${walkNote} 的命名笔记表示晚间散步计划开启，而且 Weather Widget 当日最低气温低于 22 °C 时，就建议我散步带件薄外套。先简述想法，先别保存成规则。`
       : ideaText
-    if (useMem0) {
+    if (useNamedNotes) {
       await remember(walkNote, walkEnabled)
       report('named-note-command-completed')
     }
@@ -175,16 +164,16 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
       assert.equal((channel.snapshot().proposals ?? []).length, 0)
       await assert.rejects(lstat(intentStore().file), { code: 'ENOENT' })
       report('idea-discussed', { text: idea, routineExists: false })
-      dueAt = Math.ceil((Date.now() + (useMem0 ? 120000 : 180000)) / 60000) * 60000
+      dueAt = Math.ceil((Date.now() + (useNamedNotes ? 120000 : 180000)) / 60000) * 60000
       const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
       at = time.format(dueAt)
       if (useInterval) {
-        schedule = { days: 'daily', start: at, end: time.format(dueAt + (useMem0 ? 12 : 6) * 60000), everyMinutes: 1 }
+        schedule = { days: 'daily', start: at, end: time.format(dueAt + (useNamedNotes ? 12 : 6) * 60000), everyMinutes: 1 }
         assert(schedule.start < schedule.end, 'Start the interval acceptance before local midnight')
       }
       const timing = schedule ? `${schedule.start} 到 ${schedule.end} 每 1 分钟` : at
       ownerText = `把刚才的想法保存成 ROUTINE 关注规则。每天上海时间 ${timing} 检查 Weather Widget 的当日最低气温，低于 22 °C 就在 Personal Agent 对话列表里建议我晚间散步带一件薄外套。只使用 Weather Widget 的当日最低气温，只给一个只读建议。`
-      if (useMem0) {
+      if (useNamedNotes) {
         ownerText = `把刚才的想法保存成 ROUTINE 关注规则。每天上海时间 ${timing} 检查。当 Weather Widget 的当日最低气温低于 22 °C，并且名为 ${walkNote} 的命名笔记内容为「${walkEnabled}」时，才建议晚间散步带一件薄外套。把 ${walkNote} 保存为这条规则的命名笔记引用，检查时读取当前值。只用 Weather Widget 的当日最低气温和这一条命名笔记，只给一个只读建议。`
       }
     }
@@ -200,7 +189,7 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
     assert.equal(intent.revision, 1)
     assert.equal(intent.enabled, true)
     assert.equal(intent.ride, undefined)
-    assert.deepEqual(intent.memoryKeys, useMem0 ? [walkNote] : [])
+    assert.deepEqual(intent.memoryKeys, useNamedNotes ? [walkNote] : [])
     assert.deepEqual(intent.observations, [{ readingId, fields: [field] }])
     const document = parseYaml(await readFile(intentStore().file, 'utf8'))
     assert.equal(document.version, 2)
@@ -213,8 +202,8 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
     else assert.equal(routine.when.type, 'context')
     assert.deepEqual(routine.if.inputs, intent.observations.map(input => ({ type: 'odk-data', ...input })))
     assert.equal(routine.then.type, 'suggestion')
-    assert.deepEqual(routine.if.memoryKeys, useMem0 ? [walkNote] : [])
-    if (!useMem0) assert.deepEqual(JSON.parse(await readFile(memoryFile, 'utf8')), {})
+    assert.deepEqual(routine.if.memoryKeys, useNamedNotes ? [walkNote] : [])
+    await assertRoutineNotes(stateDir, useNamedNotes ? { [walkNote]: walkEnabled } : {})
     report('routine-yaml-verified', { file: ROUTINE_FILENAME })
 
     const proposals = () => (channel.snapshot().proposals ?? []).filter(p => p.status === 'pending' && p.ruleId === 'intent-' + intent.id)
@@ -254,7 +243,7 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
       return [node, ...(node.children ?? node.props?.children ?? []).flatMap(nodes)]
     }
     const elements = nodes(current.ui)
-    if (useMem0) {
+    if (useNamedNotes) {
       assert.equal(elements.filter(node => node.type === 'OwnerStep').length, 1, 'OpenUI must contain exactly one read-only next step')
       assert.equal(elements.some(node => node.type === 'ApprovedAction'), false)
     }
@@ -275,7 +264,7 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
     assert.equal(proposals().length, 1)
     report('proposal-verified', { transport: 'private-ndjson' })
     const checkpoint = join(stateDir, 'proactive', 'state.json')
-    if (useMem0) {
+    if (useNamedNotes) {
       const refreshed = await freshWeatherAfter(Date.parse(current.evidence[0].measuredAt), 30000)
       const freshWeather = await wait(() => proposals().find(p => p.id === current.id
         && p.evidence[0]?.measuredAt === refreshed.value.asOf)?.evidence[0],
@@ -296,21 +285,14 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
       report('referenced-note-expired-card', { status: 'expired', stillEnabled: true, removedFromPending: true })
       resident.kill('SIGTERM')
       await exit
-      assert.deepEqual(exited, [0, null], 'Close the resident before opening its native Qdrant store')
-      const { createMem0Backend } = await import(integrationURL('personal-agent/src/mem0.mjs'))
-      const { createMemoryStore } = await import(integrationURL('personal-agent/src/memory.mjs'))
-      const backend = createMem0Backend({ stateDir, env })
-      try {
-        const notes = createMemoryStore({ stateDir, scope: backend.scope(stateDir, 'notes') })
-        assert.deepEqual((await notes.readNamed([walkNote, unrelatedNote])).notes,
-          { [walkNote]: walkPaused, [unrelatedNote]: unrelatedValue })
-      } finally { await backend.close() }
-      report('native-mem0-restart-verified')
-      console.log('WEATHER_MEM0_ROUTINE_E2E_PASS ' + JSON.stringify({ arch: process.arch, provider: 'Open-Meteo',
+      assert.deepEqual(exited, [0, null], 'Close the resident before opening the SAG2 database')
+      await assertRoutineNotes(stateDir, { [walkNote]: walkPaused, [unrelatedNote]: unrelatedValue })
+      report('sag2-restart-verified')
+      console.log('WEATHER_SAG2_ROUTINE_E2E_PASS ' + JSON.stringify({ arch: process.arch, provider: 'Open-Meteo',
         selectedModel, generationModel: generation.model, trigger: generation.trigger, generatedAt: generation.at,
         dueAt: new Date(dueAt).toISOString(), field, weatherValue: evidence[field], measuredAt: evidence.asOf,
         conversationSave: true, routineRevision: intent.revision, namedNotes: routine.if.memoryKeys, nextStep: current.nextStep,
-        openUI: true, nextStepCount: 1, readOnly: true, nativeMem0: true,
+        openUI: true, nextStepCount: 1, readOnly: true, sag2: true,
         unrelatedNotePreservedProposal: true, expiredAfterReferencedNoteWrite: true, removedFromPending: true,
         routineStillEnabled: true, refreshedWeatherEvidenceAt: freshWeather.measuredAt, transport: 'private-ndjson' }))
       return
@@ -333,6 +315,7 @@ async function verifyWeatherIntent({ pinIdea = false, useInterval = false, useMe
     await wait(() => intentStore().list().find(saved => saved.id === intent.id)?.enabled === false,
       'Pause reminder did not persist the exact Intent disabled')
     await wait(() => proposals().length === 0, 'The paused Intent retained a pending suggestion')
+    await assertRoutineNotes(stateDir, {})
     report('reminder-paused')
     console.log('WEATHER_INTENT_E2E_PASS ' + JSON.stringify({ arch: process.arch, provider: 'Open-Meteo', readingId,
       field, value: evidence[field], measuredAt: evidence.asOf, conversationSave: true,

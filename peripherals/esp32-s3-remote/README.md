@@ -72,14 +72,14 @@ The Remote carries each physical input as bounded JSON inside a radio frame:
 Flashing requires operational authorization.
 A build does not prove physical input or two-device radio acceptance.
 
-This project requires ESP-IDF **6.0.1** and its ESP32-S3 tools.
+This project requires ESP-IDF **6.1.1** and its ESP32-S3 tools.
 
 ```sh
 cd peripherals/esp32-s3-remote
-eim run 'idf.py set-target esp32s3' v6.0.1
-eim run 'idf.py build' v6.0.1
+eim run 'idf.py set-target esp32s3' v6.1.1
+eim run 'idf.py build' v6.1.1
 # After identity verification, full-flash backup, and operational authorization:
-eim run 'idf.py -p PORT flash' v6.0.1
+eim run 'idf.py -p PORT flash' v6.1.1
 ```
 
 ## Private pairing
@@ -92,7 +92,7 @@ Initialization never erases existing NVS after an error.
 
 The following procedure requires separate pairing authorization.
 Do not run it as a source validation step.
-Use the ESP-IDF 6.0.1 Python environment for an authorized operation:
+Use the ESP-IDF 6.1.1 Python environment for an authorized operation.
 
 ```sh
 python tools/pairing-image.py --gateway-config /private/gateway.json \

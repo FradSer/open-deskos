@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createPersonalAgent } from '../src/agent.mjs'
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { createExperienceStore } from '../src/agent-plugins/experience.mjs'
 import { createTaskService } from '../src/task-service.mjs'
 import { createHostedSession, readHostedHistory } from '../src/task-agent.mjs'
@@ -110,8 +110,8 @@ test('actual Hosted Durable checks cross the control transport into Durable comp
     return { async *[Symbol.asyncIterator]() { const message = await result; yield { type: 'done', reason: message.stopReason, message } }, result: () => result }
   } }
   const stateDir = join(root, 'resident'), experienceFile = join(stateDir, 'personal-agent', 'experience.json')
-  const mem0 = fixtureMem0({ extract: async (messages, { signal }) => {
-    const text = JSON.stringify(messages)
+  const sag2 = fixtureSAG2({ beforePut: async ({ kind, text, signal }) => {
+    assert.equal(kind, 'experience')
     for (const privateValue of [privateNote, project, taskId, 'Assertions: 3 passed', 'verify-hosted']) assert(!text.includes(privateValue))
     assert.match(text, /matching source samples/)
     learnedCheck = true
@@ -119,11 +119,10 @@ test('actual Hosted Durable checks cross the control transport into Durable comp
       entered.resolve()
       await Promise.race([release.promise, new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))])
     }
-    if (stage === 'invalid') throw Error('Mem0 ingestion unavailable')
-    return ['Compare source samples before and after a successful check.']
+    if (stage === 'invalid') throw Error('SAG2 write unavailable')
   } })
-  const store = createExperienceStore({ scope: mem0.scope(stateDir, 'experience'), stateDir, legacyFile: experienceFile })
-  bot = await createPersonalAgent({ stateDir, mem0, env: {}, personal: { profile: 'personal', skillPaths: [],
+  const store = createExperienceStore({ scope: sag2.scope(stateDir, 'experience'), stateDir, legacyFile: experienceFile })
+  bot = await createPersonalAgent({ stateDir, sag2, env: {}, personal: { profile: 'personal', skillPaths: [],
     memoryFile, pinnedMemoryCategories: ['fixture'], agentPlugins: { enabled: ['completion', 'learning', 'experience'] } } }, {
     createRuntime: async () => runtime, createToolSelector: () => async () => ({ tools: ['coding_targets', 'coding_tasks_list', 'coding_task_status', 'coding_task_history', 'coding_task_verify'] }),
   })
@@ -138,7 +137,7 @@ test('actual Hosted Durable checks cross the control transport into Durable comp
   stage = 'invalid'
   await bot.prompt('再检查指定后台任务的最终结果')
   assert.equal(bot.lastTaskResult.learning.status, 'needs_review')
-  assert.deepEqual((await store.load()).entries, [], 'A failed native extraction cannot write experience')
+  assert.deepEqual((await store.load()).entries, [], 'A failed local write cannot write experience')
   stage = 'valid'
   try { await bot.prompt('检查指定后台任务的最终结果') } catch (error) { throw modelFailure ?? error }
   assert.equal(verifiedOriginal, true)

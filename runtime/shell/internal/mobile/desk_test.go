@@ -62,6 +62,7 @@ func TestAndroidSystemTopBar(t *testing.T) {
 		tt.Advance(200 * time.Millisecond)
 		press(theme, ui.KeySpace)
 		press("Done", ui.KeyEnter)
+		tt.Advance(time.Second) // The sheet restores focus when it leaves the window.
 		if !tt.Focused("Appearance") {
 			t.Fatalf("lost keyboard focus after selecting %s", theme)
 		}
@@ -295,6 +296,7 @@ func TestSystemBarContrast(t *testing.T) {
 			if err := tt.Click(action); err != nil {
 				t.Fatal(err)
 			}
+			tt.Advance(200 * time.Millisecond)
 		}
 		if icons != style {
 			t.Fatalf("icons %q want %q after %q", icons, style, actions)

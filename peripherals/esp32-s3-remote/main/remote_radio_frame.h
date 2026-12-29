@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #define RADIO_HEADER 24
-#define RADIO_CHUNK 226
+#define RADIO_CHUNK 226U
 #define RADIO_STATE_MAX 512
 #define RADIO_HELLO 1
 #define RADIO_HELLO_ACK 2

@@ -242,23 +242,41 @@ test('the counted live client masks synthetic input and sets the resident identi
     }
   `
   const plan = createLivePlan({ mode: 'targeted', scenario: 'provider-health', maxRequests: 2 })
-  const { report, code } = await offlineReport(t, plan, {
+  const credentials = {
     offlineFixture: false, jevKey: 'offline-only', model: { id: 'fixture', name: 'Fixture', reasoning: false,
       input: ['text'], contextWindow: 32768, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
     providerConfig: { api: 'openai-completions', apiKey: 'offline-only', baseUrl: 'https://example.invalid/v1' },
-  }, preload)
+  }
+  const { report, code } = await offlineReport(t, plan, credentials, preload)
   assert.deepEqual(report.calls.map(call => [call.kind, call.httpStatus]), [['generation', 200], ['jev', 200]])
   assert.equal(code, 0)
   assert.doesNotMatch(JSON.stringify(report), /fixture@example|_EMAIL_|offline-only/)
+  const wrong = await offlineReport(t, plan, credentials, preload
+    .replace("content: 'READY'", "content: 'NOT READY'")
+    .replace("choice: 'ready'", "choice: 'waiting'").replace('ready: 1, waiting: 0', 'ready: 0, waiting: 1'))
+  assert.equal(wrong.code, 1)
+  assert.equal(wrong.report.health.generation.available, false)
+  assert.equal(wrong.report.health.jev.available, false)
+  assert.equal(wrong.report.calls.length, 2)
+  for (const samplingParams of [{ model: 'other/route' }, { tools: [{ type: 'function', function: { name: 'unexpected' } }] }]) {
+    const altered = await offlineReport(t, plan, {
+      ...credentials, thinkingLevel: 'low', model: { ...credentials.model, reasoning: true, samplingParamsByThinkingLevel: { low: samplingParams } },
+    }, preload)
+    assert.equal(altered.code, 1)
+    assert.equal(altered.report.health.generation.available, false)
+    assert.deepEqual(altered.report.calls.map(call => call.kind), ['jev'])
+    assert.doesNotMatch(JSON.stringify(altered.report), /other\/route|unexpected/)
+  }
 })
 
 for (const resources of ['default', 'explicit']) test(`the delivery core runner proves its own contract with zero external calls (${resources})`, { timeout: 60000 }, async t => {
   const plan = resources === 'explicit' ? createLivePlan({ maxOutputTokens: 16384, deadlineMs: 1800000 }) : agentLivePlan
-  const { report, code, diagnostics } = await offlineReport(t, plan, resources === 'explicit' ? { pluginTimeoutMs: 180000 } : {})
+  const { report, code, diagnostics } = await offlineReport(t, plan, resources === 'explicit' ? { pluginTimeoutMs: 180000, analysisTimeoutMs: 60000 } : {})
   assert.equal(report.limits.deadlineMs, resources === 'explicit' ? 1800000 : 900000)
   assert.equal(report.limits.maxRequests, 80)
   assert.equal(report.limits.maxOutputTokens, resources === 'explicit' ? 16384 : 2048)
   assert.equal(report.limits.pluginTimeoutMs, resources === 'explicit' ? 180000 : 90000)
+  assert.equal(report.limits.analysisTimeoutMs, resources === 'explicit' ? 60000 : 25000)
   assert.equal(code, 0, JSON.stringify({ report, diagnostics }))
   assert.equal(report.passed, false, 'a container cannot approve its own source validation')
   assert.equal(report.functionalPassed, true)
@@ -330,6 +348,7 @@ test('provider-health is a fixed two-request targeted diagnostic without agent a
   const { report, code, diagnostics } = await offlineReport(t, { ...agentLivePlan, mode: 'targeted', scenario: 'provider-health' })
   assert.equal(code, 0, JSON.stringify({ report, diagnostics }))
   assert.equal(report.coverage, 'provider_health')
+  assert.equal(report.limits.maxRequests, 2)
   assert.equal(report.calls.length, 2)
   assert.deepEqual(report.calls.map(call => call.kind), ['generation', 'jev'])
   assert.deepEqual(report.taskChecks, [])
@@ -341,11 +360,28 @@ test('provider-health is a fixed two-request targeted diagnostic without agent a
   assert.equal(report.externalRequests, 0)
 })
 
+test('disabled Jev probes the same Pi model for generation and judgment without tools', { timeout: 15000 }, async t => {
+  const plan = createLivePlan({ mode: 'targeted', scenario: 'provider-health', maxRequests: 2 })
+  const { report, code, diagnostics } = await offlineReport(t, plan, { modelJudgment: true })
+  assert.equal(code, 0, JSON.stringify({ report, diagnostics }))
+  assert.deepEqual(report.calls.map(call => [call.kind, call.phase]), [
+    ['generation', 'provider-health:generation'], ['generation', 'provider-health:judgment'],
+  ])
+  assert.deepEqual(report.health, { generation: { available: true }, judgment: { available: true } })
+  assert.equal(report.realJev, false)
+  assert.deepEqual(report.toolSelections, [])
+  assert.deepEqual(report.toolChecks, [])
+  assert.deepEqual(report.taskChecks, [])
+})
+
 test('evaluation plans keep core and targeted coverage separate', () => {
   assert.equal(createLivePlan().mode, 'core')
   assert.equal(createLivePlan().scenarios.length, 6)
   assert.equal(createLivePlan({ mode: 'targeted', scenario: 'saved-report' }).scenarios.length, 1)
   assert.equal(createLivePlan({ mode: 'targeted', scenario: 'provider-health' }).scenarios.length, 2)
+  for (const maxRequests of [1, 2, 80]) {
+    assert.equal(createLivePlan({ mode: 'targeted', scenario: 'provider-health', maxRequests }).maxRequests, Math.min(2, maxRequests))
+  }
   for (const selection of [{ mode: 'unknown' }, { mode: 'core', scenario: 'saved-report' }, { mode: 'learning' }, { mode: 'targeted', scenario: 'unknown' }]) assert.throws(() => createLivePlan(selection))
 })
 

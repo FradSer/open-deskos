@@ -160,6 +160,7 @@ export class ProactiveWatch {
     this.codingStatus = codingStatus
     this.codingList = codingList
     this.now = now
+    this.loadState = loadState
     this.saveState = saveState
     const restored = loadState()
     this.feedbackMemory = structuredClone(validateFeedbackState(restored.feedbackMemory ?? { version: 1, entries: [], jobs: [] }))
@@ -215,7 +216,14 @@ export class ProactiveWatch {
   }
   rules() { return [...this.config.rules.map(ownerTopic), ...(this.intents?.rules() ?? []), ...(this.privateSources?.rules() ?? [])] }
   get inflight() { return this.pipeline.current ?? Promise.resolve() }
-  persist() {
+  persist(feedbackJob = this.feedbackMemory.jobs.find(job => job.status === 'running')) {
+    // A display refresh can also save a checkpoint while the old worker runs.
+    // Read the saved decision only while a job runs or commits its result.
+    if (feedbackJob) {
+      const saved = this.loadState().proposals.find(item => item.id === feedbackJob.proposalId)
+      if (saved?.feedbackLearning?.revision > feedbackJob.revision) this.feedbackSuperseded = true
+    }
+    if (this.feedbackSuperseded) throw Error('Feedback decision changed')
     const active = new Set(this.rules().map(rule => rule.id))
     const versions = new Map(this.rules().map(rule => [rule.id, generationKey(JSON.stringify(rule))]))
     this.generationCache = Object.fromEntries(Object.entries(this.generationCache).filter(([id]) => active.has(id)))
@@ -433,6 +441,7 @@ export class ProactiveWatch {
     if (popup && !interaction && !recovery) this.lastAttentionAt = this.now()
     try { this.persist() } catch (error) {
       this.storageFailure = true
+      if (this.feedbackSuperseded) return
       this.publish({ proposals: display.filter(p => !isScheduleProposal(p) && !isScheduledRideProposal(p)),
         popup: false, interaction, hiddenCount: this.proposals.length - display.length, error: storageError(error) })
       return

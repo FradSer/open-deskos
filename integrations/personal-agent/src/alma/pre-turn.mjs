@@ -55,7 +55,7 @@ export function capAnalysis(run, waitMs, signal) {
 }
 
 // Alma gives retrieval the full deadline. The shorter budget only applies
-// to query rewriting. Mem0 receives the original words.
+// to query rewriting. SAG2 ranks the original words.
 // Each permitted section starts independently. Assemble the results in
 // declaration order and leave missing sections out of the request.
 export async function runTurnAnalyses(sections, signal) {

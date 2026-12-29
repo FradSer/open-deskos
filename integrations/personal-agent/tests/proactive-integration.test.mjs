@@ -1,14 +1,14 @@
-import { fixtureMem0, fixtureMem0For } from './fixtures/mem0.mjs'
+import { fixtureSAG2, fixtureSAG2For } from './fixtures/sag2.mjs'
 import { endpoint, fixtureToken } from './helpers/private-channel.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, realpath, rm, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { ProactiveWatch, loadProactiveConfig, ownerConfigWriter } from '../src/recommendations/index.mjs'
 import { createProposalTools } from '../src/proactive-tools.mjs'
-import { assistant, offlineSession, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
+import { assistant, offlineRuntime, offlineSession, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { createPersonalAgentComposition, personalAgentManifest, BOT_PORTS } from '../src/plugin-composition.mjs'
 import { loadPersonalAgentReplacements } from '../src/development-plugins.mjs'
@@ -38,16 +38,15 @@ test('selected Agent generates OpenUI for both owner formats and preserves confi
       const dir = join(root, `${version}-${external}`)
       await mkdir(dir, { mode: 0o700 })
       protectProactivePath(dir)
-      const memoryFile = join(dir, 'memory.json')
       let memoryUnavailable = false
-      const mem0 = fixtureMem0For(dir, { beforePut: () => { if (memoryUnavailable) throw Error('Mem0 unavailable') } })
-      const notes = async () => Object.fromEntries((await mem0.scope(dir, 'notes').list()).map(item => [item.metadata.odk_key, item.memory]))
+      const sag2 = fixtureSAG2For(dir, { beforePut: () => { if (memoryUnavailable) throw Error('SAG2 unavailable') } })
+      const notes = async () => Object.fromEntries((await sag2.scope(dir, 'notes').list()).map(item => [item.id, item.text]))
       const entry = join(dir, 'agent.cjs'), selection = join(dir, 'selection.json')
       await writeFile(entry, `exports.create = async () => {
         const { createMemoryStore } = await import(${JSON.stringify(new URL('../src/memory.mjs', import.meta.url).href)})
-        const { fixtureMem0For } = await import(${JSON.stringify(new URL('./fixtures/mem0.mjs', import.meta.url).href)})
+        const { fixtureSAG2For } = await import(${JSON.stringify(new URL('./fixtures/sag2.mjs', import.meta.url).href)})
         const stateDir = ${JSON.stringify(dir)}
-        const memory = createMemoryStore({ scope: fixtureMem0For(stateDir).scope(stateDir, 'notes'), stateDir })
+        const memory = createMemoryStore({ scope: fixtureSAG2For(stateDir).scope(stateDir, 'notes'), stateDir })
         const runtime = { fail: true, agent: {
           generationModel: 'offline-fixture/fixture',
           canExecuteProposal(action) { return action.tool === 'memory_update' },
@@ -83,7 +82,7 @@ test('selected Agent generates OpenUI for both owner formats and preserves confi
         async initialize() {
           assert.equal(external, false, 'selected Agent must not construct the default adapter')
           const runtime = { fail: true }
-          const agent = await createPersonalAgent({ stateDir: dir, mem0, personal: { profile: 'personal', skillPaths: [], memoryFile }, getWatch: () => watch, env: {} }, {
+          const agent = await createPersonalAgent({ stateDir: dir, sag2, personal: { profile: 'personal', skillPaths: [] }, getWatch: () => watch, env: {} }, {
             createToolSelector: () => async () => ({ tools: ['personal_agent_proposals', 'personal_agent_proposal_respond'] }),
             createRuntime: async () => ({ getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel }),
             createSession: async options => {
@@ -119,7 +118,7 @@ test('selected Agent generates OpenUI for both owner formats and preserves confi
         assert.equal(watch.list().length, 0)
         assert.match(service.status.proposalError, /建议生成暂不可用/)
         const failure = { error: service.status.proposalError }
-        await assert.rejects(readFile(memoryFile), { code: 'ENOENT' })
+        assert.deepEqual(await notes(), {})
         resident.port(BOT_PORTS.runtime).fail = false
         if (version === 1) {
           await resident.setEnabled('odk.personal-agent.watch', false)
@@ -133,24 +132,26 @@ test('selected Agent generates OpenUI for both owner formats and preserves confi
         assert.equal(proposal.actionId, suggestion.actionId)
         assert.deepEqual(proposal.ui, openuiBatch([suggestion]).suggestions[0].ui)
         assert.equal(frames.some(frame => frame.proposalPopup === true), true)
-        await assert.rejects(readFile(memoryFile), { code: 'ENOENT' })
+        assert.deepEqual(await notes(), {})
         await assert.rejects(watch.respond(proposal.id, 'accept', proposal.confirmation), /presented/)
         await watch.presented([proposal.id])
         await assert.rejects(watch.respond(proposal.id, 'accept', '好的'), /confirmation/)
+        assert.deepEqual(await notes(), {})
         await watch.respond(proposal.id, 'accept', proposal.confirmation)
         assert.equal(watch.list()[0].status, 'completed')
         assert.equal(executions, 1)
-        assert.deepEqual(await notes(), version === 1 ? { watering: '检查盆土后浇水' } : { deliveries: '领取待取物品' })
+        const saved = version === 1 ? { watering: '检查盆土后浇水' } : { deliveries: '领取待取物品' }
+        assert.deepEqual(await notes(), saved)
         if (version === 2) {
           assert.equal(proposal.nextStep, '记下取件事项')
           assert.deepEqual(proposal.action, { tool: 'memory_update', params: { category: 'deliveries', value: '领取待取物品' } })
         }
         await assert.rejects(watch.respond(proposal.id, 'accept', proposal.confirmation), /no longer pending/)
         await assert.rejects(resident.port(BOT_PORTS.runtime).agent.executeProposal('memory_update', { category: 'bad', value: 'unauthorized' }, '好的'))
+        assert.deepEqual(await notes(), saved)
         const final = watch.list()[0]
         let uncertain
         if (version === 1) {
-          const saved = await notes()
           await resident.setEnabled('odk.personal-agent.watch', false)
           memoryUnavailable = true
           await resident.setEnabled('odk.personal-agent.watch', true)
@@ -229,7 +230,7 @@ test('default and selected Agent disable cancel pending proactive consumers and 
           const ready = new Promise(resolve => { enter = resolve })
           const raw = openuiDocument(suggestion)
           const event = () => ({ type: 'message_end', message: assistant(raw) })
-          const agent = await createPersonalAgent({ stateDir: dir, mem0: fixtureMem0(), personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') }, env: {} }, {
+          const agent = await createPersonalAgent({ stateDir: dir, sag2: fixtureSAG2(), personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') }, env: {} }, {
             createToolSelector: () => async () => ({ tools: ['personal_agent_proposals', 'personal_agent_proposal_respond'] }),
             createRuntime: async () => ({ getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel }),
             createSession: async () => {
@@ -339,13 +340,13 @@ test('real SDK generator carries only scoped investigation tools and no skills, 
   t.after(() => rm(dir, { recursive: true, force: true }))
   await isolateAgentDirectory(t, dir)
   const optionsSeen = [], requests = []
-  const mem0 = fixtureMem0()
-  await mem0.scope(dir, 'notes').put('private', 'MUST_NOT_ENTER_GENERATION')
+  const sag2 = fixtureSAG2()
+  await sag2.scope(dir, 'notes').put('private', 'MUST_NOT_ENTER_GENERATION')
   const evidence = [1, 2].map(value => ({ id: `e${value}`, value }))
   const document = openuiDocuments(evidence.map(({ id, value }) => ({
     topicId: 'packages', key: `item-${value}`, advice: `待取物品 ${value} 件已到。`, actionId: 'inspect-package', evidenceIds: [id],
   })))
-  const agent = await createPersonalAgent({ stateDir: dir, mem0, personal: { profile: 'personal', skillPaths: [] } }, {
+  const agent = await createPersonalAgent({ stateDir: dir, sag2, personal: { profile: 'personal', skillPaths: [] } }, {
     createToolSelector: () => async () => ({ tools: ['personal_agent_proposals', 'personal_agent_proposal_respond'] }),
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel }),
     createSession: async options => {
@@ -374,7 +375,9 @@ test('a suggestion query refreshes private proposals through the selected tool a
     execute: async () => assert.fail('a query cannot execute an action'),
   })
   let modelCalls = 0
-  const agent = await createPersonalAgent({ stateDir: dir, personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') }, getWatch: () => watch }, {
+  const sag2 = fixtureSAG2()
+  t.after(sag2.close)
+  const agent = await createPersonalAgent({ stateDir: dir, sag2, personal: { profile: 'personal', skillPaths: [] }, getWatch: () => watch }, {
     createToolSelector: () => async () => ({ tools: ['personal_agent_proposals'] }),
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel }),
     createSession: async options => ({ session: (await offlineSession(options, context => {
@@ -392,7 +395,7 @@ test('a suggestion query refreshes private proposals through the selected tool a
   const snapshots = [], answer = await agent.prompt('最近有什么建议', value => snapshots.push(value))
   assert.match(answer, /检查盆土/); assert.match(answer, /soil：2/); assert.match(answer, /尚未执行/)
   assert.doesNotMatch(answer, /我能浇水|旧任务/); assert.equal(modelCalls, 2); assert.deepEqual(snapshots, [answer])
-  await assert.rejects(readFile(join(dir, 'memory.json')), { code: 'ENOENT' })
+  assert.deepEqual(sag2.scope(dir, 'notes').list(), [])
 })
 
 test('real SDK owner generation sees only the condition receipt before touch confirmation uses the memory gate', async t => {
@@ -401,8 +404,9 @@ test('real SDK owner generation sees only the condition receipt before touch con
   await isolateAgentDirectory(t, dir)
   const optionsSeen = [], requests = []
   let watch
-  const mem0 = fixtureMem0()
-  const agent = await createPersonalAgent({ stateDir: dir, mem0, personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') }, getWatch: () => watch }, {
+  const sag2 = fixtureSAG2()
+  t.after(sag2.close)
+  const agent = await createPersonalAgent({ stateDir: dir, sag2, personal: { profile: 'personal', skillPaths: [] }, getWatch: () => watch }, {
     createToolSelector: () => async () => ({ tools: ['personal_agent_proposals', 'personal_agent_proposal_respond'] }),
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel }),
     createSession: async options => {
@@ -435,11 +439,14 @@ test('real SDK owner generation sees only the condition receipt before touch con
   assert.deepEqual(request.trigger.readingIds, [])
   assert.doesNotMatch(JSON.stringify(requests), /soil|export secrets|watering|检查盆土后浇水|memory_update/)
   assert.ok(!JSON.stringify(requests).includes(measuredAt))
-  await assert.rejects(readFile(join(dir, 'memory.json')), { code: 'ENOENT' })
+  const notes = sag2.scope(dir, 'notes')
+  assert.deepEqual(notes.list(), [])
   await watch.presented([p.id]); await watch.respond(p.id, 'accept', p.confirmation)
   assert.equal(watch.list()[0].status, 'completed')
-  assert.equal((await mem0.scope(dir, 'notes').list())[0].memory, '检查盆土后浇水')
+  const saved = notes.list()
+  assert.deepEqual(saved.map(row => [row.id, row.text]), [['watering', '检查盆土后浇水']])
   await assert.rejects(agent.executeProposal('memory_update', { category: 'bad', value: 'unauthorized' }, '好的'))
+  assert.deepEqual(notes.list(), saved)
 })
 
 test('a local owner condition permits abstention and a read-only step without exporting earlier readings', async t => {
@@ -565,8 +572,8 @@ test('private socket carries presentation, exact confirmation and real memory re
   t.after(() => rm(dir, { recursive: true, force: true }))
   await isolateAgentDirectory(t, dir)
   let watch
-  const mem0 = fixtureMem0()
-  const agent = await createPersonalAgent({ stateDir: dir, mem0, personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') }, getWatch: () => watch }, {
+  const sag2 = fixtureSAG2()
+  const agent = await createPersonalAgent({ stateDir: dir, sag2, personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') }, getWatch: () => watch }, {
     createToolSelector: () => async () => ({ tools: ['personal_agent_proposals', 'personal_agent_proposal_respond'] }),
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel], getAvailableSnapshot: () => [fixtureModel], hasConfiguredAuth: () => true, getError: () => undefined, getModel: () => fixtureModel }),
     createSession: async options => ({ session: (await offlineSession({ ...options, agentDir: join(dir, 'agent') }, () => assistant(wateringDocument))).session }),
@@ -589,7 +596,7 @@ test('private socket carries presentation, exact confirmation and real memory re
   assert.equal(client.proposalCommand({ type: 'proposal_presented', ids: [p.id] }), true); await ack
   const result = until(frame => frame.proposals?.[0]?.status === 'completed')
   client.proposalCommand({ type: 'proposal_respond', id: p.id, decision: 'accept', confirmation: p.confirmation }); await result
-  assert.equal((await mem0.scope(dir, 'notes').list())[0].memory, '检查盆土后浇水')
+  assert.equal((await sag2.scope(dir, 'notes').list())[0].text, '检查盆土后浇水')
 })
 
 test('checkpoint failure stays visible through service status transitions', async () => {
@@ -603,13 +610,52 @@ test('checkpoint failure stays visible through service status transitions', asyn
   await assert.rejects(watch.respond(watch.list()[0].id, 'accept', watch.list()[0].confirmation), /unavailable/)
 })
 
+for (const mixed of [false, true]) test('confirmed note proposal returns the verified receipt ' + (mixed ? 'with the write tool' : 'through the response tool alone'), async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-confirm-note-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await isolateAgentDirectory(t, dir)
+  const sag2 = fixtureSAG2()
+  t.after(sag2.close)
+  const notes = sag2.scope(dir, 'notes')
+  if (!mixed) await notes.put('watering', 'ORIGINAL_VALUE')
+  const tools = ['personal_agent_proposal_respond', ...(mixed ? ['memory_update'] : [])]
+  let watch, proposal, step = 0
+  const runtime = offlineRuntime(ctx => {
+    if (++step === 1) {
+      if (!mixed) assert.doesNotMatch(JSON.stringify(ctx.messages), /ORIGINAL_VALUE/)
+      return assistant([{ type: 'toolCall', name: tools[0], id: 'confirm',
+        arguments: { id: proposal.id, decision: 'accept' } }], 'toolUse')
+    }
+    assert.match(JSON.stringify(ctx.messages.at(-1)), /Memory updated/)
+    assert.doesNotMatch(JSON.stringify(ctx.messages), /ORIGINAL_VALUE/)
+    assert.deepEqual(visibleTools(ctx), [])
+    return assistant('saved')
+  })
+  const agent = await createPersonalAgent({
+    stateDir: dir, sag2, env: {}, getWatch: () => watch,
+    personal: { profile: 'personal', skillPaths: [], pinnedMemoryCategories: ['watering'], memoryFile: join(dir, 'notes.json') },
+  }, { createRuntime: async () => runtime, createToolSelector: () => async () => ({ tools }) })
+  t.after(() => agent.close())
+  watch = new ProactiveWatch({ config: config(), now: () => Date.parse(stamp),
+    read: async id => ({ id, state: 'live', value: { soil: 2, measured_at: stamp } }),
+    publish() {}, save: async () => {}, generate: generatedWatering.generate, canExecute: agent.canExecuteProposal, execute: agent.executeProposal })
+  t.after(() => watch.close())
+  await watch.tick()
+  proposal = watch.list()[0]
+  await watch.presented([proposal.id])
+  assert.equal(await agent.prompt(proposal.confirmation), 'saved')
+  assert.equal(watch.list()[0].status, 'completed')
+  assert.deepEqual(notes.list().map(row => row.text), [proposal.action.params.value])
+  assert.equal(step, 2)
+})
+
 test('a proposal and a direct call reserve the same mutation for a single owner turn', async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-proposal-repeat-')))
   t.after(() => rm(dir, { recursive: true, force: true }))
   await isolateAgentDirectory(t, dir)
-  const mem0 = fixtureMem0()
+  const sag2 = fixtureSAG2()
   let watch, proposal, repeated
-  const agent = await createPersonalAgent({ stateDir: dir, mem0, env: {},
+  const agent = await createPersonalAgent({ stateDir: dir, sag2, env: {},
     personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') }, getWatch: () => watch }, {
     createToolSelector: () => async () => ({ tools: ['personal_agent_proposal_respond', 'memory_update'] }),
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel] }),
@@ -635,5 +681,5 @@ test('a proposal and a direct call reserve the same mutation for a single owner 
   await agent.prompt(proposal.confirmation)
   assert.equal(watch.list()[0].status, 'completed')
   assert.match(String(repeated), /already attempted/)
-  assert.equal((await mem0.scope(dir, 'notes').list()).length, 1)
+  assert.equal((await sag2.scope(dir, 'notes').list()).length, 1)
 })

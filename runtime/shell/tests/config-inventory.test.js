@@ -82,7 +82,7 @@ function inventory() {
   const rows = new Map()
   for (const line of fs.readFileSync(DOC, 'utf8').split('\n')) {
     const row = line.match(/^\| `([A-Z][A-Z0-9_]{2,})` \|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|$/)
-    if (row) rows.set(row[1], { layer: row[2].trim(), consumer: row[4].trim(), note: row[6].trim() })
+    if (row) rows.set(row[1], { layer: row[2].trim(), source: row[3].trim(), consumer: row[4].trim(), note: row[6].trim() })
   }
   return rows
 }
@@ -126,6 +126,8 @@ test('every variable a unit or launch agent declares is inventoried', () => {
 // the inventory says so in its own words, and this check keeps the two from drifting apart.
 test('the inventory marks the values a device must not restate', () => {
   const rows = inventory()
+  assert.equal(rows.get('ODK_TOOL_ANALYSIS_TIMEOUT_MS').source, 'perosnal-agent.env')
+  assert.ok(![...rows.values()].some(row => row.source === 'personal-agent.env'))
   assert.match(rows.get('ODK_PERSONAL_AGENT_STT_MODEL').note, /No setting is required/)
   assert.match(rows.get('ODK_STT_PORT').note, /Single declaration/)
   assert.equal(rows.get('PI_SESSION_CONTROL_COMMAND'), undefined, 'the removed session-control bridge must not return to the inventory')

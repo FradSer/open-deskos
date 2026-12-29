@@ -74,10 +74,8 @@ def test_unsafe_token_files_are_refused(tmp_path, kind):
     assert "private-token" not in str(caught.value)
 
 
-def test_private_token_is_trimmed_and_bounded(tmp_path):
-    token = tmp_path / "token"
-    token.write_text("fixture-secret\n")
-    token.chmod(0o600)
+def test_private_token_is_trimmed_and_bounded(channel_file):
+    token = channel_file("fixture-secret\n")
     assert poller.read_token_file(str(token)) == "fixture-secret"
 
 
@@ -89,9 +87,11 @@ def test_source_package_contains_only_hashed_runtime_whitelist(tmp_path):
     source.mkdir()
     for name in RUNTIME_FILES:
         (source / name).write_text("runtime fixture")
+    (source / ".python-version").write_text("3.12.14\n")
     (source / "private.env").write_text("secret")
     destination = tmp_path / "package"
     manifest = build_package(destination, source=source)
+    assert manifest["runtime"]["python"] == "3.12.14"
     assert sorted(file.name for file in destination.iterdir()) == sorted([*RUNTIME_FILES, "service.json"])
     assert json.loads((destination / "service.json").read_text()) == manifest
     for item in manifest["files"]:
@@ -101,6 +101,10 @@ def test_source_package_contains_only_hashed_runtime_whitelist(tmp_path):
     docker = build_package(tmp_path / "docker", backend="docker", image="sha256:" + "a" * 64, source=source)
     assert docker["runtime"]["platform"] == "linux/arm64"
     assert docker["health"]["argv"] == ["python", "/app/healthcheck.py"]
+    (source / ".python-version").write_text("3.12\n")
+    with pytest.raises(ValueError, match="Python version"):
+        build_package(tmp_path / "unpinned", source=source)
+    assert not (tmp_path / "unpinned").exists()
     actual = tmp_path / 'actual-package'
     real_manifest = build_package(actual)
     for item in real_manifest['files']:

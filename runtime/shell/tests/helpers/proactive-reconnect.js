@@ -24,7 +24,7 @@ async function verifyProactiveReconnect() {
   const checkpoint = proposalStateStore(path.join(directory, 'checkpoint', 'proposals.json'))
   const measuredAt = new Date().toISOString()
   const memoryFile = path.join(directory, 'memory', 'notes.json')
-  const [{ fixtureNotes }, { createPersonalTools }] = await Promise.all([import(integrationURL('personal-agent/tests/fixtures/mem0.mjs')), import(integrationURL('personal-agent/src/personal-tools.mjs'))])
+  const [{ fixtureNotes }, { createPersonalTools }] = await Promise.all([import(integrationURL('personal-agent/tests/fixtures/sag2.mjs')), import(integrationURL('personal-agent/src/personal-tools.mjs'))])
   const memory = fixtureNotes(memoryFile)
   const memoryTool = createPersonalTools({ memory, skillPaths: [] }).find(tool => tool.name === 'memory_update')
   const action = { id: 'save-reconnect-note', label: 'Save reconnect test note', tool: 'memory_update', params: { category: 'reconnect', value: 'The recovered suggestion was confirmed.' } }
@@ -41,8 +41,8 @@ async function verifyProactiveReconnect() {
     if (command.type === 'proposal_respond') completedFeedback.push(structuredClone(command))
     return result
   }
-  const { fixtureMem0 } = await import(integrationURL('personal-agent/tests/fixtures/mem0.mjs'))
-  const feedbackStore = fixtureMem0({ beforePut: async ({ metadata, signal }) => {
+  const { fixtureSAG2 } = await import(integrationURL('personal-agent/tests/fixtures/sag2.mjs'))
+  const feedbackStore = fixtureSAG2({ beforePut: async ({ metadata, signal }) => {
     learningCalls++
     assert.equal(signal.aborted, false)
     const feedback = metadata.signals[0]
@@ -139,7 +139,7 @@ async function verifyProactiveReconnect() {
     await until(() => checkpoint.load().proposals[0].feedbackLearning.status === 'applied', 'Related memory must apply through the actual persisted learning outbox')
     const applied = checkpoint.load()
     assert.deepEqual(applied.feedbackMemory.jobs, [])
-    assert.deepEqual(applied.feedbackMemory.entries, [], 'Mem0 owns new feedback; the checkpoint keeps only the durable job')
+    assert.deepEqual(applied.feedbackMemory.entries, [], 'SAG2 owns new feedback; the checkpoint keeps only the durable job')
     const learned = await feedbackStore.list({ proposal_id: id })
     assert.equal(learned.length, 1)
     assert.equal(learned[0].metadata.rule_id, proposal.ruleId)

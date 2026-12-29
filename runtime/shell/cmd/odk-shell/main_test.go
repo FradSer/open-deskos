@@ -68,10 +68,30 @@ func TestHostWindowModes(t *testing.T) {
 	t.Setenv("ODK_SHELL_WIDTH", "320abc")
 	t.Setenv("ODK_SHELL_HEIGHT", "-1")
 	normal := windowOptions(false, false, screen)
+	if normal.HideWindowButtons || normal.Transparent {
+		t.Error("a desktop window needs system controls and an opaque fallback")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		if normal.TitleBarStyle != mygo.TitleBarHiddenInset || normal.TitleBarHeight != 52 || normal.Vibrancy != mygo.VibrancyTitlebar {
+			t.Error("expected the macOS window controls in the desk toolbar")
+		}
+	case "windows":
+		if normal.TitleBarStyle != mygo.TitleBarDefault || normal.Vibrancy != mygo.VibrancyMica {
+			t.Error("expected a Windows title bar and Mica where available")
+		}
+	default:
+		if normal.TitleBarStyle != mygo.TitleBarDefault || normal.Vibrancy != mygo.VibrancyNone {
+			t.Error("expected the host window decorations")
+		}
+	}
 	if normal.Frameless || normal.DisableResize || normal.DisableMove || normal.Width > screen.WorkArea.Width || normal.Height >= screen.WorkArea.Height || normal.Hidden {
 		t.Errorf("expected a resizable window inside work area, got %dx%d", normal.Width, normal.Height)
 	}
 	kiosk := windowOptions(true, false, screen)
+	if kiosk.TitleBarStyle != "" || kiosk.Vibrancy != mygo.VibrancyNone {
+		t.Error("a Panel must not request desktop window decorations")
+	}
 	if !kiosk.Frameless || !kiosk.DisableResize || !kiosk.DisableMove || kiosk.Width != 1920 || kiosk.Height != 1280 || kiosk.Position == nil || kiosk.Position.X != -1920 || kiosk.Position.Y != 32 {
 		t.Error("kiosk did not match full panel geometry")
 	}

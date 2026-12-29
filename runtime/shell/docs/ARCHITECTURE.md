@@ -70,7 +70,13 @@ It cannot predict future behavior or enforce a live CPU budget.
 
 P4 exposes composite USB `303a:7002`: UVC MJPEG 1280x720 at 30 fps and UAC 16-bit mono PCM at 16 kHz. It has no CDC metadata, face/owner recognition, enrollment, expression policy or biometric storage. The Face Agent target is withdrawn. Only capture (`p4_sc2336`), encode/push (`p4_uvc_stream`), microphone (`p4_usb_microphone`) and app-owned descriptors (`usb_descriptors.c`) remain in its firmware.
 
-CM5 uses V4L2 and `/dev/odk-p4-camera`, not a vendor parser or status service. Isochronous alt 0 starts each host session at a fresh frame boundary; bulk left clients joining mid-frame. `scripts/p4-camera-acceptance.sh` checks USB identity, V4L2 MJPEG and one bounded frame without stored media. `scripts/p4-microphone-acceptance.sh` is a separate gate. `idf.py build` under ESP-IDF 6.0.1 proves compilation only. Home column 4 rows 2–3 remain unassigned after the removed analysis tiles.
+CM5 uses V4L2 and `/dev/odk-p4-camera` without a vendor parser or status service.
+Isochronous alt 0 starts each host session at a fresh frame boundary.
+With bulk transfers, clients could start in the middle of a frame.
+`scripts/p4-camera-acceptance.sh` checks USB identity, V4L2 MJPEG and one bounded frame without storing media.
+`scripts/p4-microphone-acceptance.sh` checks the microphone separately.
+`idf.py build` with the [P4 toolchain](../../../peripherals/esp32-p4-camera/README.md#build-and-flash) verifies compilation only.
+Home column 4 rows 2–3 remain unassigned.
 
 <a id="adr-0006"></a>
 ### ADR-0006: Package-initiated reporting
@@ -191,7 +197,8 @@ The host reports unreadable, unstable or oversized samples as unavailable.
 Check results stay in the tool history. Request digests identify repeated requests.
 `finished` describes the turn outcome. `verification: not_run` means that no independent verifier ran.
 A successful command alone cannot establish test coverage.
-Mem0 OSS stores searchable Personal Agent memory.
+SAG2 searches authorized originals from Pi Durable and current owner records with local SQLite FTS5.
+The [Personal Agent memory contract](../../../integrations/personal-agent/docs/CONTRACT.md#sag2-memory) defines the storage and access rules.
 The private owner `MEMORY.md` supplies standing preferences.
 Named notes require an explicit command in the current turn.
 [Personal Agent operations](PERSONAL_AGENT_DEPLOYMENT.md) defines the control procedures.
@@ -267,7 +274,8 @@ The firmware interface is `0x1010000`.
 `packageManager` in [package.json](../package.json) pins pnpm for the local service.
 [go.mod](../go.mod) pins the Go baseline and MyGo.
 Build a native executable for each desktop target.
-Installers use `COREPACK_ENABLE_PROJECT_SPEC=1` and reject a missing package manager.
+The CM5 installer uses Corepack with `COREPACK_ENABLE_PROJECT_SPEC=1` when available.
+It also accepts standalone pnpm and checks the exact release version before installation.
 Update the declarations and lockfiles together.
 
 Post-activation smoke runs `bash scripts/verify-release.sh` directly. `pnpm run verify-release` can install dependencies inside a sealed release and caused `ERR_PNPM_CMD_SHIM_CHMOD`. A sealed release must not run a dependency pass. `tests/update-runtime-cli.test.js` guards this contract; [runtime README](../README.md) owns release operations.
@@ -394,7 +402,13 @@ Configured latitude/longitude always win. An explicit empty location disables lo
 <a id="adr-0030"></a>
 ### ADR-0030: Declare transcription provider
 
-`ODK_PERSONAL_AGENT_STT_PROVIDER` declares `openai` multipart (default) or `aliyun` DashScope JSON before file/network access. Do not infer shape from URL or include configured values in errors. OpenAI uses `ODK_PERSONAL_AGENT_STT_KEY_FILE`; Aliyun uses `ALIYUNCS_TOKEN`; no credential fallback. A declared cloud provider wins over local `ODK_STT_PORT`/bridge settings.
+`ODK_PERSONAL_AGENT_STT_PROVIDER` selects the request format before file or network access.
+The default `openai` provider uses multipart data.
+The `aliyun` provider uses DashScope JSON.
+Do not infer the format from the URL.
+Do not include configured values in errors.
+The [Personal Agent configuration](../../../integrations/personal-agent/README.md#install-and-configure) specifies the endpoint and credential for each provider.
+The providers never share credentials.
 
 Both preserve the provider text and apply only explicit language and context hints.
 Both enforce a 25,000,000-byte upload limit, a 45-second timeout, and a 64 KiB response limit.

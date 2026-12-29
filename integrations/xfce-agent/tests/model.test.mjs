@@ -8,7 +8,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Harness, MemoryStorage } from '@earendil-works/pi-durable';
-import { createVisualDecision } from '../src/model.mjs';
+import { createDesktopCoordinatorModel, createVisualDecision } from '../src/model.mjs';
 import { openDesktopRuntime } from '../src/runtime.mjs';
 import { openDesktopStore } from '../src/store.mjs';
 import { createQmpDesktopDriver, FIXTURE_GOAL } from '../src/driver.mjs';
@@ -366,17 +366,41 @@ test('the Pi model selection and its thinking map take precedence over global se
       fallback: provider,
       saved: { ...provider, api: 'openai-completions', compat: { supportsReasoningEffort: true },
         models: [{ id: 'vision/local', input: model.input, reasoning: true, maxTokens: 512,
-          thinkingLevelMap: { high: 'balanced', off: 'disabled' } }] },
+          thinkingLevelMap: { high: 'balanced', off: 'disabled' },
+          samplingParamsByThinkingLevel: { high: { model: 'vision/local', top_p: 0.9 } } }] },
     }),
   });
   await send('frame');
   assert.equal(requests.length, 1);
   assert.equal(requests[0].model, 'vision/local');
   assert.equal(requests[0].reasoning_effort, 'balanced');
+  assert.equal(requests[0].top_p, 0.9);
   assert.equal(requests[0].max_tokens ?? requests[0].max_completion_tokens, 512);
   assert.equal(records[0].provider, 'saved');
   assert.equal(await readFile(join(dirname(modelsFile), 'settings.json'), 'utf8'), JSON.stringify(settings));
 });
+
+for (const role of ['worker', 'coordinator']) {
+  test(`the desktop ${role} rejects a model override before HTTP dispatch`, async t => {
+    const { requests, records, send, modelsFile } = await offlineWorker(t, () => [propose()], {
+      settings: { defaultProvider: 'fixture', defaultModel: 'group/lite', defaultThinkingLevel: 'low' },
+      catalog: (provider, model) => ({ fixture: { ...provider, models: [model, {
+        ...model, id: 'group/lite', samplingParamsByThinkingLevel: { low: { model: model.id } },
+      }] } }),
+    });
+    if (role === 'worker') {
+      await assert.rejects(send('frame'), /Visual provider request/);
+      assert.ok(!records.some(record => record.event === 'request_dispatched'));
+    } else {
+      const { models, model, thinkingLevel } = await createDesktopCoordinatorModel({ modelsFile });
+      const response = await models.streamSimple(model, {
+        messages: [{ role: 'user', content: 'Inspect the desktop.', timestamp: 0 }],
+      }, { reasoning: thinkingLevel, maxRetries: 0 }).result();
+      assert.equal(response.stopReason, 'error');
+    }
+    assert.equal(requests.length, 0);
+  });
+}
 
 test('an explicit visual pair overrides the default and Pi clamps the chosen thinking level', async t => {
   const { requests, records, send } = await offlineWorker(t, () => [propose()], {

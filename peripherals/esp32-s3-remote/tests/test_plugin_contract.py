@@ -72,7 +72,14 @@ def test_radio_state_processing_uses_its_own_bound_buffers():
     assert 'remote_radio_init(s_serial_buffers->state_queue)' in section
 
 
+def test_remote_selects_one_partition_layout():
+    defaults = (ROOT / 'sdkconfig.defaults').read_text().splitlines()
+    layouts = [line for line in defaults if line.startswith('CONFIG_PARTITION_TABLE_') and line.endswith('=y')]
+    assert layouts == ['CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y']
+
+
 def test_remote_firmware_has_no_usb_control_path():
+    assert 'tinyusb' not in (ROOT / 'main/idf_component.yml').read_text()
     source = (ROOT / 'main/remote_control.c').read_text()
     assert 'usb_serial_jtag_read_bytes' not in source
     assert 'usb_serial_jtag_write_bytes' not in source

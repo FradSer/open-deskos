@@ -18,9 +18,14 @@ async function verifyMailReply() {
     assert.equal(proposal.nextStep, '准备面试回复')
     assert.equal(proposal.offered, true)
     assert.ok(proposal.confirmation)
+    assert.equal((await channel.call('proposal', { type: 'proposal_presented', ids: [proposal.id] })).accepted, true)
+    const presented = await wait(() => channel.snapshot().proposals?.find(
+      p => p.id === proposal.id && p.status === 'pending' && p.presented === true,
+    ), 'presented invitation', 10000)
+    assert.equal(presented.confirmation, proposal.confirmation)
     const draftStartedAt = Date.now()
     const receipt = await channel.call('proposal', {
-      type: 'proposal_respond', id: proposal.id, decision: 'accept', confirmation: proposal.confirmation,
+      type: 'proposal_respond', id: proposal.id, decision: 'accept', confirmation: presented.confirmation,
     })
     assert.equal(receipt.accepted, true)
     const completed = await wait(() => {

@@ -456,6 +456,20 @@ test('SDK timeout preserves bounded partial output and a distinct timed_out outc
   assert.match(output(result), /Command timed out/)
 })
 
+test('an earlier shell exit cannot hide a timeout waiting for inherited output', async t => {
+  const f = await fixture(t)
+  const definition = await tool(f.repo)
+  const result = await definition.execute('fixture-check', {
+    command: 'for i in {1..50}; do echo partial-output; sleep 0.04; done & exit 7', timeout: 0.6,
+  })
+  const value = evidence(result)
+  assert.equal(value.outcome, 'timed_out')
+  assert.equal(value.exitCode, null)
+  assert.equal(result.isError, true)
+  assert.match(output(result), /partial-output/)
+  assert.match(result.structuredContent.output, /shell exited with code 7/)
+})
+
 test('SDK cancellation retains streamed output and never records an exit-zero check', async t => {
   const f = await fixture(t)
   const controller = new AbortController()

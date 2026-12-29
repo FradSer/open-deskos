@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -45,7 +46,8 @@ func (d *Desk) View() {
 	cancel = c.After(time.Second, tick)
 	ui.OnCleanup(func() { cancel() })
 	var gestures *deskGestures
-	root := ui.Column().Style(whole, s.Align(s.Stretch), s.Overflow(s.Clip), d.backdrop())
+	c.Root().Style(d.backdrop())
+	root := ui.Column().Style(whole, s.Align(s.Stretch), s.Overflow(s.Clip))
 	root.OnTouch(func(t ui.Touch) {
 		if gestures != nil {
 			gestures.touch(t)
@@ -53,12 +55,12 @@ func (d *Desk) View() {
 	}).Children(func() {
 		d.toolbar()
 		ui.Show(func() bool { return d.notice.Get() != "" }, func() {
-			ui.Row().Style(row, s.PaddingX(12)).Children(func() {
+			ui.Row().Style(row, s.PaddingX(12), s.When(d.system, s.Background(s.Palette.Background))).Children(func() {
 				ui.Text(d.notice).Role(ui.RoleStatus).Style(grow, s.TextColor(s.Palette.Danger), s.MaxLines(2))
 				ui.Button("Dismiss").OnClick(func() { d.notice.Set("") })
 			})
 		})
-		ui.Row().Style(grow, s.Basis(0), s.Align(s.Stretch), s.Gap(12), s.When(d.system, s.Gap(6)), s.Padding(0, 12, 8)).Children(func() {
+		ui.Row().Style(grow, s.Basis(0), s.Align(s.Stretch), s.Gap(12), s.When(d.system, s.Gap(6), s.Background(s.Palette.Background)), s.Padding(0, 12, 8)).Children(func() {
 			ui.Show(d.showAgent, func() {
 				d.surface(ui.Column()).Style(s.Width(func() s.Length { return s.Px(d.agentWidth()) }), s.MinWidth(0), s.MinHeight(0)).Label("Personal Agent").Children(d.agent.View)
 				ui.Show(func() bool { return d.system() && d.showDesk() }, func() { ui.Divider() })
@@ -86,7 +88,7 @@ func (d *Desk) View() {
 			})
 		})
 	})
-	d.dialog()
+	d.appearancePicker()
 }
 
 func (d *Desk) compact() bool { return d.viewport.Get().Width < 914 }
@@ -104,8 +106,16 @@ func (d *Desk) agentWidth() float32 {
 	return max(338, min(w*.49, w-12-max(536, size.Height-104)))
 }
 
+// ToolbarHeight centers the host controls beside a 44-unit action.
+const ToolbarHeight = 52
+
 func (d *Desk) toolbar() {
 	c := ui.Current()
+	insets := c.TitleBar()
+	width := func() float32 {
+		bar := insets.Get()
+		return d.viewport.Get().Width - bar.Left - bar.Right
+	}
 	iconButton := func(id, label string, action func()) ui.Element {
 		return ui.Button("").Style(s.MinWidth(44), s.MinHeight(44), assets.CustomStyle(s.Padding(8))).Label(label).Tooltip(label).OnClick(action).Children(func() { d.icon(id, 22) })
 	}
@@ -129,7 +139,10 @@ func (d *Desk) toolbar() {
 		})
 	}
 	connection := func() {
-		ui.Show(func() bool { return d.status.Get() != "" && d.viewport.Get().Width > 520 }, func() {
+		// Icons have fixed touch targets. Budget the two variable-width
+		// labels in units of the host's text scale before the toolbar overflows.
+		labelWidth := func() float32 { return width() / max(1, c.Preferences().TextScale) }
+		ui.Show(func() bool { return d.status.Get() != "" && labelWidth() > 520 }, func() {
 			ui.Text(d.status).Style(line, iconLabel(0), muted).Role(ui.RoleStatus)
 		})
 		ui.Show(func() bool { return d.status.Get() == "Service unavailable" && d.Retry != nil }, func() {
@@ -140,7 +153,7 @@ func (d *Desk) toolbar() {
 				d.status.Set("Connecting")
 				d.Retry()
 			}
-			ui.Show(func() bool { return d.viewport.Get().Width > 720 }, func() {
+			ui.Show(func() bool { return labelWidth() > 720 }, func() {
 				ui.Button("Reconnect").Style(s.MinHeight(44)).OnClick(retry)
 			}, func() { iconButton("refresh", "Reconnect", retry) })
 		})
@@ -152,7 +165,7 @@ func (d *Desk) toolbar() {
 			})
 		}
 		ui.Show(func() bool {
-			return !d.Mobile && !d.disabled.Get()["odk.status.pi-sessions"] && d.viewport.Get().Width > 680
+			return !d.Mobile && !d.disabled.Get()["odk.status.pi-sessions"] && width() > 680
 		}, func() {
 			ui.Button("").Label("Find Agent Sessions").Tooltip("Agent Sessions").OnClick(func() {
 				if d.app.Peek() == "" {
@@ -172,30 +185,35 @@ func (d *Desk) toolbar() {
 			})
 		})
 		ui.Show(func() bool { return d.gamepad.Get() && !d.disabled.Get()["odk.status.gamepad"] }, func() {
-			d.icon("device-gamepad-2", 22).Label("Gamepad connected")
+			d.drawIcon("device-gamepad-2", "Gamepad connected", 22, s.Palette.Text)
 		})
-		ui.Show(func() bool { return !d.disabled.Get()["odk.status.connection"] && d.viewport.Get().Width > 460 }, func() {
+		ui.Show(func() bool { return !d.disabled.Get()["odk.status.connection"] && width() > 460 }, func() {
 			ui.DynamicOn(d.netAvailable.Get, func(up bool) {
 				if up {
-					d.icon("wifi", 20).Label("Network connected")
+					d.drawIcon("wifi", "Network connected", 20, s.Palette.Text)
 				} else {
-					d.icon("wifi-off", 20).Label("Network unavailable")
+					d.drawIcon("wifi-off", "Network unavailable", 20, s.Palette.Text)
 				}
 			})
 		})
 		ui.Show(func() bool {
-			return !d.disabled.Get()["odk.status.peripherals"] && !d.Mobile && d.viewport.Get().Width > 420
+			return !d.disabled.Get()["odk.status.peripherals"] && !d.Mobile && width() > 420
 		}, d.peripheralsButton)
 		if !d.Mobile {
 			iconButton("apps", "Built-in views", func() { d.open("app-manager") })
 		}
-		iconButton("settings", "Appearance", func() { d.picker.Set(true) })
+		settings := iconButton("settings", "Appearance", func() { d.picker.Set(true) })
+		if !d.Mobile {
+			settings.ContextMenu(d.appearanceMenu)
+		}
 	}
 	if !d.Mobile {
-		ui.Toolbar(func() {
+		toolbar := ui.Toolbar(func() {
 			navigation()
-			ui.Show(func() bool { return !d.compact() }, func() {
-				ui.Text("Open DeskOS").Style(label(d.heading()))
+			ui.Show(func() bool { return !d.compact() && (d.TitleBar != mygo.TitleBarDefault || !d.system()) }, func() {
+				ui.Text("Open DeskOS").Style(label(d.heading()), s.When(func() bool {
+					return d.TitleBar == mygo.TitleBarHiddenInset && d.system()
+				}, s.FontWeight(s.Semibold)))
 			})
 			connection()
 			ui.Spacer()
@@ -203,10 +221,20 @@ func (d *Desk) toolbar() {
 				ui.Show(d.Development, func() { ui.Text("Development").Style(line, iconLabel(0), muted, s.MaxWidth(100)) })
 			}
 			actions()
-			ui.Show(func() bool { return !d.disabled.Get()["odk.status.clock"] && d.viewport.Get().Width > 390 }, func() {
+			ui.Show(func() bool { return !d.disabled.Get()["odk.status.clock"] && width() > 390 }, func() {
 				ui.Text(func() string { return d.now.Get().Format("15:04") }).Style(label(d.numeral()))
 			})
-		}).Label("Desk controls").Style(s.Width(s.Fill), s.MinHeight(52), s.PaddingX(12))
+		}).Label("Desk controls").Style(s.Width(s.Fill), s.MinHeight(ToolbarHeight), s.PaddingX(12))
+		if d.TitleBar == mygo.TitleBarHiddenInset {
+			toolbar.DragWindow().Style(s.Dynamic(func() s.Attr {
+				bar := insets.Get()
+				padding := float32(12)
+				if width() < 320 {
+					padding = 8
+				}
+				return s.Of(s.MinHeight(max(ToolbarHeight, bar.Height)), s.PaddingLeft(bar.Left+padding), s.PaddingRight(bar.Right+padding))
+			}))
+		}
 		return
 	}
 	ui.DynamicOn(func() bool { return d.Development != nil && d.Development() }, func(development bool) {

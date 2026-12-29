@@ -1,43 +1,88 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { constants, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
-// A synthetic provider fixture, independent of the operator's selected model,
-// extension packages, saved sessions, skills and desk connections.
-const provider = 'qwen-token-plan-cn'
-const model = 'qwen3.8-flash'
-const endpoint = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+const defaults = { provider: 'qwen-token-plan-cn', model: 'qwen3.8-flash', thinking: 'off',
+  endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
 const limits = { child: 5, direct: 1, room: 1, hosted: 5, gateway: 2 }
 const directMarker = 'DM_AMBER'
 
-async function isolate() {
-  if (!process.env.DASHSCOPE_API_KEY) throw Error('credential')
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-delegate-')))
+// Read the two declarations before Pi starts. Never pass the operator's directory
+// or its extensions, credentials store, model overrides or command settings to Pi.
+async function configuredModel() {
+  const dir = process.env.PI_CODING_AGENT_DIR
+  const owned = info => !process.getuid || (info.uid === process.getuid() && !(info.mode & 0o077))
+  const directory = await lstat(dir)
+  if (!directory.isDirectory() || !owned(directory)) throw Error('private directory')
+  async function read(file) {
+    const handle = await open(join(dir, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const info = await handle.stat()
+      if (!info.isFile() || !owned(info) || info.size > 256 * 1024) throw Error('private file')
+      return JSON.parse(await handle.readFile('utf8'))
+    } finally { await handle.close() }
+  }
+  const { defaultProvider: provider, defaultModel: model, defaultThinkingLevel, modelThinkingLevels } = await read('settings.json')
+  const { providers } = await read('models.json')
+  const source = providers[provider]
+  const selected = source?.models?.[0]
+  if (Object.keys(providers).length !== 1 || !Object.hasOwn(providers, provider)
+    || !Array.isArray(source.models) || source.models.length !== 1 || selected?.id !== model
+    || typeof provider !== 'string' || !/^[\w.:-]{1,128}$/u.test(provider)
+    || typeof model !== 'string' || !/^[\w./:+-]{1,255}$/u.test(model)
+    || (selected.type ?? 'chat') !== 'chat' || source.api !== 'openai-completions' || (selected.api ?? source.api) !== source.api
+    || (selected.baseUrl ?? source.baseUrl) !== source.baseUrl || selected.apiKey !== undefined
+    || source.headers !== undefined || selected.headers !== undefined || source.oauth !== undefined
+    || typeof source.apiKey !== 'string' || !source.apiKey || /^!|[$\s]/u.test(source.apiKey)
+    || provider.includes(source.apiKey) || model.includes(source.apiKey)) throw Error('model selection')
+  const url = new URL(source.baseUrl)
+  const local = url.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  if ((!local && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) throw Error('endpoint')
+  const endpoint = url.href.replace(/\/+$/u, '')
+  const { reasoning, thinkingLevelMap, input, contextWindow, maxTokens, cost, compat } = selected
+  const definition = { api: source.api, apiKey: source.apiKey, baseUrl: endpoint, compat: source.compat,
+    models: [{ id: model, reasoning, thinkingLevelMap, input, contextWindow, maxTokens, cost, compat }] }
+  const thinking = modelThinkingLevels?.[`${provider}/${model}`] ?? defaultThinkingLevel
+  return { provider, model, endpoint, thinking, definition }
+}
+
+// Both the in-process runtime and the native Pi RPC child must stay on the declared route.
+function pinRequests({ endpoint, model }) {
+  const send = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const url = input instanceof Request ? input.url : String(input)
+    if (url !== endpoint + '/chat/completions' || JSON.parse(init.body).model !== model) throw Error('unexpected model request')
+    return send(input, { ...init, redirect: 'error' })
+  }
+}
+
+async function isolate(root, { provider, model, endpoint, thinking, definition }) {
+  if (!definition && !process.env.DASHSCOPE_API_KEY) throw Error('credential')
   const agent = join(root, 'agent')
   for (const key of Object.keys(process.env)) {
-    if (!['PATH', 'SystemRoot', 'LANG', 'DASHSCOPE_API_KEY'].includes(key)) delete process.env[key]
+    if (!['PATH', 'SystemRoot', 'LANG'].includes(key) && (definition || key !== 'DASHSCOPE_API_KEY')) delete process.env[key]
   }
   Object.assign(process.env, { HOME: root, USERPROFILE: root, PI_CODING_AGENT_DIR: agent, TMPDIR: root,
     TEMP: root, TMP: root, PI_OFFLINE: '1' })
   const project = join(root, 'project')
   await mkdir(project)
   process.chdir(project)
-  await mkdir(agent)
+  await mkdir(agent, { mode: 0o700 })
   const save = (file, data) => writeFile(join(agent, file), JSON.stringify(data), { mode: 0o600 })
   // The native gateway protects Pi settings from writes. Pi must not have
   // to create a missing credential store during its first auth check.
   await save('auth.json', {})
-  await save('models.json', { providers: { [provider]: { apiKey: '$DASHSCOPE_API_KEY', baseUrl: endpoint } } })
-  await save('settings.json', { defaultProvider: provider, defaultModel: model, defaultThinkingLevel: 'off',
+  await save('models.json', { providers: { [provider]: definition ?? { apiKey: '$DASHSCOPE_API_KEY', baseUrl: endpoint } } })
+  await save('settings.json', { defaultProvider: provider, defaultModel: model, defaultThinkingLevel: thinking,
     defaultTools: [], retry: { enabled: false }, compaction: { enabled: false }, cacheWarming: 'off' })
-  return { root, project }
+  return { root, project, provider, model, endpoint, configured: !!definition }
 }
 
-async function runtime(probe, signal) {
+async function runtime(probe, { signal, provider, model, endpoint }) {
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
   const { projectModelMethods } = await import('../src/durable-model.mjs')
   const { withOpenDeskOSClient } = await import('../src/model-client-identity.mjs')
@@ -86,13 +131,14 @@ async function until(read, signal) {
   }
 }
 
-async function agentCase({ root, signal }, probe) {
+async function agentCase(context, probe) {
+  const { root, signal, provider, model } = context
   const { createPersonalAgent } = await import('../src/agent.mjs')
   const { createDurableAgentSession } = await import('../src/durable-agent-session.mjs')
   const agent = await createPersonalAgent({ stateDir: join(root, 'state'), env: {}, signal,
     model: provider + '/' + model, personal: { profile: 'personal', skillPaths: [], memoryFile: join(root, 'notes.json'),
       agentPlugins: { enabled: ['subagents'] } } }, {
-    createRuntime: () => runtime(probe, signal),
+    createRuntime: () => runtime(probe, context),
     // The Code Mode sandbox can evaluate synthetic arithmetic, with no calls
     // into the host. Rooms use their ordinary tool-free session.
     createSession: options => createDurableAgentSession({ ...options, customTools: [] }),
@@ -160,7 +206,8 @@ async function childCase(tasks, probe, signal) {
   assert.equal(probe.calls.at(-1).steered, false)
 }
 
-async function hostedCase({ root, project, signal }, probe) {
+async function hostedCase(context, probe) {
+  const { root, project, signal, provider, model } = context
   const { createTaskService } = await import('../src/task-service.mjs')
   const { createHostedSession, readHostedHistory } = await import('../src/task-agent.mjs')
   const taskId = randomUUID()
@@ -170,7 +217,7 @@ async function hostedCase({ root, project, signal }, probe) {
     roots: [project], model: provider + '/' + model }, {
     createSession(input) {
       sessions++
-      return createHostedSession(input, { createRuntime: () => runtime(probe, signal) })
+      return createHostedSession(input, { createRuntime: () => runtime(probe, context) })
     },
     readHistory: readHostedHistory,
   })
@@ -216,7 +263,7 @@ async function hostedCase({ root, project, signal }, probe) {
   } finally { await service.close() }
 }
 
-async function gatewayCase({ root, project, signal }, probe) {
+async function gatewayCase({ root, project, signal, provider, model, configured }, probe) {
   const { startGatewayServer } = await import('../../agent-gateway/src/server.cjs')
   const { gatewayRequest } = await import('../../agent-gateway/src/client.cjs')
   const cli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@earendil-works/pi-coding-agent')))
@@ -224,6 +271,7 @@ async function gatewayCase({ root, project, signal }, probe) {
   const sessions = join(stateDirectory, 'native', 'pi', 'sessions')
   const args = [cli, '--offline', '--mode', 'rpc', '--no-tools', '--no-extensions', '--no-skills',
     '--no-context-files', '--no-prompt-templates', '--session-dir', sessions, '--provider', provider, '--model', model]
+  if (configured) args.unshift('--import', import.meta.url + '?native')
   const server = await startGatewayServer({ stateDirectory, providers: { pi: { command: process.execPath, args } },
     inventory: { scan: async () => ({ sessions: [], providers: [] }) }, authorizeProject: path => path === project })
   const sessionId = randomUUID()
@@ -272,12 +320,15 @@ async function gatewayCase({ root, project, signal }, probe) {
   } finally { await server.close() }
 }
 
-async function run(cases) {
+async function run(cases, configured) {
   const cwd = process.cwd()
-  const context = await isolate()
+  const selection = configured ? await configuredModel() : defaults
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-delegate-')))
   try {
+    const context = await isolate(root, selection)
+    if (configured) pinRequests(context)
     for (const name of cases) {
-      const probe = { name, model, calls: [], passed: false }
+      const probe = { name, model: context.model, provider: context.provider, calls: [], passed: false }
       const signal = AbortSignal.timeout(90000)
       try {
         const check = name === 'hosted' ? hostedCase : name === 'gateway' ? gatewayCase : agentCase
@@ -291,17 +342,21 @@ async function run(cases) {
       } finally { console.log(JSON.stringify(probe)) }
       if (!probe.passed) break
     }
-  } finally { process.chdir(cwd); await rm(context.root, { recursive: true, force: true }) }
+  } finally { process.chdir(cwd); await rm(root, { recursive: true, force: true }) }
 }
 
 const [mode, ...names] = process.argv.slice(2)
+const configured = mode === '--live' && names[0] === '--configured'
+if (configured) names.shift()
 const cases = names.length ? names : Object.keys(limits)
-if (!['--live', '--plan'].includes(mode) || cases.some(name => !Object.hasOwn(limits, name)) || new Set(cases).size !== cases.length) {
-  console.error('Usage: node scripts/test-delegation-live.mjs --plan | --live [child direct room hosted gateway]')
+if (new URL(import.meta.url).search === '?native') {
+  pinRequests(await configuredModel())
+} else if (!['--live', '--plan'].includes(mode) || cases.some(name => !Object.hasOwn(limits, name)) || new Set(cases).size !== cases.length) {
+  console.error('Usage: node scripts/test-delegation-live.mjs --plan | --live [--configured] [child direct room hosted gateway]')
   process.exitCode = 1
 } else if (mode === '--plan') {
-  console.log(JSON.stringify({ synthetic: true, model, cases, maxRequests: cases.reduce((n, name) => n + limits[name], 0) }))
+  console.log(JSON.stringify({ synthetic: true, model: defaults.model, cases, maxRequests: cases.reduce((n, name) => n + limits[name], 0) }))
 } else {
-  try { await run(cases) }
+  try { await run(cases, configured) }
   catch { console.error('Could not prepare or clean the isolated live check.'); process.exitCode = 1 }
 }

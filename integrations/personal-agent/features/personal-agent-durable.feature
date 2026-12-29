@@ -1,4 +1,63 @@
 Feature: Personal Agent uses the current Pi Durable Harness
+  Scenario: Repeated owner questions cannot hide a prior reply
+    Given many owner statements match a search and one prior assistant reply also matches
+    When the result limit allows more than one statement
+    Then the best owner statement keeps priority
+    And the results also include the matching reply with its original speaker
+
+  Scenario: A verified note change replaces earlier tool evidence in the same request
+    Given the owner requests an exact change to a named note
+    When the model reads the old value and then updates or forgets the note
+    Then the model receives the verified operation receipt without the earlier tool exchange
+    And the final step has no tools or old note text
+    And the same conditions apply when Code Mode combines the read and write
+
+  Scenario: A concurrent correction takes priority over an older note command
+    Given the model has received the owner's current notes
+    When a different writer changes the target before the model requests the write
+    Then the resident rejects the superseded edit or deletion
+    And the other writer's current note remains intact
+    And the conflict notice contains no prior note text or tool output
+
+  Scenario: A note withdrawal stops a pending inventory read
+    Given the current inventory includes a named note
+    When a different writer removes it while the model requests a search
+    Then the host stops the request before another model step can quote the note
+    And the display receives no intermediate answer with the old value
+
+  Scenario: An explicit notebook read has one inventory per request
+    Given the model sees the initial notebook even when it is empty
+    When another writer adds a note before a full read or a search
+    Then the resident stops that request without disclosing the new note
+    And the next request can read the new note
+
+  Scenario: A private tool round cannot become a public reply
+    Given the current request uses a note, a lesson, a Markdown preference or conversation history
+    When the model quotes a private value in a draft or an ordinary tool call
+    Then only the validated final reply can reach the display
+    And the next request and compaction exclude the tool exchange after restart
+    When the owner withdraws the evidence during the final model call
+    Then the agent discards the unverified answer
+
+  Scenario: A reset falls outside the journal window during a history request
+    Given the oldest visible event is a reset and the selected sources are newer
+    When the current request moves that reset outside the window
+    Then the same sources remain available without reading more pages
+    And a new reset still invalidates the request
+
+  Scenario: Cancellation interrupts a large history lookup
+    Given the authorized conversation contains many long original statements
+    When the owner cancels while SAG2 builds the lookup index
+    Then the resident stops before it sends a preview
+    And a later request can search its own sources
+
+  Scenario: Cancellation cannot truncate a local project edit
+    Given a Pi execution target contains a local project file
+    When the owner cancels before Pi opens the file for writing
+    Then the original file remains intact
+    When the owner cancels after Pi starts replacing its contents
+    Then the file contains the complete replacement
+
   Scenario: Delegation keeps the agreed step budget for a continuation
     Given the parent can assign 10 to 500 steps with a default of 100
     When the parent resumes an inactive assignment
@@ -255,7 +314,7 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And construction does not accept host keys or install a remote service
 
   Scenario: Remote execution uses authenticated SSH without accepting host keys
-    Given a loopback SSH fixture with generated client and host keys
+    Given the loopback SSH fixture uses the pinned AsyncSSH release with generated client and host keys
     And its SSH configuration requests forwarding of a client-only environment value
     When Durable reads through an explicitly connected RemoteExecutionEnv
     Then the real SSH transport returns the selected target's file and process results
@@ -306,6 +365,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the current turn can still use tool results before it ends
     And the resident does not change the stored journal
 
+  Scenario: Withdrawal stops a handoff before the child starts
+    Given the parent received a private note for the current turn
+    When the owner withdraws the note while the parent generates a delegation
+    Then neither a direct call nor Code Mode can pass that text to a child
+    And the host creates no task for that delegation
+
   Scenario: A summary cannot restore earlier private tools
     Given Pi selects a range with a private tool exchange for compaction
     When the summary model reads the source
@@ -324,17 +389,30 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Then the model retains the script result
     And a script with any private result stays in the original turn
 
+  Scenario: The live unavailable case tests a blocked database path
+    Given the synthetic resident cannot open its SAG2 file
+    When the model selects a notebook read
+    Then the resident grants no notebook tool
+    And the model reports that the note is unavailable
+
   Scenario: An unavailable memory store cannot answer for the model
-    Given the owner has disabled Mem0 and the bot has a previous conversation
-    When the model selects a saved note or a history search
+    Given the saved note store is unavailable and the bot has a previous conversation
+    When the model selects a saved note operation
     Then Pi receives the new request and the unavailable state in one isolated turn
     And Pi cannot read or change the disabled store
     And the bot displays the model response in the owner's language
     And the next tool selection has no copy of the private request
 
+  Scenario: An unavailable note store does not hide authorized conversation history
+    Given the owner has a completed exchange in Durable and the note store is unavailable
+    When the owner asks for a detail from that conversation
+    Then only the personal owner session can search the original exchange
+    And the request cannot use the unavailable note store
+    And a session without a journal reader cannot offer history search
+
   Scenario: The initial history search fails after tool selection
     Given the resident selected conversation history for a question
-    When Mem0 cannot return the initial preview
+    When Durable cannot return the current conversation
     Then the model receives the question and the unavailable state without tools
     And a new owner question can search again
 
@@ -405,13 +483,13 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Given the notes and experience stores need time to start
     When retrieval exceeds the query rewrite budget
     Then the host accepts results within the 30 second retrieval deadline
-    And an empty scope does not send a query for embedding
+    And an empty scope returns no evidence
 
-  Scenario: A cancelled memory search preserves other work
-    Given a caller cancels a search while Mem0 runs
-    When the synchronous operation returns
-    Then the worker suppresses the duplicate response
-    And the next read can use the same worker
+  Scenario: A cancelled history search returns no private evidence
+    Given Durable is reading a conversation
+    When the owner cancels the request before the read completes
+    Then the model receives no result from that read
+    And another request can read the same conversation
 
   Scenario: Each request retrieves reference material once
     Given the model makes several tool calls for one request
@@ -431,6 +509,13 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Then the final snapshot and completion checker receive only that answer
     And the initial description is available only when no final text follows the tools
     And failed attempts and tool results never supply answer text
+
+  Scenario: A Pi response includes progress and a final answer in one generation
+    Given Pi marks one text part as commentary and a later part as the final answer
+    When the resident displays, saves and verifies the reply
+    Then the final reply excludes the marked progress
+    And all final text stays intact even when the model repeats a value
+    And a missing or unknown phase cannot erase unmarked text
 
   Scenario: A final generation replaces all progress from earlier tool messages
     Given a tool message contains visible text after its tool call
@@ -484,19 +569,40 @@ Feature: Personal Agent uses the current Pi Durable Harness
     When the model returns a complete answer after the search
     Then the scorer reports an exact reference match or asks for review of different wording
 
-  Scenario: Mem0 sends batches that fit the selected embedding endpoint
-    Given the operator configures a maximum of ten texts per request
-    When Mem0 indexes or searches more than ten texts
-    Then every request stays within that limit and preserves the order and action
-    And the default configuration keeps the original SDK method
-    And an invalid limit stops initialization before any provider call
+  Scenario: Rank bounded passages from authorized conversation turns
+    Given the current Durable conversation contains completed exchanges
+    When the owner asks about an earlier event
+    Then SAG2 ranks adjacent statements from one dated source in the same session
+    And the results exclude an unrelated turn even when it follows immediately
+    And each passage has at most eight statements and 1100 characters
+    And each result retains its exact words, source, role and observation date
+    And the reader excludes tool output, private turns, note commands and sensitive content
+    And the reader can find text near the end of a long statement
 
-  Scenario: The extraction endpoint needs an explicit thinking setting
-    Given an operator disables thinking for the OpenAI-compatible Mem0 extraction provider
-    When the worker sends a long conversation for extraction
-    Then it includes that boolean on extraction requests only
-    And no other model or embedding request inherits the setting
-    And missing configuration keeps the native SDK request unchanged
+  Scenario: Limit the evidence from each history request
+    Given the conversation has more than 16 relevant statements
+    When the model receives the first preview
+    Then the preview has at most 16 statements and 31 KiB
+    And each of two follow-up searches returns at most 4 KiB
+    And the reader charges all role labels and separators to the shared 32 KiB limit
+
+  Scenario: Recheck each source before displaying it again
+    Given the model has a history preview or a search result
+    When the resident removes or changes the source or resets the conversation
+    Then the old request cannot disclose that evidence again
+    And a new request can search only the latest authorized statements
+
+  Scenario: A pending history search cannot cross into a later request
+    Given the previous request has a pending history search
+    When that request ends before the journal read returns
+    Then the old search cannot disclose a result to the new request
+
+  Scenario: Evaluate the same history reader with public sessions
+    Given a public dataset contains dated sessions and reference answers
+    When the operator selects a question without an answer model
+    Then the reader ranks original statements locally without a model request
+    And it uses reference labels only to measure source coverage after retrieval
+    And it verifies note replacement, deletion and restart in a separate temporary store
 
   Scenario: Each owner submission uses the current local clock
     Given the resident can remain open across a change of date

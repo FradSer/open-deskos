@@ -1,4 +1,10 @@
 Feature: Personal Agent owns a bounded plugin runtime
+  Scenario: Two writers compete for the last active lesson slot
+    Given two connections to the same full lesson inventory with one free active slot
+    When both connections add or restore a lesson
+    Then exactly one change succeeds
+    And the inventory stays valid
+
   Scenario: Conversation does not claim task verification
     Given a turn invokes no tools and completion is enabled
     When the Agent answers without an execution request
@@ -34,7 +40,8 @@ Feature: Personal Agent owns a bounded plugin runtime
     When the resident restarts and receives another owner request
     Then the actual Durable model request contains that private note as reference data
     And later updates and deletion change the next request's memory block
-    And Mem0 keeps learned experience in a separate scope
+    And the confirmation step gets the result without the notebook or earlier tools
+    And SAG2 keeps learned experience in a separate scope
 
   Scenario: Native Pi extensions cannot enter the Personal Agent
     Given an operator selects Personal Agent plugins
@@ -49,6 +56,15 @@ Feature: Personal Agent owns a bounded plugin runtime
     And a read-only tool retrieves the complete selected entry
     And Code Mode receives declared structured search and read results
     And experience supplies neither current observations nor action authorization
+
+  Scenario: Only the lessons shown to the model affect a reply
+    Given an experience query returns lessons for different profiles
+    When the resident builds an index, lists a page or reads one lesson
+    Then it tracks only the authorized entries in that result
+    And an availability check or a cancelled lookup does not track a lesson
+    When the operator withdraws an unrelated lesson during generation
+    Then the resident can deliver the reply
+    But withdrawal of a disclosed lesson still blocks delivery
 
   Scenario: Procedural learning uses only verified host check facts
     Given an eligible hosted check and a turn with private note context
@@ -118,7 +134,7 @@ Feature: Personal Agent owns a bounded plugin runtime
 
   Scenario: Learning uses only a verified completed task
     Given Hosted Pi verification passed with exact successful check citations
-    When Mem0 extracts a reusable lesson
+    When SAG2 records the verified observation with its source receipt
     Then each lesson carries the source locator for its verified check
     And raw commands, output, summaries, notes, and task paths are absent from learning input
     And ordinary tool receipts cannot declare their own eligibility
@@ -165,8 +181,10 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given the owner delegates different tasks to child agents
     When a temporary child or a saved identity runs
     Then each child has a separate conversation and explicit capability set
-    And temporary children have no durable identity memory
+    And temporary children have no durable identity memory or access to saved notes
     And saved identities preserve their identity and experience across restarts
+    And a saved bot can read notes only from its own home
+    And the owner notebook cannot enter a direct bot or room request
     And a running saved child displays its avatar in the conversation
 
   Scenario: Inspect tool selection without executing an owner request
@@ -211,16 +229,43 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then it checks one real saved report execution and completion
     And the report identifies the setup as a host fixture
 
+  Scenario: The verifier uses a reproducible Node image
+    Given a targeted check without a custom image
+    When the runner starts Docker
+    Then it selects the Node 26 image by digest
+    And a core check still uses the isolated local SAG2 database
+
+  Scenario: The isolated runner keeps the selected Pi thinking level
+    Given a host default and a model-specific thinking level
+    When the owner runs a live check
+    Then Pi resolves the selected model's supported level
+    And the container receives that level without the rest of the host settings
+
   Scenario: The live runner rejects retired experiment options
     Given the owner supplies a retired learning mode or continuation option
     When the live runner parses the command
     Then it reports invalid usage before reading credentials or starting a container
 
   Scenario: Provider health is a bounded non-mutating diagnostic
-    Given an explicit targeted provider-health run
+    Given an explicit targeted provider-health run with Jev enabled
     When the runner sends fixed synthetic input without tools to each provider
     Then it records one generation request and one Jev judgment without response text
+    And the plan and report limit the diagnostic to at most two requests
+    And a response other than READY or a choice other than ready fails the corresponding check
     And it claims only provider health and no task or deployment acceptance
+
+  Scenario: A provider cannot change the selected model during live verification
+    Given Pi has sampling parameters for a supported generation provider
+    When the final payload requests a different model or gives tools to a health probe
+    Then the verifier rejects the request before dispatch or budget reservation
+    And normal tool calls and independent Jev requests remain available
+
+  Scenario: Check generation and judgment on the same model when Jev is disabled
+    Given the operator sets ODK_JEV_PROVIDER to disabled for targeted provider-health
+    When the runner checks the fixed response and the synthetic choice
+    Then the selected Pi model makes both requests with no tools
+    And the worker receives no Jev credential
+    And the report identifies model judgment without claiming Jev coverage
 
   Scenario: External failure policy preserves operation and provider boundaries
     Given a failed operation with its provider and counted request metadata
@@ -247,6 +292,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the report records the effective timeout
     And invalid timeouts fail before request dispatch
     And task quality checks and the overall deadline remain unchanged
+
+  Scenario: Resident and proactive checks keep the selected plugin timeout
+    Given the host sets ODK_JEV_PROVIDER to disabled
+    And the host sets ODK_AGENT_PLUGIN_TIMEOUT_MS to 180000
+    When the resident and proactive checks use the selected model for judgment
+    Then both checks pass that timeout to the Bot and record it
+    And an invalid timeout stops the check before a model request
 
   Scenario: Live delegation accepts one exact fresh child turn
     Given a saved child completed an earlier task before restart
@@ -493,6 +545,14 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the host identifies the citation with the conflicting scope
     And the answer still needs review until the verifier checks the actual derivation
 
+  Scenario: A verifier cites the source and computation for one requested result
+    Given the child used several tools to produce one requested result
+    When the host asks the verifier to check that result
+    Then the verifier checks each requested outcome once
+    And it copies a short continuous phrase from one line of each necessary receipt
+    And the host rejects a paraphrase even if another citation proves the correct number
+    And the correction cannot add private text to the instructions
+
   Scenario: An observation requires evidence from the source
     Given successful observation receipts without a computation
     When the verifier checks the reported value
@@ -505,6 +565,19 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the parent can cite the child result for the requested handoff
     And an active or unverified child cannot prove a completed handoff
     And acceptance checks the exact answer and verification of both participants
+
+  Scenario: The host identifies the worker that performed an assignment
+    Given the parent selects a temporary worker for a calculation
+    When the worker checks its output
+    Then the verifier receives the actual worker type from the host
+    And the parent checks worker selection and the matching handoff
+    And only cited evidence can establish the calculation
+
+  Scenario: An unverified handoff cannot repeat an answer in the review notice
+    Given a foreground child has no verified result
+    And the verifier quotes the requested result in an unresolved check
+    When the parent reports that the result requires review
+    Then the notice excludes the quoted answer and the task stays unverified
 
   Scenario: Each foreground task requires its own result
     Given the host admitted a foreground task and the wait expired

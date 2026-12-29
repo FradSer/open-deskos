@@ -14,7 +14,7 @@ An edit requires the current Intent revision.
 The YAML file uses schema version 2 and contains an `entries` sequence.
 Each entry has an ID, a revision, an enabled state, and the original request in `ownerText`.
 The `when` field records the time window or context trigger.
-The `if` field records the condition, typed `inputs`, and named Mem0 note keys.
+The `if` field records the condition, typed `inputs`, and named note keys.
 An `odk-data` input specifies a reading ID and selected fields.
 A `service` input specifies the connector, selection, and verified binding.
 The `then` field records the suggestion goal and any read-only preview parameters.
@@ -59,11 +59,11 @@ Each Intent revision permits at most one discovery occurrence per local day.
 
 Code first checks the window.
 The [condition judgment](CONTRACT.md#saved-intent-judgments) returns one of `satisfied`, `unsatisfied`, or `unknown`.
-The host reads only the named Mem0 notes that the rule selects.
+The host reads only the named notes that the rule selects.
 The host also limits current observations to the selected Open DeskOS Data fields.
 Owner `MEMORY.md` and conversation recall belong to the resident conversation.
 Notes supply reference context. The host requires current evidence and authorization separately.
-The owner can save and run a rule without note references while Mem0 is unavailable.
+The owner can save and run a rule without note references while the SAG2 database is unavailable.
 If a required note read fails, the condition stays unknown.
 A ride can reference named company, gym, and city notes.
 The runtime resolves those current note values before actual discovery.

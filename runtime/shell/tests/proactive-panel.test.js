@@ -28,6 +28,31 @@ test('the acceptance driver accepts exactly one explicit mode', () => {
   }
 })
 
+test('routine acceptance checks the complete SAG2 notebook even if a legacy file is empty', async t => {
+  const { integrationURL } = require('./helpers/repo-root')
+  const { createSAG2 } = await import(integrationURL('personal-agent/src/sag2.mjs'))
+  const { protectProactivePath } = await import(integrationURL('personal-agent/src/proactive-private.mjs'))
+  const { assertRoutineNotes } = require('./helpers/routine-notes')
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'odk-routine-notes-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  protectProactivePath(root)
+  const stateDir = path.join(root, 'state', 'odk-personal-agent')
+  fs.writeFileSync(path.join(root, 'memory.json'), '{}', { mode: 0o600 })
+  await assert.rejects(assertRoutineNotes(stateDir, {}), /ENOENT/)
+  assert.equal(fs.existsSync(path.join(stateDir, 'personal-agent', 'sag2.sqlite')), false)
+  const db = createSAG2({ stateDir })
+  try {
+    const notes = db.scope(stateDir, 'notes')
+    db.scope(stateDir, 'feedback').put('unrelated', 'not a note')
+    await assertRoutineNotes(stateDir, {})
+    notes.put('walk', 'enabled')
+    await assert.rejects(assertRoutineNotes(stateDir, {}), /Unexpected SAG2 notes/)
+    await assertRoutineNotes(stateDir, { walk: 'enabled' })
+    notes.put('other', 'unexpected')
+    await assert.rejects(assertRoutineNotes(stateDir, { walk: 'enabled' }), /Unexpected SAG2 notes/)
+  } finally { db.close() }
+})
+
 test('actual service, private socket and Shell client refresh a restored legacy ride preview', { timeout: 10000 }, async t => {
   const { integrationURL } = require('./helpers/repo-root')
   const { tmpdir } = require('node:os')

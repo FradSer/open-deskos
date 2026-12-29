@@ -1,4 +1,4 @@
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
@@ -27,7 +27,7 @@ function watch(store, privateSources, inputs, now = timestamp) {
   return new ProactiveWatch({ config: ownerConfig(), privateSources, now: () => now, read: async () => { throw Error('No public reads') },
     publish() {}, save: async () => {}, execute: async () => { throw Error('No action replay') },
     canExecute: () => false, loadState: store.load, saveState: store.save, feedbackMemoryEnabled: true,
-    feedbackStore: fixtureMem0({ beforePut: input => inputs.push(input) }).scope('owner', 'feedback'),
+    feedbackStore: fixtureSAG2({ beforePut: input => inputs.push(input) }).scope('owner', 'feedback'),
     generate: async ({ topics }) => ({ suggestions: topics.map(topic => ({ topicId: topic.id, key: 'notification',
       advice: '先确认这次发布是否由本人操作。', actionId: 'review', evidenceIds: topic.evidence.map(e => e.id) })) }),
   })
@@ -40,7 +40,7 @@ for (const change of ['process-only', 'account', 'binding', 'revision']) {
   test(`real private checkpoint restart preserves feedback authority (${change})`, async t => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-private-feedback-restart-')))
     t.after(() => rm(dir, { recursive: true, force: true }))
-    const store = proposalStateStore(join(dir, 'state.json')), firstInputs = []
+    const store = proposalStateStore(join(dir, 'private', 'state.json')), firstInputs = []
     const first = watch(store, port(), firstInputs)
     await first.tick()
     const proposal = first.list()[0]

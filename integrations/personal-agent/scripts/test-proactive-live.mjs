@@ -1,3 +1,4 @@
+import { checkedLivePayload } from '../tests/helpers/agent-live-contract.mjs'
 // Live Pi acceptance with a private, temporary resident and synthetic source ports.
 // No microphone, real connector, owner file or execution tool is available here.
 import assert from 'node:assert/strict'
@@ -9,6 +10,8 @@ import { join } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { createGmailTools } from '../../gmail/src/index.mjs'
 import { createPersonalAgent } from '../src/agent.mjs'
+import { generationDeadlineMs } from '../src/alma/isolated-generation.mjs'
+import { createIntentJudge } from '../src/intent-judgment.mjs'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { projectModelMethods } from '../src/durable-model.mjs'
 import { withOpenDeskOSClient } from '../src/model-client-identity.mjs'
@@ -38,13 +41,16 @@ if (!args.includes('--run') || args.some(arg => arg !== '--run' && (corpus ? arg
   process.exit(args.length ? 1 : 0)
 }
 const selected = args.filter(arg => arg.startsWith('--scenario=')).map(arg => arg.slice(11))
+const pluginTimeoutMs = generationDeadlineMs(process.env.ODK_AGENT_PLUGIN_TIMEOUT_MS, 'plugin')
 const output = process.env.ODK_PROACTIVE_LIVE_OUTPUT || await mkdtemp(join(tmpdir(), 'proactive-report-'))
 await mkdir(output, { recursive: true, mode: 0o700 })
 const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'pa-')))
 const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\odk-proactive-' + randomUUID() : join(stateDir, 'data.sock')
-const env = { ODK_DATA_SOCKET: socketPath, ODK_JEV_PROVIDER: 'typesafe', TYPESAFE_API_KEY: process.env.TYPESAFE_API_KEY,
+const ordinary = process.env.ODK_JEV_PROVIDER === 'disabled'
+const env = { ODK_DATA_SOCKET: socketPath, ODK_JEV_PROVIDER: ordinary ? 'disabled' : 'typesafe', TYPESAFE_API_KEY: process.env.TYPESAFE_API_KEY,
+  ODK_AGENT_PLUGIN_TIMEOUT_MS: String(pluginTimeoutMs),
   ODK_PROACTIVE_GENERATION_TIMEOUT_MS: process.env.ODK_PROACTIVE_GENERATION_TIMEOUT_MS ?? '60000' }
-const report = { synthetic: true, externalActions: 0, requests: 0, classifications: 0, scenarios: [], passed: false }
+const report = { synthetic: true, pluginTimeoutMs, externalActions: 0, requests: 0, classifications: 0, scenarios: [], passed: false }
 const started = Date.now()
 const instant = hour => new Date(started + hour * 3600000).toISOString()
 const account = 'owner@example.invalid', organizer = 'organizer@example.invalid', messageId = 'synthetic-message'
@@ -126,14 +132,14 @@ async function createRuntime(options) {
   const models = withOpenDeskOSClient(await ModelRuntime.create(options))
   return projectModelMethods(models, (key, method) => {
     if (key === 'classify') return async (...args) => {
+      assert.ok(++report.classifications <= (ordinary ? 0 : 1))
       assert.equal(row.name, 'intent')
-      assert.ok(++report.classifications <= 1)
       return method(...args)
     }
     if (key !== 'streamSimple') return
     return (model, context, options = {}) => method(model, context, { ...options, maxRetries: 0,
       onPayload: async (request, selected) => {
-        const body = await options.onPayload?.(request, selected) ?? request
+        const body = await checkedLivePayload(options.onPayload)(request, selected)
         assert.ok(++report.requests <= 24)
         row.requests++
         assert.equal(model.provider + '/' + model.id, report.model)
@@ -218,8 +224,12 @@ async function run(name) {
     row.selected = pending.length
     if (name === 'intent') {
       row.conditionModel = watch.intentClaims[0]?.model
-      assert.equal(agent.judgmentStatus.provider, 'jev')
-      assert.match(row.conditionModel, /^jev-/)
+      assert.equal(report.classifications, ordinary ? 0 : 1)
+      assert.equal(agent.judgmentStatus.provider, ordinary ? 'model' : 'jev')
+      if (ordinary) {
+        assert.equal(row.conditionModel, report.model)
+        assert.ok(row.conditionRequests > 0 && row.conditionRequests < row.requests)
+      } else assert.match(row.conditionModel, /^jev-/)
       assert.equal(watch.intentClaims[0].status, 'ready')
     }
     assert.ok(row.requests > 0 && row.sessions > 0 && row.turns.some(turn => turn.stopReason === 'stop'))
@@ -298,7 +308,16 @@ try {
   await new Promise((resolve, reject) => server.once('error', reject).listen(socketPath, resolve))
   agent = await createPersonalAgent({ stateDir, model: process.env.ODK_PERSONAL_AGENT_MODEL, env,
     personal: { profile: 'personal', skillPaths: [], memoryFile: join(stateDir, 'memory.json'),
-      agentPlugins: { enabled: ['intent'], autoLearn: false } } }, { createRuntime, createSession })
+      agentPlugins: { enabled: ['intent'], autoLearn: false } } }, { createRuntime, createSession,
+      createIntentJudgment({ request }) {
+        return createIntentJudge({ async request(input) {
+          const first = row.requests
+          const result = await request(input)
+          row.conditionRequests = row.requests - first
+          return result
+        } })
+      },
+    })
   report.model = agent.generationModel
   report.thinkingLevel = agent.selection.thinkingLevel
   for (const name of cases.filter(value => !selected.length || selected.includes(value))) {

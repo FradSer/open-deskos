@@ -35,7 +35,8 @@ Feature: Owner controlled proactive Personal Agent proposals
   Scenario: One approved Gmail action prepares an unsent reply
     Given a current Gmail recommendation offers review and reply preparation
     And the host has a reply preparation callback
-    When the owner confirms the selected reply preparation action
+    And the host refuses confirmation before the Panel reports the recommendation as presented
+    When the Panel reports presentation and the owner confirms reply preparation
     Then the host reads the same private message before generating a draft
     And the draft can complete while its own turn marks the agent busy
     And the host rechecks the same source after generation
@@ -641,6 +642,13 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the existing tool runs once and its result returns to the Personal Agent panel
     But vague agreement, stale evidence and unknown outcomes cannot replay it
 
+  Scenario: The owner confirms a note through a suggestion
+    Given the owner has seen a suggestion to save a named note
+    When the owner supplies its exact confirmation and Pi selects the response tool
+    Then the Watch verifies only the saved category and records completion
+    And the model gets the receipt without the old note or another tool call
+    And the same rule applies when Pi also selects the note update tool
+
   Scenario: Ignore and mute belong to the owner
     Given a displayed proposal
     When the owner ignores it or chooses never suggest this category
@@ -1093,11 +1101,17 @@ Feature: Owner controlled proactive Personal Agent proposals
     And detailed source values and itemized quotes remain available in the cited observations
     And existing stored advice retains its original length and evidence validation
 
+  Scenario: Feedback survives a restart in private storage
+    Given the host protects its configuration and checkpoint with private permissions
+    When the Watch restarts with a pending feedback decision
+    Then it validates the current source before applying the decision
+    And it keeps the checkpoint private on Windows and POSIX hosts
+
   Scenario: Feedback updates scoped recommendation memory in the background
     Given a current recommendation has an executable action or a read-only preview
     When the owner marks it useful, irrelevant, incorrect, postponed, or dismissed
     Then its feedback and pending memory work are saved together before the response returns
-    And the background worker records the exact scoped feedback in Mem0
+    And the background worker records the exact scoped feedback in SAG2
     And future generation receives that topic's learned feedback without new action permission
     And explicitly saved personal facts remain unchanged
 
@@ -1108,9 +1122,37 @@ Feature: Owner controlled proactive Personal Agent proposals
     And restarting can resume saved feedback work without executing a proposal action
     And an unavailable learning runtime preserves feedback without claiming memory was updated
 
+  Scenario: A later decision replaces feedback for one recommendation
+    Given saved feedback for a recommendation
+    When the owner changes the decision and the Watch removes the old card from display history
+    Then recall includes only the latest applied decision for that card
+    And either completion order preserves the newer decision
+    And a delayed deletion cannot remove another writer's newer decision
+    And a denied topic cannot disclose feedback after display eviction
+    And a failed deletion keeps the receipt until the Watch can retry
+    And a withdrawn or uncommitted decision cannot return after restart
+
+  Scenario: An earlier Watch cannot overwrite a later feedback receipt
+    Given two Watch instances share the same feedback store and checkpoint
+    When the owner changes a decision while the earlier Watch saves feedback
+    Then the checkpoint keeps the new decision in either completion order
+    And after restart the Watch recalls only the new decision
+
+  Scenario: The feedback subject ends at a complete Unicode character
+    Given the advice contains an emoji across the subject length limit
+    When the Watch saves feedback
+    Then it saves the full characters before the limit
+    And the feedback remains available for recall
+
+  Scenario: A topic with a long feedback history uses recent decisions
+    Given more than 513 decisions for one topic in SAG2
+    When the Watch prepares the topic again
+    Then it receives the eight most recent applicable signals in chronological order
+    And a matching legacy feedback entry migrates once without duplicating its signals
+
   Scenario: Learning recovery does not erase accepted feedback work
-    Given feedback is saved while Mem0 is unavailable or its first attempt fails
-    When the Mem0 worker returns after restart
+    Given feedback is saved while SAG2 is unavailable or its first attempt fails
+    When the owner store becomes available after restart
     Then its saved feedback work can resume within two worker attempts
     And the same explicit feedback can retry a failed attempt without reopening the handled occurrence
     And proposal-history eviction retains every unfinished learning job and its source policy
@@ -1255,6 +1297,13 @@ Feature: Owner controlled proactive Personal Agent proposals
     And measured card values are bound mechanically
     And the model remains free to choose order, nesting and prose
 
+  Scenario: The model receives the units of measured values
+    Given a topic cites numeric temperature, percentage and count observations
+    When the host prepares the model input
+    Then temperature and percentage values include their source units
+    And the host adds no unit to counts or text
+    And the original observations do not change
+
   Scenario: Measurement formatting stays with the model
     Given a Reading or Metric shows only a number
     When the host verifies the cited measurement
@@ -1309,6 +1358,21 @@ Feature: Owner controlled proactive Personal Agent proposals
     And a configured Intent condition uses the ordinary-model judgment fallback
     And no proposal classifier request starts
 
+  Scenario: Verify Intent changes and a scheduled condition with the selected Pi model
+    Given the operator sets ODK_JEV_PROVIDER to disabled for live verification
+    When the resident saves, lists and mutes a reminder
+    Then each change requires a judgment from the selected Pi model
+    And the saved time, time zone and revision must match the owner request
+    When the Watch checks a scheduled condition
+    Then the selected Pi model must judge the condition before it generates a suggestion
+    And both checks fail if any classifier request starts
+
+  Scenario: Keep the default live checks for Jev
+    Given the operator has not disabled Jev
+    When the resident verifies an Intent change or the Watch checks its condition
+    Then the live checks require a successful Jev classification
+    And an ordinary model response cannot replace this evidence
+
   Scenario: A read-only Widget Intent retains the Pi model settings
     Given the selected model serves a Widget Intent through the ordinary judgment fallback
     When the resident verifies the owner's request, checks its condition, and generates the suggestion
@@ -1341,12 +1405,12 @@ Feature: Owner controlled proactive Personal Agent proposals
     And the routine makes no scheduled Gmail checks outside the window or while paused
 
   Scenario: A Routine reads its selected named notes only
-    Given the owner keeps preferences in private MEMORY.md and notes in Mem0
+    Given the owner keeps preferences in private MEMORY.md and notes in SAG2
     And a saved Routine names the notes it needs
     When Watch checks the Routine
     Then the condition receives only the named notes selected by the Routine
     And changing a selected note invalidates an older result
-    And the owner can save and run a Routine without note references when Mem0 is unavailable
+    And the owner can save and run a Routine without note references when SAG2 is unavailable
 
   Scenario: OpenUI receives the result of the Routine condition check
     Given Watch verified a Routine condition with a named note and current weather

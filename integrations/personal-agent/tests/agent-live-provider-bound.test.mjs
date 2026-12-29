@@ -44,12 +44,14 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-live-model-config-')))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const agentDir = join(directory, 'agent'), bin = join(directory, 'bin'), capture = join(directory, 'envelope.json')
-  const mem0Config = join(directory, 'mem0.json')
   await mkdir(agentDir); await mkdir(bin)
-  await writeFile(mem0Config, JSON.stringify({ fixture: 'native-memory-config' }), { mode: 0o600 })
-  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'offline-config', defaultModel: 'fixture' }))
   for (const mode of ['direct', 'relay-model', 'relay-provider']) {
-    const selected = { id: 'fixture', api: 'openai-completions', baseUrl: 'http://127.0.0.1:1/model-override', reasoning: false,
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'offline-config', defaultModel: 'fixture', defaultThinkingLevel: 'low',
+      modelThinkingLevels: mode === 'relay-provider' ? { 'offline-config/fixture': 'high' } : {},
+      extensions: ['unrelated-host-extension'],
+    }))
+    const selected = { id: 'fixture', api: 'openai-completions', baseUrl: 'http://127.0.0.1:1/model-override', reasoning: mode !== 'direct',
       input: ['text'], contextWindow: 32768, maxTokens: 1024, compat: { supportsDeveloperRole: false }, headers: { 'x-model-fixture': 'model' } }
     if (mode === 'relay-provider') { delete selected.baseUrl; selected.maxTokens = 8192; selected.cost = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2 } }
     await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { 'offline-config': {
@@ -57,7 +59,9 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
       compat: { supportsStore: false }, headers: { 'x-provider-fixture': '${FIXTURE_PROVIDER_HEADER}' }, models: [selected],
     } } }))
     await writeFile(join(bin, 'docker'), `#!${process.execPath}
-  let input='';for await(const chunk of process.stdin)input+=chunk;await import('node:fs/promises').then(fs=>fs.writeFile(process.env.ODK_LIVE_TEST_CAPTURE,input));
+  import { readFileSync, writeFileSync } from 'node:fs'
+  const envelope = JSON.parse(readFileSync(0, 'utf8'))
+  writeFileSync(process.env.ODK_LIVE_TEST_CAPTURE, JSON.stringify({ ...envelope, image: process.argv.at(-3) }))
   `, { mode: 0o700 })
     await rm(capture, { force: true })
     await assert.rejects(promisify(execFile)(process.execPath, ['scripts/test-agent-runtime-live.mjs', '--live', `--output=${join(directory, mode)}`, ...(mode === 'direct' ? [] : ['--host-relay']), ...(mode === 'relay-provider' ? ['--max-output-tokens=16384', '--max-requests=160', '--deadline-ms=1800000'] : [])], {
@@ -65,17 +69,18 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
       env: { PATH: `${bin}:${process.env.PATH}`, HOME: directory, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', ODK_LIVE_TEST_CAPTURE: capture,
         FIXTURE_PROVIDER_KEY: 'offline-only', FIXTURE_PROVIDER_HEADER: 'provider',
         ...(mode === 'direct' ? {} : { TYPESAFE_API_KEY: 'unrelated-credential' }),
-        ODK_PERSONAL_AGENT_MEM0_CONFIG: mem0Config, ODK_AGENT_LIVE_IMAGE: 'mem0-fixture', ODK_AGENT_LIVE_MEM0_PYTHON: '/fixture/bin/python',
-        ...(mode === 'relay-provider' ? { ODK_AGENT_PLUGIN_TIMEOUT_MS: '180000' } : {}) },
+        ...(mode === 'relay-provider' ? { ODK_AGENT_PLUGIN_TIMEOUT_MS: '180000', ODK_TOOL_ANALYSIS_TIMEOUT_MS: '60000' } : {}) },
     }), error => error.code === 1) // The fake container cannot establish acceptance.
     const envelope = JSON.parse(await readFile(capture, 'utf8'))
+    assert.match(envelope.image, /^node:26\.\d+\.\d+-trixie-slim@sha256:[a-f0-9]{64}$/)
+    assert.equal(envelope.thinkingLevel, { direct: 'off', 'relay-model': 'low', 'relay-provider': 'high' }[mode])
     assert.equal(envelope.providerConfig.apiKey, 'offline-only')
     assert.equal(envelope.providerConfig.headers['x-provider-fixture'], 'provider')
-    assert.deepEqual(envelope.mem0Config, { fixture: 'native-memory-config' })
     assert.equal(Object.hasOwn(envelope, 'jevKey'), false)
-    assert.doesNotMatch(JSON.stringify(envelope), /unrelated-credential/)
+    assert.doesNotMatch(JSON.stringify(envelope), /unrelated-credential|unrelated-host-extension/)
     assert.deepEqual((await readdir(agentDir)).sort(), ['models.json', 'settings.json'], 'normalization creates no auth or model cache files')
     assert.equal(envelope.pluginTimeoutMs, mode === 'relay-provider' ? 180000 : 90000)
+    assert.equal(envelope.analysisTimeoutMs, mode === 'relay-provider' ? 60000 : 25000)
     assert.equal(envelope.plan.deadlineMs, mode === 'relay-provider' ? 1800000 : 900000)
     assert.equal(envelope.plan.maxRequests, mode === 'relay-provider' ? 160 : 80)
     assert.equal(envelope.plan.maxOutputTokens, mode === 'relay-provider' ? 16384 : 2048)
@@ -113,15 +118,18 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
   }
   const env = { PATH: `${bin}:${process.env.PATH}`, HOME: directory, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', ODK_LIVE_TEST_CAPTURE: capture,
     FIXTURE_PROVIDER_KEY: 'offline-only', FIXTURE_PROVIDER_HEADER: 'provider' }
-  for (const [scenario, key] of [['saved-report'], ['provider-health'], ['provider-health', 'probe-only']]) {
+  for (const [scenario, key, disabled] of [['saved-report'], ['provider-health'], ['provider-health', 'probe-only'],
+    ['provider-health', undefined, true], ['provider-health', 'must-not-forward', true]]) {
     await rm(capture, { force: true })
     await assert.rejects(promisify(execFile)(process.execPath, ['scripts/test-agent-runtime-live.mjs', '--live', '--mode=targeted', `--scenario=${scenario}`,
-      `--output=${join(directory, scenario + (key ?? ''))}`], { cwd: new URL('../', import.meta.url), timeout: 15000,
-      env: key ? { ...env, TYPESAFE_API_KEY: key } : env }), error => error.code === 1)
-    if (scenario === 'provider-health' && !key) await assert.rejects(readFile(capture), { code: 'ENOENT' })
+      `--output=${join(directory, scenario + (key ?? '') + (disabled ? '-disabled' : ''))}`], { cwd: new URL('../', import.meta.url), timeout: 15000,
+      env: { ...env, TYPESAFE_API_KEY: key, ODK_JEV_PROVIDER: disabled ? 'disabled' : undefined } }), error => error.code === 1)
+    if (scenario === 'provider-health' && !disabled && !key) await assert.rejects(readFile(capture), { code: 'ENOENT' })
     else {
       const envelope = JSON.parse(await readFile(capture, 'utf8'))
-      assert.equal(envelope.jevKey, key)
+      assert.match(envelope.image, /^node:26\.\d+\.\d+-trixie-slim@sha256:[a-f0-9]{64}$/)
+      assert.equal(envelope.jevKey, disabled ? undefined : key)
+      assert.equal(envelope.modelJudgment === true, disabled === true)
       assert.equal(envelope.evaluation.scenario, scenario)
     }
   }
@@ -139,13 +147,14 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
     }), error => { assert.equal(error.code, 1); if (options.length > 1) assert.match(error.stderr, /Usage:/); return true })
     await assert.rejects(readFile(capture), { code: 'ENOENT' }, 'invalid options cannot dispatch the fake container from an otherwise valid setup')
   }
-  for (const [index, timeout] of ['invalid', '180001'].entries()) {
+  for (const [index, timeout] of [{ ODK_AGENT_PLUGIN_TIMEOUT_MS: 'invalid' }, { ODK_AGENT_PLUGIN_TIMEOUT_MS: '180001' },
+    { ODK_TOOL_ANALYSIS_TIMEOUT_MS: '999' }, { ODK_TOOL_ANALYSIS_TIMEOUT_MS: '180001' }].entries()) {
     await rm(capture, { force: true })
     await assert.rejects(promisify(execFile)(process.execPath, ['scripts/test-agent-runtime-live.mjs', '--live', `--output=${join(directory, `invalid-timeout-${index}`)}`], {
       cwd: new URL('../', import.meta.url), timeout: 15000,
-      env: { ...env, TYPESAFE_API_KEY: 'offline-only', ODK_AGENT_PLUGIN_TIMEOUT_MS: timeout },
+      env: { ...env, TYPESAFE_API_KEY: 'offline-only', ...timeout },
     }), error => error.code === 1)
-    await assert.rejects(readFile(capture), { code: 'ENOENT' }, 'invalid plugin timeout cannot dispatch a container')
+    await assert.rejects(readFile(capture), { code: 'ENOENT' }, 'invalid timeout cannot dispatch a container')
   }
 
 

@@ -210,7 +210,7 @@ test('Given unchanged context, negative and unknown judgments are cached until r
 })
 
 test('Given one memory-referenced Intent, changed actual notes change MCP searches and revoke old route handles', async t => {
-  const { fixtureNotes } = await import('./fixtures/mem0.mjs')
+  const { fixtureNotes } = await import('./fixtures/sag2.mjs')
   const { createRidePreview } = await import('../src/didi/preview.mjs')
   const store = fixture(t), notes = fixtureNotes(join(store.file, '..', 'legacy-notes.json'))
   const ownerMarkdown = join(store.file, '..', 'MEMORY.md')
@@ -636,7 +636,7 @@ test('a generic saved Intent generates a read-only proposal with the selected Wi
   const seen = []
   const now = Date.now
   const runtime = createIntentRuntime({
-    store, memory: async () => { throw Error('Mem0 worker unavailable') }, now,
+    store, memory: async () => { throw Error('SAG2 unavailable') }, now,
     read: async id => { assert.equal(id, readingId); return source },
     judge: async ({ observations }) => {
       assert.deepEqual(observations, [{ id: readingId, state: 'live', measuredAt: '2026-10-17T03:29:00.000Z', values: { temperatureC: 17 } }])

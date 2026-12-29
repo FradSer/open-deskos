@@ -10,10 +10,11 @@ The phone accepts typed input. It has no local model, Node service or microphone
 
 ## Toolchain
 
-Use JDK 17, Android SDK platform 36, build tools 35.0.0 and NDK 28.2.13676358.
+Use JDK 17, Android SDK platform 36, build tools 36.0.0 and NDK 30.0.16248370.
 Set `JAVA_HOME` and `ANDROID_HOME` to the local installations.
 If `runtime/android/local.properties` exists, check its `sdk.dir` against this SDK.
-Set `ANDROID_NDK_HOME` if the NDK is outside `$ANDROID_HOME/ndk/28.2.13676358`.
+Set `ANDROID_NDK_HOME` only if this NDK is outside the SDK directory.
+The Android Gradle plugin selects the same NDK for the Go compiler and the APK.
 Use the Go version and MyGo module in [go.mod](../go.mod).
 Use Node 24 or later for the package checks.
 Use Android platform tools for device checks.

@@ -166,14 +166,48 @@ test('the bridge port alone configures the device-local endpoint without a crede
   assert.doesNotMatch(status.message, /ODK_PERSONAL_AGENT_STT_KEY_FILE/)
 })
 
-test('an unusable bridge port disables voice without reaching a remote endpoint', async t => {
+test('the resident uses a decimal bridge port without a credential', async t => {
+  for (const port of ['1', '01784', '65535']) {
+    const { runtime } = await initializeFor(t, {
+      ODK_WORKSPACE: '/configured/desk-checkout', ODK_STT_PORT: port,
+    }, 'linux')
+    assert.equal(runtime.stt.url, `http://127.0.0.1:${Number(port)}/inference`)
+    assert.equal(runtime.stt.keyFile, undefined)
+  }
+})
+
+for (const port of ['0', '00000', '65536', '99999', 'not-a-port', '']) {
+  test(`an unusable bridge port "${port}" disables voice without reaching a remote endpoint`, async t => {
+    const { runtime } = await initializeFor(t, {
+      ODK_WORKSPACE: '/configured/desk-checkout', ODK_STT_PORT: port,
+      ODK_PERSONAL_AGENT_STT_KEY_FILE: '/test-key',
+    }, 'linux')
+    assert.ok(runtime.agent)
+    assert.equal(runtime.stt.unavailable, true)
+    assert.equal(runtime.stt.url, undefined)
+    assert.match(runtime.stt.message, /^Set ODK_STT_PORT /)
+    assert.doesNotMatch(runtime.stt.message, /not-a-port/)
+  })
+}
+
+test('an explicit transcription URL takes precedence over the bridge port', async t => {
+  const endpoint = 'http://127.0.0.1:17841/inference'
   const { runtime } = await initializeFor(t, {
     ODK_WORKSPACE: '/configured/desk-checkout',
-    ODK_STT_PORT: 'not-a-port',
+    ODK_STT_PORT: '17840',
+    ODK_PERSONAL_AGENT_STT_URL: endpoint,
+  }, 'linux')
+  assert.equal(runtime.stt.url, endpoint)
+})
+
+test('a transcription URL with port zero disables voice', async t => {
+  const { runtime } = await initializeFor(t, {
+    ODK_WORKSPACE: '/configured/desk-checkout',
+    ODK_PERSONAL_AGENT_STT_URL: 'http://127.0.0.1:0/inference',
   }, 'linux')
   assert.equal(runtime.stt.unavailable, true)
-  assert.match(runtime.stt.message, /ODK_STT_PORT/)
-  assert.doesNotMatch(runtime.stt.message, /not-a-port/)
+  assert.equal(runtime.stt.url, undefined)
+  assert.match(runtime.stt.message, /ODK_PERSONAL_AGENT_STT_URL/)
 })
 
 async function keyFile(t) {
@@ -259,6 +293,7 @@ test('the cloud provider declares its own endpoint, model and credential', async
   const { reports, runtime } = await initializeFor(t, {
     ODK_WORKSPACE: '/configured/desk-checkout',
     ODK_PERSONAL_AGENT_STT_PROVIDER: 'aliyun',
+    ODK_STT_PORT: '17840',
     ALIYUNCS_TOKEN: 'device-local-bearer',
   }, 'linux')
   assert.equal(runtime.stt.provider, 'aliyun')

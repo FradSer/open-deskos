@@ -1,7 +1,7 @@
-FROM node:22.19.0-bookworm-slim@sha256:4a4884e8a44826194dff92ba316264f392056cbe243dcc9fd3551e71cea02b90
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 WORKDIR /app
 COPY package.json pnpm-lock.yaml ./
-RUN npm install --global pnpm@11.22.0 --ignore-scripts \
+RUN npm install --global pnpm@12.31.0 --ignore-scripts \
     && pnpm install --prod --frozen-lockfile --ignore-scripts \
     && npm cache clean --force
 COPY src ./src

@@ -185,18 +185,19 @@ for (const sealed of [false, true]) test(`integration paths stay inside the ${se
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
-test('browser provisioning checks consume the flat release integration', { skip: posixOnlyReason('cm5-tooling') }, t => {
+test('browser and Android checks consume the flat release inputs', { skip: posixOnlyReason('cm5-tooling') }, t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-browser-release-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const release = path.join(root, 'releases', 'candidate')
   const runtime = path.resolve(__dirname, '..')
-  for (const relative of ['tests/agent-browser-provisioning.test.js', 'tests/not-ported.js',
+  for (const relative of ['tests/agent-browser-provisioning.test.js', 'tests/android-acceptance.test.js', 'tests/not-ported.js', 'docs/CONFIGURATION.md',
     'tests/helpers/repo-root.js', 'src/shell-layout.js', 'scripts/cm5-agent-browser.sh', 'scripts/cm5-install.sh']) {
     const destination = path.join(release, relative)
     fs.mkdirSync(path.dirname(destination), { recursive: true })
     fs.copyFileSync(path.join(runtime, relative), destination)
   }
   fs.mkdirSync(path.join(release, 'peripherals', 'esp32-p4-camera'), { recursive: true })
+  fs.cpSync(androidPath('app/src/main', __dirname), path.join(release, 'android/app/src/main'), { recursive: true })
   const feature = 'personal-agent/features/browser.feature'
   const packagedFeature = path.join(release, 'integrations', feature)
   fs.mkdirSync(path.dirname(packagedFeature), { recursive: true })
@@ -206,7 +207,7 @@ test('browser provisioning checks consume the flat release integration', { skip:
   fs.writeFileSync(ambientFeature, 'Unrelated host integration; never use this feature.\n')
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
-  const result = spawnSync(process.execPath, ['--test', 'tests/agent-browser-provisioning.test.js'], {
+  const result = spawnSync(process.execPath, ['--test', 'tests/agent-browser-provisioning.test.js', 'tests/android-acceptance.test.js'], {
     cwd: release, env, encoding: 'utf8', timeout: 30000,
   })
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)

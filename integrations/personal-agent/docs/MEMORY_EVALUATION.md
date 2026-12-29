@@ -1,24 +1,25 @@
-# Mem0 OSS verification
+# SAG2 verification
 
-Use the [Mem0 configuration procedure](CONTRACT.md#mem0-setup) to prepare the worker.
+The [memory contract](CONTRACT.md#sag2-memory) describes the private database and the original conversation evidence.
 Get `longmemeval_s_cleaned.json` from the [LongMemEval dataset release](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned).
-Use approved test model endpoints.
-The test uses a new local Qdrant store and removes its test state after the run.
+Run the test from the Personal Agent directory.
 
 ```sh
 pnpm test:memory:live --dataset=/absolute/longmemeval_s_cleaned.json --question=aae3761f
 ```
 
-The test imports a legacy note.
-It checks search, replacement, deletion, and restart.
-It then writes one full public LongMemEval-S question bank through Mem0.
-It reports the source count, extracted facts, recall time, and reference source coverage.
-The test selects all original sessions for that question.
-It uses the labels only after retrieval.
+The test checks note creation, search, replacement, removal and restart in a temporary SQLite database.
+It removes the test state after the run.
+The test reads all original sessions for one public question.
+It gives each session an opaque identifier before it searches the original passages.
+It uses reference labels only after retrieval.
+The report gives the statement count, recall time and reference session coverage.
 
 Pass `--answer-model=provider/id` to select an authenticated Pi model.
+The answer deadline defaults to 45000 milliseconds.
+Use `--answer-timeout-ms` to set a limit from 1000 to 180000 milliseconds for the selected model.
+The report records that limit in `timeoutMs`.
 The [reader](../scripts/history-eval-durable.mjs) opens an isolated Durable session.
-The test uses the resident extraction instructions for each public session.
 The reader uses the resident evidence projection, history instructions, and bounded `history_search` tool.
 Only the scorer can read the reference answer.
 For a short test, use `longmemeval_oracle.json` from the same release.
@@ -31,24 +32,16 @@ Keep this report private.
 ## Read the result
 
 Check `recalledReferenceSources` against `referenceSources` for the initial retrieval.
-One fact from a session counts toward coverage. The reader can still miss a required fact from that session.
+One quotation from a session counts toward coverage. The reader can still miss a required fact from that session.
+Compare `recalledLabeledReferenceSources` with `labeledReferenceSources` to check quotations from messages that have an answer label.
+Each matching quotation must come from the same speaker in that session.
+A matching excerpt can omit part of the answer.
 Check `turns` for each stream status, Pi stop reason, tool call count, and available output token count.
 The test exits with an error if the final turn has no valid answer.
 Use `answerStatus` to identify a truncated stream, an output limit, an unfinished tool request, or an incomplete answer.
 
 The value `complete` confirms only that the reader received a complete answer field.
-The `correctness` field gives `exact_match` for matching text and `not_scored` for a failed generation.
+The `correctness` field gives `exact_match` for matching text or the exact decimal form of a safe integer.
+A failed generation gives `not_scored`.
 For `needs_review`, compare the answer and the reference before you record a result.
 For totals, check each completed event and exclude planned events.
-
-## Benchmark basis
-
-The earlier LongMemEval-S run tested all 500 questions with Mem0 OSS 2.2.1 and `hy4-dev`.
-Mem0 scored 403 of 500. The local reader scored 268 of 500.
-The Mem0 run passed 28 of 30 abstention questions.
-It used a separate evaluation runner and a common evidence budget.
-This result measures the benchmark configuration. It does not measure resident or device latency.
-
-The resident integration test uses the product worker and its context formatter.
-One public question tests the path from native writes through recall and answer generation.
-It does not establish accuracy across all 500 questions.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { ProactiveWatch, createGmailRoutineSources, createIntervalClock, createPrivateProposalSources, gmailAccountKey,
   loadProactiveConfig, ownerConfigWriter, validateOwnerConfig } from '../src/recommendations/index.mjs'
 import { PersonalAgentService } from '../src/service.mjs'
+import { protectProactivePath } from '../src/proactive-private.mjs'
 const now = Date.parse('2026-10-25T01:00:00Z'),
   stamp = new Date(now).toISOString(),
   event = 'a'.repeat(64)
@@ -231,9 +232,10 @@ function fixture({ restored, generateHook, ownerConfig = config(), injectedSourc
 }
 test('private source review completes without writing dynamic cooldowns to owner configuration', async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'private-review-owner-')))
-  await chmod(directory, 0o700)
+  protectProactivePath(directory)
   const file = join(directory, 'owner.json')
   await writeFile(file, JSON.stringify(config()), { mode: 0o600 })
+  protectProactivePath(file)
   const before = await readFile(file, 'utf8')
   const ownerConfig = loadProactiveConfig(file)
   const save = ownerConfigWriter(file, ownerConfig)
@@ -269,12 +271,13 @@ test('private source review completes without writing dynamic cooldowns to owner
 })
 test('owner cooldown validation still permits declared rules and rejects unknown or private dynamic rules', async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'private-review-cooldown-')))
-  await chmod(directory, 0o700)
+  protectProactivePath(directory)
   try {
     const initial = { ...config(), rules: [{ id: 'owner-rule', goal: 'Review fixture readings.', delivery: 'immediate', urgent: false,
       observations: [{ readingId: 'fixture.reading', fields: ['value'] }] }] }
     const file = join(directory, 'owner.json')
     await writeFile(file, JSON.stringify(initial), { mode: 0o600 })
+    protectProactivePath(file)
     const selected = loadProactiveConfig(file)
     await ownerConfigWriter(file, selected)({ ...selected, snoozed: { 'owner-rule': now + 60000 } })
     assert.equal(loadProactiveConfig(file).snoozed['owner-rule'], now + 60000)
@@ -375,7 +378,7 @@ test('private email facts cannot enter the model request for an ordinary rule', 
 })
 import { createProposalTools } from '../src/proactive-tools.mjs'
 import { proposalStateStore } from '../src/recommendations/index.mjs'
-import { mkdtemp, chmod, rm, realpath, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, realpath, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 test('proposal queries and failed responses taint before private data or errors return', async () => {
@@ -411,7 +414,7 @@ test('private checkpoint persists bounded hash receipts and rejects missing prov
   const dir = await realpath(
     await mkdtemp(join(tmpdir(), 'private-proposal-checkpoint-')),
   )
-  await chmod(dir, 0o700)
+  protectProactivePath(dir)
   try {
     const state = proposalStateStore(join(dir, 'state.json'))
     state.save({
@@ -650,6 +653,9 @@ test('private reply preparation rereads current mail and persists one unsent con
     await f.watch.tick()
     const [p] = f.watch.list()
     assert.equal(p.action.tool, 'private_source_prepare_reply')
+    await assert.rejects(f.watch.respond(p.id, 'accept', p.confirmation), /must be presented/)
+    assert.equal(generations, 0)
+    assert.equal(f.reads(), 0)
     await f.watch.presented([p.id])
     const command = { type: 'proposal_respond', id: p.id, decision: 'accept', confirmation: p.confirmation }
     f.watch.setBusy(true)
@@ -674,7 +680,7 @@ test('private reply preparation rereads current mail and persists one unsent con
     await assert.rejects(f.watch.respond(p.id, 'accept', p.confirmation), /no longer pending/)
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'private-draft-checkpoint-')))
     try {
-      await chmod(directory, 0o700)
+      protectProactivePath(directory)
       const state = proposalStateStore(join(directory, 'state.json'))
       state.save(f.writes().at(-1))
       const restored = state.load()

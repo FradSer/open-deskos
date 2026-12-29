@@ -1,7 +1,8 @@
-import { fixtureMem0 } from './fixtures/mem0.mjs'
+import { fixtureSAG2 } from './fixtures/sag2.mjs'
+import { createSAG2 } from '../src/sag2.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ProactiveWatch, feedbackFor, validateFeedbackState, proposalStateStore } from '../src/recommendations/index.mjs'
+import { ProactiveWatch, feedbackFor, feedbackRuleKey, validateFeedbackState, proposalStateStore } from '../src/recommendations/index.mjs'
 import { openuiSuggestion } from './openui-fixtures.test.mjs'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,7 @@ const now = Date.parse('2026-10-25T10:00:00Z')
 const next = () => new Promise(resolve => setImmediate(resolve))
 async function settle(watch) { await new Promise(resolve => setTimeout(resolve, 5)); await watch.feedbackInflight }
 function fixture(beforePut, overrides = {}) {
-  const feedbackStore = beforePut ? fixtureMem0({ beforePut }).scope('test', 'feedback') : undefined
+  const feedbackStore = beforePut ? fixtureSAG2({ beforePut }).scope('test', 'feedback') : undefined
   let saved = { version: 1, proposals: [] }, count = 1, generation = []
   const rule = { id: 'work', goal: 'Review pending work', urgent: false, delivery: 'immediate', observations: [{ readingId: 'work', fields: ['count'] }],
     actions: [{ id: 'inspect', label: 'Inspect the work', tool: 'memory_update', params: { category: 'note', value: 'Inspect work' } }] }
@@ -25,7 +26,7 @@ function fixture(beforePut, overrides = {}) {
   return { watch, options, saved: () => saved, generation, count: n => { count = n } }
 }
 
-test('feedback persists before Mem0 writes and learned memory reaches the next generation', async t => {
+test('feedback persists before SAG2 writes and learned memory reaches the next generation', async t => {
   let release, calls = 0
   const f = fixture(async input => { calls++; assert.equal(input.metadata.signals[0].decision, 'useful'); return new Promise(resolve => { release = () => resolve({ subject: 'pending work', dimension: 'utility' }) }) })
   t.after(() => f.watch.close())
@@ -60,6 +61,180 @@ test('a newer feedback decision discards the earlier in-flight result', async t 
   assert.equal(f.watch.list()[0].status, 'ignored')
 })
 
+test('only the latest applied decision survives display eviction and restart', async t => {
+  const f = fixture(() => {})
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  const { id } = f.watch.list()[0]
+  await f.watch.respond(id, 'useful')
+  await settle(f.watch)
+  await f.watch.respond(id, 'incorrect')
+  await settle(f.watch)
+  const decisions = async watch => (await feedbackFor(watch, watch.config.rules[0])).signals.map(item => item.decision)
+  assert.deepEqual(await decisions(f.watch), ['incorrect'])
+  for (let count = 2; count <= 68; count++) { f.count(count); await f.watch.tick() }
+  assert.ok(!f.watch.list().some(item => item.id === id))
+  await f.watch.close()
+  const resumed = new ProactiveWatch(f.options)
+  t.after(() => resumed.close())
+  assert.deepEqual(await decisions(resumed), ['incorrect'])
+  assert.deepEqual(f.options.feedbackStore.list().map(row => row.metadata.revision), [2])
+  resumed.proposals.length = 0
+  resumed.canRefineFeedbackMemory = () => false
+  assert.equal(await feedbackFor(resumed, resumed.config.rules[0]), undefined)
+})
+
+test('withdrawing permission for a replacement removes its old signal after the owner receipt', async t => {
+  let allowed = true
+  const f = fixture(() => {}, { canRefineFeedbackMemory: () => allowed })
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  const { id } = f.watch.list()[0]
+  await f.watch.respond(id, 'useful')
+  await settle(f.watch)
+  assert.equal(f.options.feedbackStore.list().length, 1)
+  allowed = false
+  await f.watch.respond(id, 'incorrect')
+  await settle(f.watch)
+  assert.equal(f.saved().proposals[0].feedback, 'incorrect')
+  assert.equal(f.saved().proposals[0].feedbackLearning.status, 'unavailable')
+  assert.deepEqual(f.options.feedbackStore.list(), [])
+  allowed = true
+  assert.equal(await feedbackFor(f.watch, f.watch.config.rules[0]), undefined)
+})
+
+test('a competing replacement between the read and delete preserves the new row', async t => {
+  const db = createSAG2({ stateDir: ':memory:' })
+  const store = db.scope('owner', 'feedback')
+  const f = fixture(undefined, { feedbackStore: store })
+  t.after(async () => { await f.watch.close(); db.close() })
+  await f.watch.tick()
+  const { id } = f.watch.list()[0]
+  await f.watch.respond(id, 'useful')
+  await settle(f.watch)
+  const [original] = store.list()
+  const remove = store.remove
+  store.remove = (...args) => {
+    store.put(id, original.text, { ...original.metadata, revision: 3 })
+    return remove(...args)
+  }
+  f.watch.canRefineFeedbackMemory = () => false
+  await f.watch.respond(id, 'incorrect')
+  assert.deepEqual(store.list().map(row => row.metadata.revision), [3])
+})
+
+test('failed deletion preserves the withdrawal receipt until cleanup can retry', async t => {
+  const f = fixture(() => {})
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  const { id } = f.watch.list()[0]
+  await f.watch.respond(id, 'useful')
+  await settle(f.watch)
+  const store = f.options.feedbackStore, remove = store.remove
+  store.remove = () => { throw Error('Store busy') }
+  f.watch.canRefineFeedbackMemory = () => false
+  await f.watch.respond(id, 'incorrect')
+  for (let count = 2; count <= 68; count++) { f.count(count); await f.watch.tick() }
+  f.watch.canRefineFeedbackMemory = () => true
+  assert.equal(await feedbackFor(f.watch, f.watch.config.rules[0]), undefined)
+  await f.watch.close()
+  store.remove = remove
+  const resumed = new ProactiveWatch(f.options)
+  t.after(() => resumed.close())
+  resumed.start()
+  assert.deepEqual(store.list(), [])
+})
+
+test('a failed receipt cannot invalidate the last committed signal', async t => {
+  const f = fixture(() => {})
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  const { id } = f.watch.list()[0]
+  await f.watch.respond(id, 'useful')
+  await settle(f.watch)
+  f.watch.saveState = () => { throw Error('disk unavailable') }
+  await assert.rejects(f.watch.respond(id, 'incorrect'))
+  assert.deepEqual((await feedbackFor(f.watch, f.watch.config.rules[0])).signals.map(item => item.decision), ['useful'])
+})
+
+for (const first of [1, 2]) test(`the newer feedback survives when revision ${first} writes first`, async t => {
+  const delayed = [Promise.withResolvers(), Promise.withResolvers()]
+  const f = fixture(({ metadata }) => delayed[metadata.revision - 1].promise)
+  await f.watch.tick()
+  const { id } = f.watch.list()[0]
+  await f.watch.respond(id, 'useful')
+  await settleStart(f.watch)
+  const resumed = new ProactiveWatch(f.options)
+  const writers = [f.watch, resumed]
+  t.after(async () => {
+    for (const wait of delayed) wait.resolve()
+    await Promise.all(writers.map(watch => watch.close()))
+  })
+  await resumed.respond(id, 'incorrect')
+  await settleStart(resumed)
+  if (first === 1) {
+    f.watch.emit()
+    assert.equal(f.saved().proposals[0].feedback, 'incorrect')
+  }
+  for (const index of [first - 1, 2 - first]) {
+    delayed[index].resolve()
+    await writers[index].feedbackInflight
+    assert.equal(f.saved().proposals[0].feedback, 'incorrect')
+  }
+  assert.deepEqual(f.options.feedbackStore.list().map(row => row.metadata.revision), [2])
+  assert.deepEqual((await feedbackFor(resumed, resumed.config.rules[0])).signals.map(item => item.decision), ['incorrect'])
+  f.watch.emit()
+  const restarted = new ProactiveWatch(f.options)
+  t.after(() => restarted.close())
+  assert.deepEqual(restarted.list()[0].feedbackLearning, { revision: 2, decision: 'incorrect', status: 'applied' })
+  assert.deepEqual((await feedbackFor(restarted, restarted.config.rules[0])).signals.map(item => item.decision), ['incorrect'])
+})
+
+test('a feedback subject never splits an emoji at the length limit', async t => {
+  const f = fixture(() => {})
+  t.after(() => f.watch.close())
+  await f.watch.tick()
+  const proposal = f.watch.proposals[0]
+  const prefix = '星'.repeat(119)
+  proposal.advice = prefix + '🚀 Next launch'
+  await f.watch.respond(proposal.id, 'useful')
+  await settle(f.watch)
+  assert.equal(proposal.feedbackLearning.status, 'applied')
+  assert.equal((await feedbackFor(f.watch, f.watch.config.rules[0])).signals[0].subject, prefix)
+})
+
+test('recent feedback survives the row limit, including equal timestamp decisions', async t => {
+  const f = fixture(() => {})
+  t.after(() => f.watch.close())
+  const rule = f.watch.config.rules[0], ruleVersionKey = feedbackRuleKey(rule)
+  for (let i = 0; i < 520; i++) {
+    const id = '00000000-0000-0000-0000-' + String(i).padStart(12, '0')
+    const subject = 'Decision ' + i
+    await f.options.feedbackStore.put(id, 'useful: ' + subject, {
+      proposal_id: id, revision: 1, rule_id: rule.id, rule_version_key: ruleVersionKey,
+      signals: [{ decision: 'useful', dimension: 'utility', subject, at: new Date(now + Math.floor(i / 2)).toISOString() }],
+    })
+  }
+  const entry = await feedbackFor(f.watch, rule)
+  assert.deepEqual(entry.signals.map(signal => signal.subject), Array.from({ length: 8 }, (_, index) => 'Decision ' + (512 + index)))
+})
+
+test('a legacy signal migrates once and stays scoped to its topic after restart', async t => {
+  const f = fixture(() => {})
+  t.after(() => f.watch.close())
+  const rule = f.watch.config.rules[0]
+  const signals = [{ decision: 'useful', dimension: 'utility', subject: 'Prior work', at: new Date(now).toISOString() }]
+  f.watch.feedbackMemory.entries.push({ ruleId: rule.id, ruleVersionKey: feedbackRuleKey(rule), revision: 1, signals })
+  assert.deepEqual((await feedbackFor(f.watch, rule)).signals, signals)
+  assert.deepEqual(f.saved().feedbackMemory.entries, [])
+  await f.watch.close()
+  const resumed = new ProactiveWatch(f.options)
+  t.after(() => resumed.close())
+  assert.deepEqual((await feedbackFor(resumed, rule)).signals, signals)
+  assert.equal(await feedbackFor(resumed, { ...rule, goal: 'A different topic' }), undefined)
+  assert.equal(f.options.feedbackStore.list().length, 1)
+})
+
 test('stopped or changed topics cannot receive late memory writes', async () => {
   for (const stop of [true, false]) {
     let release
@@ -84,7 +259,7 @@ test('queued work resumes after restart without replaying proposal actions', asy
   await resumed.close()
 })
 
-test('missing or failing Mem0 preserves committed feedback and truthful learning status', async () => {
+test('missing or failing SAG2 preserves committed feedback and truthful learning status', async () => {
   for (const refine of [undefined, async () => { throw Error('Private provider message') }]) {
     const f = fixture(refine); await f.watch.tick(); const p = f.watch.list()[0]
     await f.watch.respond(p.id, 'useful'); await settle(f.watch)
@@ -98,7 +273,9 @@ test('missing or failing Mem0 preserves committed feedback and truthful learning
 
 test('private checkpoint validates feedback learning and retains old checkpoint compatibility', async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-feedback-memory-'))); t.after(() => rm(directory, { recursive: true, force: true }))
-  const store = proposalStateStore(join(directory, 'state.json')); store.save({ version: 1, proposals: [] }); assert.deepEqual(store.load(), { version: 1, proposals: [] })
+  const store = proposalStateStore(join(directory, 'private', 'state.json'))
+  store.save({ version: 1, proposals: [] })
+  assert.deepEqual(store.load(), { version: 1, proposals: [] })
   const f = fixture(); await f.watch.tick(); await f.watch.respond(f.watch.list()[0].id, 'useful'); store.save(f.saved()); assert.deepEqual(store.load(), f.saved())
   for (const change of [{ entries: [{ ruleId: '__proto__' }], jobs: [] }, { entries: [], jobs: [{ proposalId: 'invalid' }] }]) assert.throws(() => store.save({ ...f.saved(), feedbackMemory: { version: 1, ...change } }))
   await f.watch.close()
@@ -114,7 +291,15 @@ test('learning persistence failure never publishes or reuses an uncommitted memo
   assert.equal(f.saved().feedbackMemory.entries.length, 0)
   assert.equal(await feedbackFor(f.watch, f.watch.config.rules[0]), undefined)
   assert.equal(f.watch.list()[0].feedbackLearning.status, 'running')
+  assert.deepEqual(f.options.feedbackStore.list(), [])
   await f.watch.close()
+  const resumed = new ProactiveWatch(f.options)
+  try {
+    assert.equal(await feedbackFor(resumed, resumed.config.rules[0]), undefined)
+    resumed.start()
+    await settle(resumed)
+    assert.deepEqual((await feedbackFor(resumed, resumed.config.rules[0])).signals.map(item => item.decision), ['useful'])
+  } finally { await resumed.close() }
 })
 
 test('feedback commit failure rolls back its queued learning work', async () => {
@@ -180,7 +365,7 @@ test('temporary runtime absence retains work that resumes when the selected plug
   await f.watch.respond(p.id, 'useful'); await f.watch.close()
   assert.equal(f.saved().feedbackMemory.jobs[0].status, 'unavailable')
   let calls = 0
-  const resumed = new ProactiveWatch({ ...f.options, feedbackStore: fixtureMem0({ beforePut: () => { calls++ } }).scope('resume', 'feedback') })
+  const resumed = new ProactiveWatch({ ...f.options, feedbackStore: fixtureSAG2({ beforePut: () => { calls++ } }).scope('resume', 'feedback') })
   resumed.start(); await settle(resumed)
   assert.equal(calls, 1); assert.equal(resumed.list()[0].feedbackLearning.status, 'applied')
   await resumed.close()
@@ -196,7 +381,7 @@ test('failed learning resumes at most once across restarts and an explicit same-
   assert.equal(calls, 2); assert.equal(f.saved().feedbackMemory.jobs[0].attempts, 2)
   const bounded = new ProactiveWatch(f.options); bounded.start(); await settle(bounded)
   assert.equal(calls, 2, 'restarts cannot create unbounded provider retries')
-  bounded.feedbackStore = fixtureMem0({ beforePut: () => { calls++ } }).scope('retry', 'feedback')
+  bounded.feedbackStore = fixtureSAG2({ beforePut: () => { calls++ } }).scope('retry', 'feedback')
   await bounded.respond(p.id, 'incorrect'); await settle(bounded)
   assert.equal(calls, 3); assert.equal(bounded.list()[0].feedbackLearning.status, 'applied')
   assert.equal(bounded.list()[0].status, 'ignored', 'retry cannot reopen the handled occurrence')
@@ -289,7 +474,7 @@ test('completed feedback retries failed or unavailable learning without repeatin
     const before = await completeAction(f.watch)
     await f.watch.respond(before.id, 'useful'); await settle(f.watch)
     assert.equal(f.watch.list()[0].feedbackLearning.status, unavailable ? 'unavailable' : 'failed')
-    fail = false; f.watch.feedbackStore = fixtureMem0({ beforePut: refine }).scope('retry', 'feedback')
+    fail = false; f.watch.feedbackStore = fixtureSAG2({ beforePut: refine }).scope('retry', 'feedback')
     await f.watch.respond(before.id, 'useful'); await settle(f.watch)
     assert.equal(f.watch.list()[0].feedbackLearning.status, 'applied'); assert.equal(executions, 1)
     assert.equal(calls, unavailable ? 1 : 2); assert.deepEqual(withoutFeedback(f.watch.list()[0]), withoutFeedback(before))

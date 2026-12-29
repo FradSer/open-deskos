@@ -86,9 +86,26 @@ test('a mixed project retains independent Node and Go dependency checks', async 
   assert.match(f.run('check').stderr, /independent lockfile/)
 })
 
+test('the Go compiler uses the NDK selected by the Android Gradle plugin', async () => {
+  const build = await readFile(new URL('../runtime/android/app/build.gradle.kts', import.meta.url), 'utf8')
+  assert.match(build, /ndkVersion\s*=\s*"30\.0\.16248370"/)
+  assert.match(build, /ndkPath\s*=\s*providers\.environmentVariable\("ANDROID_NDK_HOME"\)/)
+  assert.match(build, /ndkHome\.set\(androidComponents\.sdkComponents\.ndkDirectory\b/)
+  assert.match(build, /compileSdk\s*=\s*36\b/)
+  assert.match(build, /targetSdk\s*=\s*36\b/)
+})
+
 test('the native Shell inventory and CI use the package and module as their command and toolchain sources', async () => {
   const read = file => readFile(new URL('../' + file, import.meta.url), 'utf8')
   const inventory = JSON.parse(await read('monorepo.json'))
+  const { packageManager } = JSON.parse(await read('package.json'))
+  assert.match(packageManager, /^pnpm@\d+\.\d+\.\d+$/)
+  for (const project of inventory.projects.filter(project => project.lockfile === 'pnpm-lock.yaml')) {
+    const manifest = JSON.parse(await read(project.root + '/package.json'))
+    assert.equal(manifest.packageManager, packageManager, project.id)
+    const engine = manifest.devEngines?.packageManager
+    if (engine) assert.equal(engine.name + '@' + engine.version, packageManager, project.id)
+  }
   const shell = inventory.projects.find(project => project.id === 'shell')
   assert.ok(shell.goModule)
   const { scripts } = JSON.parse(await read('runtime/shell/package.json'))

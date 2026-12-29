@@ -12,8 +12,10 @@ import (
 
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/plugins/sfsymbols"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 )
 
 const customFont = "Noto Sans SC"
@@ -101,6 +103,18 @@ func customTheme(id string, override map[string]string) *ui.Theme {
 
 func (a *appearance) system() bool { return a.active.Get() == "system" }
 
+func themeDisabled(id string, disabled map[string]bool) bool {
+	return id != "system" && disabled["odk.theme."+id]
+}
+
+func (a *appearance) persist(id string) {
+	failed := a.save(id) != nil
+	a.failed.Set(failed)
+	if failed {
+		a.picker.Set(true)
+	}
+}
+
 func (a *appearance) dataSize(custom float32) float32 {
 	if a.system() {
 		return max(14, ui.Current().Theme().FontSize)
@@ -121,12 +135,12 @@ func (a *appearance) bind() {
 	c := ui.Current()
 	ui.Watch(a.selected.Get, func(id, previous string) {
 		if previous != "" {
-			a.failed.Set(a.save(id) != nil)
+			a.persist(id)
 		}
 	})
 	ui.Watch(func() string {
 		id := a.selected.Get()
-		if a.disabled.Get()["odk.theme."+id] {
+		if themeDisabled(id, a.disabled.Get()) {
 			return "system"
 		}
 		return id
@@ -157,22 +171,75 @@ func (a *appearance) bind() {
 	})
 }
 
+func (a *appearance) appearanceMenu(m *ui.Menu) {
+	selected, disabled := a.selected.Get(), a.disabled.Get()
+	for _, theme := range themes {
+		m.Item(theme.name).Radio(theme.id == selected).Disabled(themeDisabled(theme.id, disabled)).OnClick(func() {
+			// The platform menu is a snapshot. The service can disable
+			// the theme while the menu is open.
+			if themeDisabled(theme.id, a.disabled.Peek()) {
+				return
+			}
+			if theme.id == a.selected.Peek() && a.failed.Peek() {
+				a.persist(theme.id)
+			} else {
+				a.selected.Set(theme.id)
+			}
+		})
+	}
+}
+
+func (d *Desk) appearancePicker() {
+	if !d.Mobile {
+		d.dialog()
+		return
+	}
+	// Only the act of opening the picker selects its presentation. Keep the
+	// sheet mounted as it slides away and while the owner previews a theme.
+	ui.Show(func() bool { return d.picker.Get() && d.active.Peek() != "system" }, d.dialog, func() {
+		c := ui.Current()
+		size, safe := c.Size(), c.SafeArea()
+		mobile.Sheet(d.picker, mobile.SheetOptions{
+			Label: "Appearance settings",
+			DetentsFunc: func() []float32 {
+				h, in := max(1, size.Get().Height), safe.Get()
+				return []float32{min(400+in.Bottom, max(1, h-in.Top)) / h}
+			},
+		}, func() {
+			ui.Column().Style(s.Grow(1), s.Gap(12), s.Dynamic(func() s.Attr {
+				in := safe.Get()
+				return s.Padding(12, in.Right+24, 16, in.Left+24)
+			})).Children(func() { d.appearanceOptions(true) })
+		})
+	})
+}
+
 func (a *appearance) dialog() {
 	ui.Dialog(a.picker, func(panel ui.Element) {
 		panel.Label("Appearance settings").Style(s.Width(342), s.MaxWidth(s.Fill), s.MaxHeight(s.Fill),
 			s.When(func() bool { return a.active.Get() == "pixel" }, s.Radius(0)))
-		ui.Text("Appearance").Role(ui.RoleHeading).Style(a.heading(), assets.CustomStyle(s.FontSize(20)))
-		ui.ScrollView().Style(s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
-			ui.RadioGroup(func() {
-				for _, theme := range themes {
-					ui.Radio(a.selected, theme.id, theme.name).Style(s.MinHeight(44)).
-						Disabled(func() bool { return theme.id != "system" && a.disabled.Get()["odk.theme."+theme.id] })
-				}
-			}).Label("Theme").Style(s.NoShrink(true))
-		})
-		ui.Show(a.failed.Get, func() { ui.Text("Could not save this appearance.").Style(s.TextColor(s.Palette.Danger)) })
-		ui.PrimaryButton("Done").Style(s.MinHeight(44), s.AlignSelf(s.End)).OnClick(func() { a.picker.Set(false) })
+		a.appearanceOptions(false)
 	})
+}
+
+func (a *appearance) appearanceOptions(material bool) {
+	ui.Text("Appearance").Role(ui.RoleHeading).Style(a.heading(), assets.CustomStyle(s.FontSize(20)))
+	ui.ScrollView().Style(s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+		ui.RadioGroup(func() {
+			for _, theme := range themes {
+				option := ui.Radio(a.selected, theme.id, theme.name).Style(s.MinHeight(44)).
+					Disabled(func() bool { return themeDisabled(theme.id, a.disabled.Get()) })
+				if material {
+					mobile.Ink(option)
+				}
+			}
+		}).Label("Theme").Style(s.NoShrink(true))
+	})
+	ui.Show(a.failed.Get, func() { ui.Text("Could not save this appearance.").Style(s.TextColor(s.Palette.Danger)) })
+	done := ui.PrimaryButton("Done").Style(s.MinHeight(44), s.AlignSelf(s.End)).OnClick(func() { a.picker.Set(false) })
+	if material {
+		mobile.Ink(done)
+	}
 }
 
 func (a *appearance) heading() s.Attr {
@@ -236,8 +303,51 @@ func ideographicEdge() s.Attr {
 	return s.TextBoxEdge(s.EdgeIdeographic)
 }
 
-func (a *appearance) icon(id string, size float32) ui.Element {
-	return ui.Icon(func() *ui.SVG { return assets.Icon(id, a.active.Get() == "pixel") }).Style(s.Width(size), s.Height(size))
+// Use only symbols that have the same meaning as their bundled fallback.
+// Primary buttons retain the SVG that inherits the accent's foreground.
+var systemSymbols = map[string]string{
+	"apps": "square.grid.2x2", "settings": "gearshape", "refresh": "arrow.clockwise",
+	"wifi": "wifi", "wifi-off": "wifi.slash", "device-gamepad-2": "gamecontroller",
+	"server": "server.rack", "camera": "camera", "camera-viewfinder": "camera.viewfinder",
+	"terminal-2": "terminal", "clock": "timer", "chart-line": "chart.line.uptrend.xyaxis",
+	"calendar": "calendar", "gauge": "gauge.with.dots.needle.67percent", "leaf": "leaf",
+	"weather-cloud": "cloud", "weather-sun": "sun.max", "weather-rain": "cloud.rain",
+	"weather-snow": "cloud.snow", "weather-thunder": "cloud.bolt",
+	"keyboard": "keyboard", "microphone": "mic", "message": "bubble.left",
+	"book-open": "book", "mail": "envelope", "checkbox": "checkmark.square",
+	"info-circle": "info.circle", "sparkles": "sparkles", "x": "xmark",
+	"arrow-down": "arrow.down", "chevron-left": "chevron.left", "player-stop": "stop",
+}
+
+func (a *appearance) icon(id string, size float32) {
+	a.drawIcon(id, "", size, s.Color{})
+}
+
+func (a *appearance) mutedIcon(id string, size float32) {
+	a.drawIcon(id, "", size, s.Palette.TextMuted)
+}
+
+func (a *appearance) drawIcon(id, label string, size float32, tint s.Color) {
+	outline := func() {
+		icon := ui.Icon(func() *ui.SVG { return assets.Icon(id, a.active.Get() == "pixel") }).
+			Style(s.Width(size), s.Height(size)).Label(label)
+		if tint != (s.Color{}) {
+			icon.Style(s.TextColor(tint))
+		}
+	}
+	name := systemSymbols[id]
+	if name == "" || !sfsymbols.Available() {
+		outline()
+		return
+	}
+	ui.Show(a.system, func() {
+		icon := sfsymbols.Symbol(name).Size(size).Fallback(assets.Icon(id, false))
+		icon.Label(label)
+		if tint != (s.Color{}) {
+			// Unlike an SVG, a system symbol does not inherit text color.
+			icon.Color(tint)
+		}
+	}, outline)
 }
 
 func (a *appearance) avatar(phase string) {
@@ -324,7 +434,11 @@ func (a *appearance) surface(el ui.Element) ui.Element {
 
 func (a *appearance) backdrop() s.Attr {
 	c := ui.Current()
+	material := c.Vibrancy()
 	return s.Dynamic(func() s.Attr {
+		if a.system() && material.Get() && !c.Preferences().ReduceTransparency && !c.Preferences().HighContrast {
+			return s.Background(s.Transparent)
+		}
 		if a.active.Get() == "liquid-glass" && !c.Preferences().ReduceTransparency {
 			return ui.GradientFill(ui.LinearGradient{Angle: 130, Stops: []ui.GradientStop{
 				{Color: s.Hex("#15314c")}, {At: .5, Color: s.Hex("#121e33")}, {At: 1, Color: s.Hex("#392751")},

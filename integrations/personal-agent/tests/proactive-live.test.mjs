@@ -10,7 +10,7 @@ import { mkdtemp, realpath, writeFile, readFile, rm } from 'node:fs/promises'
 function offline() {
   globalThis.fetch = async (url, options) => {
     const body = JSON.parse(options.body)
-    if (body.questions?.condition) return Response.json({ model: 'jev-latest', answers: {
+    if (body.questions?.condition && !process.env.JEV_DOWN) return Response.json({ model: 'jev-latest', answers: {
       condition: { type: 'choice', choice: 'satisfied', confidence: 1, probabilities: { satisfied: 1, unsatisfied: 0, unknown: 0 } },
     } })
     if (String(url) !== 'https://example.invalid/v1/chat/completions') throw Error('Unexpected endpoint')
@@ -19,7 +19,8 @@ function offline() {
     const input = JSON.parse(message.slice(message.indexOf('{')))
     const topic = input.topics?.[0]
     let content
-    if (!topic) content = 'root = Suggestions([s])\ns = Suggestion([a,t],"reply-draft","reply-draft",["source"])\na = Advice("unsent")\nt = Text("Thank you for your message.")'
+    if (input.questions?.condition) content = JSON.stringify({ answers: { condition: { type: 'choice', choice: 'satisfied', confidence: 1 } } })
+    else if (!topic) content = 'root = Suggestions([s])\ns = Suggestion([a,t],"reply-draft","reply-draft",["source"])\na = Advice("unsent")\nt = Text("Thank you for your message.")'
     else if (topic.id === 'quiet') content = 'HEARTBEAT_OK'
     else {
       const action = topic.actions?.at(-1)?.id
@@ -79,9 +80,24 @@ test('proactive acceptance checks all resident paths and excludes provider text 
   assert.equal(report.scenarios[1].requests, 2)
   assert.equal(report.scenarios[2].restarted, true)
   assert.equal(report.scenarios[3].conditionModel, 'jev-latest')
+  assert.equal(report.classifications, 1)
   assert.equal(report.scenarios[4].unsent, true)
   assert.equal(report.scenarios[5].restoredPending, true)
   assert.doesNotMatch(JSON.stringify(report), /offline-only|private synthetic response|example\.invalid|Thank you/i)
+  await assert.rejects(run({ ODK_JEV_PROVIDER: 'disabled', ODK_AGENT_PLUGIN_TIMEOUT_MS: '999' }, '--run', '--scenario=intent'),
+    error => error.code === 1 && !error.stdout && /Invalid plugin timeout/.test(error.stderr))
+  await run({ ODK_JEV_PROVIDER: 'disabled', ODK_AGENT_PLUGIN_TIMEOUT_MS: '180000' }, '--run', '--scenario=intent')
+  const ordinary = await read()
+  assert.equal(ordinary.pluginTimeoutMs, 180000)
+  assert.equal(ordinary.classifications, 0)
+  assert.equal(ordinary.scenarios[0].conditionModel, ordinary.model)
+  assert.equal(ordinary.scenarios[0].conditionRequests, 1)
+  assert.equal(ordinary.scenarios[0].requests, 2)
+  assert.equal(ordinary.scenarios[0].selected, 1)
+  await assert.rejects(run({ JEV_DOWN: '1' }, '--run', '--scenario=intent'), error => error.code === 1)
+  const fallback = await read()
+  assert.equal(fallback.passed, false)
+  assert.equal(fallback.scenarios[0].conditionModel, fallback.model)
   await assert.rejects(run({ SKIP_TOOL: '1' }, '--run', '--scenario=action'), error => error.code === 1)
   await assert.rejects(run({ INVALID: '1' }, '--run', '--scenario=quiet'), error => error.code === 1)
   const failed = await read()

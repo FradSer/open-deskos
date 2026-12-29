@@ -22,7 +22,10 @@ function rideToolResult(method, result, sandbox) {
   if (method === 'estimate' || method === 'estimatePreview') {
     const { route, expiresAt, readOnly, orderingUnavailable } = result;
     const items = result.items.map(({ productName, productCategory, priceText }) => ({ productName, productCategory, priceText }));
-    const quote = { route, items, expiresAt, readOnly, orderingUnavailable };
+    const quote = { route, items, expiresAt,
+      ...(readOnly !== undefined && { readOnly }),
+      ...(orderingUnavailable !== undefined && { orderingUnavailable }),
+    };
     return { ...quote, replySource: rideQuoteReply({ ...quote, sandbox }).message };
   }
   if (method === 'submit' || method === 'cancel') return { phase: result.phase, order: result.order };

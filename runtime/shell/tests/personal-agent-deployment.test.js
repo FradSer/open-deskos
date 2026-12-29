@@ -123,6 +123,9 @@ test('voice packaging installs frozen production dependencies in release only', 
     fs.mkdirSync(path.join(dir, 'release'))
     fs.writeFileSync(path.join(dir, 'source', 'package.json'), '{}')
     fs.writeFileSync(path.join(dir, 'source', 'pnpm-lock.yaml'), '')
+    fs.writeFileSync(path.join(dir, 'source', 'pnpm-workspace.yaml'), 'patchedDependencies: {}')
+    fs.mkdirSync(path.join(dir, 'source', 'patches'))
+    fs.writeFileSync(path.join(dir, 'source', 'patches', 'pi.patch'), 'fixture patch')
     fs.mkdirSync(path.join(dir, 'source', 'src'))
     fs.mkdirSync(path.join(dir, 'source', 'systemd'))
     fs.writeFileSync(path.join(dir, 'source', 'auth.json'), 'private')
@@ -139,6 +142,8 @@ test('voice packaging installs frozen production dependencies in release only', 
     `, 'test', helperPath, dir], { encoding: 'utf8' })
     assert.equal(packaged.status, 0, packaged.stderr)
     assert.ok(fs.existsSync(path.join(dir, 'release/integrations/personal-agent/package.json')))
+    assert.ok(fs.existsSync(path.join(dir, 'release/integrations/personal-agent/pnpm-workspace.yaml')))
+    assert.equal(fs.readFileSync(path.join(dir, 'release/integrations/personal-agent/patches/pi.patch'), 'utf8'), 'fixture patch')
     assert.equal(fs.existsSync(path.join(dir, 'release/integrations/personal-agent/auth.json')), false)
     assert.equal(fs.existsSync(path.join(dir, 'release/integrations/personal-agent/src/private.env')), false)
     assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8').trim(), `${dir}/release/integrations/personal-agent:pnpm install --prod --frozen-lockfile --ignore-scripts`)
@@ -344,6 +349,36 @@ test('project installs use the pnpm each project declares', () => {
   const voice = JSON.parse(fs.readFileSync(path.join(integrationTree(), 'package.json'), 'utf8'))
   assert.equal(voice.devEngines.packageManager.name, 'pnpm')
   assert.equal(voice.packageManager, `pnpm@${voice.devEngines.packageManager.version}`)
+})
+
+test('the installer verifies the release pnpm version with or without Corepack', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-pnpm-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const prepare = installer.match(/^prepare_release_pnpm\(\) \{[\s\S]*?\n\}/m)?.[0]
+  assert.ok(prepare)
+  assert.match(installer, /^prepare_release_pnpm\n[\s\S]*run_as_target_user pnpm install/m)
+  const launcher = installer.match(/^run_as_target_user\(\) \{[\s\S]*?\n\}/m)[0]
+  fs.symlinkSync(process.execPath, path.join(dir, 'node'))
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"packageManager":"pnpm@12.0.1"}')
+  const run = () => spawnSync('bash', ['-c', `
+    set -euo pipefail
+    TARGET_UID="$(id -u)" TARGET_USER=fixture TARGET_HOME="$PWD" NODE_BIN="$PWD"
+    ${launcher}
+    ${prepare}
+    prepare_release_pnpm
+    run_as_target_user pnpm --version
+  `], { cwd: dir, encoding: 'utf8' })
+  const executable = (name, command) => fs.writeFileSync(path.join(dir, name), '#!/bin/sh\n' + command + '\n', { mode: 0o755 })
+  executable('pnpm', 'echo 12.0.1')
+  const standalone = run()
+  assert.equal(standalone.status, 0, standalone.stderr)
+  assert.equal(standalone.stdout.trim(), '12.0.1')
+  executable('pnpm', 'echo 11.0.0')
+  assert.notEqual(run().status, 0)
+  executable('corepack', '[ "$1" = pnpm ] && [ "$2" = --version ] && echo 12.0.1')
+  const managed = run()
+  assert.equal(managed.status, 0, managed.stderr)
+  assert.equal(managed.stdout.trim(), '12.0.1')
 })
 
 test('run_as_target_user forwards its command through the kiosk environment', () => {

@@ -3,9 +3,9 @@
 // See ../agent-tasks/ALMA-LICENSE. The host deadline includes Durable startup and cleanup.
 import { judgmentFailureRecord, reportJudgmentDiagnostic } from '../errors.mjs'
 
-export function generationDeadlineMs(value = 90000) {
+export function generationDeadlineMs(value = 90000, operation = 'proactive generation') {
   const ms = Number(value)
-  if (!Number.isInteger(ms) || ms < 1000 || ms > 180000) throw Error('Invalid proactive generation timeout')
+  if (!Number.isInteger(ms) || ms < 1000 || ms > 180000) throw Error(`Invalid ${operation} timeout`)
   return ms
 }
 

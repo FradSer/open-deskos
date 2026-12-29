@@ -414,6 +414,7 @@ export function createCodingCheckTool(cwd) {
       const before = await sourceSample(executionCwd)
       let observation = { outcome: 'error', exitCode: null }
       let lastUpdate
+      let timeoutStatus
       let result
       const bash = createBashToolDefinition(cwd, {
         operations: {
@@ -426,7 +427,14 @@ export function createCodingCheckTool(cwd) {
               return observed
             } catch (error) {
               if (error instanceof Error && error.message === 'aborted') observation = { outcome: 'aborted', exitCode: null }
-              else if (error instanceof Error && error.message === `timeout:${options.timeout}`) observation = { outcome: 'timed_out', exitCode: null }
+              else if (error instanceof Error && error.message === `timeout:${options.timeout}`) {
+                observation = { outcome: 'timed_out', exitCode: null }
+                timeoutStatus = `Command timed out after ${options.timeout} seconds`
+                const exit = Reflect.get(error, 'shellExit')
+                if (Number.isInteger(exit?.exitCode) && Number.isFinite(exit.afterSeconds)) {
+                  timeoutStatus += `. The shell exited with code ${exit.exitCode} after ${exit.afterSeconds} seconds, but background processes kept the output pipe open.`
+                }
+              }
               throw error
             }
           },
@@ -435,20 +443,18 @@ export function createCodingCheckTool(cwd) {
       try {
         result = await bash.execute(toolCallId, params, signal, partial => { lastUpdate = partial; onUpdate?.(partial) }, ctx)
       } catch (error) {
-        // Only the known SDK status wrappers carry captured command output.
-        // Never parse model/output prose for exit status or echo unknown errors.
+        // A timeout comes from the local operation. Pi can add a shell-exit
+        // diagnostic to its display text. Never infer status from that text.
         const status = observation.outcome === 'aborted' ? 'Command aborted'
-          : observation.outcome === 'timed_out' ? `Command timed out after ${params.timeout} seconds`
+          : observation.outcome === 'timed_out' ? timeoutStatus
             : observation.outcome === 'exited' && observation.exitCode !== 0 ? `Command exited with code ${observation.exitCode}` : null
-        const known = status && error instanceof Error && (error.message === status || error.message.endsWith(`\n\n${status}`))
-        const fallback = 'Command execution evidence unavailable.'
-        result = { content: [{ type: 'text', text: known ? error.message : fallback }],
-          details: known ? lastUpdate?.details : undefined, isError: true,
-          // SDK errors carry the rendered text (including the temp-file footer),
-          // but its final streamed snapshot contains only bounded command output.
-          structuredContent: { output: known
-            ? [...(lastUpdate?.content ?? []).filter(part => part.type === 'text').map(part => part.text), status].filter(Boolean).join('\n\n')
-            : fallback },
+        const known = status && (timeoutStatus || error instanceof Error && (error.message === status || error.message.endsWith(`\n\n${status}`)))
+        // Use the bounded streaming snapshot without the SDK temp-file footer.
+        const output = known
+          ? [...(lastUpdate?.content ?? []).filter(part => part.type === 'text').map(part => part.text), status].filter(Boolean).join('\n\n')
+          : 'Command execution evidence unavailable.'
+        result = { content: [{ type: 'text', text: known && !timeoutStatus ? error.message : output }],
+          details: known ? lastUpdate?.details : undefined, isError: true, structuredContent: { output },
         }
         if (!known) observation = { outcome: 'error', exitCode: null }
       }

@@ -3,35 +3,43 @@
 Loopback-only transcription for the resident Personal Agent, so voice commands work without cloud STT credentials.
 A statically linked `whisper.cpp` server (`ggml-base`) listens on `127.0.0.1` (`ODK_STT_PORT`, default `17840`) as a kiosk-user service and answers OpenAI-style multipart uploads at `/inference` with `{"text": "..."}`.
 
-## Provision (once, on the CM5 as root)
+## Install or update the bridge on the CM5
 
-Requires authorization: this builds/downloads assets, installs a service and transcribes a sample on the device.
+Get authorization to install the service and transcribe the sample on the device.
+Run the script as root.
 
 ```sh
 bash integrations/local-stt-bridge/scripts/provision-stt-bridge.sh
 ```
 
-The script builds/downloads missing server/model assets.
+The script builds the server if the installed revision differs from the specified revision.
+It checks the source revision before the build.
+It verifies the checksum of a new model and keeps an installed model.
 It installs `systemd/odk-stt-bridge.service` for the kiosk user.
+It restarts the service after it replaces the server.
 It checks `/health` and loopback-only binding.
-It transcribes sample WAV against the `{"text"}` contract in `features/local-stt-bridge.feature`.
+If the sample WAV file exists, the script checks the transcript against `features/local-stt-bridge.feature`.
 
 ## Personal Agent configuration
 
-The bridge needs no credential or model name and ignores a bearer.
-Personal Agent derives its endpoint from `ODK_STT_PORT`.
-Declare the port once in private `~/.config/odk/runtime.env` (mode `0600`):
+Only the bridge service has a default port of `17840`.
+To use the bridge with the Personal Agent, set the port in `~/.config/odk/runtime.env` (mode `0600`).
 
 ```sh
 ODK_STT_PORT=17840
 ```
 
-The unit carries that default, so a device on the default port needs no `runtime.env` line at all.
-Personal Agent uses `http://127.0.0.1:<ODK_STT_PORT>/inference` when `ODK_PERSONAL_AGENT_STT_URL` is absent.
-Set that override only for another transcription endpoint.
-Keep any local bridge port consistent. `ODK_PERSONAL_AGENT_STT_KEY_FILE` is not needed for a device-local endpoint: the credential is only for an endpoint that is not the loopback bridge.
+Use one to five decimal digits for a port from `1` to `65535`.
+For a different port, also pass `ODK_STT_PORT` to the installation script.
+The script reads its own environment.
+Both services read `runtime.env` when they start.
 
-An invalid `ODK_STT_PORT` fails startup instead of falling back to a cloud endpoint, so a typo can never send audio off the device.
+Keep the default `openai` provider.
+Leave `ODK_PERSONAL_AGENT_STT_URL` unset.
+The Personal Agent uses `http://127.0.0.1:<ODK_STT_PORT>/inference` without a credential.
+Without the port or an explicit URL, it selects the OpenAI cloud endpoint.
+An empty or invalid port disables voice input and keeps text input available.
+The installation script rejects an invalid port before it changes the device.
 
 The Personal Agent uses automatic language identification and preserves the provider transcript.
 See [transcription language and context](../personal-agent/README.md#transcription-language-and-context) for optional language and vocabulary settings.
@@ -42,8 +50,7 @@ Use `zh`, not the unsupported locale tag `zh-CN`.
 These changes correct request semantics and output script, not proven model accuracy.
 Compare actual Chinese/English commands before upgrading the model or claiming improved recognition.
 
-Voice reaches the bridge over plain HTTP loopback without any credential; remote transcription endpoints still require HTTPS and their own credential file.
-Restart the Personal Agent service after changing the port or the endpoint.
+After a port change, get authorization to restart both services.
 
 ## Notes
 

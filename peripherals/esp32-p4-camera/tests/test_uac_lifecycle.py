@@ -24,6 +24,8 @@ def test_extension_binds_only_the_reviewed_source(tmp_path):
     output = tmp_path / 'uac.c'
     extension.generate(SOURCE, output)
     text = output.read_text()
+    assert 'tu_fifo_depth(in_ff) / 2' in text
+    assert 'tud_audio_write(zeros, chunk)' in text
     assert 'uac_device_deinit_after_usb_stop' in text
     assert 'vTaskDelete(s_uac_device->' not in text
     assert 'atomic_load(&s_odk_uac_stopping)' in text

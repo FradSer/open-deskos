@@ -11,18 +11,30 @@ export function getAssistantResponseText(message) {
   return texts.join('\n')
 }
 
+// Pi TextSignatureV1 identifies Responses message phases. Legacy signatures
+// and unmarked providers carry no phase information.
+function phase(part) {
+  if (part.type !== 'text' || typeof part.textSignature !== 'string' || !part.textSignature.startsWith('{')) return
+  try {
+    const signature = JSON.parse(part.textSignature)
+    if (signature.v === 1 && typeof signature.id === 'string') return signature.phase
+  } catch { /* An opaque signature is also valid. */ }
+}
+
+function answerParts(content) {
+  if (!content.some(part => phase(part) === 'final_answer' && typeof part.text === 'string' && part.text.trim())) return content
+  return content.filter(part => phase(part) !== 'commentary')
+}
+
 // Port of getFinalResponseText from Alma electron/assistantOutput.ts at
 // 2485bc6a2bc094ae3319a59f6db0b7f4d41b3663. Pi uses toolCall for the
 // boundary and has no AttemptCompletion tool. Keep Markdown whitespace.
 export function getFinalResponseText(message) {
   if (!Array.isArray(message?.content)) return ''
-  let after = []
-  for (const part of message.content) {
-    if (part.type === 'text' && typeof part.text === 'string') after.push(part.text)
-    else if (part.type === 'toolCall') after = []
-  }
-  const text = after.join('\n')
-  return text.trim() ? text : getAssistantResponseText(message)
+  const content = answerParts(message.content)
+  const last = content.findLastIndex(part => part.type === 'toolCall')
+  const text = getAssistantResponseText({ content: last < 0 ? content : content.slice(last + 1) })
+  return last < 0 || text.trim() ? text : getAssistantResponseText({ content })
 }
 
 const TOOL_SELECTION_PAYLOAD_KEYS = new Set(['tools', 'mcpTools', 'reasoning'])
@@ -67,8 +79,9 @@ function ambiguousSelection(value) {
 // analysis before Pi journals the tool step or forwards it to the next request.
 export function checkFinalAnswer(message) {
   if (message?.role !== 'assistant') return message
-  const whole = isToolSelectionPayloadText(getAssistantResponseText(message))
-  const content = message.content.filter(part => part.type !== 'text' || !whole && !isToolSelectionPayloadText(part.text))
+  const parts = message.stopReason === 'stop' ? answerParts(message.content) : message.content
+  const whole = isToolSelectionPayloadText(getAssistantResponseText({ content: parts }))
+  const content = parts.filter(part => part.type !== 'text' || !whole && !isToolSelectionPayloadText(part.text))
   if (content.length === message.content.length) return message
   if (!content.some(part => part.type === 'toolCall' || part.type === 'text' && part.text.trim())) throw Error('LLM_EMPTY_STREAM')
   return { ...message, content }

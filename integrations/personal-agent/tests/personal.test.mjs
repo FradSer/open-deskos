@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadPersonalConfig } from '../src/personal-config.mjs';
 import { createMemoryStore, stripLegacyMemoryContext } from '../src/memory.mjs';
-import { fixtureNotes, fixtureExperience, fixtureMem0 } from './fixtures/mem0.mjs';
+import { fixtureNotes, fixtureExperience, fixtureSAG2 } from './fixtures/sag2.mjs';
 import { createPersonalTools } from '../src/personal-tools.mjs';
 import { createAgentPluginRuntime } from '../src/agent-plugins/runtime.mjs';
 
@@ -169,15 +169,16 @@ test('Given notes When a related request arrives Then current bounded evidence r
   await assert.rejects(tool.execute('bad', { query: 'x'.repeat(513) }));
 });
 
-test('pinned notes remain private context when semantic search fails', async t => {
-  const dir = await fixture(t), scope = fixtureMem0().scope(dir, 'notes')
+test('pinned notes remain private context when ranked search fails', async t => {
+  const dir = await fixture(t), scope = fixtureSAG2().scope(dir, 'notes')
   await scope.put('format', 'Use the copper marker')
-  scope.search = async () => { throw Error('Embedding unavailable') }
+  scope.search = async () => { throw Error('Index unavailable') }
   const memory = createMemoryStore({ scope, stateDir: dir })
   let privateReads = 0
   assert.match(await memory.context('Answer this', () => privateReads++, { pinned: ['format'] }), /copper marker/)
   assert.equal(privateReads, 1)
-  await assert.rejects(memory.context('Answer this'), /Embedding unavailable/)
+  await assert.rejects(memory.context('Answer this'), /Index unavailable/)
+  await assert.rejects(memory.search('hello there'), /Index unavailable/)
 })
 
 test('only recognized legacy host frames are removed from provider history', () => {
@@ -196,7 +197,7 @@ test('Given a legacy note When imported and forgotten Then restart cannot restor
   const initial = '{"language":"zh-CN"}';
   await writeFile(file, initial, { mode: 0o600 });
   if (process.platform === 'win32') { protectProactivePath(dir); protectProactivePath(file); }
-  const backend = fixtureMem0(), memory = fixtureNotes(file, backend);
+  const backend = fixtureSAG2(), memory = fixtureNotes(file, backend);
   assert.equal(await memory.read(), initial);
   memory.beginTurn('forget language');
   await memory.forget({ category: 'language' });
@@ -204,8 +205,8 @@ test('Given a legacy note When imported and forgotten Then restart cannot restor
   assert.equal(await readFile(file, 'utf8'), initial);
 });
 
-test('Given a pending Mem0 read When the turn is superseded Then no note is written', async t => {
-  const dir = await fixture(t), backend = fixtureMem0(), scope = backend.scope(dir, 'notes');
+test('Given a pending SAG2 read When the turn is superseded Then no note is written', async t => {
+  const dir = await fixture(t), backend = fixtureSAG2(), scope = backend.scope(dir, 'notes');
   const list = scope.list;
   let release, entered;
   const blocked = new Promise(resolve => { release = resolve; });
@@ -266,10 +267,14 @@ test('Given a coding profile, Intent selection is rejected before creating provi
 test('an oversized context entry leaves room for later notes', async (t) => {
   const dir = await fixture(t);
   const rows = [
-    { id: 'large', metadata: { odk_key: 'large' }, memory: 'x'.repeat(5000) },
-    { id: 'tea', metadata: { odk_key: 'tea' }, memory: 'prefer green tea' },
+    { id: 'large', text: 'x'.repeat(5000) },
+    { id: 'tea', text: 'prefer green tea' },
   ];
-  const memory = createMemoryStore({ stateDir: dir, scope: { search: async () => rows, list: async () => [] } });
+  const db = fixtureSAG2(), scope = db.scope(dir, 'notes')
+  t.after(db.close)
+  for (const row of rows) await scope.put(row.id, row.text)
+  scope.search = async () => scope.list()
+  const memory = createMemoryStore({ stateDir: dir, scope })
   const context = await memory.context('tea');
   const data = JSON.parse(context.split('\n')[1]);
   assert.deepEqual(data.entries.map(({ value }) => value), ['prefer green tea']);
@@ -278,39 +283,22 @@ test('an oversized context entry leaves room for later notes', async (t) => {
   assert.ok(Buffer.byteLength(context) <= 4096);
 });
 
-test('automatic recall preserves a pinned note when semantic search fails', async (t) => {
-  const dir = await fixture(t);
-  const row = { id: 'pinned', metadata: { odk_key: 'language' }, memory: 'Use Simplified Chinese' };
-  const memory = createMemoryStore({
-    stateDir: dir,
-    scope: {
-      search: async () => { throw Error('embedding endpoint unavailable'); },
-      list: async () => [row],
-    },
-  });
-  const context = await memory.context('hello there', undefined, { pinned: ['language'] });
-  assert.ok(context.includes(row.memory));
-  await assert.rejects(memory.search('hello there'), /embedding endpoint unavailable/);
-});
-
 test('automatic recall returns available notes before the owner turn deadline', async (t) => {
   const dir = await fixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let searchSignal;
-  const row = { id: 'pinned', metadata: { odk_key: 'language' }, memory: 'Use Simplified Chinese' };
-  const memory = createMemoryStore({
-    stateDir: dir,
-    scope: {
-      search: async (_query, { signal }) => { searchSignal = signal; return new Promise(() => {}); },
-      list: async () => [row],
-    },
-  });
+  const row = { id: 'language', text: 'Use Simplified Chinese' };
+  const db = fixtureSAG2(), scope = db.scope(dir, 'notes')
+  t.after(db.close)
+  await scope.put(row.id, row.text)
+  scope.search = async (_query, { signal }) => { searchSignal = signal; return new Promise(() => {}); }
+  const memory = createMemoryStore({ stateDir: dir, scope })
   const controller = new AbortController();
   const context = memory.context('hello there', undefined, { pinned: ['language'], signal: controller.signal });
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(searchSignal);
   t.mock.timers.tick(1200);
-  assert.ok((await context).includes(row.memory));
+  assert.ok((await context).includes(row.text));
   assert.equal(searchSignal.aborted, true);
 
   const cancelled = memory.context('hello there', undefined, { pinned: ['language'], signal: controller.signal });

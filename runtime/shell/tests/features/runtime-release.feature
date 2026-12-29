@@ -195,6 +195,9 @@ Feature: Immutable runtime release deployment
     Then Home, Hydra, Futu and the task pipeline use the candidate Personal Agent
     And Pi Sessions uses the candidate Agent Gateway
     And the Hydra compiler reads the candidate firmware headers
+    And browser provisioning checks use the configuration reference in the candidate
+    And Android checks use the packaged app sources without a Gradle project
+    And the updater reads the candidate package manager version without a checkout
     And the Home report never attributes a release to an enclosing checkout
     And the Home report uses the source revision in the release metadata when available
 
@@ -256,10 +259,17 @@ Feature: Immutable runtime release deployment
     And those old scripts do not change the native host receipt
     And it keeps the candidate executable, dependencies and runtime assets
 
+  Scenario: The kiosk user runs the installer without bundled Corepack
+    Given the Node distribution has no Corepack executable
+    When the kiosk user runs the installer with standalone pnpm
+    Then installation continues only if pnpm reports the exact release version
+    And the installer does not install a global toolchain
+
   Scenario: The kiosk user runs the installer
     Given the installer already runs as the kiosk user
     When it locates Node and runs package commands
     Then it uses the kiosk environment and the declared pnpm wrapper
+    And all Node projects in the repository inventory pin the same exact pnpm version
     And it does not invoke runuser
 
   Scenario: Standalone Linux verification checks the runtime libraries
@@ -357,6 +367,17 @@ Feature: Immutable runtime release deployment
     Then every runtime file is readable by the kiosk user
     And directories and existing executables retain traversal or execution permissions
     And no release file or directory stays writable
+
+  Scenario: A new integration dependency invalidates the host receipt
+    Given a checkout and a release with the same integration dependencies
+    When an operator changes a packaged dependency manifest, lockfile or Python version file
+    Then the host rejects the old receipt for the changed tree only
+
+  Scenario: Python environments stay on their host
+    Given a developer installed the Futu dependencies in a local virtual environment
+    When the host stages or directly packages integrations
+    Then the package includes the poller, dependency manifest and lockfile
+    And it excludes the virtual environment and Python bytecode caches
 
   Scenario: Private operator configuration never enters a release
     Given source directories contain private environment files and authentication state

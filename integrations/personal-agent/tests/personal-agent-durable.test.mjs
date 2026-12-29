@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { Connection, localDaemon } from '@earendil-works/pi-env'
 import { assistant, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
 import { openDurableRuntime, durableCapability, createPiExecutionTarget } from '../src/durable-runtime.mjs'
@@ -268,6 +268,28 @@ test('closing during a mutation and reopening does not repeat its external effec
   const results = view.value.entries.filter(entry => entry.kind === 'pi.tool-result')
   assert.match(JSON.stringify(results), /interrupted/)
   await view.stop()
+})
+
+test('Pi env rejects a cancelled write but finishes one that has already opened the file', async t => {
+  const cwd = await state(t)
+  const target = createPiExecutionTarget({ cwd })
+  t.after(() => target.close())
+  const path = join(cwd, 'project.txt')
+  await writeFile(path, 'original')
+  const cancelled = withAbortSignal(AbortSignal.abort(), BACKGROUND_CONTEXT)
+  assert.equal((await target.env.writeFile(path, 'ignored', cancelled)).ok, false)
+  assert.equal(await readFile(path, 'utf8'), 'original')
+
+  // Observe the real truncation boundary across multiple Node write chunks.
+  const content = Buffer.alloc(32 * 1024 * 1024, 0x41)
+  const controller = new AbortController()
+  const replacing = target.env.writeFile(path, content, withAbortSignal(controller.signal, BACKGROUND_CONTEXT))
+  let done = false
+  replacing.finally(() => { done = true })
+  while (!done && (await stat(path)).size === 'original'.length) {}
+  controller.abort()
+  assert.equal((await replacing).ok, true)
+  assert.ok(content.equals(await readFile(path)))
 })
 
 test('Pi env reads a real local project and rejects implicit remote connection setup', async t => {

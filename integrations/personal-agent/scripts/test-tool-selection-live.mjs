@@ -1,4 +1,5 @@
-import { liveSelectionEvidence, capLiveModelOutput } from '../tests/helpers/agent-live-contract.mjs'
+import { liveSelectionEvidence, capLiveModelOutput, checkedLivePayload } from '../tests/helpers/agent-live-contract.mjs'
+import { toolAnalysisDeadlineMs } from '../src/alma/tool-analysis.mjs'
 
 // Only synthetic text enters the provider request. No case prescribes a route.
 const cases = new Map([
@@ -15,8 +16,9 @@ const cases = new Map([
 ])
 
 async function inspect(ids) {
+  const timeoutMs = toolAnalysisDeadlineMs(process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS)
   const { ModelRuntime, SettingsManager, getAgentDir } = await import('@earendil-works/pi-coding-agent')
-  const { selectDurableModel } = await import('../src/durable-model.mjs')
+  const { selectDurableModel, projectModelMethods } = await import('../src/durable-model.mjs')
   const { withOpenDeskOSClient } = await import('../src/model-client-identity.mjs')
   const { createToolSelector } = await import('../src/turn-tools.mjs')
   const { loadCapabilities } = await import('../src/capabilities.mjs')
@@ -25,11 +27,15 @@ async function inspect(ids) {
   const models = withOpenDeskOSClient(await ModelRuntime.create({ allowModelNetwork: false }))
   try {
     const { model, thinkingLevel } = await selectDurableModel({ settingsManager, modelRuntime: models })
-    const select = createToolSelector({ models, model: () => capLiveModelOutput(model), getThinkingLevel: () => thinkingLevel })
+    const observed = projectModelMethods(models, (key, method) => {
+      if (key === 'streamSimple') return (active, context, options) =>
+        method(active, context, { ...options, onPayload: checkedLivePayload(options?.onPayload) })
+    })
+    const select = createToolSelector({ models: observed, model: () => capLiveModelOutput(model), getThinkingLevel: () => thinkingLevel })
     let failed = 0
     for (const id of ids) {
       const start = performance.now()
-      const decision = await select({ text: cases.get(id), tools, history: [], references: {} }).catch(() => null)
+      const decision = await select({ text: cases.get(id), tools, history: [], references: {}, timeoutMs }).catch(() => null)
       const { catalogSize, tools: selected, valid } = liveSelectionEvidence(tools, decision)
       if (!valid) failed++
       console.log(JSON.stringify({ id, model: model.provider + '/' + model.id, catalogSize, tools: selected,

@@ -124,7 +124,7 @@ static void received(const esp_now_recv_info_t *info, const uint8_t *data, int l
   if (xQueueSend(receive_queue, &record, 0) != pdTRUE) atomic_fetch_add(&dropped, 1);
 }
 
-static void sent(const wifi_tx_info_t *info, esp_now_send_status_t send_status) {
+static void sent(const esp_now_send_info_t *info, esp_now_send_status_t send_status) {
   (void)info;
   xQueueOverwrite(send_queue, &send_status);
 }
@@ -200,7 +200,7 @@ void app_main(void) {
   ESP_ERROR_CHECK(esp_now_register_recv_cb(received));
   ESP_ERROR_CHECK(esp_now_register_send_cb(sent));
   snprintf(boot_session, sizeof(boot_session), "%08lx", (unsigned long)esp_random());
-  const usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 2048, .rx_buffer_size = 2048};
+  usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 2048, .rx_buffer_size = 2048};
   ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
   gateway_line_t line = {0}; uint8_t bytes[128];
   while (true) {

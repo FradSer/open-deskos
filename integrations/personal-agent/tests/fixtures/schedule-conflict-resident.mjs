@@ -17,7 +17,7 @@ import { listen } from '../../src/socket.mjs'
 import { createPersonalAgent } from '../../src/agent.mjs'
 import { isolateAgentDirectory } from '../helpers/agent-directory.mjs'
 import { assistant, offlineRuntime, visibleTools } from '../helpers/pi-fixture.mjs'
-import { fixtureMem0 } from './mem0.mjs'
+import { fixtureSAG2 } from './sag2.mjs'
 import { openuiDocuments } from '../openui-fixtures.test.mjs'
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-schedule-e2e-')))
@@ -181,7 +181,7 @@ async function stop() {
 
 try {
   await isolateAgentDirectory({ after(fn) { restoreEnvironment = fn } }, directory)
-  agent = await createPersonalAgent({ stateDir: directory, env: {}, mem0: fixtureMem0(),
+  agent = await createPersonalAgent({ stateDir: directory, env: {}, sag2: fixtureSAG2(),
     personal: { profile: 'personal', skillPaths: [] } }, { createRuntime: async () => models })
   mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
   const source = new URL('../../../gmail/src/', import.meta.url)

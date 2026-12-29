@@ -44,6 +44,8 @@ Feature: Futu poller Open DeskOS Links
     Given the worker has a pinned Python version and complete dependency lock
     When its source package is built
     Then only approved runtime files enter the package
+    And the Python runtime uses the version from the packaged .python-version file
+    And the builder rejects a Python version that does not specify a patch release
     And configuration, credentials, caches, and virtual environments are excluded
 
   Scenario: Service admission includes synchronous owner startup
@@ -52,6 +54,12 @@ Feature: Futu poller Open DeskOS Links
     Then it admits control readiness within sixty seconds
     And it stops the worker if control readiness exceeds that bounded budget
     And Docker grants the same sixty-second startup period
+
+  Scenario: Test clients use private channel files on each host
+    Given a temporary channel file with a test value
+    When the poller checks the file before it opens the channel
+    Then the file has owner-only access without inherited permissions
+    And the test connects only to its own transport
 
   Scenario: Windows management uses authenticated overlapped pipe operations
     Given a Windows management listener has the shared channel token

@@ -2,6 +2,7 @@
 #include <M5Unified.h>
 #include <Wire.h>
 #include <esp_ota_ops.h>
+#include <esp_random.h>
 #include <esp_system.h>
 
 #include "main_node/app/host_telemetry.h"

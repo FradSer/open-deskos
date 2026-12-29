@@ -16,6 +16,23 @@ Feature: Android uses the shared native MyGo desk
     When the owner selects System
     Then the bar icons follow the Android appearance again
 
+  Scenario: Open Appearance on Android with the System theme
+    Given the phone uses System with one optional theme disabled
+    When the owner opens Appearance
+    Then a bottom sheet shows the theme choices and disables the unavailable theme
+    When the owner taps Pixel
+    Then the row gives Material touch feedback
+    And the same sheet stays open until the owner selects Done or uses Back
+    And the next Appearance request opens the Pixel dialog
+    When the owner switches back to System and opens Appearance again
+    Then a downward swipe dismisses the sheet without leaving the current page
+
+  Scenario: Change the appearance on a short phone screen
+    Given the owner opens the System appearance sheet with large text
+    When the owner rotates the phone and scrolls to the last theme
+    Then the owner can select it and see any save error
+    And Done remains above the system navigation bar
+
   Scenario: The phone reads the desk over an outbound link
     Given the phone holds a provisioned report token
     When the host opens its link to the desk
@@ -275,3 +292,21 @@ Feature: Android uses the shared native MyGo desk
     And the top bar yields space to the editor until the keyboard closes
     And the task has one focus target for the Back action
     And the normal layout returns after the keyboard closes
+
+  Scenario: Each Android variant packages the Shell notices
+    Given the Shell assets contain license and notice files
+    When Gradle prepares the debug and release assets
+    Then each variant receives its own generated notices directory
+    And the copy preserves the relative paths without adding unrelated assets
+
+  Scenario: The Android build uses one NDK for the Shell and the APK
+    Given NDK 30.0.16248370 is installed in the Android SDK or at ANDROID_NDK_HOME
+    When Gradle selects the NDK for the app
+    Then the Go build uses the same NDK for arm64-v8a and x86_64
+    And both libraries target API 26 with 16 KiB page alignment
+    And the app still compiles and targets API 36
+
+  Scenario: A different NDK cannot override the selected version
+    Given ANDROID_NDK_HOME points to another NDK version
+    When Gradle resolves the Shell compiler
+    Then the build stops before it compiles the Shell

@@ -11,6 +11,7 @@ import (
 
 	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	"github.com/FradSer/open-deskos/runtime/shell/internal/agentui"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,6 +23,7 @@ type Options struct {
 	Disabled                 []string
 	ShowReasoning            bool
 	Mobile                   bool
+	TitleBar                 mygo.TitleBarStyle
 	Send                     Send
 	OpenURL                  func(string)
 	Package                  func(id, revision string, theme ui.Reader[string], back func())

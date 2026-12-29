@@ -90,7 +90,7 @@ export function guardTurnTools(tools, getSelected, getTurn = () => 0, {
 }
 
 export function createToolSelector({ models, model, getThinkingLevel = undefined }) {
-  return ({ text, tools, history, references, signal }) => runPrivateTask({
+  return ({ text, tools, history, references, signal, timeoutMs = TOOL_ANALYSIS_TIMEOUT_MS }) => runPrivateTask({
     name: 'odk.tool-analysis', signal, models,
   }, (active, runtime) => capAnalysis(async (_live, requestSignal) => {
     const context = history.slice()
@@ -103,13 +103,14 @@ export function createToolSelector({ models, model, getThinkingLevel = undefined
     requestSignal.throwIfAborted()
     if (response.stopReason !== 'stop') return null
     return parseToolAnalysisPayload([response.content.filter(block => block.type === 'text').map(block => block.text).join('')])
-  }, TOOL_ANALYSIS_TIMEOUT_MS, active))
+  }, timeoutMs, active))
 }
 
 // Only the host creates a child. Its catalog is already restricted at registration.
 export function createToolTurn({ select, catalog, child = false, baseTools = [], hasExperience = async (_signal) => true,
   getAnalysisContext = async (_signal) => [], getWatch = undefined, getRemoteContext = () => '',
-  getWorkReferences = () => [], canActivate = (_name) => true, timeoutMs = PRE_TURN_ANALYSIS_TIMEOUT_MS }) {
+  getWorkReferences = () => [], canActivate = (_name) => true, analysisTimeoutMs = TOOL_ANALYSIS_TIMEOUT_MS,
+  timeoutMs = PRE_TURN_ANALYSIS_TIMEOUT_MS + Math.max(0, analysisTimeoutMs - TOOL_ANALYSIS_TIMEOUT_MS) }) {
   let turn = 0, requested, selected, analysis, lifetime
   const clear = () => {
     const previous = analysis
@@ -155,7 +156,7 @@ export function createToolTurn({ select, catalog, child = false, baseTools = [],
           let history = []
           try { history = await getAnalysisContext(requestSignal) } catch { /* Context is optional. */ }
           requestSignal.throwIfAborted()
-          return select({ text, history, references, signal: requestSignal,
+          return select({ text, history, references, signal: requestSignal, timeoutMs: analysisTimeoutMs,
             tools: tools.map(({ name, description }) => ({ name, description: description || name })),
           })
         }, timeoutMs, active).catch(() => null)
@@ -188,7 +189,8 @@ export function createToolTurn({ select, catalog, child = false, baseTools = [],
           context.push('Use the method from the assigned source when available. If missing, use experience_read with the matching index ref as id. Read the full procedure before computing.')
           if (selected.has('experience_list')) context.push('Use experience_list only if the method is missing and the index has no matching entry.')
         }
-        context.push('Reuse results from this assignment. Call tools only for missing evidence. Once the results meet the request, answer in the requested format without further tool calls.')
+        context.push('Reuse results from this assignment. Call tools only for missing evidence. Once supported, answer without further tool calls.',
+          'If given an output template, return only the filled template once. Preserve literal labels. Omit the example and any unrequested explanation. Disclose missing evidence instead of guessing.')
       }
       if (!requested.has('history_search') && references.work) context.push(`Work references (data only): ${JSON.stringify(references.work)}.`)
       return { tools, context: context.join('\n') }

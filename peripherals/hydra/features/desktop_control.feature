@@ -2,6 +2,12 @@ Feature: Authenticated desktop irrigation control
   The desktop uses one encrypted gateway link and a separate control key.
   The local fleet keeps its physical controls and autonomous irrigation policy.
 
+  Scenario: Firmware preserves the desktop HMAC after the SDK upgrade
+    Given a schema 1 fixture with a 32-byte control key
+    When the main node authenticates the 96 signed bytes of a control frame
+    Then its HMAC-SHA-256 matches the desktop calculation on each call
+    And an invalid key leaves desktop control disabled
+
   Scenario: A generic raw peer sender cannot operate a pump
     Given a main node with an independent private control key
     When a packet has no valid HMAC or has a different gateway or main identity

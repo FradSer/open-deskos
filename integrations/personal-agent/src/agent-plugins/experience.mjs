@@ -1,13 +1,9 @@
-import { memoryDigest } from '../mem0.mjs'
-import { memoryMigration, readLegacyMemory } from '../mem0-migration.mjs'
+import { ACTIVE_LESSONS, initialRecords, memoryDigest, TOTAL_LESSONS } from '../sag2.mjs'
 import { sensitiveMemoryPattern } from '../memory.mjs'
 
 const LIMIT = 1024 * 1024
-const ACTIVE_LIMIT = 256
-const RECORD_LIMIT = 512
 const DIGEST = /^[a-f0-9]{64}$/
 const ID = /^[a-f0-9]{32}$/
-
 
 export const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key))
 export const safeExperienceText = (value, limit) => typeof value === 'string' && value.trim().length > 0 && Buffer.byteLength(value) <= limit && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value) && !sensitiveMemoryPattern.test(value)
@@ -50,10 +46,10 @@ function validateEntry(entry, stored = false) {
 }
 
 export function validateExperienceSnapshot(state) {
-  if (!exactKeys(state, ['version', 'entries']) || state.version !== 1 || !Array.isArray(state.entries) || state.entries.length > RECORD_LIMIT) throw Error('Invalid experience state')
+  if (!exactKeys(state, ['version', 'entries']) || state.version !== 1 || !Array.isArray(state.entries) || state.entries.length > TOTAL_LESSONS) throw Error('Invalid experience state')
   for (const entry of state.entries) validateEntry(entry, true)
   const byId = new Map(state.entries.map(entry => [entry.id, entry]))
-  if (byId.size !== state.entries.length || state.entries.filter(entry => !entry.retired).length > ACTIVE_LIMIT) throw Error('Invalid experience inventory')
+  if (byId.size !== state.entries.length || state.entries.filter(entry => !entry.retired).length > ACTIVE_LESSONS) throw Error('Invalid experience inventory')
   for (const entry of state.entries) {
     const id = entry.retired?.replacedBy
     if (id && (entry.id === id || !byId.has(id) || !sameScope(entry.scope, byId.get(id).scope))) throw Error('Invalid experience replacement')
@@ -61,53 +57,47 @@ export function validateExperienceSnapshot(state) {
   return state
 }
 
-/** Mem0 stores and recalls lessons. Scope and source validation are host-owned. */
-export function createExperienceStore({ scope, legacyFile = undefined, stateDir }) {
+/** Only host-verified sources can become searchable lessons. */
+export function createExperienceStore({ scope, legacyFile = undefined, stateDir, onRead = undefined }) {
   let serial = Promise.resolve()
 
   function encode({ id, title, body, ...fields }) {
-    return { key: id, text: title + '\n' + body, metadata: { experience: { id, title, ...fields } } }
+    return { id, text: title + '\n' + body, metadata: { title, ...fields } }
   }
 
   function decode(item) {
-    const fields = item.metadata?.experience
-    if (!fields) return undefined
-    const body = fields.title ? item.memory.slice(fields.title.length + 1) : item.memory
-    const entry = {
-      ...fields, id: fields.id ?? item.id.replaceAll('-', ''), title: fields.title ?? body.slice(0, 100).trim(),
-      body, createdAt: fields.createdAt ?? item.created_at,
-    }
-    try { validateEntry(entry, true); return entry } catch { return undefined }
+    const { title } = item.metadata
+    if (!item.text.startsWith(title + '\n')) throw Error('Invalid lesson text')
+    const entry = { ...item.metadata, id: item.id, body: item.text.slice(title.length + 1) }
+    validateEntry(entry, true)
+    return entry
   }
 
-  async function put(entry, signal) {
-    const { key, text, metadata } = encode(entry)
-    return scope.put(key, text, metadata, { replace: false, signal })
-  }
-
-  const ready = memoryMigration(stateDir, 'experience', async () => {
-    const data = readLegacyMemory(legacyFile, LIMIT)
-    if (data === undefined) return
-    for (const entry of validateExperienceSnapshot(data).entries) await put(entry, undefined)
-  })
+  const ready = initialRecords(scope, stateDir, 'experience', legacyFile, LIMIT,
+    data => validateExperienceSnapshot(data).entries.map(encode))
 
   async function records(query = '', signal = undefined) {
-    await ready()
-    const items = query.trim() ? await scope.search(query, { limit: RECORD_LIMIT, signal }) : await scope.list({}, RECORD_LIMIT + 1, signal)
-    if (items.length > RECORD_LIMIT) throw Error('Experience capacity reached')
-    return items.map(item => ({ item, entry: decode(item) })).filter(row => row.entry !== undefined)
+    ready()
+    const items = query.trim() ? await scope.search(query, { limit: TOTAL_LESSONS, signal }) : await scope.list({}, TOTAL_LESSONS + 1, signal)
+    if (items.length > TOTAL_LESSONS) throw Error('Experience capacity reached')
+    return items.map(item => ({ item, entry: decode(item) }))
   }
 
+  /** @template T @param {() => Promise<T>} operation */
   function mutate(operation) {
     const work = serial.then(operation)
     serial = work.then(() => {}, () => {})
     return work
   }
 
-  return {
+  const store = {
     async load() { return { version: 1, entries: (await records()).map(row => row.entry) } },
-    async search(query, signal = undefined) { return (await records(query, signal)).map(row => row.entry) },
-    /** Import host-verified fixture or operator records through the same Mem0 store. */
+    search: records,
+    // Keep the revision from the search snapshot. The caller selects the rows that reach the model.
+    recordRead(rows) {
+      if (rows.length) onRead?.(scope, rows.map(row => row.item))
+    },
+    /** Import host-verified fixture or operator records into the same private store. */
     async append(candidates, signal = undefined) {
       if (!Array.isArray(candidates) || candidates.length > 4) throw Error('Invalid experience batch')
       for (const entry of candidates) validateEntry(entry)
@@ -120,29 +110,24 @@ export function createExperienceStore({ scope, legacyFile = undefined, stateDir 
           const key = candidate.scope ? JSON.stringify([candidate.scope.kind, candidate.scope.version, candidate.scope.profile, body]) : body
           const id = experienceDigest(key).slice(0, 32)
           if (entries.some(entry => entry.id === id)) continue
-          if (entries.length >= RECORD_LIMIT || entries.filter(entry => !entry.retired).length >= ACTIVE_LIMIT) throw Error('Experience capacity reached')
+          if (entries.length >= TOTAL_LESSONS || entries.filter(entry => !entry.retired).length >= ACTIVE_LESSONS) throw Error('Experience capacity reached')
           const entry = { ...candidate, id, createdAt: new Date().toISOString() }
-          const result = await put(entry, signal)
+          const { text, metadata } = encode(entry)
+          const result = await scope.put(id, text, metadata, { replace: false, signal })
           if (result.created) { added.push(id); entries.push(entry) }
         }
         return added
       })
     },
     async learn(facts, profile, signal) {
-      const entries = (await records()).map(row => row.entry)
+      const candidates = facts.filter(fact => safeExperienceText(fact.text, 2048)).map(fact => ({
+        title: 'Verified hosted check',
+        body: fact.text,
+        sources: [{ tool: 'coding_check', digest: experienceDigest(fact.text), receipt: fact.receipt }],
+        scope: { kind: 'hosted_check', version: 1, profile },
+      }))
       const added = []
-      for (const fact of facts) {
-        signal?.throwIfAborted()
-        if (!safeExperienceText(fact.text, 2048)) continue
-        if (entries.length + added.length >= RECORD_LIMIT || entries.filter(entry => !entry.retired).length + added.length >= ACTIVE_LIMIT) break
-        const source = { tool: 'coding_check', digest: experienceDigest(fact.text), receipt: fact.receipt }
-        const definition = { kind: 'hosted_check', version: 1, profile }
-        const key = experienceDigest(JSON.stringify([definition, source]))
-        const result = await scope.ingest(key, [{ role: 'assistant', content: fact.text }],
-          { experience: { scope: definition, sources: [source] } },
-          'Store only a reusable procedure supported by this verified check. Describe the evidence limit. A successful check and matching samples only establish the observed result and sampled source consistency. Do not infer authorization, current state, or test adequacy.', signal)
-        for (const item of result) if (safeExperienceText(item.memory, 2048)) added.push(item.id.replaceAll('-', ''))
-      }
+      for (let i = 0; i < candidates.length; i += 4) added.push(...await store.append(candidates.slice(i, i + 4), signal))
       return added
     },
     /** Operator-only compare and swap. Preserve the native record and source pointers. */
@@ -156,7 +141,7 @@ export function createExperienceStore({ scope, legacyFile = undefined, stateDir 
         if (!entry || experienceRevision(entry) !== expectedRevision) throw Error('Experience changed; inspect its current revision')
         if (action === 'restore') {
           if (!entry.retired) throw Error('Experience is already active')
-          if (stored.filter(({ entry }) => !entry.retired).length >= ACTIVE_LIMIT) throw Error('Active experience capacity reached')
+          if (stored.filter(({ entry }) => !entry.retired).length >= ACTIVE_LESSONS) throw Error('Active experience capacity reached')
           delete entry.retired
         } else {
           if (entry.retired) throw Error('Experience is already retired')
@@ -167,10 +152,11 @@ export function createExperienceStore({ scope, legacyFile = undefined, stateDir 
           entry.retired = { at: new Date().toISOString(), ...(replacementId ? { replacedBy: replacementId } : {}) }
         }
         entry.revision = (entry.revision ?? 0) + 1
-        const { body: _body, title: _title, ...fields } = entry
-        await scope.updateMetadata(row.item.id, { experience: { ...fields, ...(row.item.metadata.experience.title ? { title: entry.title } : {}) } })
+        const { text, metadata } = encode(entry)
+        await scope.put(id, text, metadata, { expectedRevision: row.item.revision })
         return entry
       })
     },
   }
+  return store
 }

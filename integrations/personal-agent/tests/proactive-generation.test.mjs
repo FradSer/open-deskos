@@ -561,6 +561,22 @@ test('a typographic minus cannot swap positive and negative source facts or chan
   }
 })
 
+test('model input carries measurement units without changing evidence or guessing from a value', () => {
+  const evidence = [
+    { field: 'temperatureC', value: 0 },
+    { field: 'daily.lowC', value: -1.5 },
+    { field: 'daily.highC', value: 24 },
+    { field: 'plants.0.soilPercent', value: 24 },
+    { field: 'count', value: 24 },
+    { field: 'temperatureC', value: '24' },
+  ]
+  const before = structuredClone(evidence)
+  const [topic] = modelInput({ topics: [{ evidence }] }).topics
+  assert.deepEqual(topic.evidence.map(row => row.unit), ['°C', '°C', '°C', '%', undefined, undefined])
+  assert.deepEqual(topic.evidence.map(row => row.value), [0, -1.5, 24, 24, 24, '24'])
+  assert.deepEqual(evidence, before)
+})
+
 test('bare readings retain the exact model formatting independent of field names', () => {
   const topic = { id: 'intent-metrics', intentPreview: true, intentCondition: 'Check the selected conditions',
     evidence: [

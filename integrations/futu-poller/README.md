@@ -262,14 +262,13 @@ These mode checks do not certify Windows ACLs or power-loss durability.
 The [configuration module](plugin_config.py) owns these read and write rules.
 Live unified operator management and native Windows diagnosis remain unfinished.
 
-## Version pin (hard requirement)
+## Gateway compatibility
 
-The gateway runs Futu OpenD **10.2.6208**.
-The API client must match that family or the handshake is rejected (`InitConnect check sha error`):
-
-```sh
-uv pip install "futu-api==10.2.6208"
-```
+[pyproject.toml](pyproject.toml) specifies the Futu API client and Protobuf versions.
+Use the locked environment below.
+The recorded gateway used Futu OpenD 10.2.6208 and required a client from the same release family.
+Before deployment, verify that the selected gateway accepts the locked client.
+An incompatible gateway can reject the connection with `InitConnect check sha error`.
 
 ## Endpoints
 
@@ -303,7 +302,7 @@ Log the reason after three consecutive failed polls; routine reconnects remain q
 
 ## Deploy on the CM5
 
-Python 3.12.11 and `uv.lock` define the worker environment.
+The [.python-version](.python-version) file and [uv.lock](uv.lock) define the worker environment.
 `requirements.txt` is a generated compatibility export from that lock.
 Run installation commands from the repository root.
 Use absolute paths in environment files; these files do not expand `$HOME` or shell variables.

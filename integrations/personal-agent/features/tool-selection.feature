@@ -194,10 +194,23 @@ Feature: Alma selects tools from the installed catalog for one owner turn
     And a conflicting daily time is rejected before dispatch with an explicit correction
 
   Scenario: Apply the provider deadline inside the turn budget
-    Given a tool model request that does not finish
+    Given a tool model request with the default Alma deadline that does not finish
     When the provider reaches the Alma deadline of 25 seconds
     Then the request stops before the 30 second turn deadline
     And a late selection cannot enable a mutation
+
+  Scenario: Give a slow model more time without changing tool permissions
+    Given the host explicitly sets ODK_TOOL_ANALYSIS_TIMEOUT_MS to 60000
+    When the selector finishes after 30 seconds but before 60 seconds
+    Then only the selected tools in the installed catalog become available
+    And the turn still cancels a pending provider request on stop
+    And requests that exceed 60 seconds cannot enable a mutation
+
+  Scenario: Reject an invalid tool selection deadline before live inference
+    Given a tool selection deadline outside 1000 through 180000 milliseconds
+    When the operator starts a live evaluation
+    Then the host rejects the setting before it starts the worker
+    And the resident and tool selection checks send no model request
 
   Scenario: Describe the owner controls for a saved routine
     Given an owner who asks about a ROUTINE in the conversation

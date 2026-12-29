@@ -133,6 +133,56 @@ service_evidence() {
   esac
 }
 
+stt_evidence() {
+  local stt_port declared
+  # Read the environment files in service order. Return only normalized ports and fixed labels.
+  if ! read -r stt_port declared < <(node -e '
+    const { existsSync, readFileSync } = require("node:fs")
+    const { parseEnv } = require("node:util")
+    function settings(name) {
+      const file = process.argv[1] + "/" + name
+      return existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {}
+    }
+    const shared = settings("runtime.env")
+    const agent = { ...settings("voice-agent.env"), ...settings("perosnal-agent.env"), ...shared }
+    const value = name => agent["ODK_PERSONAL_AGENT_STT_" + name] ?? agent["ODK_VOICE_AGENT_STT_" + name] ?? agent["ODK_VOICE_STT_" + name]
+    const port = raw => /^\d{1,5}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 65535 ? Number(raw) : 0
+    const bridge = port(shared.ODK_STT_PORT ?? "17840")
+    function endpoint() {
+      if (agent.ODK_STT_PORT !== undefined && !port(agent.ODK_STT_PORT)) return "invalid-port"
+      if (value("URL")) {
+        const url = URL.parse(value("URL"))
+        if (!url || url.port === "0") return "invalid-url"
+        return url.protocol === "http:" && url.hostname === "127.0.0.1" ? url.port || "80" : "explicit"
+      }
+      if (value("PROVIDER") === "aliyun" || agent.ODK_STT_PORT === undefined) return "cloud"
+      return port(agent.ODK_STT_PORT) === bridge ? "derived" : port(agent.ODK_STT_PORT)
+    }
+    console.log(bridge, endpoint())
+  ' "$1" 2>/dev/null); then
+    check "stt-endpoint-consistency" "false" "false" "runtime" "could not read transcription settings"
+    check "stt-bridge-listening" "false" "false" "runtime" "bridge port unavailable"
+    return
+  fi
+  case "$declared" in
+    invalid-port) check "stt-endpoint-consistency" "false" "true" "runtime" "ODK_STT_PORT must be a decimal port from 1 to 65535" ;;
+    invalid-url) check "stt-endpoint-consistency" "false" "true" "runtime" "invalid ODK_PERSONAL_AGENT_STT_URL" ;;
+    cloud) check "stt-endpoint-consistency" "true" "false" "runtime" "the Personal Agent uses the provider's default cloud endpoint" ;;
+    explicit) check "stt-endpoint-consistency" "true" "false" "runtime" "the Personal Agent uses an explicit transcription endpoint" ;;
+    derived) check "stt-endpoint-consistency" "true" "false" "runtime" "the Personal Agent derives port ${stt_port}" ;;
+    "$stt_port") check "stt-endpoint-consistency" "true" "false" "runtime" "the declared loopback endpoint and the bridge agree on port ${stt_port}" ;;
+    *) check "stt-endpoint-consistency" "false" "true" "runtime" "the Personal Agent uses port ${declared} while the bridge declares ${stt_port}" ;;
+  esac
+  if [ "$stt_port" = 0 ]; then
+    check "stt-bridge-listening" "false" "false" "runtime" "invalid ODK_STT_PORT"
+  elif command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null |
+      awk -v endpoint="127.0.0.1:${stt_port}" '$4 == endpoint { found = 1 } END { exit !found }'; then
+    check "stt-bridge-listening" "true" "false" "runtime" "the device-local bridge listens on 127.0.0.1:${stt_port}"
+  else
+    check "stt-bridge-listening" "false" "false" "runtime" "nothing listens on 127.0.0.1:${stt_port}"
+  fi
+}
+
 # Device-local configuration invariants: one declaration per fact, nothing the release already
 # decides, and no second installation of the runtime outside the immutable release. A host test
 # cannot make these checks, because they are about what this machine actually declares.
@@ -146,24 +196,7 @@ configuration_evidence() {
   local bot_env="${config}/perosnal-agent.env"
   if [ ! -f "$bot_env" ]; then bot_env="${config}/voice-agent.env"; fi
   local runtime_env="${config}/runtime.env"
-  local stt_port
-  stt_port="$(sed -n 's/^ODK_STT_PORT=\([0-9]\{1,5\}\)$/\1/p' "$runtime_env" 2>/dev/null | tail -n1)"
-  [ -n "$stt_port" ] || stt_port="17840"
-  local declared
-  declared="$(sed -En 's#^ODK_(PERSONAL_AGENT|VOICE)_STT_URL=http://127\.0\.0\.1:([0-9]{1,5})/.*#\2#p' "$bot_env" 2>/dev/null | tail -n1)"
-  if [ -z "$declared" ]; then
-    check "stt-endpoint-consistency" "true" "false" "runtime" "no explicit loopback STT URL; the Personal Agent derives port ${stt_port}"
-  elif [ "$declared" = "$stt_port" ]; then
-    check "stt-endpoint-consistency" "true" "false" "runtime" "the declared loopback endpoint and the bridge agree on port ${stt_port}"
-  else
-    check "stt-endpoint-consistency" "false" "true" "runtime" "ODK_PERSONAL_AGENT_STT_URL declares port ${declared} while the bridge declares ${stt_port}"
-  fi
-  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null |
-      awk -v endpoint="127.0.0.1:${stt_port}" '$4 == endpoint { found = 1 } END { exit !found }'; then
-    check "stt-bridge-listening" "true" "false" "runtime" "the device-local bridge listens on 127.0.0.1:${stt_port}"
-  else
-    check "stt-bridge-listening" "false" "false" "runtime" "nothing listens on 127.0.0.1:${stt_port}"
-  fi
+  stt_evidence "$config"
   # A drop-in is merged after the unit's EnvironmentFile=, so a drop-in that repeats a variable the
   # env file already declares silently overrides it: the operator's edit would do nothing at all.
   local shadowed="" conf name

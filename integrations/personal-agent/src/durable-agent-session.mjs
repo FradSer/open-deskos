@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isPtcDenylisted } from './alma/active-tools.mjs'
 import { subagentProjection } from './alma/steer-fold.mjs'
 import { budgetStep, DEFAULT_SUBAGENT_MAX_STEPS, validSubagentMaxSteps } from './alma/subagent-budget.mjs'
-import { applyTurnContext, dateReminder, placePackageContexts, withoutPreviousAdmission } from './alma/turn-context.mjs'
+import { applyTurnContext, dateReminder, placePackageContexts, retainedOwnerPrompt, withoutPreviousAdmission } from './alma/turn-context.mjs'
 import { minimatch } from 'minimatch'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { collapseSystemMessages, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
@@ -13,12 +13,12 @@ import { openDurableRuntime, durableCapability, createPiExecutionTarget } from '
 import { projectModelMethods, selectDurableModel } from './durable-model.mjs'
 import { importLegacyContext } from './durable-legacy-context.mjs'
 import { bindConnectorAdmission } from './connector-admission.mjs'
-import { stripLegacyMemoryContext } from './memory.mjs'
-import { historyReportStep, readAnalysisContext, readResidentHistory } from './history-evidence.mjs'
+import { noteCommand, stripLegacyMemoryContext } from './memory.mjs'
+import { memoryReportStep, readAnalysisContext, readResidentHistory } from './history-evidence.mjs'
 
 /** @typedef {{status: 'succeeded'|'failed', output: string, diagnostics: {severity: 'info'|'warn'|'error', code?: string, message: string}[], truncated: boolean}} ComputationOutcome */
 /** @typedef {{requestId: string, taskId: string, callId: string, source: string, truncated: boolean, kind: 'computation', learningEligible: false}} ComputationStart */
-/** @typedef {{read: (signal?: AbortSignal) => Promise<{content: string, privateData: boolean}>, currentOnly: boolean, historyExhausted?: boolean, onPrivateData?: () => void}} OwnerMemoryProjection */
+/** @typedef {{read: (signal?: AbortSignal) => Promise<{content: string, privateData: boolean}>, currentOnly: boolean, finalInstructions?: string, onPrivateData?: () => void, validate?: () => unknown}} OwnerMemoryProjection */
 
 const Thread = defineDoc({
   kind: 'odk.bot-thread', version: 1, scope: 'conversation', history: 'latest', fork: 'current',
@@ -61,6 +61,17 @@ function ownerMessageText(message) {
   if (message.content.length === 1 && message.content[0].type === 'text') return message.content[0].text
 }
 
+// Keep the journal and public package prefix intact. Only an entire original
+// command is private. A command quoted inside another request is ordinary text.
+function priorNote(message) {
+  const input = ownerMessageText(message)
+  if (!input) return
+  const text = input.startsWith('Application destination for this owner turn: ') ? input.slice(input.indexOf('\n') + 1) : input
+  const prefix = retainedOwnerPrompt(text, '')
+  if (!noteCommand(text.startsWith(prefix) ? text.slice(prefix.length) : text)) return
+  return { ...message, content: retainedOwnerPrompt(text, '[Private note command omitted.]') }
+}
+
 /** Keep executable source and results as bounded, untrusted computation evidence. */
 function computationOutcome(result) {
   let output = '', truncated = false
@@ -94,7 +105,7 @@ function residentModels(source, admissions, current) {
     }
     if (!approval || !current(approval.requestId)) throw Error('Missing current model admission')
     const events = source.streamSimple(model, context, approval.toolChoice ? { ...options, toolChoice: approval.toolChoice } : options)
-    return approval.privateRounds ? privateResponseStream(events, approval.privateRounds, approval.historyReport) : events
+    return approval.privateRounds ? privateResponseStream(events, approval) : events
   }
   return projectModelMethods(source, key => key === 'streamSimple' ? stream : undefined)
 }
@@ -122,14 +133,18 @@ function priorTurns(messages, end) {
   let start = 0, sensitive = false
   for (let i = 0; i <= end; i++) {
     if (i < end && messages[i].role !== 'user') {
-      sensitive ||= privateToolResult(messages[i])
+      sensitive ||= messages[i].odkPrivateExchange === true || privateToolResult(messages[i])
       continue
     }
     for (let j = start; j < i; j++) {
-      const item = messages[j]
-      if (sensitive && (item.role === 'toolResult' || hasToolCall(item))) continue
-      if (sensitive && item.role === 'assistant') out.push({ ...item, content: item.content.filter(part => part.type === 'text') })
-      else out.push(priorInput(item))
+      const item = priorInput(messages[j])
+      if (item.role === 'user') {
+        const note = priorNote(item)
+        if (note) sensitive = true
+        out.push(note ?? item)
+      } else if (sensitive && (item.role === 'toolResult' || hasToolCall(item))) continue
+      else if (sensitive && item.role === 'assistant') out.push({ ...item, content: item.content.filter(part => part.type === 'text') })
+      else out.push(item)
     }
     start = i
     sensitive = false
@@ -181,15 +196,19 @@ function restorePrivateThinking(messages, start, privateRounds) {
 }
 
 /** @param {ReturnType<import('@earendil-works/pi-ai').Models['streamSimple']>} events
- * @param {PrivateRounds} privateRounds */
-function privateResponseStream(events, privateRounds, historyReport = false) {
-  const withoutThinking = message => ({ ...message, content: message.content.filter(part => part.type !== 'thinking') })
+ * @param {{privateRounds: PrivateRounds, finalMemoryStep: boolean, validate?: OwnerMemoryProjection['validate']}} approval */
+function privateResponseStream(events, { privateRounds, finalMemoryStep, validate }) {
+  // Even an ordinary tool call can quote a private input. Mark the call itself
+  // so recovery and compaction do not depend on a matching result arriving.
+  const withoutThinking = message => ({ ...message, ...(hasToolCall(message) && { odkPrivateExchange: true }),
+    content: message.content.filter(part => part.type !== 'thinking') })
   return new Proxy(events, { get(target, key) {
     if (key === 'result') return async () => {
       const response = await target.result()
-      if (historyReport && (response.stopReason === 'toolUse' || hasToolCall(response))) {
-        throw Error('The final history answer cannot request more tools')
+      if (finalMemoryStep && (response.stopReason === 'toolUse' || hasToolCall(response))) {
+        throw Error('The final memory answer cannot request more tools')
       }
+      if (response.stopReason === 'stop') await validate?.()
       // Some providers need their own reasoning on tool continuation. Retain
       // it only in the active request, never in the journal or recovery state.
       if (response.stopReason === 'toolUse' && hasToolCall(response)) {
@@ -343,7 +362,7 @@ export async function createDurableAgentSession(options, { createTarget = create
   const authority = defineExtension({ name: 'odk.owner-turn-authority', wraps, hooks: [privateCompaction(admissions), hook(GenerationTask, {
     afterTools: async (entryId, _results, api, context) => {
       const requestId = activeRequestId
-      if (connector || !await ownedRun(requestId, api, context)) return undefined
+      if (connector || ownerMemory?.privateResponse || !await ownedRun(requestId, api, context)) return undefined
       const entry = await api.entry(entryId, context)
       if (!isActive(requestId, context)) return undefined
       for (const message of entry?.model ?? []) {
@@ -356,9 +375,10 @@ export async function createDurableAgentSession(options, { createTarget = create
       const run = await ownedRun(requestId, api, context)
       if (!run) return undefined
       const bound = ownerMemory
-      const historyReport = bound?.projection.historyExhausted
+      const finalInstructions = bound?.projection.finalInstructions
+      const finalMemoryStep = Boolean(finalInstructions)
       // The saved request omits the original list of available tools.
-      const currentInput = historyReport ? undefined : activeInput
+      const currentInput = finalMemoryStep ? undefined : activeInput
       let projected = [...messages]
       const saved = currentInput?.saved ?? bound?.text
       const index = saved === undefined ? -1 : await inputPosition(projected, saved, run, api, context)
@@ -376,12 +396,12 @@ export async function createDurableAgentSession(options, { createTarget = create
         if (current.privateData) bound.projection.onPrivateData?.()
         const message = projected[index]
         if (message.role !== 'user') throw Error('Current owner memory request has no user input')
-        bound.privateResponse ||= current.privateData || bound.projection.currentOnly || projected.slice(index + 1).some(privateToolResult)
+        bound.privateResponse ||= current.privateData || Boolean(current.content) || bound.projection.currentOnly || projected.slice(index + 1).some(privateToolResult)
         if (current.content) {
           projected[index] = { ...message }
           applyTurnContext(projected[index], { memory: current.content })
         }
-        if (bound.privateResponse && !historyReport) restorePrivateThinking(projected, index + 1, bound.privateRounds)
+        if (bound.privateResponse && !finalMemoryStep) restorePrivateThinking(projected, index + 1, bound.privateRounds)
         if (bound.projection.currentOnly) projected = [...projected.slice(0, index).filter(item => item.role === 'system'), ...projected.slice(index)]
       }
       if (codeMode && !bound?.projection.currentOnly) {
@@ -405,14 +425,15 @@ export async function createDurableAgentSession(options, { createTarget = create
         projected = collapseSystemMessages(normalizeContext({ messages: projected })).messages
       }
       if (projectSteers) projected = projectSteers(projected)
-      const step = historyReport ? historyReportStep(projected)
+      const step = finalInstructions ? memoryReportStep(projected, finalInstructions)
         : maxSteps === undefined ? null : budgetStep(run.turns, maxSteps, projected)
       if (step) projected = step.messages
       if (connector) await connector.check()
       if (!isActive(requestId, context)) return undefined
       const last = { ...projected.at(-1) }
       projected[projected.length - 1] = last
-      admissions.set(last, { requestId, toolChoice: step?.toolChoice, historyReport, privateRounds: bound?.privateResponse ? bound.privateRounds : undefined })
+      admissions.set(last, { requestId, toolChoice: step?.toolChoice, finalMemoryStep,
+        privateRounds: bound?.privateResponse ? bound.privateRounds : undefined, validate: bound?.projection.validate })
       return { messages: projected }
     },
   }), hook(ToolTask, {
@@ -501,7 +522,7 @@ export async function createDurableAgentSession(options, { createTarget = create
         if (!isActive(requestId, context)) throw Error('Agent request cancelled')
         const submission = await runtime.submit(text, { requestId, entry })
         watch?.start(async call => {
-          if (call.kind !== 'value' || !isActive(requestId, context)) return
+          if (call.kind !== 'value' || ownerMemory?.privateResponse || !isActive(requestId, context)) return
           const live = call.value.docs['pi.live']
           if (!live?.run?.inputs?.includes(submission.id)) return
           const message = live.generation?.message

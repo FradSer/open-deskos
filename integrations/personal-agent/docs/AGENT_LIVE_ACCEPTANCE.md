@@ -13,25 +13,32 @@ They do not activate the Shell or capture microphone or camera data.
 | Command | Coverage |
 | --- | --- |
 | `pnpm test:resident:live --plan` | List the available resident cases without a provider request |
-| `pnpm test:resident:live --live` | Check owner turns, speech recognition, application placement, widgets, Intent, packages, file reads, browser reads, and completion |
+| `pnpm test:resident:live --live` | Check owner turns, speech recognition, application placement, widgets, Intent, packages, file reads, browser reads, completion, notes and history |
 | `pnpm test:resident:live --live stop` | Stop a partial reply, verify the provider cancellation, and reject the old ID during a new turn |
-| `pnpm test:resident:live --live memory history` | Check explicit notes and history with a new local Mem0 store |
+| `pnpm test:resident:live --live memory history` | Check explicit notes and history across a resident restart with local SAG2 |
 | `pnpm test:delegation:live --live` | Check a child, a direct conversation, a room, Hosted Pi, and the native gateway |
 | `pnpm test:proactive:live --run` | Check suggestions and private source handling with test data |
 | `pnpm test:proactive:live --run --corpus` | Check four Data Link suggestions and save the status frames for Shell |
 | `pnpm test:overview:live --run --synthetic-only` | Check Home updates with test readings |
 
 Append case names to select specific resident or delegation checks.
-The speech case uses macOS `say` and `afconvert` with an Aliyun transcription provider.
+The speech case uses macOS `say` and `afconvert` to make a test recording.
+For local transcription, set `ODK_PERSONAL_AGENT_STT_URL` to a device-local endpoint.
+The test uses Aliyun when you omit the URL.
+Set `ODK_PERSONAL_AGENT_STT_MODEL` if the endpoint needs a model name other than `whisper-1`.
 The browser case uses an isolated command fixture.
 It checks exact random values from the page and the button label.
 It opens no external page.
-The Intent case uses Jev. The `fallback` case disables Jev.
-For Mem0, configure `ODK_PERSONAL_AGENT_MEM0_CONFIG` and `ODK_PERSONAL_AGENT_MEM0_PYTHON`.
-The resident check copies provider settings and creates a separate local Qdrant collection.
-Use `ODK_AGENT_LIVE_BM25_CACHE` to copy an existing BM25 model cache into the test directory.
-The timed weather check accepts `ODK_INTENT_E2E_MEM0_CACHE` for the same purpose.
+The Intent case uses Jev by default. The `fallback` case disables Jev.
+Set `ODK_JEV_PROVIDER=disabled` to use the configured Pi model for both cases.
+The resident check uses temporary SQLite and Pi Durable state.
+It reopens the resident to verify saved notes, removal and conversation recall.
 The delegation check uses `DASHSCOPE_API_KEY` with a temporary provider profile.
+To test a custom model, set `PI_CODING_AGENT_DIR` to a private test directory.
+Declare one `openai-completions` provider and one chat model.
+Use a literal test key and an HTTPS or loopback endpoint.
+The model-specific thinking level takes precedence over the Pi default.
+Run `pnpm test:delegation:live --live --configured`.
 The report distinguishes model requests from tool receipts.
 A selected name alone cannot establish execution.
 The [desktop check](../../xfce-agent/README.md) uses synthetic frames and a separate worker.
@@ -90,7 +97,8 @@ Rendered avatar acceptance remains separate.
 Targeted mode supports two fixed scenarios:
 
 - `saved-report` prepares packages and an identity through host APIs, then checks one saved child's execution and completion.
-- `provider-health` checks one fixed tool-free model response and one fixed synthetic Jev typed choice.
+- `provider-health` checks one fixed model response and one synthetic choice without tools.
+  The runner sends at most two requests.
 
 Targeted setup records `naturalLanguageVerified: false`.
 The compatibility flag `--task-evaluation` selects targeted `saved-report`.
@@ -107,10 +115,16 @@ Use `--max-output-tokens=N` to select an explicit limit from 1 to 16384 tokens.
 The configured model can reduce this limit.
 The limit includes reasoning tokens.
 The transport checks the final HTTP payload and refuses larger sampling overrides before dispatch.
+Tool selection has a 25000-millisecond deadline by default.
+Set `ODK_TOOL_ANALYSIS_TIMEOUT_MS` to an integer from 1000 through 180000 for a different provider deadline.
+The turn budget increases by the same amount for deadlines above 25000 milliseconds.
+The report records the provider deadline in `limits.analysisTimeoutMs`.
 Plugin validation uses a 90000-millisecond timeout by default.
 The runner validates `ODK_AGENT_PLUGIN_TIMEOUT_MS` and passes it through the private envelope.
 Valid values range from 1000 to 180000 milliseconds.
 The report records the effective value in `limits.pluginTimeoutMs`.
+The resident and proactive checks use the same plugin timeout.
+Their reports record it in `pluginTimeoutMs`.
 The default run deadline is 15 minutes.
 Use `--deadline-ms=N` to select an explicit deadline from 1 to 1800000 milliseconds (30 minutes).
 This option does not change request, output, or plugin timeout limits.
@@ -124,7 +138,9 @@ MCP executes the local synthetic report server.
 The run creates no production task, deployment, service, order, or capture.
 
 The runner uses the configured custom model.
-Only the `provider-health` scenario requires an explicit Jev credential.
+By default, `provider-health` uses `TYPESAFE_API_KEY` for the Jev choice.
+Set `ODK_JEV_PROVIDER=disabled` to check the configured Pi model for generation and judgment.
+In this mode, the runner omits the Jev credential and records `health.judgment`.
 The SDK supplies missing model defaults without a credential lookup or network refresh.
 The report identifies explicitly configured prices with `pricingKnown`.
 Default zero prices do not prove free service.
@@ -159,7 +175,7 @@ Use a new private output directory.
 pnpm test:agent:live --live --output=/absolute/new/evidence-directory
 ```
 
-The command requires Docker and `TYPESAFE_API_KEY`.
+The command requires Docker and the selected Pi model.
 The selected custom model must exist in the current Pi agent configuration.
 The evidence directory contains `report.json`.
 A failed run preserves partial counts and outcomes.
@@ -184,11 +200,10 @@ Its output allowance accommodates reasoning without changing the global defaults
 A health deadline or request limit is a resource failure, not external blockage.
 Completed probe metadata remains in the failed report.
 
-Live core mode needs a container image with the locked Mem0 environment.
-Set `ODK_AGENT_LIVE_IMAGE` to that image.
-Set `ODK_AGENT_LIVE_MEM0_PYTHON` to the Python executable inside the image.
-Set `ODK_PERSONAL_AGENT_MEM0_CONFIG` to a private test configuration.
-Select an isolated test vector store and approved model endpoints.
+Core mode uses the pinned Node.js image and its SQLite FTS5 module.
+Use `ODK_AGENT_LIVE_IMAGE` to select a compatible image.
+The verifier checks the final generation request against the selected model before dispatch.
+A health request cannot include tools.
 
 ## Stop after a failure
 
