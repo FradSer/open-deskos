@@ -28,6 +28,51 @@ Feature: ESP32-P4 SC2336 generic UVC camera subsystem for Open DeskOS Linux
     And the stream carries MJPEG frames at 1280x720
     And the transmission recovers gracefully if USB disconnects or restarts
 
+  Scenario: USB still owns a JPEG between isochronous packets
+    Given TinyUSB accepted a frame and did not complete its transfer
+    When the encoder produces another frame or the cable disconnects
+    Then the camera recycles the encoder buffer without changing the accepted frame
+    And a completed transfer, a stopped interface or a new stream commit releases the staging buffer
+
+  Scenario: The host selects the active video interface again
+    Given TinyUSB still reads a JPEG while the isochronous endpoint is idle
+    When the host selects alternate setting 1 again without a new commit or a frame completion
+    Then TinyUSB can accept the next JPEG
+    And rejected transfers never overwrite the last JPEG that TinyUSB accepted
+
+  Scenario: The host stops and starts video between camera frames
+    Given the host is receiving a JPEG
+    When it selects alternate settings 0 and 1 before the camera polls again
+    Then the camera waits for a new commit with a valid packet size
+    And video resumes when the host activates the negotiated stream
+
+  Scenario: The host probes the stream after a commit
+    Given the host committed a packet size but has not started video
+    When it probes again and selects alternate settings 0 and 1
+    Then the camera sends no empty packet
+    And video resumes after a new commit and activation
+    And another probe cannot release a JPEG that TinyUSB still reads
+
+  Scenario: The host tries to change video parameters on alternate setting 1
+    Given the host selected the video endpoint on alternate setting 1
+    When the host writes a probe or commit control
+    Then the camera rejects the write before TinyUSB reads the format descriptors
+    And a pending JPEG stays available to TinyUSB
+    And the host can read the controls and negotiate again on alternate setting 0
+
+  Scenario: Reset an interrupted encoder stream
+    Given the encoder repeatedly fails to produce a JPEG
+    When the worker resets the pipeline
+    Then it does not queue a capture buffer from the previous pipeline
+    And a failed reset stops the worker and retains the remaining resources for cleanup
+
+  Scenario: Recover a failed video buffer handoff
+    Given the encoder reads a camera buffer
+    When it cannot return the input or the driver rejects a buffer
+    Then the camera stops the affected streams before it reuses the input
+    And the next stream has complete capture and JPEG queues
+    And a stop request prevents another pipeline reset
+
   Scenario: No on-device face or expression analysis exists
     Given the SC2336 capture stream is producing frames
     When any frame is captured and streamed
@@ -54,6 +99,19 @@ Feature: ESP32-P4 SC2336 generic UVC camera subsystem for Open DeskOS Linux
     Then it reads a bounded PCM window before USB streaming begins
     And it logs only aggregate level statistics
     And it never logs or stores raw microphone samples
+
+  Scenario: The CM5 checks only the selected P4 audio device
+    Given the operator requests a bounded sample from a P4 microphone
+    When the duration is invalid or the ALSA card has a different USB identity
+    Then the host stops before it starts the recorder
+    And the recorder has a deadline if the cable disconnects
+
+  Scenario: The CM5 checks one P4 camera frame
+    Given a P4 video node advertises MJPEG at 1280x720
+    When the operator starts the camera check
+    Then the host checks the JPEG in a bounded pipe without creating a media file
+    And a timeout, malformed frame or unsupported MJPEG resolution fails the check
+    And the JPEG header must specify the requested 1280x720 resolution
 
   Scenario: CM5 accepts the P4 as live standard audio and video sources
     Given the P4 native USB2.0 data Type-C port is connected to the CM5

@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include "cJSON.h"
 #include "driver/usb_serial_jtag.h"
+#include "esp_app_desc.h"
 #include "esp_event.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
@@ -30,7 +31,7 @@ static QueueHandle_t send_queue;
 static atomic_uint dropped;
 static char boot_session[9];
 static uint8_t own_mac[6];
-static bool configured;
+static atomic_bool configured;
 static char sending_id[49];
 
 static void mac_string(const uint8_t *mac, char out[18]) {
@@ -100,12 +101,15 @@ static void status(const char *type, const char *id) {
   char mac[18]; mac_string(own_mac, mac);
   uint8_t channel = 0; wifi_second_chan_t second;
   esp_now_peer_num_t peers = {0};
-  esp_wifi_get_channel(&channel, &second);
-  esp_now_get_peer_num(&peers);
+  if (esp_wifi_get_channel(&channel, &second) != ESP_OK || esp_now_get_peer_num(&peers) != ESP_OK) {
+    result(type, id, false);
+    return;
+  }
   cJSON *record = reply(type, id);
   if (!record) return;
   cJSON_AddStringToObject(record, "board", "m5stack-nanoc6");
   cJSON_AddStringToObject(record, "firmware", "0.1.0");
+  cJSON_AddStringToObject(record, "sourceRevision", esp_app_get_description()->version);
   cJSON_AddStringToObject(record, "session", boot_session);
   cJSON_AddStringToObject(record, "mac", mac);
   cJSON_AddNumberToObject(record, "channel", channel);
@@ -116,7 +120,8 @@ static void status(const char *type, const char *id) {
 }
 
 static void received(const esp_now_recv_info_t *info, const uint8_t *data, int length) {
-  if (!info || !data || length <= 0 || length > RADIO_LIMIT || memcmp(info->des_addr, own_mac, 6) != 0) return;
+  if (!configured || !info || !info->src_addr || !info->des_addr || !data || length <= 0
+      || length > RADIO_LIMIT || memcmp(info->des_addr, own_mac, 6) != 0) return;
   esp_now_peer_info_t peer;
   if (esp_now_get_peer(info->src_addr, &peer) != ESP_OK || !peer.encrypt) return;
   radio_record_t record = {.length = (size_t)length};
@@ -127,6 +132,16 @@ static void received(const esp_now_recv_info_t *info, const uint8_t *data, int l
 static void sent(const esp_now_send_info_t *info, esp_now_send_status_t send_status) {
   (void)info;
   xQueueOverwrite(send_queue, &send_status);
+}
+
+static bool clear_peers(void) {
+  esp_now_peer_num_t count = {0};
+  if (esp_now_get_peer_num(&count) != ESP_OK || count.total_num > PEER_LIMIT) return false;
+  for (int i = 0; i < count.total_num; i++) {
+    esp_now_peer_info_t peer;
+    if (esp_now_fetch_peer(true, &peer) != ESP_OK || esp_now_del_peer(peer.peer_addr) != ESP_OK) return false;
+  }
+  return true;
 }
 
 static void command(const char *bytes) {
@@ -151,18 +166,18 @@ static void command(const char *bytes) {
       && channel->valuedouble == channel->valueint && channel->valueint >= 1 && channel->valueint <= 11;
     if (valid) {
       configured = false;
-      esp_now_peer_info_t peer;
-      while (esp_now_fetch_peer(true, &peer) == ESP_OK) esp_now_del_peer(peer.peer_addr);
+      valid = clear_peers();
       xQueueReset(receive_queue);
-      valid = esp_wifi_set_channel(channel->valueint, WIFI_SECOND_CHAN_NONE) == ESP_OK && esp_now_set_pmk(pmk) == ESP_OK;
+      valid = valid && esp_wifi_set_channel(channel->valueint, WIFI_SECOND_CHAN_NONE) == ESP_OK
+        && esp_now_set_pmk(pmk) == ESP_OK;
       configured = valid;
     }
     memset(pmk, 0, sizeof(pmk));
     result(type, id, valid);
   } else if (strcmp(type, "peer") == 0) {
-    esp_now_peer_num_t count = {0}; esp_now_get_peer_num(&count);
+    esp_now_peer_num_t count = {0};
     esp_now_peer_info_t peer = {.ifidx = WIFI_IF_STA, .encrypt = true, .channel = 0};
-    bool valid = configured && !*sending_id && count.encrypt_num < PEER_LIMIT
+    bool valid = configured && !*sending_id && esp_now_get_peer_num(&count) == ESP_OK && count.total_num < PEER_LIMIT
       && mac_parse(string(record, "mac"), peer.peer_addr) && hex(string(record, "lmk"), peer.lmk, 16);
     result(type, id, valid && esp_now_add_peer(&peer) == ESP_OK);
     memset(peer.lmk, 0, sizeof(peer.lmk));
@@ -205,7 +220,11 @@ void app_main(void) {
   gateway_line_t line = {0}; uint8_t bytes[128];
   while (true) {
     int count = usb_serial_jtag_read_bytes(bytes, sizeof(bytes), pdMS_TO_TICKS(10));
-    for (int i = 0; i < count; i++) if (gateway_line_push(&line, bytes[i])) command(line.bytes);
+    if (count < 0 || !usb_serial_jtag_is_connected()) {
+      gateway_line_reset(&line);
+    } else {
+      for (int i = 0; i < count; i++) if (gateway_line_push(&line, bytes[i])) command(line.bytes);
+    }
     esp_now_send_status_t send_status;
     if (xQueueReceive(send_queue, &send_status, 0) == pdTRUE && *sending_id) {
       result("send", sending_id, send_status == ESP_NOW_SEND_SUCCESS);
@@ -213,6 +232,7 @@ void app_main(void) {
     }
     radio_record_t received_record;
     for (size_t i = 0; i < 8 && xQueueReceive(receive_queue, &received_record, 0) == pdTRUE; i++) {
+      if (!configured) continue;
       unsigned char encoded[337]; size_t size;
       if (mbedtls_base64_encode(encoded, sizeof(encoded), &size, received_record.bytes, received_record.length) != 0) continue;
       encoded[size] = 0;

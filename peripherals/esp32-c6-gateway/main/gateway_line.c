@@ -1,11 +1,15 @@
 #include "gateway_line.h"
 
+void gateway_line_reset(gateway_line_t *line) {
+  line->length = 0;
+  line->discarded = false;
+}
+
 bool gateway_line_push(gateway_line_t *line, uint8_t byte) {
   if (byte == '\n') {
     bool ready = !line->discarded && line->length > 0;
     line->bytes[line->length] = '\0';
-    line->length = 0;
-    line->discarded = false;
+    gateway_line_reset(line);
     return ready;
   }
   if (!line->discarded) {

@@ -32,20 +32,24 @@ static void sent(const esp_now_send_info_t *info, esp_now_send_status_t status)
     (void)info;
     if (s_tx_done) (void)xQueueOverwrite(s_tx_done,&status);
 }
-static bool transmit(uint8_t type, uint32_t sequence, const uint8_t *payload, size_t length)
-{
-    if (!s_now || s_busy) return false;
-    uint8_t bytes[250]; size_t count=radio_frame_encode(bytes,type,s_boot,s_host,sequence,payload,length);
-    if (!count || esp_now_send(s_peer,bytes,count)!=ESP_OK) return false;
-    s_busy=true;
-    return true;
-}
 static void idle(void)
 {
     if (s_ready) {
         remote_state_t empty={0}; (void)xQueueOverwrite(s_state,&empty);
     }
     s_ready=false; s_host=0; s_committed=0; s_pending_ack=0; memset(&s_assembly,0,sizeof(s_assembly));
+}
+static bool transmit(uint8_t type, uint32_t sequence, const uint8_t *payload, size_t length)
+{
+    if (!s_now || s_busy) return false;
+    uint8_t bytes[250]; size_t count=radio_frame_encode(bytes,type,s_boot,s_host,sequence,payload,length);
+    if (!count) return false;
+    if (esp_now_send(s_peer,bytes,count)!=ESP_OK) {
+        idle(); // A rejected send has no completion callback.
+        return false;
+    }
+    s_busy=true;
+    return true;
 }
 void remote_radio_poll(void)
 {

@@ -179,6 +179,13 @@ Feature: Apple TV style Remote Touchpad with contextual Touch Bar
     When the current gateway stops sending heartbeats
     Then the contextual actions clear and gestures cannot send input
 
+  Scenario: Recover from an immediate or deferred radio send failure
+    Given the Remote displays controls for a paired gateway
+    When the radio driver rejects input or reports a failed delivery
+    Then the Remote clears the controls and consumes the gesture
+    And a fresh handshake and a complete state restore input without replaying the gesture
+    And the host checks both gesture and radio fixtures with address and undefined behavior sanitizers
+
   Scenario: Decoded NUL strings cannot hide state fields or action metadata
     Given the Remote displays a complete valid state
     When a state contains a decoded NUL escape in a value or member name
