@@ -333,6 +333,22 @@ test('repeating the preview query reads the next ranked statements within two se
   await assert.rejects(evidence.search('Zephyr'), /budget exhausted/)
 })
 
+test('a reference names a record without revealing its contents before the lookup', async t => {
+  const rows = [source('index', 'The rehearsal booking appears in the entry named Indigo.'),
+    ...Array.from({ length: 15 }, (_, i) => source('other' + i, 'Rehearsal planning log ' + i)),
+    source('record', 'Indigo: room 17.')]
+  const evidence = await createHistoryEvidence(read(rows), 'rehearsal booking')
+  t.after(evidence.close)
+  assert.ok(evidence.preview.some(item => item.source === 'index'))
+  assert.ok(!evidence.preview.some(item => item.source === 'record'))
+  const [tool] = createHistoryTools(() => evidence)
+  assert.match(tool.description, /search by its exact name/i)
+  assert.match(tool.description, /reference alone does not establish/i)
+  const result = await tool.execute('lookup', { query: 'Indigo' })
+  assert.ok(JSON.parse(result.content[0].text).some(item => item.source === 'record' && item.text === 'Indigo: room 17.'))
+  assert.equal(result.details.privateData, true)
+})
+
 test('the first search skips oversized and withdrawn matches before applying its default limit', async t => {
   const rows = Array.from({ length: 16 }, (_, n) => sized(String(n), 'Zephyr ', 31 * 1024 / 16))
   for (let n = 0; n < 5; n++) rows.push(source('long' + n, 'Cobalt '.repeat(8) + '—'.repeat(450)))

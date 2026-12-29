@@ -751,6 +751,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the original relevance order applies to the remaining matches
     And each search uses the same count, byte and withdrawal limits
 
+  Scenario: Follow a reference in conversation memory
+    Given the preview names another record without the requested detail
+    When the reader inspects the history search tool
+    Then the tool explains how to search the current conversation by the record name
+    And the reference alone does not establish the contents of that record
+
   Scenario: Oversized matches cannot hide a shorter statement on the first search
     Given the first five matches exceed the bytes left after the preview
     When the reader searches with the default result limit

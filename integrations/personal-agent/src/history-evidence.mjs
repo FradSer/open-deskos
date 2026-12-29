@@ -333,7 +333,7 @@ export function createHistoryTools(current) {
       query: Type.String({ minLength: 1, maxLength: 512 }),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_RECALL_LIMIT, default: DEFAULT_RECALL_LIMIT })),
     }, { additionalProperties: false }),
-    description: 'Search dated quotes from the current conversation for a specific missing event or qualifier.',
+    description: 'Search the current conversation for a missing detail. When a passage refers to another record, search by its exact name. A reference alone does not establish the contents of that record.',
     execute: async (_id, { query, limit }, signal) => {
       const evidence = current()
       if (!evidence) throw Error('Conversation memory is unavailable in this turn')
