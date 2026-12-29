@@ -30,7 +30,8 @@ Run deployment, service installation, firewall changes and live microphone check
 
 ## Install and start
 
-Use Windows x64 with Go 1.27.3 or later, Node and the pnpm version in `package.json`.
+Use Windows x64 with the Go version in [go.mod](../go.mod) or later.
+Use Node and the pnpm version in [package.json](../package.json).
 The build requires no Bash, WSL or Git Bash.
 Install the WebView2 Runtime for HTML packages if the system does not include it.
 

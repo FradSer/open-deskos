@@ -1,7 +1,7 @@
 [versions]
-# Match the Android Gradle plugins in the MyGo module.
-agp = "8.13.2"
-kotlin = "2.2.21"
+# The app and the staged MyGo library use the same plugins.
+agp = "9.5.3"
+kotlin = "2.5.0"
 junit = "4.13.2"
 orgJson = "20261213"
 
