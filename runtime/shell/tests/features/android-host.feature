@@ -53,6 +53,16 @@ Feature: Android uses the shared native MyGo desk
     Then Android requests local network access
     And a status refresh cannot repeat the request
 
+  Scenario: The compact composer distinguishes Connect from Check status
+    Given the owner focuses Check status in a compact composer
+    When the host requires local network access
+    Then the focused button shows the Wi-Fi icon or the text Connect
+    And the compact header gives the permission instructions without a title that can hide them
+    And the button requests access only when the owner activates it
+    When the host no longer requires access but the desk remains unavailable
+    Then the same button shows the refresh icon or the text Check
+    And activation checks status without requesting access
+
   Scenario: Denial and revocation keep the local desk available
     Given the phone has a valid desk configuration on Android 17
     When the owner denies network access or revokes it in Android Settings

@@ -123,7 +123,7 @@ func (a *Screen) applyInputStatus(prior, f *status) {
 	case a.submission.Peek() != nil && a.submission.Peek().uncertain.Peek():
 		a.notice.Set(uncertain)
 	case a.link.Peek() && f.State == "unavailable" && f.NeedsLocalNetwork:
-		a.notice.Set("Allow local network access to reach your desk. Check Android Settings if blocked.")
+		a.notice.Set("Allow local network access. Check Settings if blocked.")
 	case f.State == "unavailable":
 		a.notice.Set(offline)
 	case f.VoiceFailure == "busy":
@@ -399,11 +399,17 @@ func (a *Screen) checkButton(full func() bool) {
 	}
 	ui.Button("").Style(control, assets.CustomStyle(s.PaddingX(8))).Label(label).Tooltip(label).OnClick(check).Children(func() {
 		ui.Show(full, func() { ui.Text(label).Style(s.SingleLine(true)) }, func() {
-			if a.Icon != nil {
-				a.Icon("refresh")
-			} else {
-				ui.Text("Check")
-			}
+			ui.DynamicOn(connect, func(needsAccess bool) {
+				icon, text := "refresh", "Check"
+				if needsAccess {
+					icon, text = "wifi", "Connect"
+				}
+				if a.Icon != nil {
+					a.Icon(icon)
+				} else {
+					ui.Text(text)
+				}
+			})
 		})
 	})
 }
