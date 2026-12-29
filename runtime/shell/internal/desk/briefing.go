@@ -5,7 +5,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/FradSer/open-deskos/runtime/shell/assets"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -69,7 +68,7 @@ func (d *Desk) briefingText(items []record, plain string, g ui.Reader[gridSize])
 				// Reverse the row so that the icon still precedes the word.
 				ui.Row().Style(s.Reverse(true), s.Align(s.Center), s.Gap(4)).Children(func() {
 					ui.Text(word).Style(s.Dynamic(func() s.Attr { return iconText(word, size()) }))
-					ui.Icon(func() *ui.SVG { return assets.Icon(icon, d.active.Get() == "pixel") }).Style(s.Size(func() s.Length { return s.Px(size()) }), s.TextColor(s.Palette.TextMuted))
+					ui.DynamicOn(size, func(em float32) { d.mutedIcon(icon, em) })
 				})
 				if rest != "" {
 					ui.Text(rest)

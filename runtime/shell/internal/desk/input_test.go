@@ -208,6 +208,7 @@ func TestLinkedDisplayBackAtRoot(t *testing.T) {
 	check(true)
 	tt.Key(0, ui.KeyEscape)
 	check(false)
+	tt.Advance(time.Second) // Let the sheet finish dismissing before the next tap.
 	activate(t, tt, "Open Pomodoro")
 	check(true)
 	tt.Key(0, ui.KeyEscape)

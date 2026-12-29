@@ -110,7 +110,6 @@ func run() error {
 		return errors.New("screenshots require --smoke")
 	}
 	h := &host{packages: server, smoke: *smoke, screenshot: *screenshot}
-	h.configure()
 	if *smoke {
 		h.deadline = time.Now().Add(35 * time.Second)
 		limit := time.AfterFunc(time.Until(h.deadline), mygo.App.Quit)
@@ -118,6 +117,7 @@ func run() error {
 	}
 	mygo.App.OnReady(func() {
 		opts := windowOptions(*kiosk && !*smoke, *smoke, mygo.Screen.PrimaryDisplay())
+		h.configure(opts.TitleBarStyle)
 		opts.Content = ui.View(h.view)
 		h.window = mygo.NewWindow(opts)
 		settleWindowsPanel(h.window, *kiosk && !*smoke)
@@ -164,6 +164,18 @@ func windowOptions(kiosk, smoke bool, screen mygo.Display) mygo.WindowOptions {
 		opts.Position = &mygo.Point{X: b.X, Y: b.Y}
 		opts.Frameless, opts.DisableResize, opts.DisableMove, opts.DisableMaximize, opts.DisableMinimize = true, true, true, true, true
 		opts.AutoHideMenuBar = true
+	} else {
+		// The host fixes the window frame at creation. The view decides
+		// whether to reveal the material as the appearance changes.
+		opts.TitleBarStyle = mygo.TitleBarDefault
+		switch runtime.GOOS {
+		case "darwin":
+			opts.TitleBarStyle = mygo.TitleBarHiddenInset
+			opts.TitleBarHeight = desk.ToolbarHeight
+			opts.Vibrancy = mygo.VibrancyTitlebar
+		case "windows":
+			opts.Vibrancy = mygo.VibrancyMica
+		}
 	}
 	if smoke {
 		opts.Width, opts.Height = 1280, 776
@@ -206,8 +218,8 @@ func openHostURL(launcher, url string) error {
 	return exec.CommandContext(ctx, launcher, "/usr/bin/gio", "open", url).Run()
 }
 
-func (h *host) configure() {
-	options := desk.Options{Send: h.send, Retry: h.connect, Theme: os.Getenv("ODK_THEME")}
+func (h *host) configure(titleBar mygo.TitleBarStyle) {
+	options := desk.Options{Send: h.send, Retry: h.connect, Theme: os.Getenv("ODK_THEME"), TitleBar: titleBar}
 	if h.smoke {
 		options.Ready = func() {
 			ui.AfterFrame(sync.OnceFunc(func() {

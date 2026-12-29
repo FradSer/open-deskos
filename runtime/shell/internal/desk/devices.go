@@ -78,7 +78,7 @@ func (d *Desk) peripheralsButton() {
 	ui.Button("").Label("Devices").
 		Tooltip(func() string { return d.remoteStatus() + " · " + d.cameraStatus() }).
 		OnClick(func() { d.open("devices") }).Style(row, s.Height(44), s.PaddingX(8)).Children(func() {
-		d.icon("server", 20).Style(s.TextColor(func() s.Color {
+		ui.DynamicOn(func() s.Color {
 			switch d.remote.Get() {
 			case "usb", "wireless":
 				return s.Palette.Success
@@ -87,13 +87,13 @@ func (d *Desk) peripheralsButton() {
 			default:
 				return s.Palette.TextMuted
 			}
-		}))
-		d.icon("camera", 20).Style(s.TextColor(func() s.Color {
+		}, func(color s.Color) { d.drawIcon("server", "", 20, color) })
+		ui.DynamicOn(func() s.Color {
 			if d.readings["camera"].data.Get().flag("present") {
 				return s.Palette.Success
 			}
 			return s.Palette.TextMuted
-		}))
+		}, func(color s.Color) { d.drawIcon("camera", "", 20, color) })
 	})
 }
 

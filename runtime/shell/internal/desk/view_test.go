@@ -90,8 +90,10 @@ func screenshot(t *testing.T, tt *ui.Tester, name string) {
 
 func checkUI(t *testing.T, tt *ui.Tester) {
 	t.Helper()
-	if v := append(tt.Untracked(), tt.OwnedWrites()...); len(v) > 0 {
-		t.Errorf("invalid reactive access %q", v)
+	for _, v := range [][]string{tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects()} {
+		if len(v) > 0 {
+			t.Errorf("invalid reactive access %q", v)
+		}
 	}
 	if tt.HasText("This view is unavailable.") || tt.HasText("Reading unavailable") {
 		t.Fatal(tt.Texts())

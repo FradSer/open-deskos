@@ -16,6 +16,23 @@ Feature: Android uses the shared native MyGo desk
     When the owner selects System
     Then the bar icons follow the Android appearance again
 
+  Scenario: Open Appearance on Android with the System theme
+    Given the phone uses System with one optional theme disabled
+    When the owner opens Appearance
+    Then a bottom sheet shows the theme choices and disables the unavailable theme
+    When the owner taps Pixel
+    Then the row gives Material touch feedback
+    And the same sheet stays open until the owner selects Done or uses Back
+    And the next Appearance request opens the Pixel dialog
+    When the owner switches back to System and opens Appearance again
+    Then a downward swipe dismisses the sheet without leaving the current page
+
+  Scenario: Change the appearance on a short phone screen
+    Given the owner opens the System appearance sheet with large text
+    When the owner rotates the phone and scrolls to the last theme
+    Then the owner can select it and see any save error
+    And Done remains above the system navigation bar
+
   Scenario: The phone reads the desk over an outbound link
     Given the phone holds a provisioned report token
     When the host opens its link to the desk
