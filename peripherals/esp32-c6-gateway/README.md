@@ -7,7 +7,7 @@ It requires no Wi-Fi access point.
 
 ## Build and check
 
-Use ESP-IDF v5.5.4.
+Use ESP-IDF v6.1.1.
 Activate its environment before these commands.
 
 ```sh
@@ -16,6 +16,7 @@ cc -std=c11 -Wall -Wextra -Werror -I peripherals/esp32-c6-gateway/main \
   peripherals/esp32-c6-gateway/main/gateway_line.c \
   peripherals/esp32-c6-gateway/tests/line_test.c -o /tmp/odk-c6-line-test
 /tmp/odk-c6-line-test
+node --test peripherals/esp32-c6-gateway/tests/bundle.test.mjs
 uv sync --project peripherals/esp32-c6-gateway/tools
 node peripherals/esp32-c6-gateway/tools/bundle.mjs /tmp/odk-c6-build /tmp/odk-c6-bundle
 ```

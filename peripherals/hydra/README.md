@@ -35,6 +35,10 @@ pio run -e main-node -j 2
 pio run -e sub-node -j 2
 ```
 
+For the desktop HMAC test, set `HYDRA_MBEDTLS_ROOT` to an Mbed TLS 4 installation with `lib/libtfpsacrypto.a`.
+Run `python3 -m unittest discover -s tools/tests`.
+The test uses a fixture key and the firmware signing code.
+
 `main-node` is the default profile. It reads the `hydra-host` NVS namespace without changing it.
 An unconfigured main continues local fleet operation without desktop telemetry.
 `main-node-private` explicitly enables private configuration provisioning.
@@ -80,5 +84,6 @@ No firmware upload or hardware acceptance is part of the local build checks.
 [BUILD-VERIFICATION.json](BUILD-VERIFICATION.json) preserves the frozen telemetry baseline checks.
 [CONTROL-VERIFICATION.json](CONTROL-VERIFICATION.json) records the separate control extension checks.
 The target builds used PlatformIO Core `6.2.0` with isolated package copies and existing library caches.
-The platform and Arduino framework URLs select exact source revisions.
+[platformio.ini](platformio.ini) pins the current platform by commit.
+Its manifest selects the matching Arduino core and ESP-IDF libraries.
 Native tests include radio callback stand-ins. They do not establish physical radio delivery or pump operation.

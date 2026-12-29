@@ -70,7 +70,13 @@ It cannot predict future behavior or enforce a live CPU budget.
 
 P4 exposes composite USB `303a:7002`: UVC MJPEG 1280x720 at 30 fps and UAC 16-bit mono PCM at 16 kHz. It has no CDC metadata, face/owner recognition, enrollment, expression policy or biometric storage. The Face Agent target is withdrawn. Only capture (`p4_sc2336`), encode/push (`p4_uvc_stream`), microphone (`p4_usb_microphone`) and app-owned descriptors (`usb_descriptors.c`) remain in its firmware.
 
-CM5 uses V4L2 and `/dev/odk-p4-camera`, not a vendor parser or status service. Isochronous alt 0 starts each host session at a fresh frame boundary; bulk left clients joining mid-frame. `scripts/p4-camera-acceptance.sh` checks USB identity, V4L2 MJPEG and one bounded frame without stored media. `scripts/p4-microphone-acceptance.sh` is a separate gate. `idf.py build` under ESP-IDF 6.0.1 proves compilation only. Home column 4 rows 2–3 remain unassigned after the removed analysis tiles.
+CM5 uses V4L2 and `/dev/odk-p4-camera` without a vendor parser or status service.
+Isochronous alt 0 starts each host session at a fresh frame boundary.
+With bulk transfers, clients could start in the middle of a frame.
+`scripts/p4-camera-acceptance.sh` checks USB identity, V4L2 MJPEG and one bounded frame without storing media.
+`scripts/p4-microphone-acceptance.sh` checks the microphone separately.
+`idf.py build` with the [P4 toolchain](../../../peripherals/esp32-p4-camera/README.md#build-and-flash) verifies compilation only.
+Home column 4 rows 2–3 remain unassigned.
 
 <a id="adr-0006"></a>
 ### ADR-0006: Package-initiated reporting

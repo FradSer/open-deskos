@@ -35,6 +35,19 @@ static tinyusb_ctx_t s_ctx;
 static bool s_odk_driver_owned;
 static bool phy_live,fail_phy_start,fail_phy_stop,fail_monitor;
 static unsigned phy_starts,phy_stops,monitor_stops;
+static bool pm_live,fail_pm_start,fail_pm_stop;
+static esp_err_t tinyusb_power_management_install(const tinyusb_config_t *config) {
+    assert(!pm_live && p_tusb_task_ctx);
+    if(fail_pm_start) return ESP_FAIL;
+    pm_live=true;
+    return ESP_OK;
+}
+static esp_err_t tinyusb_power_management_uninstall(void) {
+    assert(pm_live && !p_tusb_task_ctx);
+    if(fail_pm_stop) return ESP_FAIL;
+    pm_live=false;
+    return ESP_OK;
+}
 static esp_err_t tinyusb_check_config(const tinyusb_config_t *config) { return ESP_OK; }
 static esp_err_t tinyusb_task_check_config(const tinyusb_task_config_t *config) { return ESP_OK; }
 static esp_err_t usb_new_phy(const usb_phy_config_t *config,usb_phy_handle_t *handle) {
@@ -44,7 +57,7 @@ static esp_err_t usb_new_phy(const usb_phy_config_t *config,usb_phy_handle_t *ha
     phy_live=true; *handle=(void *)2; return ESP_OK;
 }
 static esp_err_t usb_del_phy(usb_phy_handle_t handle) {
-    assert(phy_live && handle==(void *)2 && p_tusb_task_ctx==NULL);
+    assert(phy_live && !pm_live && handle==(void *)2 && p_tusb_task_ctx==NULL);
     ++phy_stops;
     if(fail_phy_stop) return ESP_FAIL;
     phy_live=false; return ESP_OK;
@@ -63,7 +76,10 @@ int main(void) {
         fail_stack_stop=true;
         assert(tinyusb_driver_uninstall()==ESP_ERR_NOT_FINISHED);
         assert(phy_stops==stops && contexts_freed==freed && p_tusb_task_ctx);
-        fail_stack_stop=false; fail_phy_stop=true;
+        assert(pm_live);
+        fail_stack_stop=false; fail_pm_stop=true;
+        assert(tinyusb_driver_uninstall()==ESP_FAIL && pm_live && phy_live && s_odk_driver_owned);
+        fail_pm_stop=false; fail_phy_stop=true;
         assert(tinyusb_driver_uninstall()==ESP_FAIL);
         assert(!p_tusb_task_ctx && phy_live && s_odk_driver_owned);
         assert(contexts_freed==freed+1);
@@ -94,6 +110,9 @@ int main(void) {
     config.phy.skip_setup=true;
     assert(tinyusb_driver_install(&config)==ESP_OK && !phy_live);
     assert(tinyusb_driver_uninstall()==ESP_OK); config.phy.skip_setup=false;
+    fail_pm_start=true;
+    assert(tinyusb_driver_install(&config)==ESP_FAIL && !pm_live && !phy_live && !s_odk_driver_owned);
+    fail_pm_start=false;
     fail_monitor=true; config.phy.self_powered=true;
     assert(tinyusb_driver_install(&config)==ESP_FAIL && !phy_live && !s_odk_driver_owned);
     assert(monitor_stops>0);

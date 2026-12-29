@@ -202,3 +202,38 @@ Feature: ESP32-P4 SC2336 generic UVC camera subsystem for Open DeskOS Linux
     When initialization fails and cleanup cannot discover those resources
     Then the driver retains its unresolved ownership and reports incomplete cleanup
     And replacement cannot initialize over that state
+
+  Scenario: The video component selects the SC2336 input format
+    Given the P4 uses MIPI CSI and the hardware JPEG encoder
+    When the firmware reads the camera defaults
+    Then it enables SC2336 MIPI detection and RAW8 at 1280 by 720 pixels and 30 frames per second
+    And it selects the hardware JPEG encoder
+
+  Scenario: The video driver releases only the resources it owns
+    Given the SC2336 uses the shared I2C bus and the video driver owns its sensor and SCCB handle
+    When camera startup or shutdown fails during a release step
+    Then the next cleanup retries the failed step before it releases dependent resources
+    And cleanup does not delete the shared I2C bus or repeat completed releases
+    And the camera cannot restart until the pending CSI cleanup succeeds
+
+  Scenario: Stopping a receiver interrupts a blocked capture
+    Given a registered camera receiver waits for a frame
+    When the plugin requests a stop
+    Then the receive loop checks the stop request between bounded waits
+    And unregistered receivers keep the driver timeout and buffer behavior
+
+  Scenario: The microphone uses the ES8311 input path only
+    Given the camera and ES8311 share the I2C bus
+    When the microphone opens its codec
+    Then the codec uses the existing I2C bus and I2S receive channel with external MCLK
+    And it captures 16-bit mono samples at 16 kHz without a speaker amplifier or a GPIO interface
+    And shutdown releases each microphone interface once and leaves the shared I2C bus with its owner
+
+  Scenario: Camera and microphone use the same reviewed USB device stack
+    Given the audio component requires the separate TinyUSB 0.19 device stack
+    When the host extends the reviewed USB and audio sources
+    Then both device classes share one TinyUSB task
+    And the build selects composite audio without the obsolete TINYUSB setting
+    And the audio stream retains the upstream microphone buffer prefill
+    And cancellation stops the worker before the host releases its resources
+    And an unreviewed source stops generation

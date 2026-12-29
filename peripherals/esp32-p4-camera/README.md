@@ -74,13 +74,13 @@ The 16 MB flash carries only firmware; no model or biometric partitions exist:
 
 Flashing is separately authorized; compilation alone does not establish USB/video/audio acceptance.
 
-Use ESP-IDF **6.0.1**:
+Use ESP-IDF **6.1.1**.
 
 ```sh
 cd peripherals/esp32-p4-camera
-eim run 'idf.py set-target esp32p4' v6.0.1
-eim run 'idf.py build' v6.0.1
-eim run 'idf.py -p PORT flash monitor' v6.0.1
+eim run 'idf.py set-target esp32p4' v6.1.1
+eim run 'idf.py build' v6.1.1
+eim run 'idf.py -p PORT flash monitor' v6.1.1
 ```
 
 Flashing may use the USB-UART bridge, but the CM5 camera and microphone connection must use the P4 native USB device port.

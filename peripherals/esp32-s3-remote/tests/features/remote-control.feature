@@ -7,9 +7,15 @@ Feature: Apple TV style Remote Touchpad with contextual Touch Bar
     Given the device runs on the Waveshare ESP32-S3 Touch LCD 2.8
     And the device has one encrypted NanoC6 ESP-NOW peer
 
+  Scenario: Build the Remote with a single partition layout
+    When ESP-IDF loads the default Remote configuration for a clean build
+    Then the build selects only the large single application layout
+    And the application fits in the factory partition
+
   Scenario: USB supports power and firmware maintenance only
     When the firmware starts
     Then the host can enumerate the ESP32-S3 USB JTAG serial device
+    And the firmware has no dependency on a USB device stack
     But USB records cannot update Remote state or relay physical input
     And the Remote uses only its encrypted ESP-NOW peer for control
 

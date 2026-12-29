@@ -1,24 +1,37 @@
 #include "main_node/hal/desktop_control_crypto.h"
 #include <Preferences.h>
-#include <esp_system.h>
-#include <mbedtls/md.h>
+#include <esp_random.h>
+#include <mbedtls/platform_util.h>
+#include <psa/crypto.h>
 namespace hydra {
 namespace {
-uint8_t controlKey[32]{};
+constexpr psa_algorithm_t kControlHmac = PSA_ALG_HMAC(PSA_ALG_SHA_256);
+mbedtls_svc_key_id_t controlKey = MBEDTLS_SVC_KEY_ID_INIT;
 bool hmac(void* context, const uint8_t* data, size_t size, uint8_t tag[32]) {
-  const mbedtls_md_info_t* algorithm = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  return algorithm && mbedtls_md_hmac(algorithm, static_cast<uint8_t*>(context), 32,
-                                    data, size, tag) == 0;
+  size_t written = 0;
+  auto key = *static_cast<mbedtls_svc_key_id_t*>(context);
+  return psa_mac_compute(key, kControlHmac, data, size, tag, 32, &written) == PSA_SUCCESS &&
+         written == 32;
 }
 bool random(void*, uint8_t* out, size_t size) { esp_fill_random(out, size); return true; }
 }
 ControlCrypto loadDesktopControlCrypto() {
-  memset(controlKey, 0, sizeof(controlKey));
+  if (psa_crypto_init() != PSA_SUCCESS || psa_destroy_key(controlKey) != PSA_SUCCESS) return {};
+  controlKey = MBEDTLS_SVC_KEY_ID_INIT;
   Preferences store;
   if (!store.begin("hydra-control", true)) return {};
-  bool valid = readDesktopControlKey(store, controlKey);
+  uint8_t key[32]{};
+  bool valid = readDesktopControlKey(store, key);
   store.end();
   if (!valid) return {};
-  return {controlKey, hmac, random};
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
+  psa_set_key_algorithm(&attributes, kControlHmac);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_MESSAGE);
+  auto status = psa_import_key(&attributes, key, sizeof(key), &controlKey);
+  mbedtls_platform_zeroize(key, sizeof(key));
+  psa_reset_key_attributes(&attributes);
+  if (status != PSA_SUCCESS) return {};
+  return {&controlKey, hmac, random};
 }
 }  // namespace hydra

@@ -6,7 +6,7 @@ import sys
 
 REVIEWED = {
     'tinyusb_task.c': '7070f0b54939559ab67b70a96c404223cd2696ba68b108934620e12a64d590f2',
-    'tinyusb.c': '6625125a45f4b7f78a38739041dc919c9ed31c8b633d9e8b0cf36f242dff7468',
+    'tinyusb.c': '6c9259a905910a50b476fa7027700769592ed9d1b414a6a3f7b2710ff1db85c8',
     'usbd.c': 'dbae656d1a0e034c0553490e7c30473baea16999f40b7468277b5fc832d50740',
 }
 STATE = """
@@ -152,11 +152,36 @@ def generate(wrapper_dir: Path, core_dir: Path, output_dir: Path) -> None:
         task = replace_function(task, name, replacement)
     driver = sources['tinyusb.c']
     driver = driver.replace('static tinyusb_ctx_t s_ctx;', 'static bool s_odk_driver_owned;\nstatic tinyusb_ctx_t s_ctx;', 1)
-    driver = driver.replace('    esp_err_t ret;\n    usb_phy_handle_t phy_hdl', '    ESP_RETURN_ON_FALSE(!s_odk_driver_owned, ESP_ERR_INVALID_STATE, TAG, "USB driver still owns resources");\n    esp_err_t ret;\n    usb_phy_handle_t phy_hdl', 1)
-    driver = driver.replace('    // Init TinyUSB stack in task', '    s_odk_driver_owned = true;\n    s_ctx.port = config->port;\n    s_ctx.phy_hdl = phy_hdl;\n    s_ctx.event_cb = config->event_cb;\n    s_ctx.event_arg = config->event_arg;\n    // Init TinyUSB stack in task', 1)
-    driver = driver.replace('            tinyusb_task_stop();\n            goto del_phy;', '            goto del_phy;', 1)
-    driver = driver.replace('del_phy:\n    if (!config->phy.skip_setup) {\n        usb_del_phy(phy_hdl);\n    }\n    return ret;', 'del_phy:\n    /* Failed cleanup retains driver ownership for an explicit retry. */\n    (void)tinyusb_driver_uninstall();\n    return ret;', 1)
-    driver = driver.replace('esp_err_t tinyusb_driver_uninstall(void)\n{', 'esp_err_t tinyusb_driver_uninstall(void)\n{\n    if (!s_odk_driver_owned) return ESP_OK;', 1)
+    driver = driver.replace('} tinyusb_ctx_t;', '    bool pm_owned;\n} tinyusb_ctx_t;', 1)
+    driver = driver.replace('    esp_err_t ret = ESP_OK;\n    usb_phy_handle_t phy_hdl',
+                            '    ESP_RETURN_ON_FALSE(!s_odk_driver_owned, ESP_ERR_INVALID_STATE, TAG, "USB driver still owns resources");\n'
+                            '    esp_err_t ret = ESP_OK;\n    usb_phy_handle_t phy_hdl', 1)
+    # Publish the context before the task can issue its first callback.
+    context = driver[driver.index('    s_ctx.port = config->port;'):driver.index('    ESP_LOGI(TAG, "TinyUSB Driver installed')]
+    driver = driver.replace(context, '', 1).replace('    // Init TinyUSB stack in task',
+        '    s_odk_driver_owned = true;\n' + context + '    // Init TinyUSB stack in task', 1)
+    # Stop the task before releasing power management or the PHY, including
+    # partial startup. Retain each failed release for the next uninstall.
+    driver = driver.replace('"TinyUSB power management install failed");',
+                            '"TinyUSB power management install failed");\n    s_ctx.pm_owned = true;', 1)
+    driver = driver.replace('            tinyusb_power_management_uninstall();\n            tinyusb_task_stop();\n', '', 1)
+    start = driver.index('del_task:\n')
+    end = driver.index('    if (s_ctx.phy_hdl)', start)
+    driver = driver[:start] + '''del_task:
+del_phy:
+    (void)tinyusb_driver_uninstall();
+    return ret;
+}
+
+esp_err_t tinyusb_driver_uninstall(void)
+{
+    if (!s_odk_driver_owned) return ESP_OK;
+    ESP_RETURN_ON_ERROR(tinyusb_task_stop(), TAG, "Deinit TinyUSB task failed");
+    if (s_ctx.pm_owned) {
+        ESP_RETURN_ON_ERROR(tinyusb_power_management_uninstall(), TAG, "Deinit TinyUSB power management failed");
+        s_ctx.pm_owned = false;
+    }
+''' + driver[end:]
     driver = driver.replace('    return ESP_OK;\n}\n\nesp_err_t tinyusb_remote_wakeup', '    s_odk_driver_owned = false;\n    return ESP_OK;\n}\n\nesp_err_t tinyusb_remote_wakeup', 1)
     core = sources['usbd.c']
     core = core.replace('void tud_task_ext(uint32_t timeout_ms, bool in_isr) {', 'extern bool p4_tinyusb_stopping(void);\nvoid tud_task_ext(uint32_t timeout_ms, bool in_isr) {', 1)

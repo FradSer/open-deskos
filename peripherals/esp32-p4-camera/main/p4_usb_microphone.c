@@ -24,7 +24,6 @@ static i2s_chan_handle_t s_i2s_rx;
 static bool s_i2s_enabled;
 static const audio_codec_data_if_t *s_data_if;
 static const audio_codec_ctrl_if_t *s_control_if;
-static const audio_codec_gpio_if_t *s_gpio_if;
 static const audio_codec_if_t *s_codec_if;
 static const p4_usb_port_t *s_transport;
 static StaticSemaphore_t s_capture_storage;
@@ -143,22 +142,17 @@ static esp_err_t init_codec(i2c_master_bus_handle_t i2c_bus)
     s_data_if = audio_codec_new_i2s_data(&data_config);
 
     audio_codec_i2c_cfg_t control_config = {
-        .port = CONFIG_APP_CAMERA_SCCB_I2C_PORT,
         .addr = ES8311_CODEC_DEFAULT_ADDR,
         .bus_handle = i2c_bus,
     };
     s_control_if = audio_codec_new_i2c_ctrl(&control_config);
-    s_gpio_if = audio_codec_new_gpio();
-    ESP_RETURN_ON_FALSE(s_data_if && s_control_if && s_gpio_if, ESP_ERR_NO_MEM, TAG, "create codec interfaces");
+    ESP_RETURN_ON_FALSE(s_data_if && s_control_if, ESP_ERR_NO_MEM, TAG, "create codec interfaces");
 
     es8311_codec_cfg_t codec_config = {
         .ctrl_if = s_control_if,
-        .gpio_if = s_gpio_if,
-        .codec_mode = ESP_CODEC_DEV_WORK_MODE_ADC,
-        .pa_pin = -1,
-        .master_mode = false,
-        .use_mclk = true,
-        .digital_mic = false,
+        .sys_cfg = {.is_master = false, .no_mclk = false},
+        .adc_cfg = {.digital_mic = false},
+        .pa_cfg = {.pa_pin = -1},
     };
     s_codec_if = es8311_codec_new(&codec_config);
     ESP_RETURN_ON_FALSE(s_codec_if != NULL, ESP_ERR_NO_MEM, TAG, "create ES8311 codec");
@@ -189,7 +183,7 @@ esp_err_t p4_usb_microphone_init_with_transport(i2c_master_bus_handle_t i2c_bus,
     ESP_RETURN_ON_FALSE(transport != NULL && transport->bind_audio != NULL && transport->unbind_audio != NULL,
                         ESP_ERR_INVALID_ARG, TAG, "audio transport is unavailable");
     ESP_RETURN_ON_FALSE(s_transport == NULL && s_microphone == NULL && s_i2s_rx == NULL
-                        && s_data_if == NULL && s_control_if == NULL && s_gpio_if == NULL
+                        && s_data_if == NULL && s_control_if == NULL
                         && s_codec_if == NULL && !s_release_failed,
                         ESP_ERR_INVALID_STATE, TAG, "microphone still owns resources");
     if (s_capture_lock == NULL) s_capture_lock = xSemaphoreCreateMutexStatic(&s_capture_storage);
@@ -245,7 +239,6 @@ esp_err_t p4_usb_microphone_deinit(void)
 } while (0)
     RELEASE_INTERFACE(s_codec_if, audio_codec_delete_codec_if);
     RELEASE_INTERFACE(s_control_if, audio_codec_delete_ctrl_if);
-    RELEASE_INTERFACE(s_gpio_if, audio_codec_delete_gpio_if);
     RELEASE_INTERFACE(s_data_if, audio_codec_delete_data_if);
 #undef RELEASE_INTERFACE
     if (s_i2s_rx != NULL) {
