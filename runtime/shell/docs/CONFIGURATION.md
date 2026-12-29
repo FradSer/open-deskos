@@ -10,7 +10,7 @@ This file lists environment variables read by the Shell and integrations. Update
 | L3 device | Host paths, endpoints and credentials that a release cannot select | Host environment/JSON files, mode `0600` |
 | Test | Overrides used only by tests | Test process environment |
 
-- The resource owner declares its port or socket. Clients read that declaration or the published endpoint. The STT bridge declares `ODK_STT_PORT`; Personal Agent derives its loopback endpoint.
+- The resource owner declares its port or socket. Clients read that declaration or the published endpoint. Set `ODK_STT_PORT` in `runtime.env` to share the STT bridge port with the Personal Agent.
 - The Hosted Pi daemon checks project admission once. Clients reject invalid transport paths; they do not copy the daemon root policy.
 - Do not copy release defaults into device files. Remove a setting that only repeats the code default.
 - Installers generate personal-agent, pi-tasks, remote-bridge and odk-link units from release templates.
@@ -101,7 +101,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_PERSONAL_AGENT_STT_MODEL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | whisper-1 | The local bridge ignores this value. No setting is required. |
 | `ODK_PERSONAL_AGENT_STT_PROMPT` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Unset | Maximum 1024 UTF-16 code units. An empty value disables the context. |
 | `ODK_PERSONAL_AGENT_STT_PROVIDER` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | openai | `openai` uses multipart audio. `aliyun` uses DashScope JSON with inline audio. Never infer the provider from the URL. |
-| `ODK_PERSONAL_AGENT_STT_URL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Cloud OpenAI endpoint | Explicit endpoint. If absent, derive a loopback endpoint from ODK_STT_PORT. |
+| `ODK_PERSONAL_AGENT_STT_URL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Provider endpoint | An explicit URL takes precedence. Without a URL, `openai` uses the shared bridge port if set. Otherwise, the provider uses its cloud endpoint. |
 | `ODK_WORKSPACE` | L3 device | runtime.env | runtime/shell/src/service.js, runtime/shell/src/user-app-system.js, integrations/personal-agent/src/main.mjs | — | Writable checkout shared by Shell and Personal Agent. |
 | `ODK_CANDIDATE_RELEASE` | L2 install | cm5-install.sh → update-runtime.js | runtime/shell/scripts/update-runtime.js | — | Absolute candidate release path for this activation transaction. |
 | `ODK_CLIPROXY_MANAGEMENT_KEY` | L3 device (sensitive) | runtime.env | runtime/shell/src/opencode-go.js | — | Management key value. Prefer the file form. |
@@ -150,7 +150,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_PI_SSH_NODE` | L3 device | shell drop-in | runtime/shell/src/pi-sessions-source.js | — | Absolute Node path on the remote host. |
 | `ODK_RUNTIME_ROOT` | L2 install | cm5-install.sh | runtime/shell/src/user-app-context.js, runtime/shell/scripts/cm5-acceptance.sh, runtime/shell/scripts/cm5-install.sh, runtime/shell/scripts/cm5-stage-release.sh, runtime/shell/scripts/migrate-runtime.js, runtime/shell/scripts/start-kiosk.sh, runtime/shell/scripts/update-runtime.js | /opt/odk | Root for releases and mutable state. |
 | `ODK_STAGING_ID` | L2 build | cm5-stage-release.sh | runtime/shell/scripts/cm5-stage-release.sh | timestamp-$-random | Isolated staging directory identifier. |
-| `ODK_STT_PORT` | L3 device | stt-bridge unit (runtime.env override) | integrations/local-stt-bridge/scripts/provision-stt-bridge.sh, integrations/personal-agent/src/main.mjs | 17840 | Single declaration of the local STT port. Personal Agent derives its endpoint from this value. |
+| `ODK_STT_PORT` | L3 device | runtime.env | integrations/local-stt-bridge/scripts/provision-stt-bridge.sh, integrations/personal-agent/src/main.mjs | 17840 for the bridge only | Single declaration of the shared STT port. Use one to five decimal digits for a port from 1 to 65535. Empty or invalid values disable voice input. |
 | `ODK_WEATHER_LAT` | L3 device | runtime.env | runtime/shell/src/weather-source.js | — | Weather latitude. A valid latitude/longitude pair disables location lookup. |
 | `ODK_WEATHER_LON` | L3 device | runtime.env | runtime/shell/src/weather-source.js | — | Weather longitude. A valid latitude/longitude pair disables location lookup. |
 | `ODK_WEATHER_PLACE` | L3 device | runtime.env | runtime/shell/src/weather-source.js | — | Weather location name. |

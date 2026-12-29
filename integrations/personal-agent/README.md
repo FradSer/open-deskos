@@ -31,7 +31,7 @@ pnpm typecheck
 
 Configuration files are private (0600 on POSIX; protected user ACLs on Windows):
 
-- `~/.config/odk/runtime.env`: shared `ODK_WORKSPACE` and optional `ODK_STT_PORT` (default 17840).
+- `~/.config/odk/runtime.env` contains the shared `ODK_WORKSPACE` and optional `ODK_STT_PORT`.
 - `~/.config/odk/perosnal-agent.env`: Agent service and device settings. Pi owns model selection and credentials under `PI_CODING_AGENT_DIR`, which defaults to `~/.pi/agent`.
 - Typed judgments use the configured ordinary model when Jev is unavailable.
   Set `ODK_JEV_PROVIDER=disabled` to disable the optional classifier and its startup check.
@@ -40,10 +40,16 @@ Configuration files are private (0600 on POSIX; protected user ACLs on Windows):
   Dialogue, tool selection, Overview, and suggestions use the configured Pi generation model.
 - Jev credentials are optional. Opt into the personal profile through `ODK_PERSONAL_AGENT_CONFIG`; otherwise coding coordination is the default.
 
-STT defaults to the [device-local bridge](../local-stt-bridge/README.md) at `http://127.0.0.1:<ODK_STT_PORT>/inference`, which needs no key.
-An invalid port stops startup.
-Explicit `ODK_PERSONAL_AGENT_STT_URL` selects another endpoint: HTTPS required except loopback HTTP, redirects disabled.
-Only loopback `/inference` gets the credential-free whisper.cpp contract; other OpenAI-style endpoints require a separately provisioned nonempty `ODK_PERSONAL_AGENT_STT_KEY_FILE`.
+For the [device-local bridge](../local-stt-bridge/README.md), set `ODK_STT_PORT=17840` in `runtime.env`.
+Leave `ODK_PERSONAL_AGENT_STT_URL` unset.
+The default `openai` provider uses the shared port for local transcription.
+Without a port or URL, this provider selects the OpenAI cloud endpoint.
+An empty or invalid port disables voice input and keeps text input available.
+An explicit `ODK_PERSONAL_AGENT_STT_URL` selects the endpoint.
+Remote endpoints require HTTPS.
+The Personal Agent rejects redirects.
+Only the loopback `/inference` endpoint works without a key.
+Other OpenAI endpoints require a private key file in `ODK_PERSONAL_AGENT_STT_KEY_FILE`.
 
 ```sh
 ODK_PERSONAL_AGENT_STT_URL=https://api.openai.com/v1/audio/transcriptions

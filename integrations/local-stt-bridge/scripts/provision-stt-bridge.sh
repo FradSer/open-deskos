@@ -6,16 +6,19 @@
 set -euo pipefail
 
 BRIDGE_DIR="/opt/stt-bridge"
+WHISPER_VERSION="v1.9.6"
+WHISPER_REVISION="96ec4d9823e9d0211944172da35f9f29134af990"
 MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+MODEL_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
 SAMPLE_WAV="${STT_SAMPLE_WAV:-/opt/qwen3-asr-1.7b/tests/test_zh.wav}"
-# The same single declaration the unit and the Personal Agent read: this script only mirrors the
-# default so that provisioning, the service and the agent cannot disagree about one port.
-STT_PORT="${ODK_STT_PORT:-17840}"
+# The unit reads runtime.env. Provisioning takes the same port from the operator's environment.
+STT_PORT="${ODK_STT_PORT-17840}"
 if ! [[ "${STT_PORT}" =~ ^[0-9]{1,5}$ ]] || \
   ! (( 10#${STT_PORT} >= 1 && 10#${STT_PORT} <= 65535 )); then
-  echo "ODK_STT_PORT must be between 1 and 65535; got '${STT_PORT}'." >&2
+  echo "ODK_STT_PORT must be between 1 and 65535." >&2
   exit 1
 fi
+STT_PORT=$((10#${STT_PORT}))
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run as root: provisioning writes ${BRIDGE_DIR} and installs services." >&2
@@ -41,27 +44,33 @@ run_as_target_user() {
     LOGNAME="${TARGET_USER}" XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" "$@"
 }
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
 
-if [ ! -x "${BRIDGE_DIR}/whisper-server" ]; then
-  echo "== building static whisper-server =="
+WORK="$(mktemp -d)"
+trap 'rm -rf -- "${WORK}"' EXIT
+SERVER_ACTION=start
+REVISION_FILE="${BRIDGE_DIR}/.odk-whisper-revision"
+if [ ! -x "${BRIDGE_DIR}/whisper-server" ] || ! grep -Fxq "${WHISPER_REVISION}" "${REVISION_FILE}" 2>/dev/null; then
+  echo "== building static whisper-server ${WHISPER_VERSION} =="
   apt-get install -y cmake g++ make git curl
-  WORK="$(mktemp -d)"
-  git clone --depth 1 --branch v1.8.2 https://github.com/ggml-org/whisper.cpp.git "${WORK}/whisper.cpp"
+  git clone --depth 1 --branch "${WHISPER_VERSION}" https://github.com/ggml-org/whisper.cpp.git "${WORK}/whisper.cpp"
+  git -C "${WORK}/whisper.cpp" rev-parse HEAD > "${WORK}/revision"
+  grep -Fxq "${WHISPER_REVISION}" "${WORK}/revision" || { echo "Unexpected whisper.cpp revision." >&2; exit 1; }
   cmake -S "${WORK}/whisper.cpp" -B "${WORK}/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
   cmake --build "${WORK}/build" -j"$(nproc)" --target whisper-server
   install -d -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0755 "${BRIDGE_DIR}"
   install -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0755 \
     "${WORK}/build/bin/whisper-server" "${BRIDGE_DIR}/whisper-server"
-  rm -rf "${WORK}"
+  SERVER_ACTION=restart
 else
   echo "== whisper-server already present, skipping build =="
 fi
 
 if [ ! -f "${BRIDGE_DIR}/ggml-base.bin" ]; then
   echo "== downloading transcription model =="
-  curl -sSL -o "${BRIDGE_DIR}/ggml-base.bin" "${MODEL_URL}"
-  chown "${TARGET_USER}:${TARGET_USER}" "${BRIDGE_DIR}/ggml-base.bin"
+  curl -fsSL --retry 2 -o "${WORK}/ggml-base.bin" "${MODEL_URL}"
+  printf '%s  %s\n' "${MODEL_SHA256}" "${WORK}/ggml-base.bin" | sha256sum -c -
+  install -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0644 "${WORK}/ggml-base.bin" "${BRIDGE_DIR}/ggml-base.bin"
 else
   echo "== transcription model already present, skipping download =="
 fi
@@ -73,26 +82,29 @@ install -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0644 \
   "${SCRIPT_DIR}/systemd/odk-stt-bridge.service" \
   "${UNIT_DIR}/odk-stt-bridge.service"
 run_as_target_user systemctl --user daemon-reload
-run_as_target_user systemctl --user enable --now odk-stt-bridge.service
+run_as_target_user systemctl --user enable odk-stt-bridge.service
+run_as_target_user systemctl --user "${SERVER_ACTION}" odk-stt-bridge.service
 
 echo "== verifying loopback-only bind and transcription =="
+READY=false
 for _ in $(seq 1 30); do
-  if run_as_target_user curl -s -m 5 "http://127.0.0.1:${STT_PORT}/health" | grep -q '"ok"'; then
+  if health="$(run_as_target_user curl -fs -m 5 "http://127.0.0.1:${STT_PORT}/health")" && [[ "$health" == *'"ok"'* ]]; then
+    READY=true
     break
   fi
   sleep 2
 done
-run_as_target_user curl -s -m 5 "http://127.0.0.1:${STT_PORT}/health" | grep -q '"ok"' \
-  || { echo "Bridge health check failed." >&2; exit 1; }
-if ss -tln | grep -q ":${STT_PORT}\b"; then
-  ss -tln | grep ":${STT_PORT}\b" | grep -vq "127.0.0.1:${STT_PORT}" \
-    && { echo "Bridge is not loopback-only; refusing." >&2; exit 1; }
+[[ "$READY" == true ]] || { echo "Bridge health check failed." >&2; exit 1; }
+if ! ss -Hltn "sport = :${STT_PORT}" | awk -v endpoint="127.0.0.1:${STT_PORT}" '$4 != endpoint { invalid = 1 } END { exit (!NR || invalid) }'; then
+  echo "Expected a loopback-only bridge listener." >&2
+  exit 1
 fi
 if [ -f "${SAMPLE_WAV}" ]; then
-  TEXT="$(run_as_target_user curl -s -m 120 -X POST "http://127.0.0.1:${STT_PORT}/inference" \
+  TEXT="$(run_as_target_user curl -fsS -m 120 -X POST "http://127.0.0.1:${STT_PORT}/inference" \
     -F "file=@${SAMPLE_WAV};type=audio/wav" -F language=zh -F response_format=json)"
-  echo "sample transcript: ${TEXT}" | head -c 300
-  echo
-  echo "${TEXT}" | grep -q '"text"' || { echo "Transcription contract failed." >&2; exit 1; }
+  grep -Eq '"text"[[:space:]]*:[[:space:]]*"[^"]+"' <<< "${TEXT}" || { echo "Transcription contract failed." >&2; exit 1; }
 fi
-echo "done. the bridge listens on 127.0.0.1:${STT_PORT}; set ODK_STT_PORT in runtime.env only to change it, and the Personal Agent follows that value."
+if [ "${SERVER_ACTION}" = restart ]; then
+  install -m 0644 "${WORK}/revision" "${REVISION_FILE}"
+fi
+echo "The bridge listens on 127.0.0.1:${STT_PORT}. Set ODK_STT_PORT=${STT_PORT} in runtime.env for local transcription."

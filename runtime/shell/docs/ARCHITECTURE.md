@@ -402,7 +402,13 @@ Configured latitude/longitude always win. An explicit empty location disables lo
 <a id="adr-0030"></a>
 ### ADR-0030: Declare transcription provider
 
-`ODK_PERSONAL_AGENT_STT_PROVIDER` declares `openai` multipart (default) or `aliyun` DashScope JSON before file/network access. Do not infer shape from URL or include configured values in errors. OpenAI uses `ODK_PERSONAL_AGENT_STT_KEY_FILE`; Aliyun uses `ALIYUNCS_TOKEN`; no credential fallback. A declared cloud provider wins over local `ODK_STT_PORT`/bridge settings.
+`ODK_PERSONAL_AGENT_STT_PROVIDER` selects the request format before file or network access.
+The default `openai` provider uses multipart data.
+The `aliyun` provider uses DashScope JSON.
+Do not infer the format from the URL.
+Do not include configured values in errors.
+The [Personal Agent configuration](../../../integrations/personal-agent/README.md#install-and-configure) specifies the endpoint and credential for each provider.
+The providers never share credentials.
 
 Both preserve the provider text and apply only explicit language and context hints.
 Both enforce a 25,000,000-byte upload limit, a 45-second timeout, and a 64 KiB response limit.

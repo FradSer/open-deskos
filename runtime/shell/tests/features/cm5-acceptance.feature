@@ -70,6 +70,24 @@ Feature: CM5 acceptance reports the active release and the configured session
     Then only the exact local loopback address and port match
     And the report rejects incomplete output from a failed socket query
 
+  Scenario: The bridge and the Personal Agent use the same decimal port
+    Given runtime.env declares ODK_STT_PORT as 01784
+    When the explicit loopback URL and the listener use port 1784
+    Then the report confirms that the endpoint and listener agree
+    When an explicit transcription URL specifies port 0
+    Then the endpoint check fails
+
+  Scenario: The STT port is invalid
+    Given the shared STT port is empty, malformed, below 1 or above 65535
+    When the report checks the STT endpoint
+    Then the check fails without using the default port or disclosing private values
+
+  Scenario: The resident does not derive a loopback URL
+    Given the operator specifies a remote endpoint, selects Aliyun or omits the port and URL
+    When the report checks the STT endpoint
+    Then the report distinguishes the selected endpoint from the bridge listener
+    And the report omits private URL data
+
   Scenario: The report reads the operating system name
     Given the operating system provides an os-release file
     When the report reads the file

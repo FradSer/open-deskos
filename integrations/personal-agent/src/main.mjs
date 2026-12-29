@@ -47,18 +47,16 @@ async function initialize(env, report, onRideUpdate, platform = process.platform
     voiceReport(provider === 'aliyun'
       ? 'Set ODK_PERSONAL_AGENT_STT_URL to a DashScope multimodal-generation endpoint, and ALIYUNCS_TOKEN to its bearer credential; restart service'
       : 'Set ODK_PERSONAL_AGENT_STT_URL to an HTTPS transcription endpoint, or ODK_STT_PORT for the device-local bridge; no URL credentials')
-    // The bridge port is declared once by the service that binds it. Deriving the endpoint from that
-    // same value is what keeps the desk from restating one port in two files, and an unreadable value
-    // disables voice instead of sending audio to another endpoint.
-    const sttPort = env.ODK_STT_PORT ? env.ODK_STT_PORT : undefined
-    if (sttPort !== undefined && !/^\d{1,5}$/.test(sttPort)) {
-      voiceReport('Set ODK_STT_PORT to a port number such as 17840; restart service')
+    // A malformed declaration must never send local audio to the cloud default.
+    const sttPort = env.ODK_STT_PORT
+    if (sttPort !== undefined && (!/^\d{1,5}$/.test(sttPort) || Number(sttPort) < 1 || Number(sttPort) > 65535)) {
+      voiceReport('Set ODK_STT_PORT to a decimal port from 1 to 65535. Restart the service.')
       throw Error('Invalid transcription port')
     }
     const url = new URL(env.ODK_PERSONAL_AGENT_STT_URL || (provider === 'aliyun'
       ? 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
       : sttPort ? `http://127.0.0.1:${sttPort}/inference` : 'https://api.openai.com/v1/audio/transcriptions'))
-    if (url.username || url.password) throw Error('Invalid transcription URL')
+    if (url.username || url.password || url.port === '0') throw Error('Invalid transcription URL')
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackUrl(url))) throw Error('Invalid transcription URL')
     // The device-local bridge ignores a bearer, so a desk that transcribes through it needs no
     // credential file at all. Every other endpoint still proves its credential before starting.

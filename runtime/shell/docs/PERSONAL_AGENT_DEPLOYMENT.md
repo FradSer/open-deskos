@@ -54,11 +54,8 @@ does not create or overwrite either file. Set actual absolute paths on the CM5:
   nothing. The name is what ffmpeg lists, without the `audio=` input prefix ffmpeg
   adds itself; a name this host does not know makes the capture report the
   microphone as unavailable rather than a recording that failed.
-- `ODK_PERSONAL_AGENT_STT_URL`: optional; defaults to
-  `https://api.openai.com/v1/audio/transcriptions`. Plain HTTP is accepted only
-  for loopback hosts when a device-local speech service (for example
-  `integrations/local-stt-bridge`) handles transcription; remote hosts still
-  require HTTPS and URLs never carry credentials.
+- To select a transcription endpoint, follow the [Personal Agent configuration](../../../integrations/personal-agent/README.md#install-and-configure).
+  Check `ODK_STT_PORT` and `ODK_PERSONAL_AGENT_STT_URL` before you enable voice input.
 - `ODK_PERSONAL_AGENT_STT_MODEL`: optional; defaults to `whisper-1` for the OpenAI
   provider and `qwen3-asr-flash` for the Aliyun one. The loopback bridge
   ignores the field, so a device-local endpoint has no reason to set it.
