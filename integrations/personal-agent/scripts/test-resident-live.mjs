@@ -23,8 +23,9 @@ async function main([mode, ...selected]) {
   for (const id of cases) {
     const result = { id, passed: false, requests: [], tools: [], selections: [], checks: [] }
     const started = Date.now()
-    try { await run(result); result.passed = true }
-    catch { process.exitCode = 1 }
+    try { await run(result); result.passed = result.checks.every(check => check.passed) }
+    catch { /* Keep provider errors and fixture text out of the report. */ }
+    if (!result.passed) process.exitCode = 1
     console.log(JSON.stringify({ ...result, latencyMs: Date.now() - started }))
   }
 }
@@ -79,7 +80,8 @@ async function run(report) {
   const elapsed = () => Math.round(performance.now() - started)
   const check = (label, passed) => {
     checks.push({ label, passed: !!passed })
-    if (!passed) throw Error('Unverified resident result')
+    // All voice checks describe one completed turn. Other cases can start more work.
+    if (!passed && id !== 'voice') throw Error('Unverified resident result')
   }
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-verify-')))
   const stateDir = join(dir, 'state'), events = join(dir, 'events'), workspace = join(dir, 'project')

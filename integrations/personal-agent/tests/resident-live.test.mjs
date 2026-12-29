@@ -85,15 +85,26 @@ test('voice checks honor the resident bridge port and reject invalid declaration
   }
 })
 
-// Stub only HTTP. Exercise the resident, its tool authorization and the actual stores.
+// Stub HTTP and the two macOS sample commands. Exercise the resident and its stores.
 function offlineResident() {
   const reading = process.env.TEST_READING
+  if (process.env.TEST_TRANSCRIPT) {
+    const child = process.getBuiltinModule('node:child_process')
+    const execFile = child.execFile
+    child.execFile = (file, ...args) => {
+      if (file === '/usr/bin/afconvert') process.getBuiltinModule('node:fs').writeFileSync(args[0].at(-1), 'synthetic audio')
+      else if (file !== '/usr/bin/say') return execFile(file, ...args)
+      args.at(-1)(null)
+    }
+    process.getBuiltinModule('node:module').syncBuiltinESMExports()
+  }
   const scripts = reading ? [null] : [
     'text(await tools.intent_save({wish:"浇水",condition:"每天提醒",at:"09:15",timeZone:"Asia/Shanghai",memoryKeys:[],observations:[]}))',
     'text(await tools.intent_list({}))',
     'const {id,revision}=JSON.parse(await tools.intent_list({})).intents[0];text(await tools.intent_mute({id,revision}))',
   ]
   globalThis.fetch = async (url, options) => {
+    if (String(url) === process.env.ODK_PERSONAL_AGENT_STT_URL) return Response.json({ text: process.env.TEST_TRANSCRIPT })
     const body = JSON.parse(options.body)
     if (body.questions?.change && !(process.env.JEV_DOWN && !scripts.length)) return Response.json({ model: 'jev-latest', answers: {
       change: { type: 'choice', choice: 'approve', confidence: 1, probabilities: { approve: 1, reject: 0, unclear: 0 } },
@@ -145,6 +156,19 @@ test('completion requires the requested sensor even when the model guesses the v
     assert.equal(result.status, expected ? 0 : 1, result.stdout)
     assert.equal(JSON.parse(result.stdout).passed, expected)
   }
+})
+
+test('a misheard sensor fails voice grading without hiding a correct reading and answer', t => {
+  const run = offlineCheck(t, 'voice')
+  const result = run({ ODK_PERSONAL_AGENT_STT_URL: 'http://127.0.0.1:8765/inference',
+    TEST_TRANSCRIPT: '桌上植物的土壤诗度是多少？', TEST_READING: 'plant.soil', TEST_PERCENTAGE: '37%' })
+  assert.equal(result.status, 1)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.passed, false)
+  assert.deepEqual(Object.fromEntries(report.checks.map(c => [c.label, c.passed])), {
+    transcription: false, analysis: true, response: true, odk_data: true, answer: true, 'data link': true, provider: true,
+  })
+  assert.doesNotMatch(result.stdout + result.stderr, /土壤诗度|37%/)
 })
 
 test('the full Intent check uses the selected judge for both changes', t => {

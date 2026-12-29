@@ -35,6 +35,14 @@ Feature: Resident push-to-talk coding agent
     And the second model request includes the original transcript and the first reply
     And the host does not repeat transcription or store the recording with the conversation
 
+  Scenario: A recognition error and the downstream result have separate checks
+    Given the local service transcribes the requested sensor with a homophone
+    And the resident reads the correct sensor and reports its value
+    When the live voice check grades the completed turn
+    Then the transcript and the overall case fail
+    And the report retains the tool, data link, provider and answer checks
+    And the report contains no transcript or answer text
+
   Scenario: Speech and typed messages share one foreground turn
     Given the resident accepts a typed message or reserves the microphone
     When processing succeeds or fails after recording cleanup
