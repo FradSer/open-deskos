@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -75,5 +76,64 @@ func TestNewerStatusCompletesPushedTurn(t *testing.T) {
 				t.Fatalf("stale Overview: %q", tt.Texts())
 			}
 		})
+	}
+}
+
+func TestLocalNetworkRequiresAnExplicitConnection(t *testing.T) {
+	if err := assets.Load(); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		denied = `{"revision":1,"home":true,"frame":{"state":"unavailable","needsLocalNetwork":true}}`
+		online = `{"revision":2,"frame":{"state":"idle","textInput":true}}`
+		lost   = `{"revision":3,"frame":{"state":"unavailable"}}`
+	)
+	jobs := make(chan func(), 1)
+	var requests []string
+	d, push := NewDesk(t.TempDir(), func(_ context.Context, method string, args, result any) error {
+		requests = append(requests, method)
+		if args != nil {
+			t.Errorf("unexpected request payload for %s", method)
+		}
+		return json.Unmarshal([]byte(denied), result)
+	}, func(run func()) { jobs <- run })
+	tt := ui.NewTester(d.View, 360, 640)
+	defer tt.Close()
+	tt.SetWindowActive(true)
+	d.Event("ready", nil)
+	settle(t, jobs)
+	tt.Frame()
+	if !tt.HasText("Home settings") {
+		t.Fatal("lost Home settings while offline")
+	}
+	if err := tt.Focus("Message Personal Agent"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("草稿")
+	tt.Frame()
+	if err := tt.Click("Connect"); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, jobs)
+	tt.Frame()
+	if send, ok := tt.AccessNamed("Send message"); !ok || !send.Disabled {
+		t.Fatal("can transmit before permission is granted")
+	}
+	push([]byte(online))
+	tt.Frame()
+	if field, ok := tt.AccessNamed("Message Personal Agent"); !ok || field.Value != "草稿" {
+		t.Fatal("draft changed across connection")
+	}
+	if send, ok := tt.AccessNamed("Send message"); !ok || send.Disabled {
+		t.Fatal("draft is no longer available after connection")
+	}
+	push([]byte(lost))
+	tt.Frame()
+	if err := tt.Click("Check status"); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, jobs)
+	if !slices.Equal(requests, []string{"status", "requestNetwork", "status"}) {
+		t.Fatalf("unexpected host calls: %q", requests)
 	}
 }

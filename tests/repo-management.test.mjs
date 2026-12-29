@@ -91,8 +91,9 @@ test('the Go compiler uses the NDK selected by the Android Gradle plugin', async
   assert.match(build, /ndkVersion\s*=\s*"30\.0\.16248370"/)
   assert.match(build, /ndkPath\s*=\s*providers\.environmentVariable\("ANDROID_NDK_HOME"\)/)
   assert.match(build, /ndkHome\.set\(androidComponents\.sdkComponents\.ndkDirectory\b/)
-  assert.match(build, /compileSdk\s*=\s*36\b/)
-  assert.match(build, /targetSdk\s*=\s*36\b/)
+  assert.match(build, /compileSdk\s*=\s*37\b/)
+  assert.match(build, /minSdk\s*=\s*26\b/)
+  assert.match(build, /targetSdk\s*=\s*37\b/)
 })
 
 test('the native Shell inventory and CI use the package and module as their command and toolchain sources', async () => {

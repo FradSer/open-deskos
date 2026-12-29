@@ -1,6 +1,7 @@
 package com.odk.shell.link
 
 import org.json.JSONObject
+import java.io.FilterInputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -48,7 +49,7 @@ class PersonalAgentLink(
     private var worker: Thread? = null
     @Volatile private var socket: Socket? = null
     @Volatile private var output: OutputStream? = null
-    @Volatile private var attempt = 0
+    private var attempt = 0
     @Volatile private var frame: JSONObject = PersonalAgentFrame.unavailable(NO_LINK)
     @Volatile private var development = false
     @Volatile private var pendingSubmit: PendingSubmit? = null
@@ -113,15 +114,12 @@ class PersonalAgentLink(
                 if (!running.get()) return
                 connection.connect(InetSocketAddress(config.host, config.port), CONNECT_TIMEOUT_MS)
                 if (!running.get()) return
-                output = connection.outputStream
-                writeLine(PersonalAgentProtocol.hello(machine, sessionId, config.reportToken))
-                attempt = 0
-                run {
-                    val reader = BoundedLineReader(connection.inputStream)
-                    while (running.get()) {
-                        val line = reader.readLine() ?: break
-                        if (line.isNotBlank()) handle(line)
-                    }
+                val hello = PersonalAgentProtocol.hello(machine, sessionId, config.reportToken)
+                check(writeLine(hello, connection.outputStream)) { NO_LINK }
+                val reader = frameReader(connection)
+                while (running.get()) {
+                    val line = reader.readLine() ?: break
+                    if (line.isNotBlank()) handle(line, connection)
                 }
                 if (running.get()) throw IllegalStateException("The desk closed the link")
             } catch (error: Exception) {
@@ -131,20 +129,34 @@ class PersonalAgentLink(
                 onFrame(frame, false)
                 onState(LinkState.Dropped(error.message ?: "The link failed"))
                 failPending("The link dropped before the desk answered")
-                val wait = LinkBackoff.delayMs(attempt)
-                attempt += 1
-                try {
-                    Thread.sleep(wait)
-                } catch (_: InterruptedException) {
-                    return
-                }
             } finally {
                 closeSocket()
+            }
+            if (!running.get()) return
+            try {
+                Thread.sleep(LinkBackoff.delayMs(attempt++))
+            } catch (_: InterruptedException) {
+                return
             }
         }
     }
 
-    private fun handle(line: String) {
+    private fun frameReader(connection: Socket): BoundedLineReader {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CONNECT_TIMEOUT_MS.toLong())
+        // Apply the remaining budget on each buffer refill. Partial records must not extend the handshake.
+        return BoundedLineReader(object : FilterInputStream(connection.inputStream) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (output == null) {
+                    val remaining = deadline - System.nanoTime()
+                    check(remaining > 0) { "No initial desk frame" }
+                    connection.soTimeout = TimeUnit.NANOSECONDS.toMillis(remaining).toInt().coerceAtLeast(1)
+                }
+                return super.read(buffer, offset, length)
+            }
+        })
+    }
+
+    private fun handle(line: String, connection: Socket) {
         val record = try { JSONObject(line) } catch (_: Exception) { return }
         // Another protocol version is refused through the drop path, so the phone
         // states the reason and reconnects with its growing wait.
@@ -152,8 +164,15 @@ class PersonalAgentLink(
         when (record.optString("type")) {
             PersonalAgentProtocol.READY -> Unit
             PersonalAgentProtocol.FRAME -> {
+                val next = PersonalAgentFrame.project(record.optJSONObject("frame")) { error(it) }
+                // A ready record alone carries no desk state. Publish the sender only with the first valid frame.
+                if (output == null) {
+                    connection.soTimeout = 0
+                    output = connection.outputStream
+                    attempt = 0
+                }
                 development = record.optBoolean("development", false)
-                frame = PersonalAgentFrame.project(record.optJSONObject("frame"))
+                frame = next
                 onFrame(frame, development)
                 onState(LinkState.Live(development))
             }
@@ -201,8 +220,8 @@ class PersonalAgentLink(
         request.receipt.countDown()
     }
 
-    private fun writeLine(record: String): Boolean {
-        val stream = output ?: return false
+    private fun writeLine(record: String, stream: OutputStream? = output): Boolean {
+        if (stream == null) return false
         return try {
             synchronized(this) { stream.write((record + "\n").toByteArray(Charsets.UTF_8)); stream.flush() }
             true

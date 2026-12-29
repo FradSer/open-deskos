@@ -196,7 +196,7 @@ func (d *Desk) appearancePicker() {
 	}
 	// Only the act of opening the picker selects its presentation. Keep the
 	// sheet mounted as it slides away and while the owner previews a theme.
-	ui.Show(func() bool { return d.picker.Get() && d.active.Peek() != "system" }, d.dialog, func() {
+	ui.Show(func() bool { return d.picker.Get() && d.active.Peek() != "system" }, d.mobileDialog, func() {
 		c := ui.Current()
 		size, safe := c.Size(), c.SafeArea()
 		mobile.Sheet(d.picker, mobile.SheetOptions{
@@ -215,11 +215,33 @@ func (d *Desk) appearancePicker() {
 }
 
 func (a *appearance) dialog() {
-	ui.Dialog(a.picker, func(panel ui.Element) {
-		panel.Label("Appearance settings").Style(s.Width(342), s.MaxWidth(s.Fill), s.MaxHeight(s.Fill),
-			s.When(func() bool { return a.active.Get() == "pixel" }, s.Radius(0)))
-		a.appearanceOptions(false)
+	ui.Dialog(a.picker, a.dialogContent)
+}
+
+// Android cancels the first touch when an edge gesture becomes Back.
+// Dismiss on a completed tap, as the System sheet does. Dialog dismisses on press.
+func (a *appearance) mobileDialog() {
+	closePicker := func() { a.picker.Set(false) }
+	ui.Overlay(func() {
+		safe := ui.Current().SafeArea()
+		ui.Column().Style(s.Position(s.Absolute), s.Insets(0), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(s.RGBA(0, 0, 0, 0.4)), s.Dynamic(func() s.Attr {
+				in := safe.Get()
+				return s.Padding(max(24, in.Top), max(24, in.Right), max(24, in.Bottom), max(24, in.Left))
+			})).Modal().OverlayShortcut(0, ui.KeyEscape, closePicker).OnClick(closePicker).Children(func() {
+			panel := ui.Column().Style(s.Padding(20), s.Gap(12), s.Radius(12),
+				s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{Y: 12, Blur: 40, Color: s.RGBA(0, 0, 0, 0.25)})).
+				Role(ui.RoleDialog).OnClick(func() {})
+			panel.Children(func() { a.dialogContent(panel) })
+		})
 	})
+}
+
+func (a *appearance) dialogContent(panel ui.Element) {
+	panel.Label("Appearance settings").Style(s.Width(342), s.MaxWidth(s.Fill), s.MaxHeight(s.Fill),
+		s.When(func() bool { return a.active.Get() == "pixel" }, s.Radius(0)))
+	a.appearanceOptions(false)
 }
 
 func (a *appearance) appearanceOptions(material bool) {

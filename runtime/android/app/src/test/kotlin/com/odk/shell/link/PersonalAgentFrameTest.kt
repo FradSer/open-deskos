@@ -34,6 +34,12 @@ class PersonalAgentFrameTest {
     }
 
     @Test
+    fun aDeskCannotRequestAnAndroidPermission() {
+        val frame = JSONObject().put("state", "unavailable").put("needsLocalNetwork", true)
+        assertFalse(PersonalAgentFrame.project(frame).has("needsLocalNetwork"))
+    }
+
+    @Test
     fun anUnknownStateDegradesToAnExplicitUnavailableFrame() {
         val projected = PersonalAgentFrame.project(JSONObject("{\"state\":\"nonsense\",\"message\":\"x\"}"))
         assertEquals("unavailable", projected.getString("state"))

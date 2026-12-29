@@ -24,7 +24,7 @@ func decode(value any, target any) bool {
 type status struct {
 	State, Message, Transcript, OwnerTurnID, VoiceFailure string
 	Level                                                 float64
-	OwnerOnly, StopInput, CancelInput                     bool
+	OwnerOnly, StopInput, CancelInput, NeedsLocalNetwork  bool
 	TextInput, ReplyInput, VoiceInput                     *bool
 	ReplyTo                                               *reference
 	ReplyPresentation                                     *presentation

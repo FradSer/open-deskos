@@ -67,6 +67,7 @@ func TestOnlyOwnerTextAndStatusCanReachTheLink(t *testing.T) {
 		args []any
 	}{
 		{"odk-personal-agent-toggle", nil}, {"odk-personal-agent-status", []any{true}},
+		{"odk-personal-agent-connect", nil}, {"odk-personal-agent-connect", []any{true}},
 		{"odk-personal-agent-text", nil}, {"odk-personal-agent-text", []any{false}}, {"odk-personal-agent-text", []any{text, "x"}},
 		{"odk-personal-agent-text", []any{text, ref, "x"}}, {"homeSettings", nil}, {"odk-personal-agent-proposal", nil},
 	} {

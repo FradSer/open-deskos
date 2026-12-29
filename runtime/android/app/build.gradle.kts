@@ -75,13 +75,13 @@ android {
     ndkVersion = "30.0.16248370"
     ndkPath = providers.environmentVariable("ANDROID_NDK_HOME").orNull?.takeIf { it.isNotBlank() }
     namespace = "com.odk.shell"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.odk.shell"
         minSdk = 26
-        targetSdk = 36
-        versionCode = 2
+        targetSdk = 37
+        versionCode = 3
         versionName = "0.1.0"
     }
 

@@ -3,9 +3,13 @@ package com.odk.shell.link
 import com.odk.shell.fixtureJson
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,6 +72,82 @@ class PersonalAgentLinkTest {
             link.start()
             org.junit.Assert.assertEquals("token refused", dropped.poll(2, java.util.concurrent.TimeUnit.SECONDS))
         } finally { link.stop(); server.close(); thread.join(2000) }
+    }
+
+    @Test
+    fun onlyTheFirstValidFrameRestartsTheRetrySchedule() {
+        val ready = """{"v":1,"type":"personal-agent-ready"}"""
+        val frames = LinkedBlockingQueue<String>()
+        val dropped = LinkedBlockingQueue<String>()
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3500
+            val link = PersonalAgentLink(LinkConfig("127.0.0.1", server.localPort, "report", null), "phone", "session",
+                { frame, _ -> if (frame.optString("state") == "idle") frames.add(frame.getString("message")) },
+                { if (it is LinkState.Dropped) dropped.add(it.reason) })
+            fun reply(vararg lines: String): Long {
+                val start = System.nanoTime()
+                server.accept().use { socket ->
+                    socket.soTimeout = 2000
+                    check(socket.getInputStream().bufferedReader().readLine() != null)
+                    socket.getOutputStream().write(lines.joinToString("\n", postfix = "\n").toByteArray())
+                }
+                check(dropped.poll(2, TimeUnit.SECONDS) != null)
+                return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+            }
+            try {
+                link.start()
+                reply("""{"v":1,"type":"error","reason":"token refused"}""")
+                assertTrue(reply(ready) >= 900)
+                assertTrue(reply(ready,
+                    """{"v":1,"type":"personal-agent","frame":{"state":"idle","message":"first"}}""",
+                    """{"v":1,"type":"personal-agent","frame":{"state":"idle","message":"next"}}""") >= 1800)
+                assertEquals(listOf("first", "next"), frames.toList())
+                // Without a reset the next connection would take four seconds.
+                reply(ready)
+            } finally { link.stop() }
+        }
+    }
+
+    @Test
+    fun aReadyRecordAndPartialFrameCannotKeepTheHandshakeAlive() {
+        val states = LinkedBlockingQueue<LinkState>()
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 2000
+            val link = PersonalAgentLink(LinkConfig("127.0.0.1", server.localPort, "report", "control"), "phone", "session",
+                { _, _ -> }, { states.add(it) })
+            try {
+                link.start()
+                server.accept().use { socket ->
+                    socket.soTimeout = 2000
+                    socket.getInputStream().bufferedReader().readLine()
+                    socket.getOutputStream().write("{\"v\":1,\"type\":\"personal-agent-ready\"}\n".toByteArray())
+                    assertEquals(LinkState.Connecting, states.poll())
+                    assertNull(states.poll(3, TimeUnit.SECONDS))
+                    assertEquals("Personal Agent link unavailable", link.submit("draft").reason)
+                    socket.getOutputStream().write('{'.code)
+                    assertTrue(states.poll(4, TimeUnit.SECONDS) is LinkState.Dropped)
+                    assertEquals(-1, socket.getInputStream().read())
+                }
+            } finally { link.stop() }
+            assertNull(states.poll(1200, TimeUnit.MILLISECONDS))
+        }
+    }
+
+    @Test
+    fun anInvalidFrameCannotMarkTheLinkLive() {
+        val states = LinkedBlockingQueue<LinkState>()
+        withDesk({ socket ->
+            socket.getInputStream().bufferedReader().readLine()
+            socket.getOutputStream().write("{\"v\":1,\"type\":\"personal-agent\",\"frame\":{\"state\":\"bad\"}}\n".toByteArray())
+        }) { port ->
+            val link = PersonalAgentLink(LinkConfig("127.0.0.1", port, "report", null), "phone", "session",
+                { _, _ -> }, { states.add(it) })
+            try {
+                link.start()
+                assertEquals(LinkState.Connecting, states.poll(2, TimeUnit.SECONDS))
+                assertTrue(states.poll(2, TimeUnit.SECONDS) is LinkState.Dropped)
+            } finally { link.stop() }
+        }
     }
 
     @Test

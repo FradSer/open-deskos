@@ -122,6 +122,8 @@ func (a *Screen) applyInputStatus(prior, f *status) {
 	switch {
 	case a.submission.Peek() != nil && a.submission.Peek().uncertain.Peek():
 		a.notice.Set(uncertain)
+	case a.link.Peek() && f.State == "unavailable" && f.NeedsLocalNetwork:
+		a.notice.Set("Allow local network access to reach your desk. Check Android Settings if blocked.")
 	case f.State == "unavailable":
 		a.notice.Set(offline)
 	case f.VoiceFailure == "busy":
@@ -378,8 +380,24 @@ func (a *Screen) compactCancel() {
 
 // Keep the focused button mounted when only its label needs to change.
 func (a *Screen) checkButton(full func() bool) {
-	const label = "Check status"
-	ui.Button("").Style(control, assets.CustomStyle(s.PaddingX(8))).Label(label).Tooltip(label).OnClick(a.checkStatus).Children(func() {
+	connect := func() bool {
+		f := a.frame.Get()
+		return a.link.Get() && f.State == "unavailable" && f.NeedsLocalNetwork
+	}
+	label := func() string {
+		if connect() {
+			return "Connect"
+		}
+		return "Check status"
+	}
+	check := func() {
+		if connect() {
+			a.send("odk-personal-agent-connect", nil, func(any, error) {})
+			return
+		}
+		a.checkStatus()
+	}
+	ui.Button("").Style(control, assets.CustomStyle(s.PaddingX(8))).Label(label).Tooltip(label).OnClick(check).Children(func() {
 		ui.Show(full, func() { ui.Text(label).Style(s.SingleLine(true)) }, func() {
 			if a.Icon != nil {
 				a.Icon("refresh")

@@ -17,7 +17,8 @@ export function checkNativeDevice(serial, run = adb) {
   const pkg = read('shell', 'dumpsys', 'package', 'com.odk.shell')
   const version = pkg.match(/\bversionName=([0-9][\w.+-]*)/)?.[1]
   const versionCode = Number(pkg.match(/\bversionCode=(\d+)/)?.[1])
-  assert.ok(version && versionCode >= 2, 'Install the native Android Shell first.')
+  const targetSdk = Number(pkg.match(/\btargetSdk=(\d+)/)?.[1])
+  assert.ok(version && versionCode >= 3 && targetSdk >= 37, 'Install the Android 17 Shell build first.')
   const activity = read('shell', 'dumpsys', 'activity', 'activities')
   assert.ok(/(?:topResumedActivity|mResumedActivity|ResumedActivity)[^\n]*\bcom\.odk\.shell\/(?:dev\.mygo\.MyGoActivity|(?:com\.odk\.shell)?\.ShellActivity)\b/.test(activity),
     'Open the selected Shell in the foreground.')

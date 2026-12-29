@@ -1,5 +1,6 @@
 package com.odk.shell
 
+import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
@@ -27,6 +28,14 @@ class DeskApplication : Application(), Application.ActivityLifecycleCallbacks {
         val main = Handler(Looper.getMainLooper())
         plugin = DeskPlugin(
             open = ::openLink,
+            networkAllowed = {
+                Build.VERSION.SDK_INT < 37 || PluginHost.hasPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK))
+            },
+            requestNetwork = { done ->
+                if (Build.VERSION.SDK_INT >= 37) {
+                    PluginHost.requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK)) { done() }
+                }
+            },
             publish = { PluginHost.emit("odk", "status", it) },
             settings = ::openSettings,
             post = { main.post(it) },
@@ -65,7 +74,7 @@ class DeskApplication : Application(), Application.ActivityLifecycleCallbacks {
         return false
     }
 
-    override fun onActivityStarted(activity: Activity) {
+    override fun onActivityResumed(activity: Activity) {
         foreground = activity
         plugin.start()
     }
@@ -77,7 +86,7 @@ class DeskApplication : Application(), Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
-    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityStarted(activity: Activity) = Unit
     override fun onActivityPaused(activity: Activity) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
     override fun onActivityDestroyed(activity: Activity) = Unit
