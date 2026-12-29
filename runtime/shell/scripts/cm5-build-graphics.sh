@@ -30,7 +30,7 @@ dir=$(mktemp -d "$base/trixie.XXXXXXXX")
 trap 'rm -rf -- "${dir:?}"' EXIT
 
 packages=python3,libgtk-4-1,libgtk-4-bin,libwebkitgtk-6.0-4,libepoxy0
-packages+=,libegl1,libgles2,libgl1-mesa-dri,libglx-mesa0,libegl-mesa0,libgbm1,libvulkan1
+packages+=,libegl1,libgles2,libgl1-mesa-dri,libglx-mesa0,libegl-mesa0,libgbm1,libvulkan1,libxcb-dri2-0
 packages+=,xkb-data,fontconfig,fonts-dejavu-core,fonts-wqy-microhei,ca-certificates
 packages+=,bubblewrap,xdg-dbus-proxy,dbus-daemon,libglib2.0-bin
 unshare --mount --propagation private mmdebstrap \
@@ -48,6 +48,11 @@ rm -rf -- "${dir:?}/root"
 # The launcher mounts /usr read-only. Create the host mount points first.
 mkdir -p "$dir/usr/local" "$dir/usr/lib/odk/usr"
 touch "$dir/usr/lib/odk/ld.so.cache"
+manifest=$(bash "$scripts/cm5-gpu-userspace.sh" vulkan-icd)
+if [[ -n "$manifest" ]]; then
+  mkdir -p "$dir/usr/share/vulkan/icd.d"
+  printf '%s\n' "$manifest" > "$dir/usr/share/vulkan/icd.d/odk-mali.json"
+fi
 install -m 0755 "$scripts/cm5-graphics-host.sh" "$dir/usr/lib/odk/host"
 install -m 0755 "$(command -v bwrap)" "$dir/enter"
 install -m 0755 "$scripts/cm5-graphics-run.sh" "$dir/run"

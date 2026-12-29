@@ -8,7 +8,7 @@
 # EGL/GLES/GBM sonames at the blob, keeping Mesa's libraries diverted so
 # ldconfig cannot restore its software soname links.
 #
-# Usage: cm5-gpu-userspace.sh [install|remove|verify]
+# Usage: cm5-gpu-userspace.sh [install|remove|verify|vulkan-icd]
 #
 # The X session must be restarted after install or remove so the X server
 # initialises glamor against the Mali blob (see the verify output).
@@ -291,8 +291,16 @@ case "${1:-install}" in
   install) install_all ;;
   remove) remove_all ;;
   verify) check_arch; verify_all ;;
+  vulkan-icd)
+    # The private runtime mounts the host /usr at /usr/lib/odk/usr.
+    # Use the verified driver directly. The host sonames point to host-only paths.
+    driver="${MALI_BLOB_DIR}/${MALI_BLOB_FILE}"
+    if [ "$(sha256_of "$driver" || true)" = "$MALI_BLOB_SHA256" ]; then
+      printf '{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib/odk%s","api_version":"1.3.276"}}\n' "$driver"
+    fi
+    ;;
   *)
-    echo "Usage: $(basename "$0") [install|remove|verify]" >&2
+    echo "Usage: $(basename "$0") [install|remove|verify|vulkan-icd]" >&2
     exit 2
     ;;
 esac

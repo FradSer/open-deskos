@@ -53,6 +53,7 @@ type Desk struct {
 	catalogVersion                      uint64
 	desktop                             ui.Signal[[]assets.Page]
 	agentVersion, epoch, packageVersion uint64
+	smokePending                        bool
 	pending                             string
 	sessions                            sessionView
 	targets                             []*target
@@ -259,13 +260,29 @@ func (d *Desk) Event(event string, args []any) {
 func (d *Desk) ready() {
 	version := d.agentVersion
 	d.send("odk-personal-agent-status", nil, func(v any, err error) {
-		if d.agentVersion == version && err == nil && object(v) != nil {
+		if d.agentVersion == version {
+			if err != nil || object(v).text("state") == "" {
+				v = record{"state": "unavailable"}
+			}
 			d.Event("odk-personal-agent-status", []any{v})
 		}
+		if d.Ready != nil {
+			d.smokePending = true
+			d.finishSmoke()
+		}
 	})
-	if d.Ready != nil {
-		d.Ready()
+}
+
+// Only smoke sets Ready. A refresh with a previous result can already render.
+func (d *Desk) finishSmoke() {
+	for _, r := range d.readings {
+		if r.busy.Peek() && r.data.Peek() == nil {
+			return
+		}
 	}
+	capture := d.Ready
+	d.smokePending, d.Ready = false, nil
+	capture()
 }
 
 func (d *Desk) staleBriefing() {
@@ -279,6 +296,7 @@ func (d *Desk) staleBriefing() {
 
 func (d *Desk) Disconnect() {
 	d.epoch++
+	d.smokePending = false
 	d.pending = ""
 	d.online.Set(false)
 	d.status.Set("Service unavailable")
@@ -332,6 +350,9 @@ func (d *Desk) refresh(id string, force bool) {
 		}
 		if !reflect.DeepEqual(r.data.Peek(), next) {
 			r.data.Set(next)
+		}
+		if d.smokePending {
+			d.finishSmoke()
 		}
 		if r.dirty {
 			again := r.force

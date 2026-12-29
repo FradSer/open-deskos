@@ -188,8 +188,12 @@ async function runService({ bridge, smokeMode = false, env = process.env, shellH
     signal.addEventListener('abort', () => resolve(pluginHost.stop()), { once: true })
   })
   try {
-    await pluginHost.start()
+    const started = await pluginHost.start()
     if (!signal.aborted) {
+      // A degraded desk can still render a frame. Smoke must reject the package.
+      if (smokeMode && started.some(record => ['failed', 'cleanup-failed', 'cleanup-blocked'].includes(record.state))) {
+        throw Error('Shell smoke plugin startup failed')
+      }
       bridge.ready()
       frames.publish({ send: broadcast })
     }
