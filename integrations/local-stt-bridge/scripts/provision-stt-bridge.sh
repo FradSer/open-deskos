@@ -59,6 +59,23 @@ run_as_target_user() {
     LOGNAME="${TARGET_USER}" XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" "$@"
 }
 
+bridge_pid() {
+  run_as_target_user systemctl --user show odk-stt-bridge.service --property=MainPID --value
+}
+
+# A unit update can stop before restart. The port can also change without a unit edit.
+running_selection() {
+  local argument model='' port=''
+  [[ $1 =~ ^[1-9][0-9]*$ ]] || return 1
+  while IFS= read -r -d '' argument; do
+    case "${argument}" in
+      -m) IFS= read -r -d '' model || return 1 ;;
+      --port) IFS= read -r -d '' port || return 1 ;;
+    esac
+  done < "/proc/$1/cmdline" || return 1
+  [[ "${model}" == "${BRIDGE_DIR}/${MODEL_FILE}" && "${port}" =~ ^[0-9]{1,5}$ ]] && (( 10#${port} == STT_PORT ))
+}
+
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
 
 command -v jq >/dev/null || apt-get install -y jq
@@ -95,13 +112,21 @@ fi
 echo "== installing user service =="
 UNIT_DIR="${TARGET_HOME}/.config/systemd/user"
 run_as_target_user mkdir -p "${UNIT_DIR}"
-sed "s|/ggml-base\.bin |/${MODEL_FILE} |" "${SCRIPT_DIR}/systemd/odk-stt-bridge.service" > "${WORK}/unit"
-if ! cmp -s "${WORK}/unit" "${UNIT_DIR}/odk-stt-bridge.service"; then SERVER_ACTION=restart; fi
+select_model() {
+  sed -E "s@/ggml-(base|small)\.bin @/${MODEL_FILE} @" "$1"
+}
+select_model "${SCRIPT_DIR}/systemd/odk-stt-bridge.service" > "${WORK}/unit"
+# Compare other unit settings separately. The active process determines which model is loaded.
+if ! select_model "${UNIT_DIR}/odk-stt-bridge.service" 2>/dev/null | cmp -s "${WORK}/unit" -; then SERVER_ACTION=restart; fi
 install -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0644 \
   "${WORK}/unit" \
   "${UNIT_DIR}/odk-stt-bridge.service"
 run_as_target_user systemctl --user daemon-reload
 run_as_target_user systemctl --user enable odk-stt-bridge.service
+if [[ "${SERVER_ACTION}" == start ]]; then
+  PID="$(bridge_pid)"
+  if [[ "${PID}" != 0 ]] && ! running_selection "${PID}"; then SERVER_ACTION=restart; fi
+fi
 run_as_target_user systemctl --user "${SERVER_ACTION}" odk-stt-bridge.service
 
 echo "== verifying loopback-only bind and transcription =="
@@ -118,11 +143,11 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 [[ "$READY" == true ]] || { echo "Bridge health check failed." >&2; exit 1; }
-PID="$(run_as_target_user systemctl --user show odk-stt-bridge.service --property=MainPID --value)"
-if ! [[ "${PID}" =~ ^[1-9][0-9]*$ ]] || ! ss -Hltnp "sport = :${STT_PORT}" | \
+PID="$(bridge_pid)"
+if ! running_selection "${PID}" || ! ss -Hltnp "sport = :${STT_PORT}" | \
     awk -v endpoint="127.0.0.1:${STT_PORT}" -v pid="${PID}" \
       '$4 != endpoint || !index($0, ",pid=" pid ",") { invalid = 1 } END { exit (!NR || invalid) }'; then
-  echo "Expected the bridge to own a loopback-only listener." >&2
+  echo "Expected the selected model and port on a loopback-only bridge listener." >&2
   exit 1
 fi
 if [ -f "${SAMPLE_WAV}" ]; then

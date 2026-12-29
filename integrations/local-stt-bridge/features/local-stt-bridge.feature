@@ -43,6 +43,22 @@ Feature: Device-local speech-to-text bridge
     And it keeps the base model for a later switch
     And unsupported model names fail before installation
 
+  Scenario: Recover an interrupted model change
+    Given the bridge runs the base model
+    And installation stopped after it wrote the small model unit
+    When the operator runs the installation again
+    Then the service uses the selected model before the sample upload
+    And another run with the same selection does not restart the service
+    And selecting the active base model after an interruption does not cause a restart
+    And other unit changes still require a restart
+
+  Scenario: Apply a changed bridge port with an unchanged unit
+    Given the operator sets a different port in the shared environment
+    When the operator runs the installation for that port
+    Then it restarts the running service once
+    And an equivalent decimal port does not cause another restart
+    And a process with a different model or port cannot receive the sample
+
   Scenario: Verify local speech with the same limits as the resident
     Given a synthetic WAV file and a healthy loopback listener
     When provisioning verifies transcription

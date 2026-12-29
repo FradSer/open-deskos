@@ -27,11 +27,12 @@ done
 
 # Exercise an upgrade and a repeat run without touching the host.
 bridge="${fixture_directory}/bridge"
-mkdir -p "${bridge}" "${fixture_directory}/scripts"
-cp -R "${ROOT_DIR}/systemd" "${fixture_directory}/systemd"
+mkdir -p "${bridge}" "${fixture_directory}"/{scripts,systemd,proc/500}
+sed "s|/opt/stt-bridge|${bridge}|g" "${ROOT_DIR}/systemd/odk-stt-bridge.service" > "${fixture_directory}/systemd/odk-stt-bridge.service"
 digest="$(printf 'existing' | sha256sum | cut -d' ' -f1)"
 small_digest="$(printf 'small' | sha256sum | cut -d' ' -f1)"
 sed -e "s|^BRIDGE_DIR=.*|BRIDGE_DIR=\"${bridge}\"|" \
+    -e "s|/proc/|${fixture_directory}/proc/|g" \
     -e "s|^BASE_SHA256=.*|BASE_SHA256=\"${digest}\"|" \
     -e "s|^SMALL_SHA256=.*|SMALL_SHA256=\"${small_digest}\"|" "${SCRIPT}" > "${fixture_directory}/scripts/provision.sh"
 printf 'old' > "${bridge}/whisper-server"
@@ -63,7 +64,16 @@ case "${0##*/}" in
       *curl*/health) echo "$*" >> "${FIXTURE}/requests"; echo "${HEALTH}" ;;
       *curl*/inference*) echo "$*" >> "${FIXTURE}/requests"; echo "${TRANSCRIPT}" ;;
       *mkdir*) mkdir -p "${!#}" ;;
-      *systemctl*MainPID*) echo 500 ;;
+      *systemctl*MainPID*) if [[ -f "${FIXTURE}/proc/500/cmdline" ]]; then echo 500; else echo 0; fi ;;
+      *systemctl*daemon-reload*) [[ ${INTERRUPT_RELOAD:-0} == 0 ]] ;;
+      *systemctl*"start odk-stt-bridge.service")
+        echo "$*" >> "${FIXTURE}/services"
+        # Starting an active unit keeps the old process and its arguments.
+        cmdline="${FIXTURE}/proc/500/cmdline"
+        if [[ ( "$*" == *" restart "* || ! -f "${cmdline}" ) && ${IGNORE_RESTART:-0} == 0 ]]; then
+          model="$(awk '/^ExecStart=/ {print $3}' "${FIXTURE}/.config/systemd/user/odk-stt-bridge.service")"
+          printf '%s\0' "${FIXTURE}/bridge/whisper-server" -m "${model}" --host 127.0.0.1 --port "${ODK_STT_PORT}" > "${cmdline}"
+        fi ;;
       *systemctl*) echo "$*" >> "${FIXTURE}/services" ;;
     esac ;;
   curl)
@@ -85,7 +95,6 @@ provision_fixture() {
 }
 provision_fixture
 provision_fixture
-LISTENER=127.0.0.1:1784 provision_fixture 01784
 [[ "$(cat "${bridge}/whisper-server")" == new ]] || exit 1
 [[ "$(cat "${bridge}/ggml-base.bin")" == existing ]] || exit 1
 [[ "$(grep -c -- '--branch' "${fixture_directory}/builds")" == 1 ]] || exit 1
@@ -126,7 +135,10 @@ if provision_fixture 17840 --model invalid 2>/dev/null; then
   exit 1
 fi
 [[ ! -s "${fixture_directory}/services" ]]
+if INTERRUPT_RELOAD=1 provision_fixture 17840 --model small; then exit 1; fi
 provision_fixture 17840 --model small
+cmdline="${fixture_directory}/proc/500/cmdline"
+grep -aq 'ggml-small.bin' "${cmdline}" || { echo 'Retry kept the old model.' >&2; exit 1; }
 provision_fixture 17840 --model small
 unit="${fixture_directory}/.config/systemd/user/odk-stt-bridge.service"
 grep -Fq 'ggml-small.bin --host 127.0.0.1' "${unit}"
@@ -136,6 +148,36 @@ grep -Fq 'ggml-small.bin --host 127.0.0.1' "${unit}"
 provision_fixture 17840 --model base
 grep -Fq 'ggml-base.bin --host 127.0.0.1' "${unit}"
 [[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 2 ]]
+
+if INTERRUPT_RELOAD=1 provision_fixture 17840 --model small; then exit 1; fi
+provision_fixture 17840 --model base
+grep -aq 'ggml-base.bin' "${cmdline}"
+grep -Fq 'ggml-base.bin --host 127.0.0.1' "${unit}"
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 2 ]] || {
+  echo 'Returning to the active model restarted an unchanged process.' >&2
+  exit 1
+}
+echo 'RestartSec=5' >> "${unit}"
+provision_fixture 17840 --model base
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 3 ]]
+
+: > "${fixture_directory}/requests"
+if IGNORE_RESTART=1 provision_fixture 17840 --model small 2>/dev/null; then
+  echo 'Stale model accepted after restart.' >&2
+  exit 1
+fi
+! grep -q '/inference' "${fixture_directory}/requests" || exit 1
+provision_fixture 17840 --model base
+: > "${fixture_directory}/services"
+LISTENER=127.0.0.1:1784 provision_fixture 01784
+LISTENER=127.0.0.1:1784 provision_fixture 1784
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 1 ]]
+: > "${fixture_directory}/requests"
+if IGNORE_RESTART=1 provision_fixture 17840 2>/dev/null; then
+  echo 'Stale port accepted after restart.' >&2
+  exit 1
+fi
+! grep -q '/inference' "${fixture_directory}/requests" || exit 1
 
 : > "${fixture_directory}/services"
 printf 'unexpected' > "${bridge}/ggml-base.bin"
