@@ -368,10 +368,12 @@ A full preview can replace a repeated owner match with a related value or a repl
 It keeps each source, all selected replies and the first four owner matches.
 The preview uses at most 31 KiB of the shared limit.
 The model can call `history_search` twice for missing evidence.
+The tool instructions tell the model to search for a referenced record by its exact name.
+A reference alone cannot establish the contents of the record.
 A repeated query, including the preview query, returns unread matches in relevance order.
 The reader ignores different letter case and spacing when it compares queries.
 A new query uses the original ranking.
-A repeated query skips unread matches that exceed the remaining byte limit.
+Each search skips matches that exceed the remaining byte limit before it applies the result count limit.
 If no unread matches fit, the reader can return earlier statements for verification.
 Each call returns five results by default and at most 16 results.
 The preview and both searches share a 32 KiB limit.

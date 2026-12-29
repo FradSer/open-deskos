@@ -95,10 +95,12 @@ The runner stops if the model cannot verify the result, even when the host finds
 The report connector does not create automatic experience.
 The runner adds a known synthetic experience entry before the restart.
 The report identifies that entry as a host fixture.
-The read after restart proves retrieval of that fixture.
+The restarted child must read the full entry with the same ID and procedure.
 Child acceptance binds the task handle, turn, identity, and identity revision before grading.
 The child and parent must each return the expected result and pass separate completion checks.
 The parent must cite the verified child response.
+The receipt must match the admitted task, turn, identity, and full response.
+A temporary assignment must leave the saved identities unchanged.
 Saved-child activity must carry the expected avatar metadata.
 Rendered avatar acceptance remains separate.
 

@@ -77,10 +77,9 @@ The visual worker uses a new in-memory Durable conversation for each public fram
 The [manifest](package.json) specifies the worker runtime versions.
 The coordinator never receives screenshots or private tickets.
 The [live model check](README.md#live-model-check-with-simulated-input) uses real coordinator decisions with a simulated display.
-The device fixture uses synthetic coordinator decisions.
-`fixture-controller-worker.mjs` is explicitly synthetic and demonstrates no model vision.
+The [device harness](README.md#device-checks) uses a synthetic coordinator by default.
+Use `--live-coordinator` for a separate text conversation with the configured model.
 Use `--synthetic-worker` only for device control tests.
-Default live acceptance uses the actual configured visual model.
 
 The final worker suite passed all 58 checks on CM5.
 The adapter has 24 passing checks and a passing typecheck.

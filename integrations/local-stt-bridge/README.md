@@ -20,8 +20,9 @@ The script keeps both model files after a change.
 
 The script checks the SHA-256 digest of the selected file before use.
 It builds the specified server revision only if necessary.
-It restarts the service after a change to the server, model, or unit.
-It checks the health response and the service process that owns the loopback socket.
+It checks the active process for the selected model and port, including after an interrupted update.
+It restarts the service if the server, active settings, or unit options change.
+Before sample upload, it checks the health response, the process arguments, and ownership of the loopback socket.
 If the sample WAV file exists, the script verifies a [nonempty transcript](features/local-stt-bridge.feature) within 45 seconds.
 The sample request bypasses HTTP proxies.
 
