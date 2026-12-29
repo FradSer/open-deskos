@@ -58,7 +58,17 @@ test('checkout and release receipts track the same Shell launchers and integrati
   fs.writeFileSync(path.join(checkout, 'run.sh'), 'launcher')
   fs.cpSync(checkout, release, { recursive: true })
   fs.writeFileSync(path.join(release, 'release.json'), '{"schemaVersion":1,"id":"candidate"}')
+  const dependencies = [
+    'futu-poller/pyproject.toml', 'futu-poller/uv.lock', 'futu-poller/.python-version', 'futu-poller/Dockerfile',
+    'gmail/package.json', 'gmail/pnpm-lock.yaml', 'gmail/Dockerfile',
+    'xfce-agent/package.json', 'xfce-agent/pnpm-workspace.yaml', 'xfce-agent/pnpm-lock.yaml',
+  ]
   for (const base of [tree, release]) {
+    for (const input of dependencies) {
+      const file = path.join(base, 'integrations', input)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, 'pinned')
+    }
     const manifest = path.join(base, base === tree ? 'runtime' : '', 'android/app/src/main/AndroidManifest.xml')
     fs.mkdirSync(path.dirname(manifest), { recursive: true })
     fs.writeFileSync(manifest, '<manifest/>')
@@ -78,7 +88,8 @@ test('checkout and release receipts track the same Shell launchers and integrati
     fs.mkdirSync(path.join(base, 'integrations/other/src'), { recursive: true })
     fs.writeFileSync(path.join(base, 'integrations/other/src/entry.js'), 'unrelated')
     assert.equal(requireReceipt(root), 0)
-    for (const file of [path.join(root, 'run.sh'), path.join(base, 'integrations/futu-poller/poller.py')]) {
+    for (const file of [path.join(root, 'run.sh'), path.join(base, 'integrations/futu-poller/poller.py'),
+      ...dependencies.map(input => path.join(base, 'integrations', input))]) {
       const before = fs.readFileSync(file)
       fs.appendFileSync(file, ' changed')
       assert.equal(requireReceipt(root), 1, file)
@@ -122,8 +133,8 @@ test('host receipts cover the tested service units and Python sources without ca
     'DESIGN.md', '.agents/skills/odk-widget/components/inline.cjs', 'peripherals/hydra/src/wire.h',
     'peripherals/esp32-p4-camera/main/p4_uvc_stream.c', 'android/app/src/main/AndroidManifest.xml',
     'systemd/odk-link.service', 'integrations/personal-agent/systemd/odk-personal-agent.service',
-    'integrations/personal-agent/features/browser.feature', 'integrations/personal-agent/launchd/com.odk.pi-tasks.plist',
-    'integrations/personal-agent/mem0/worker.py', 'integrations/futu-poller/plugin_host.py',
+    'integrations/personal-agent/patches/pi.patch', 'integrations/personal-agent/features/browser.feature', 'integrations/personal-agent/launchd/com.odk.pi-tasks.plist',
+    'integrations/personal-agent/src/sag2.mjs', 'integrations/futu-poller/plugin_host.py',
     'integrations/futu-poller/odk-futu-poller.service', 'integrations/local-stt-bridge/systemd/odk-stt-bridge.service',
     'integrations/gmail/src/client.mjs', 'integrations/xfce-agent/scripts/provision-cm5.sh',
     'integrations/remote-bridge/lib/remote-bridge.js', 'integrations/remote-bridge/test/mock-transport.js',

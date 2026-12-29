@@ -8,7 +8,8 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { shellLayout } = require('../src/shell-layout')
 
-const INTEGRATION_INPUTS = ['src', 'tests', 'scripts', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']
+const NODE_DEPENDENCIES = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']
+const INTEGRATION_INPUTS = ['src', 'tests', 'scripts', ...NODE_DEPENDENCIES]
 const DIGEST_INPUTS = [...INTEGRATION_INPUTS, 'go.mod', 'go.sum', 'cmd', 'internal', 'assets',
   'native/odk-process/binding.gyp', 'native/odk-process/src', 'systemd', 'run.sh', 'run.ps1',
   'CONTEXT.md', 'docs/ARCHITECTURE.md', 'docs/CONFIGURATION.md', 'docs/WINDOWS_HOST.md']
@@ -53,7 +54,10 @@ function contentDigest(root) {
   }
   const integrations = {
     'agent-gateway': INTEGRATION_INPUTS,
-    'personal-agent': [...INTEGRATION_INPUTS, 'systemd', 'launchd', 'mem0/worker.py', 'features/browser.feature'],
+    'personal-agent': [...INTEGRATION_INPUTS, 'patches', 'systemd', 'launchd', 'features/browser.feature'],
+    'futu-poller': ['pyproject.toml', 'uv.lock', '.python-version', 'Dockerfile'],
+    gmail: [...NODE_DEPENDENCIES, 'Dockerfile'],
+    'xfce-agent': NODE_DEPENDENCIES,
     'remote-bridge': ['bin', 'lib', 'systemd'],
     'service-runtime': ['service_runtime.py', 'odk_service_runtime'],
   }

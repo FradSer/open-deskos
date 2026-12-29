@@ -93,6 +93,12 @@ Feature: The Personal Agent reads and drives a web page through a bounded capabi
     Then it writes host artifacts only under /opt/agent-browser
     And the interaction probe runs as a non-root user
 
+  Scenario: The CM5 uses a matched browser pair
+    Given the installer has the reviewed Linux arm64 CLI and Chrome versions
+    When the operator overrides both versions and supplies their matching digests
+    Then the installer uses those versions for verification and reuse
+    And an override does not change the release defaults
+
   Scenario: A failed browser provisioning does not fail the installation
     Given browser provisioning fails
     When the Shell installer continues

@@ -1,4 +1,10 @@
 Feature: Independent CM5 Personal Agent service deployment
+  Scenario: A staged agent uses the same dependency patches as the development tree
+    Given the Personal Agent has a frozen lockfile and a versioned Pi patch
+    When the installer stages its runtime inputs
+    Then pnpm can read the workspace settings and the patch from the release
+    And the release fingerprint covers each patch
+
   Scenario: Deployment checks do not borrow a Personal Agent from another tree
     Given a candidate lacks a required Personal Agent service unit
     And an enclosing checkout contains a complete Personal Agent

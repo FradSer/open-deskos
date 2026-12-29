@@ -24,6 +24,22 @@ function fixture() {
   return { dir, source, destination: path.join(dir, 'sealed') }
 }
 function files(dir) { return fs.readdirSync(dir, {withFileTypes:true}).flatMap(e=> e.isDirectory() ? files(path.join(dir,e.name)).map(n=>`${e.name}/${n}`) : [e.name]).sort() }
+const pollerFiles = ['poller.py', 'pyproject.toml', 'uv.lock']
+function addPoller(source) {
+  const dir = path.join(source, 'futu-poller')
+  fs.mkdirSync(path.join(dir, '.venv/bin'), { recursive: true })
+  fs.symlinkSync(process.execPath, path.join(dir, '.venv/bin/python'))
+  fs.mkdirSync(path.join(dir, '__pycache__'))
+  for (const name of [...pollerFiles, '__pycache__/poller.pyc']) fs.writeFileSync(path.join(dir, name), 'fixture')
+}
+test('direct integration copy keeps locked Futu inputs without the host interpreter or caches', t => {
+  const f = fixture()
+  t.after(() => fs.rmSync(f.dir, { recursive: true, force: true }))
+  addPoller(f.source)
+  const result = copy(f)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(files(path.join(f.destination, 'futu-poller')), pollerFiles)
+})
 function copy(f) {
   const script = 'source "$1"; run_as_target_user() { "$@"; }; if declare -f copy_integrations_release_input >/dev/null; then copy_integrations_release_input "$2/" "$3/"; else copy_release_input "$2/" "$3/"; fi'
   return spawnSync('bash',['-c',script,'fixture',path.join(scriptsDir,'cm5-personal-agent.sh'),f.source,f.destination],{encoding:'utf8'})
@@ -55,6 +71,7 @@ test('staging builds only the target Shell and copies the same manager allowlist
     fs.copyFileSync(path.join(scriptsDir, name), path.join(scripts, name))
   }
   fs.cpSync(f.source, path.join(repo, 'integrations'), { recursive: true })
+  addPoller(path.join(repo, 'integrations'))
   fs.writeFileSync(path.join(repo, 'DESIGN.md'), 'fixture')
   fs.writeFileSync(path.join(repo, 'runtime/shell/package.json'), JSON.stringify({ version: '9.4.7' }))
   const generated = ['dist/previews/pixel.png', 'coverage/index.html', '.nyc_output/raw.json', '.artifacts/previews/phone.png',
@@ -120,6 +137,7 @@ test('staging builds only the target Shell and copies the same manager allowlist
   const result = stage(false)
   assert.equal(result.status, 0, result.stderr)
   const staged = path.join(remote, 'staging/fixture/repo')
+  assert.deepEqual(files(path.join(staged, 'integrations/futu-poller')), pollerFiles)
   assert.deepEqual(files(path.join(staged, 'integrations/service-runtime')), allowed.sort())
   assert.deepEqual(files(path.join(staged, 'runtime/shell/bin')), ['odk-shell'])
   for (const name of inputs) assert.equal(fs.readFileSync(path.join(staged, 'runtime/shell', name), 'utf8'), name)

@@ -73,7 +73,7 @@ async function selectVisualModel({ modelsFile, providerId, modelId, thinkingLeve
 // Bind the worker's network policy to the provider. Durable owns generation and tool dispatch.
 // Like Alma's electron/copilot-sdk/chat/openai-compatible-prepare-tools.ts,
 // leave an unspecified tool choice unset. The host validates one proposal.
-function desktopModels({ model, apiKey, expected, signal, onProviderStreamEvent }) {
+function desktopModels({ model, apiKey, expected, signal, onDispatch, onProviderStreamEvent }) {
   const api = openAICompletionsApi();
   const models = createModels();
   models.setProvider(createProvider({
@@ -88,6 +88,10 @@ function desktopModels({ model, apiKey, expected, signal, onProviderStreamEvent 
           fetch: (input, init) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
             if (url.origin !== expected.origin || url.pathname !== expected.pathname.replace(/\/+$/, '') + '/chat/completions') throw Error('Unexpected visual endpoint');
+            // Pi merges sampling parameters after it sets the model in the request.
+            const payload = JSON.parse(init.body);
+            if (payload.model !== model.id) throw Error('Unexpected visual model');
+            onDispatch?.(payload);
             return fetch(input, { ...init, redirect: 'error' });
           },
         });
@@ -104,7 +108,7 @@ export async function createDesktopCoordinatorModel({ signal, ...selection }) {
   return { model, thinkingLevel, models: desktopModels({ model, apiKey, expected: endpoint, signal }) };
 }
 
-async function proposeAction({ models, model, tool, thinkingLevel, task, frame, history, signal, dispatched }) {
+async function proposeAction({ models, model, tool, thinkingLevel, task, frame, history, signal }) {
   const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
   const frameId = frame.id;
   let result, decision;
@@ -112,12 +116,6 @@ async function proposeAction({ models, model, tool, thinkingLevel, task, frame, 
   registry.install(defineExtension({
     name: 'odk.visual-decision',
     hooks: [hook(GenerationTask, {
-      beforeProviderRequest({ payload }) {
-        signal.throwIfAborted();
-        const images = payload.messages.flatMap(message => message.content).filter(part => part?.type === 'image_url');
-        if (images.length !== 1) throw Error('One current screenshot required');
-        dispatched(images.length);
-      },
       afterResponse(message) { result = message; },
     })],
     tools: [defineTool({
@@ -197,15 +195,16 @@ export async function createVisualDecision({ onRequest, ...selection } = {}) {
         onProviderStreamEvent(event) {
           if (typeof event?.model === 'string' && !event.model.includes(apiKey) && /^[\w./:-]{1,128}$/.test(event.model)) upstreamModel = event.model;
         },
-      });
-      ({ result, decision } = await proposeAction({
-        models, model, tool, thinkingLevel, task, frame, history, signal: deadline,
-        dispatched(count) {
+        onDispatch(payload) {
+          deadline.throwIfAborted();
           if (payloadImages) throw Error('Frame already submitted');
-          payloadImages = count;
+          const images = payload.messages.flatMap(message => message.content).filter(part => part?.type === 'image_url');
+          if (images.length !== 1) throw Error('One current screenshot required');
+          payloadImages = images.length;
           onRequest?.({ ...request, event: 'request_dispatched', payloadImages });
         },
-      }));
+      });
+      ({ result, decision } = await proposeAction({ models, model, tool, thinkingLevel, task, frame, history, signal: deadline }));
       deadline.throwIfAborted();
       if (!result) throw Error('Missing visual response');
     } catch {

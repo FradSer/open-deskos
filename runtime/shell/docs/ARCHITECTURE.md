@@ -273,7 +273,8 @@ The firmware interface is `0x1010000`.
 `packageManager` in [package.json](../package.json) pins pnpm for the local service.
 [go.mod](../go.mod) pins the Go baseline and MyGo.
 Build a native executable for each desktop target.
-Installers use `COREPACK_ENABLE_PROJECT_SPEC=1` and reject a missing package manager.
+The CM5 installer uses Corepack with `COREPACK_ENABLE_PROJECT_SPEC=1` when available.
+It also accepts standalone pnpm and checks the exact release version before installation.
 Update the declarations and lockfiles together.
 
 Post-activation smoke runs `bash scripts/verify-release.sh` directly. `pnpm run verify-release` can install dependencies inside a sealed release and caused `ERR_PNPM_CMD_SHIM_CHMOD`. A sealed release must not run a dependency pass. `tests/update-runtime-cli.test.js` guards this contract; [runtime README](../README.md) owns release operations.

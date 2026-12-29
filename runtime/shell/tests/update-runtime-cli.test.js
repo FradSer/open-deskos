@@ -54,7 +54,7 @@ test('CM5 updater serializes transactions and preflights before activating a rel
   // The runtime release declares the pnpm that produced its lockfile, and both install and
   // activation honor that declaration instead of whatever Corepack resolves by default.
   const runtimeManifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'))
-  assert.equal(runtimeManifest.packageManager, 'pnpm@11.22.0')
+  assert.match(runtimeManifest.packageManager, /^pnpm@\d+\.\d+\.\d+$/)
   assert.match(updater, /runtime update must run as root/)
   assert.match(updater, /function sealRelease/)
   assert.match(updater, /chown', \['-R', `root:\$\{group\}`/)

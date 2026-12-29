@@ -51,6 +51,12 @@ test('browser provisioning writes only to a host directory, never into a release
 })
 
 test('the pinned CLI and browser versions are explicit', () => {
+  const config = fs.readFileSync(path.join(__dirname, '..', 'docs', 'CONFIGURATION.md'), 'utf8')
+  for (const name of ['ODK_AGENT_BROWSER_VERSION', 'ODK_CHROME_VERSION']) {
+    const row = config.split('\n').find(line => line.startsWith('| `' + name + '` |'))
+    const version = row.split('|')[5].trim()
+    assert.ok(script.includes('${' + name + ':-' + version + '}'), name + ' default differs from the host reference')
+  }
   assert.match(script, /AGENT_BROWSER_VERSION="\$\{ODK_AGENT_BROWSER_VERSION:-\d+\.\d+\.\d+\}"/)
   assert.match(script, /CHROME_VERSION="\$\{ODK_CHROME_VERSION:-\d+\.\d+\.\d+\.\d+\}"/)
   assert.match(script, /releases\/download\/v\$\{AGENT_BROWSER_VERSION\}\/agent-browser-linux-arm64/)
@@ -134,7 +140,8 @@ test('an installed host pair survives repeated runs from a read-only release wit
   const host = path.join(home, 'host')
   const target = path.join(home, 'orangepi')
   const release = path.join(home, 'release')
-  for (const directory of [bin, path.join(host, 'bin'), path.join(host, 'browsers/chrome-155.0.8059.79'), target, release]) fs.mkdirSync(directory, { recursive: true })
+  const cliVersion = '1.2.3', chromeVersion = '123.4.5.6'
+  for (const directory of [bin, path.join(host, 'bin'), path.join(host, 'browsers/chrome-' + chromeVersion), target, release]) fs.mkdirSync(directory, { recursive: true })
   const writeExecutable = (file, body) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
   writeExecutable(path.join(bin, 'uname'), 'echo aarch64')
   writeExecutable(path.join(bin, 'id'), 'case "$*" in "-u") echo 0 ;; "-u orangepi"|"-g orangepi") echo 1000 ;; *) exit 0 ;; esac')
@@ -147,12 +154,12 @@ test('an installed host pair survives repeated runs from a read-only release wit
   const hostileCache = path.join(target, '.cache/odk-agent-browser-probe')
   fs.mkdirSync(hostileCache, { recursive: true })
   fs.symlinkSync(victim, path.join(hostileCache, 'probe.html'))
-  const cli = path.join(host, 'bin/agent-browser-0.39.1')
+  const cli = path.join(host, 'bin/agent-browser-' + cliVersion)
   writeExecutable(cli, `case "$1" in snapshot) echo 'button "Press" [ref=e2]' ;; get) echo PROBE_CLICKED ;; esac`)
   fs.symlinkSync(cli, path.join(host, 'bin/agent-browser'))
-  const chrome = path.join(host, 'browsers/chrome-155.0.8059.79/chrome')
+  const chrome = path.join(host, 'browsers/chrome-' + chromeVersion, 'chrome')
   writeExecutable(chrome, 'exit 0')
-  fs.writeFileSync(path.join(path.dirname(chrome), '.odk-chrome-version'), '155.0.8059.79\n')
+  fs.writeFileSync(path.join(path.dirname(chrome), '.odk-chrome-version'), chromeVersion + '\n')
   const chromeDigest = 'a'.repeat(64)
   fs.writeFileSync(path.join(path.dirname(chrome), '.odk-chrome-sha256'), chromeDigest)
   const cliDigest = createHash('sha256').update(fs.readFileSync(cli)).digest('hex')
@@ -160,7 +167,9 @@ test('an installed host pair survives repeated runs from a read-only release wit
   fs.writeFileSync(candidate, script.replaceAll('/opt/agent-browser', host).replaceAll('/usr/local/bin/agent-browser', path.join(home, 'agent-browser')), { mode: 0o444 })
   fs.chmodSync(release, 0o555)
   for (let run = 0; run < 2; run++) {
-    const result = spawnSync('bash', [candidate, 'install'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SUDO_USER: 'orangepi', ODK_AGENT_BROWSER_SHA256: cliDigest, ODK_CHROME_SHA256: chromeDigest } })
+    const result = spawnSync('bash', [candidate, 'install'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SUDO_USER: 'orangepi',
+      ODK_AGENT_BROWSER_VERSION: cliVersion, ODK_CHROME_VERSION: chromeVersion,
+      ODK_AGENT_BROWSER_SHA256: cliDigest, ODK_CHROME_SHA256: chromeDigest } })
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /already installed/)
     assert.match(result.stdout, /verified: the CLI drove Chrome/)

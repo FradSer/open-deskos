@@ -1,0 +1,10 @@
+diff --git a/dist/env/node.js b/dist/env/node.js
+--- a/dist/env/node.js
++++ b/dist/env/node.js
+@@ -1009,5 +1009,5 @@
+             if (afterMkdirAbort)
+                 return afterMkdirAbort;
+-            await writeFile(resolved, content, { signal });
++            await writeFile(resolved, content);
+             return ok(undefined);
+         }

@@ -48,6 +48,14 @@ Feature: Isolated desktop task runtime
     And the worker leaves output budgeting to Pi for short and long responses
     And the worker refuses redirects without repeating the request
 
+  Scenario: Keep the selected model in each desktop request
+    Given the operator selects one of several visual chat models
+    When a Pi sampling parameter changes the model in the final request
+    Then the worker and the coordinator stop before they send the request
+    And the worker does not record a screenshot dispatch
+    When the request retains the selected model
+    Then the provider can receive the request with the other sampling parameters
+
   Scenario: Refuse to guess where to send a screenshot
     Given a local model file with no operator selection
     When exactly one compatible chat model accepts images

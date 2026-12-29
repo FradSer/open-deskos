@@ -122,7 +122,7 @@ run_as_target_user() {
   if [ "$(id -u)" -ne "${TARGET_UID}" ]; then
     launch=(runuser -u "${TARGET_USER}" -- env)
   fi
-  # Both invocation paths need the kiosk user's Corepack wrapper and graphical session.
+  # Both invocation paths need the kiosk user's package manager and graphical session.
   "${launch[@]}" \
     HOME="${TARGET_HOME}" \
     USER="${TARGET_USER}" \
@@ -142,15 +142,22 @@ if ! TARGET_NODE="$(run_as_target_user sh -c 'command -v node')"; then
   exit 1
 fi
 NODE_BIN="$(dirname "$(readlink -f "${TARGET_NODE}")")"
-COREPACK_PNPM="${NODE_BIN}/corepack"
-KIOSK_BIN="${TARGET_HOME}/.local/lib/odk/bin"
-$SUDO install -d -o "${TARGET_UID}" -g "${TARGET_GID}" -m 0755 "${KIOSK_BIN}"
-cat <<EOF | $SUDO tee "${KIOSK_BIN}/pnpm" >/dev/null
-#!/bin/sh
-exec "${COREPACK_PNPM}" pnpm "\$@"
-EOF
-$SUDO chown "${TARGET_UID}:${TARGET_GID}" "${KIOSK_BIN}/pnpm"
-$SUDO chmod 0755 "${KIOSK_BIN}/pnpm"
+
+prepare_release_pnpm() {
+  local declared version
+  KIOSK_BIN="${NODE_BIN}"
+  declared="$(run_as_target_user node -p "require('./package.json').packageManager")"
+  if [ -x "${NODE_BIN}/corepack" ]; then
+    KIOSK_BIN="${TARGET_HOME}/.local/lib/odk/bin"
+    run_as_target_user mkdir -p "${KIOSK_BIN}"
+    printf '#!/bin/sh\nexec "%s/corepack" pnpm "$@"\n' "${NODE_BIN}" | run_as_target_user tee "${KIOSK_BIN}/pnpm" >/dev/null
+    run_as_target_user chmod 0755 "${KIOSK_BIN}/pnpm"
+  fi
+  if ! version="$(run_as_target_user pnpm --version)" || [ "pnpm@${version}" != "${declared}" ]; then
+    echo "Install ${declared} or Corepack for the kiosk user." >&2
+    return 1
+  fi
+}
 
 install_p4_camera_mic() {
   echo "== configuring the ESP32-P4 camera and microphone link =="
@@ -180,11 +187,8 @@ if ! [[ "${FREE_MB}" =~ ^[0-9]+$ ]] || [ "${FREE_MB}" -lt "${INSTALL_MIN_FREE_MB
   exit 1
 fi
 $SUDO chown -R "${TARGET_UID}:${TARGET_GID}" "${DIR}"
-if [ ! -x "${COREPACK_PNPM}" ]; then
-  echo "Could not find Corepack for the declared pnpm version." >&2
-  exit 1
-fi
 run_as_target_user node scripts/validate-shell.js "$DIR"
+prepare_release_pnpm
 run_as_target_user pnpm install --frozen-lockfile --prod
 
 echo "== configuring borderless Openbox kiosk window manager =="

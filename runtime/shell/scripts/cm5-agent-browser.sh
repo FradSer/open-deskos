@@ -18,12 +18,12 @@ PROBE_TIMEOUT="${ODK_AGENT_BROWSER_PROBE_TIMEOUT:-120}"
 # The pinned pair is a decision, not a preference: a newer CLI may require a
 # newer Chrome, and an unreviewed Chrome changes the security surface of a
 # device that already runs an unattended browser.
-AGENT_BROWSER_VERSION="${ODK_AGENT_BROWSER_VERSION:-0.39.1}"
-CHROME_VERSION="${ODK_CHROME_VERSION:-155.0.8059.79}"
+AGENT_BROWSER_VERSION="${ODK_AGENT_BROWSER_VERSION:-0.45.1}"
+CHROME_VERSION="${ODK_CHROME_VERSION:-159.0.8154.112}"
 # CLI digest comes from the release asset metadata; Chrome digest pins the official CfT archive.
 # A version override must include its corresponding verified digest override.
-AGENT_BROWSER_SHA256="${ODK_AGENT_BROWSER_SHA256:-9d8fdc586056df65747927ae166157c83af91b52cea287175e5544afd2591d33}"
-CHROME_SHA256="${ODK_CHROME_SHA256:-6ba365c60cb1cff5e742caaa1e8b6f2c019f93f7a644fa42ea0bcfcf029d7e67}"
+AGENT_BROWSER_SHA256="${ODK_AGENT_BROWSER_SHA256:-dfb777dc8730ed24ddbb9f832265307d3027c302660a04bd6c83f60fc7dc78c3}"
+CHROME_SHA256="${ODK_CHROME_SHA256:-e843c235a8544e90d5db31d8113d49b3cffc40e57e3701280791a455c2994b5d}"
 CHROME_DIR="${BROWSERS_DIR}/chrome-${CHROME_VERSION}"
 CHROME_BIN="${CHROME_DIR}/chrome"
 
