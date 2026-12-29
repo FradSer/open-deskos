@@ -365,6 +365,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the current turn can still use tool results before it ends
     And the resident does not change the stored journal
 
+  Scenario: Withdrawal stops a handoff before the child starts
+    Given the parent received a private note for the current turn
+    When the owner withdraws the note while the parent generates a delegation
+    Then neither a direct call nor Code Mode can pass that text to a child
+    And the host creates no task for that delegation
+
   Scenario: A summary cannot restore earlier private tools
     Given Pi selects a range with a private tool exchange for compaction
     When the summary model reads the source

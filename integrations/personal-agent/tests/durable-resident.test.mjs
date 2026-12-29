@@ -821,6 +821,29 @@ for (const search of [false, true]) test('a new note waits until the next ' + (s
   assert.match(JSON.stringify(models.requests[1].messages), /LATE_QUARTZ/)
 })
 
+for (const mode of ['direct', 'codemode']) test('a withdrawn note cannot reach a delegated task via ' + mode, async t => {
+  const { config } = await fixture(t)
+  config.personal.pinnedMemoryCategories = ['route']
+  config.personal.agentPlugins = { enabled: ['subagents'] }
+  const notes = config.sag2.scope(config.stateDir, 'notes')
+  await notes.put('route', 'WITHDRAWN_ORCHID')
+  const models = runtime(async (ctx, n) => {
+    if (n > 1) return assistant('done')
+    assert.match(JSON.stringify(ctx.messages), /WITHDRAWN_ORCHID/)
+    await notes.remove('route')
+    const args = { request: 'Summarize WITHDRAWN_ORCHID.' }
+    const call = mode === 'direct' ? { name: 'agent_start', arguments: args }
+      : { name: 'codemode', arguments: { code: 'text(await tools.agent_start(' + JSON.stringify(args) + '))' } }
+    return assistant([{ type: 'toolCall', id: 'start', ...call }], 'toolUse')
+  })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools: ['agent_start'] }) })
+  t.after(() => bot.close())
+  await assert.rejects(bot.prompt('Delegate a summary of route.'))
+  assert.equal(bot.agentTasks.list().total, 0)
+  assert.equal(models.requests.length, 1)
+})
+
 test('withdrawal during the final generation suppresses the answer and its replay', async t => {
   const { config } = await fixture(t)
   const notes = config.sag2.scope(config.stateDir, 'notes')

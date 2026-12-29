@@ -642,6 +642,13 @@ Feature: Owner controlled proactive Personal Agent proposals
     Then the existing tool runs once and its result returns to the Personal Agent panel
     But vague agreement, stale evidence and unknown outcomes cannot replay it
 
+  Scenario: The owner confirms a note through a suggestion
+    Given the owner has seen a suggestion to save a named note
+    When the owner supplies its exact confirmation and Pi selects the response tool
+    Then the Watch verifies only the saved category and records completion
+    And the model gets the receipt without the old note or another tool call
+    And the same rule applies when Pi also selects the note update tool
+
   Scenario: Ignore and mute belong to the owner
     Given a displayed proposal
     When the owner ignores it or chooses never suggest this category

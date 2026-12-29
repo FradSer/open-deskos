@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { ProactiveWatch, loadProactiveConfig, ownerConfigWriter } from '../src/recommendations/index.mjs'
 import { createProposalTools } from '../src/proactive-tools.mjs'
-import { assistant, offlineSession, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
+import { assistant, offlineRuntime, offlineSession, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { createPersonalAgentComposition, personalAgentManifest, BOT_PORTS } from '../src/plugin-composition.mjs'
 import { loadPersonalAgentReplacements } from '../src/development-plugins.mjs'
@@ -608,6 +608,45 @@ test('checkpoint failure stays visible through service status transitions', asyn
   service.setState('idle')
   assert.match(service.status.proposalError, /could not be saved/)
   await assert.rejects(watch.respond(watch.list()[0].id, 'accept', watch.list()[0].confirmation), /unavailable/)
+})
+
+for (const mixed of [false, true]) test('confirmed note proposal returns the verified receipt ' + (mixed ? 'with the write tool' : 'through the response tool alone'), async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-confirm-note-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await isolateAgentDirectory(t, dir)
+  const sag2 = fixtureSAG2()
+  t.after(sag2.close)
+  const notes = sag2.scope(dir, 'notes')
+  if (!mixed) await notes.put('watering', 'ORIGINAL_VALUE')
+  const tools = ['personal_agent_proposal_respond', ...(mixed ? ['memory_update'] : [])]
+  let watch, proposal, step = 0
+  const runtime = offlineRuntime(ctx => {
+    if (++step === 1) {
+      if (!mixed) assert.doesNotMatch(JSON.stringify(ctx.messages), /ORIGINAL_VALUE/)
+      return assistant([{ type: 'toolCall', name: tools[0], id: 'confirm',
+        arguments: { id: proposal.id, decision: 'accept' } }], 'toolUse')
+    }
+    assert.match(JSON.stringify(ctx.messages.at(-1)), /Memory updated/)
+    assert.doesNotMatch(JSON.stringify(ctx.messages), /ORIGINAL_VALUE/)
+    assert.deepEqual(visibleTools(ctx), [])
+    return assistant('saved')
+  })
+  const agent = await createPersonalAgent({
+    stateDir: dir, sag2, env: {}, getWatch: () => watch,
+    personal: { profile: 'personal', skillPaths: [], pinnedMemoryCategories: ['watering'], memoryFile: join(dir, 'notes.json') },
+  }, { createRuntime: async () => runtime, createToolSelector: () => async () => ({ tools }) })
+  t.after(() => agent.close())
+  watch = new ProactiveWatch({ config: config(), now: () => Date.parse(stamp),
+    read: async id => ({ id, state: 'live', value: { soil: 2, measured_at: stamp } }),
+    publish() {}, save: async () => {}, generate: generatedWatering.generate, canExecute: agent.canExecuteProposal, execute: agent.executeProposal })
+  t.after(() => watch.close())
+  await watch.tick()
+  proposal = watch.list()[0]
+  await watch.presented([proposal.id])
+  assert.equal(await agent.prompt(proposal.confirmation), 'saved')
+  assert.equal(watch.list()[0].status, 'completed')
+  assert.deepEqual(notes.list().map(row => row.text), [proposal.action.params.value])
+  assert.equal(step, 2)
 })
 
 test('a proposal and a direct call reserve the same mutation for a single owner turn', async t => {

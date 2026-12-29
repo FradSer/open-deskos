@@ -188,6 +188,9 @@ export function createMemoryStore({ scope, legacyFile = undefined, stateDir, onR
       receipt = undefined
       grant = noteCommand(text)
     },
+    async prepareUpdate(signal) {
+      await load(signal)
+    },
     async read() {
       const { rows, data } = await load()
       onRead?.(scope, rows)
