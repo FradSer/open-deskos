@@ -101,6 +101,8 @@ It connects automatically if the app already has access or Android uses API 26 t
 You can use Home and edit a draft without access.
 A status check cannot request access.
 The Shell does not send a draft when the link opens.
+Android can stop the app process when you revoke access.
+The Shell loses unsent text when that process stops.
 
 ## Default Home app
 
@@ -164,6 +166,8 @@ Test a new installation on Android 17.
 Repeat the test after you update the app from the API 36 build.
 Check denial, grant and revocation with a configured desk.
 Check foreground recovery after each permission change.
+Record whether Android restarted the process.
+Make sure that a new connection does not send unsent text.
 Select `Pixel`.
 Restart the Shell.
 Make sure that the Shell still uses `Pixel`.
