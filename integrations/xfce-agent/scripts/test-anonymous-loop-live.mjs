@@ -2,30 +2,40 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, readdir, lstat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, readdir } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { noCanary, operatorPort, pendingDecision, verifyCancellation, verifyExit } from './lib/fixture-checks.mjs';
 import { RfbFixtureInspector } from './lib/rfb-inspector.mjs';
 import { runDesktopDelegation } from '../../personal-agent/scripts/test-desktop-delegation-live.mjs';
 import { toolAnalysisDeadlineMs } from '../../personal-agent/src/alma/tool-analysis.mjs';
 import { createDesktopAgentClient } from '../../personal-agent/src/desktop-agent/client.mjs';
 import { FIXTURE_GOAL } from '../src/driver.mjs';
-import { privateJson } from '../src/main.mjs';
+import { privateJson, workerModelOptions } from '../src/main.mjs';
+import { createDesktopCoordinatorModel } from '../src/model.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const { values } = parseArgs({ options: { config: { type: 'string' }, directory: { type: 'string' }, cases: { type: 'string', default: 'baseline,private,cancel,recovery' }, 'synthetic-worker': { type: 'boolean', default: false } }, strict: true });
+const { values } = parseArgs({ options: { config: { type: 'string' }, directory: { type: 'string' }, cases: { type: 'string', default: 'baseline,private,cancel,recovery' },
+  'synthetic-worker': { type: 'boolean', default: false }, 'live-coordinator': { type: 'boolean', default: false } }, strict: true });
 if (!values.config || !values.directory) throw Error('Private --config and --directory are required');
-toolAnalysisDeadlineMs(process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS);
+const phaseTimeoutMs = toolAnalysisDeadlineMs(process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS) + 120_000;
 process.umask(0o077);
 const synthetic = values['synthetic-worker'];
+if (synthetic && values['live-coordinator']) throw Error('A live coordinator requires a visual worker');
 const decisionStarted = row => row.event === (synthetic ? 'synthetic_step' : 'request_started');
 const template = await privateJson(values.config);
+const coordinator = values['live-coordinator'] ? await createDesktopCoordinatorModel(workerModelOptions(template)) : undefined;
 const directory = resolve(values.directory);
 await mkdir(directory, { recursive: true, mode: 0o700 });
-const report = { startedAt: new Date().toISOString(), scope: synthetic ? 'Real CM5 KVM XFCE Chromium fixture; synthetic fixed coordinate controller and synthetic Pi Durable coordinator; no visual model inference' : 'Real CM5 KVM XFCE Chromium fixture, real visual worker, synthetic Pi Durable coordinator', cases: [] };
+const report = {
+  startedAt: new Date().toISOString(), platform: process.platform, arch: process.arch,
+  scope: synthetic ? 'XFCE Chromium fixture with synthetic controller and synthetic Pi Durable coordinator'
+    : `XFCE Chromium fixture with visual model and ${coordinator ? 'live' : 'synthetic'} Pi Durable coordinator`,
+  cases: [],
+};
 const monitor = async (path = '/state', options = {}) => {
   const response = await fetch(new URL(path, template.fixtureEndpoint), { ...options, signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw Error('Fixture monitor refused');
@@ -46,34 +56,52 @@ async function start(config, configFile) {
   let stdout = '', stderr = '';
   child.stdout.on('data', bytes => { stdout += bytes; }); child.stderr.on('data', bytes => { stderr += bytes; });
   const exit = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
-  await until(async () => { if (child.exitCode !== null) throw Error('Isolated worker startup failed: ' + stderr.slice(-500)); return stdout; }, text => text.includes('"ready":true'), 20000);
+  let port, key;
+  try {
+    const line = await until(async () => {
+      if (child.exitCode !== null || child.signalCode !== null) throw Error('Isolated worker startup failed');
+      if (stdout.includes('\n')) return stdout.split('\n', 1)[0];
+    }, line => line !== undefined, 20000);
+    port = operatorPort(line, config.operatorPort);
+    ({ operatorKey: key } = await privateJson(join(config.stateDirectory, 'operator-key.json')));
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exit;
+    throw error;
+  }
   const client = createDesktopAgentClient({ socketPath: config.rpcSocket });
-  const key = (await privateJson(join(config.stateDirectory, 'operator-key.json'))).operatorKey;
   const operator = async (taskId, method, input = {}, verb = 'POST') => {
-    const response = await fetch(`http://127.0.0.1:${config.operatorPort}/operator/tasks/${taskId}/${method}`, {
+    const response = await fetch(`http://127.0.0.1:${port}/operator/tasks/${taskId}/${method}`, {
       method: verb, headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, ...(verb === 'POST' ? { body: JSON.stringify(input) } : {}), signal: AbortSignal.timeout(15000),
     });
     const result = await response.json(); if (!result.ok) throw Error('Operator action refused: ' + result.error?.code); return result.result;
   };
-  return { child, exit, client, key, operator,
+  return { child, exit, client, key, port, operator,
     async stop(signal = 'SIGTERM') {
       client.close(); if (child.exitCode === null && child.signalCode === null) child.kill(signal);
-      await Promise.race([exit, delay(15000).then(() => { throw Error('Worker exit unconfirmed'); })]);
+      const result = await Promise.race([exit, delay(15000, undefined, { ref: false }).then(() => { throw Error('Worker exit unconfirmed'); })]);
       await writeFile(join(config.stateDirectory, 'acceptance-worker-log.json'), JSON.stringify({ stdout, stderr }), { mode: 0o600 });
+      verifyExit(result, signal);
     },
   };
 }
-async function delegation(worker, config, phase, request) {
-  const receipt = await runDesktopDelegation({ socket: config.rpcSocket, directory: join(directory, 'pi'), phase, request, synthetic: true });
+async function delegation(config, phase, request) {
+  const receipt = await runDesktopDelegation({ socket: config.rpcSocket, directory: join(directory, 'pi'), phase, request,
+    coordinator, synthetic: !coordinator, signal: AbortSignal.timeout(phaseTimeoutMs) });
   assert.equal(receipt.nestedExecutions, 1); assert.deepEqual(receipt.modelFacingTools, ['codemode']);
-  assert.equal(receipt.coordinator.synthetic, true);
+  assert.equal(receipt.coordinator.synthetic, !coordinator);
+  const { result, admissionOnly, reportedOnly } = receipt.receipt;
+  assert.equal(reportedOnly, true);
+  assert.equal(admissionOnly, ['start', 'resume'].includes(phase));
+  if (request.taskId) assert.equal(result.taskId, request.taskId);
+  if (request.requestId) assert.equal(result.requestId, request.requestId);
   assert.ok(!JSON.stringify(receipt).includes('interventionId'));
   await writeFile(join(directory, `${phase}-${randomUUID()}.json`), JSON.stringify(receipt, null, 2), { mode: 0o600 });
-  return receipt.receipt.result;
+  return result;
 }
-async function vnc(worker, config, taskId, ticket) {
+async function vnc(worker, taskId, ticket) {
   const query = new URLSearchParams(ticket);
-  const web = new WebSocket(`ws://127.0.0.1:${config.operatorPort}/operator/tasks/${taskId}/vnc?${query}`, { headers: { Authorization: 'Bearer ' + worker.key } });
+  const web = new WebSocket(`ws://127.0.0.1:${worker.port}/operator/tasks/${taskId}/vnc?${query}`, { headers: { Authorization: 'Bearer ' + worker.key } });
   let buffered = Buffer.alloc(0), phase = 'version', received = 0, closed = false, inspector, width, height, protocolFailure;
   web.on('close', () => { closed = true; inspector?.dispose(); }); web.on('error', () => {});
   web.on('message', bytes => {
@@ -107,15 +135,6 @@ async function vnc(worker, config, taskId, ticket) {
     },
     get received() { return received; }, get closed() { return closed; } };
 }
-async function noCanary(path, canaries) {
-  for (const entry of await readdir(path, { withFileTypes: true })) {
-    const filename = join(path, entry.name);
-    if (entry.isDirectory()) await noCanary(filename, canaries);
-    else if (entry.isFile() && (await lstat(filename)).size < 10 * 1024 * 1024) {
-      const bytes = await readFile(filename); assert.ok(canaries.every(value => !bytes.includes(value)), 'Private test input persisted');
-    }
-  }
-}
 let active;
 try {
   for (const name of values.cases.split(',')) {
@@ -129,7 +148,7 @@ try {
     // Give the fixture reset watcher time to replace the old browser document.
     await delay(3500);
     active = await start(config, configFile);
-    const admitted = await delegation(active, config, 'start', { requestId: randomUUID(), desktopId: 'anonymous-chrome', goal: FIXTURE_GOAL, constraints: ['fixtureRunId=' + state.runId] });
+    const admitted = await delegation(config, 'start', { requestId: randomUUID(), desktopId: 'anonymous-chrome', goal: FIXTURE_GOAL, constraints: ['fixtureRunId=' + state.runId] });
     const taskId = admitted.taskId;
     const read = () => active.client.request('status', { taskId });
     let details = {}, privateInputs;
@@ -138,7 +157,7 @@ try {
       assert.equal(waiting.status, 'waiting_for_user');
       const privateStatus = await active.operator(taskId, 'status', {}, 'GET');
       const beforeCalls = (await records(stateDirectory)).length, beforeEvidence = (await readdir(join(stateDirectory, 'evidence'))).length;
-      const connection = await vnc(active, config, taskId, privateStatus.ticket);
+      const connection = await vnc(active, taskId, privateStatus.ticket);
       const password = randomBytes(14).toString('hex'), otp = randomBytes(4).toString('hex');
       privateInputs = [password, otp];
       const action = action => active.operator(taskId, 'action', { ...privateStatus.ticket, action });
@@ -156,34 +175,40 @@ try {
       assert.equal((await records(stateDirectory)).length, beforeCalls);
       assert.equal((await readdir(join(stateDirectory, 'evidence'))).length, beforeEvidence);
       assert.equal((await read()).status, 'waiting_for_user');
-      await noCanary(stateDirectory, [password, otp]);
-      await noCanary(join(directory, 'pi'), [password, otp]);
+      await noCanary(directory, privateInputs);
+      assert.equal(connection.web.readyState, WebSocket.OPEN, 'Private VNC must stay connected until resume');
       await active.operator(taskId, 'resume', privateStatus.ticket);
       await until(async () => connection.closed, Boolean, 5000);
       details = { privateModelAndEvidenceFrozen: true, publicFramesBeforePrivateInput: beforeEvidence, privateVncBytesReceivedWithoutRecording: connection.received, vncClosedOnResume: true, fixturePasswordBubbleRegressionProbe: browserCheck };
     } else if (name === 'cancel') {
-      await until(() => records(stateDirectory), logs => logs.some(decisionStarted), 20000);
-      const cancelled = await delegation(active, config, 'cancel', { taskId }); assert.equal(cancelled.status, 'cancelled');
-      const snapshot = JSON.stringify(await read()); const before = (await records(stateDirectory)).length;
-      await delay(2500); assert.equal(JSON.stringify(await read()), snapshot); assert.equal((await records(stateDirectory)).length, before);
-      details = { noLateTaskChanges: true, noLaterModelRequests: true };
+      await until(() => records(stateDirectory), logs => pendingDecision(logs, admitted, synthetic), 20000);
+      const cancelled = await delegation(config, 'cancel', { taskId }); assert.equal(cancelled.status, 'cancelled');
+      const snapshot = async () => ({
+        task: await read(), fixture: await monitor(), requests: (await records(stateDirectory)).length,
+        evidence: (await readdir(join(stateDirectory, 'evidence'))).sort(),
+      });
+      const before = await snapshot();
+      await delay(2500);
+      verifyCancellation(before, await snapshot());
+      details = { noLateTaskChanges: true, noLaterModelRequests: true, fixtureAndEvidenceFrozen: true };
     } else if (name === 'recovery') {
-      await until(() => records(stateDirectory), logs => logs.some(decisionStarted), 20000);
-      const before = (await records(stateDirectory)).length;
+      await until(() => records(stateDirectory), logs => pendingDecision(logs, admitted, synthetic), 20000);
       assert.equal((await read()).status, 'running');
       const beforeFixture = await monitor();
-      const beforeEvidence = (await readdir(join(stateDirectory, 'evidence'))).length;
+      const beforeEvidence = (await readdir(join(stateDirectory, 'evidence'))).sort();
+      const before = await records(stateDirectory);
+      assert.ok(pendingDecision(before, admitted, synthetic));
       await active.stop('SIGKILL'); active = await start(config, configFile);
       const interrupted = await read(); assert.equal(interrupted.status, 'interrupted');
-      await delay(1500); assert.equal((await records(stateDirectory)).length, before);
+      await delay(1500); assert.deepEqual(await records(stateDirectory), before);
       assert.deepEqual(await monitor(), beforeFixture);
-      assert.equal((await readdir(join(stateDirectory, 'evidence'))).length, beforeEvidence);
-      await delegation(active, config, 'resume', { taskId, expectedRevision: interrupted.revision });
+      assert.deepEqual((await readdir(join(stateDirectory, 'evidence'))).sort(), beforeEvidence);
+      await delegation(config, 'resume', { taskId, expectedRevision: interrupted.revision });
       details = { killedWorkerRecoveredInterrupted: true, recoveryWindow: 'pending decision; no unconfirmed dispatch', externalFixtureAndEvidenceFrozenBeforeResume: true, noAutomaticReplay: true, explicitResume: true };
     }
     const final = name === 'cancel' ? await read() : await until(read, value => ['completed', 'failed', 'needs_review', 'reconciling'].includes(value.status));
     assert.equal(final.status, name === 'cancel' ? 'cancelled' : 'completed');
-    const outcome = await delegation(active, config, 'result', { taskId });
+    const outcome = await delegation(config, 'result', { taskId });
     if (name !== 'cancel') assert.equal(outcome.verification.passed, true);
     const modelRecords = await records(stateDirectory);
     assert.ok(synthetic ? modelRecords.some(row => row.observedFrames === 1 && row.synthetic === true) : modelRecords.some(row => row.payloadImages === 1));
@@ -194,12 +219,12 @@ try {
       : { model: [...new Set(started.map(row => row.provider + '/' + row.model))].join(', '),
         requested: started.length, completed: completed.length,
         allCompletedRequestsCarryOneImage: completed.every(row => row.payloadImages === 1) };
-    report.cases.push({ name, taskId, status: final.status, details, verification: outcome.verification, evidenceRefs: outcome.evidenceRefs, visualWorker });
     await active.stop(); active = undefined;
     if (privateInputs) {
-      await noCanary(stateDirectory, privateInputs); await noCanary(join(directory, 'pi'), privateInputs);
+      await noCanary(directory, privateInputs);
       details.syntheticInputsAbsentFromFinalStateLogsAndCoordinator = true;
     }
+    report.cases.push({ name, taskId, status: final.status, details, verification: outcome.verification, evidenceRefs: outcome.evidenceRefs, visualWorker });
     await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2), { mode: 0o600 });
     console.log(JSON.stringify({ case: name, status: final.status, workerMode: synthetic ? 'synthetic' : visualWorker.model, decisions: started.length }));
   }

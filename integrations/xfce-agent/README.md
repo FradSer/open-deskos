@@ -29,7 +29,12 @@ The worker uses code from [Alma](https://github.com/yetone/alma/tree/3bf6b2f6744
 The worker reserves one frame per task until Durable closes the conversation.
 It rejects a second submission of the same frame in that execution epoch.
 Only the current execution can publish a request for private intervention after it releases input.
-The [visual adapter](src/alma-computer-use.mjs) uses the action parameters and input summaries from `electron/mcp-servers/computer-use.ts`.
+The [visual adapter](src/alma-computer-use.mjs) adapts actions and input summaries from `electron/mcp-servers/computer-use.ts`.
+For a click, the model supplies `point: [x, y]` with two integers from 0 to 1000.
+The worker maps each axis to the pixels of the submitted screenshot.
+The upper left corner is `[0, 0]`.
+The lower right corner is `[1000, 1000]`.
+The worker rejects proposals if tool validation changes the arguments.
 The model selects each action from the screenshot and the goal.
 
 The worker also uses two components from `server-go/internal`.
@@ -168,10 +173,18 @@ The request argument names a JSON file.
 Phases are `start`, `status`, `result`, `cancel`, and `resume`.
 
 The [device harness](scripts/test-anonymous-loop-live.mjs) tests the fixture, private takeover, cancellation, and pending-decision recovery.
-It uses the synthetic coordinator.
-Its default worker uses the configured visual provider.
-The explicit `--synthetic-worker` option uses a fixed fixture plan instead.
-That option makes no model calls and cannot establish visual model capability.
+The default configuration uses a synthetic coordinator and the configured visual provider.
+The `--synthetic-worker` option uses a fixed fixture plan without model calls.
+That option cannot establish visual model capability.
+
+Use `--live-coordinator` to test the configured model as both the text coordinator and the visual worker.
+This option makes additional requests that can incur charges.
+Do not combine this option with `--synthetic-worker`.
+
+```sh
+node scripts/test-anonymous-loop-live.mjs --config "$WORKER_CONFIG" --directory "$PRIVATE_DIR" --live-coordinator
+```
+
 Use a fresh private output directory for each run.
 The harness records public frames and bounded task receipts.
 It does not record the private VNC stream.
