@@ -100,6 +100,7 @@ async function run(report) {
   const env = { ODK_JEV_PROVIDER: ordinary ? 'disabled' : 'typesafe',
     ODK_AGENT_PLUGIN_TIMEOUT_MS: String(report.pluginTimeoutMs),
     ODK_TOOL_ANALYSIS_TIMEOUT_MS: process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS,
+    ODK_PI_JSON_SCHEMA_MODEL: process.env.ODK_PI_JSON_SCHEMA_MODEL,
     ODK_AGENT_PACKAGE_CANDIDATES: join(dir, 'candidates'), ODK_MCP_EVENTS: events }
   const signal = AbortSignal.timeout(240_000)
   let agent, service, server, stoppedRequest

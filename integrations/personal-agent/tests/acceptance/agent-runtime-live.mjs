@@ -1,4 +1,4 @@
-import { parsePluginInput } from '../../src/agent-plugins/prompt.mjs'
+import { parsePluginInput, renderPluginInput } from '../../src/agent-plugins/prompt.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -16,7 +16,7 @@ import { createSAG2 } from '../../src/sag2.mjs'
 import { liveJevResponse } from '../fixtures/live-jev-response.mjs'
 import { createJevClient } from '../../src/jev-client.mjs'
 import { reportScore, reportSkill, reportProcedure } from '../fixtures/agent-learning-reports.mjs'
-import { capLiveModelOutput, liveSelectionEvidence, fullExperienceReceipt, createLivePlan, selectLiveEvaluation, classifyLiveFailure, liveStopPolicy, recordLiveGenerationUsage, selectLiveChildAdmission, assertLiveChildTurn, createLiveRequestBudget, createBudgetedFetch } from '../helpers/agent-live-contract.mjs'
+import { capLiveModelOutput, liveSelectionEvidence, verifiedSetup, fullExperienceReceipt, createLivePlan, selectLiveEvaluation, classifyLiveFailure, liveStopPolicy, recordLiveGenerationUsage, selectLiveChildAdmission, assertLiveChildTurn, createLiveRequestBudget, createBudgetedFetch } from '../helpers/agent-live-contract.mjs'
 import { pluginEvidenceMetadata, toolExecutionMetadata } from '../helpers/agent-live-plugin-evidence.mjs'
 
 let input = ''
@@ -38,67 +38,106 @@ const report = { candidate: credentials.candidate, fingerprints: credentials.fin
   productionWrites: false, physicalCapture: false, renderedUI: false, calls: budget.calls, scenarios: [], toolSelections: [], taskChecks: [], pluginChecks: [], toolChecks: [],
   coverage: evaluation.coverage, evaluation, stopPolicy: liveStopPolicy,
   setup: { method: evaluation.mode === 'core' ? 'natural_language' : evaluation.scenario === 'provider-health' ? 'none' : 'host_fixture', naturalLanguageVerified: false } }
+const deadlineAt = performance.now() + plan.deadlineMs
 const controller = new AbortController(), deadline = setTimeout(() => controller.abort(), plan.deadlineMs)
 const bots = new Set()
-let phase = 'initializing', retrievals = 0
+const usageReports = []
+let setupReceipts = []
+let phase = 'initializing', phaseStarted = performance.now(), retrievals = 0
+const reportByPhase = new Map()
+report.phaseDurationsMs = {}
+// A synchronous callback can finish after the deadline before the timer runs.
+function deadlineReached() {
+  return controller.signal.aborted || performance.now() >= deadlineAt
+}
+function checkDeadline() {
+  if (deadlineReached()) controller.abort()
+  controller.signal.throwIfAborted()
+}
+function phaseFailure(error) {
+  return classifyLiveFailure(budget.calls.filter(call => call.phase === phase),
+    { exhausted: budget.exhausted, deadline: deadlineReached(), errorCode: error?.code })
+}
+function finishPhase(name = phase) {
+  const now = performance.now()
+  report.phaseDurationsMs[name] = (report.phaseDurationsMs[name] ?? 0) + Math.round(now - phaseStarted)
+  phaseStarted = now
+}
+function enterPhase(next) {
+  checkDeadline()
+  finishPhase()
+  phase = next
+  setupReceipts = []
+}
 const retrieved = new Set()
 const base = offline ? credentials.fixtureDirectory : '/tmp/agent-runtime-live', candidates = join(base, 'candidates')
 process.env.PI_CODING_AGENT_DIR = join(base, 'agent-settings')
 const plugins = ['experience', 'completion', 'learning', 'catalog', 'mcp', 'subagents']
 const env = { ODK_AGENT_PLUGIN_TIMEOUT_MS: String(pluginTimeoutMs), ODK_AGENT_PACKAGE_CANDIDATES: candidates,
   ODK_TOOL_ANALYSIS_TIMEOUT_MS: String(analysisTimeoutMs),
+  ...(credentials.jsonSchema === true && { ODK_PI_JSON_SCHEMA_MODEL: `${credentials.provider}/${credentials.model.id}` }),
   ...(healthProbe && !credentials.modelJudgment ? { TYPESAFE_API_KEY: credentials.jevKey } : { ODK_JEV_PROVIDER: 'disabled' }) }
-let childStore
+let childStore, healthRuntime
 const manifest = { schemaVersion: 1, kind: 'mcp', id: 'learning-reports', name: 'Synthetic report connector', transport: {
   type: 'stdio', command: process.execPath, args: [fileURLToPath(new URL('../fixtures/agent-learning-server.mjs', import.meta.url))],
 } }
 const skill = reportSkill
 const modelName = `${credentials.provider}/${credentials.model.id}`
-const mark = (name, details = {}) => report.scenarios.push({ name, passed: true, ...details })
-function pluginInput(context) {
-  const all = JSON.stringify(context.messages)
-  if (!all.includes('Check the current Personal Agent task after')) return undefined
-  const user = context.messages.findLast(message => message.role === 'user')
-  const text = typeof user?.content === 'string' ? user.content : user?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
-  try { return parsePluginInput(text.slice('Personal Agent request:\n'.length)) } catch { return undefined }
+function mark(name, details = {}) {
+  checkDeadline()
+  report.scenarios.push({ name, passed: true, ...details })
 }
-function recordReceipts(context) {
-  if (!JSON.stringify(context.messages).includes('Check the current Personal Agent task after')) return
+function pluginInput(context) {
   const user = context.messages.findLast(message => message.role === 'user')
   const text = typeof user?.content === 'string' ? user.content : user?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
+  const prefix = 'Personal Agent request:\n'
+  if (!text.startsWith(prefix)) return
+  // The parser also accepts legacy JSON. Only the host's framed input is a verification request.
+  const frame = text.slice(prefix.length)
   try {
-    const value = parsePluginInput(text.slice('Personal Agent request:\n'.length))
-    for (const receipt of value.receipts.filter(fullExperienceReceipt)) {
-      const key = `${phase}:${receipt.id}:${receipt.text}`
-      if (!retrieved.has(key)) { retrieved.add(key); retrievals++ }
-    }
-  } catch { /* Receipt assertions remain owned by the runtime. */ }
+    const input = parsePluginInput(frame)
+    if (renderPluginInput(input) === frame) return input
+  } catch { /* Ordinary requests have no plugin frame. */ }
+}
+function recordReceipts(receipts) {
+  if (phase.startsWith('install-') || phase === 'save-identity') setupReceipts = receipts
+  for (const receipt of receipts.filter(fullExperienceReceipt)) {
+    const key = `${phase}:${receipt.id}:${receipt.text}`
+    if (!retrieved.has(key)) { retrieved.add(key); retrievals++ }
+  }
 }
 async function createRuntime() {
   const runtime = offline ? fixture.createOfflineAcceptanceRuntime(() => phase) : await ModelRuntime.create({ authPath: join(base, 'agent-settings', 'auth.json'), modelsPath: null, refreshOnCreate: false })
   runtime.registerProvider(credentials.provider, { ...credentials.providerConfig, models: [credentials.model] })
   return new Proxy(offline ? runtime : withOpenDeskOSClient(runtime), { get(target, key) {
     if (key === 'streamSimple') return (model, context, options) => {
-      controller.signal.throwIfAborted()
+      checkDeadline()
       const calls = []
       const toolCheck = toolExecutionMetadata(context)
       if (toolCheck && report.toolChecks.length < 128) report.toolChecks.push({ phase, ...toolCheck })
       if (offline) calls.push(budget.reserve('generation', phase))
-      recordReceipts(context)
       const judgment = pluginInput(context), callPhase = phase
+      if (judgment) recordReceipts(judgment.receipts)
       const effectiveModel = capLiveModelOutput(model, plan.maxOutputTokens)
       const effectiveMaxTokens = effectiveModel.maxTokens
+      const started = performance.now()
       const stream = target.streamSimple(effectiveModel, context, { ...options, maxTokens: effectiveMaxTokens, maxRetries: 0,
-        fetch: createBudgetedFetch({ budget, kind: 'generation', phase: () => callPhase, signal: controller.signal,
+        fetch: createBudgetedFetch({ budget, kind: 'generation', phase: () => { checkDeadline(); return callPhase }, signal: controller.signal,
           modelId: credentials.model.id, maxOutputTokens: effectiveMaxTokens, onCall: call => calls.push(call) }) })
-      void stream.result().then(message => {
+      usageReports.push(stream.result().then(message => {
         const call = calls.at(-1)
+        if (call) call.elapsedMs = Math.round(performance.now() - started)
         recordLiveGenerationUsage(call, message)
         if (judgment) {
-          try { report.pluginChecks.push({ phase: callPhase, ...pluginEvidenceMetadata(judgment, message.content.filter(part => part.type === 'text').map(part => part.text).join('\n')) }) }
-          catch { report.pluginChecks.push({ phase: callPhase, diagnosticUnavailable: true }) }
+          const check = { phase: callPhase, request: call && budget.calls.indexOf(call) + 1 }
+          // A review notice can repeat a template. Keep only the marker status seen by this verifier.
+          const id = reportByPhase.get(callPhase)
+          if (id && typeof judgment.answer === 'string') check.answerMarkerStatus = reportScore(id, judgment.answer).markerStatus
+          if (call) call.formatCorrection = Boolean(judgment.formatCorrection)
+          try { report.pluginChecks.push({ ...check, ...pluginEvidenceMetadata(judgment, message.content.filter(part => part.type === 'text').map(part => part.text).join('\n')) }) }
+          catch { report.pluginChecks.push({ ...check, diagnosticUnavailable: true }) }
         }
-      }).catch(() => { for (const call of calls) call.failed = true })
+      }).catch(() => { for (const call of calls) call.failed = true }))
       return stream
     }
     const value = Reflect.get(target, key, target)
@@ -131,6 +170,7 @@ async function delegated(bot, text, id, saved) {
   const identity = saved ? bot.agentTasks.identities().find(identity => identity.id === 'reporter') : null
   assert(!saved || identity, 'Requested saved identity is unavailable')
   const before = new Map(bot.agentTasks.list().tasks.map(task => [task.taskId, task.turn]))
+  reportByPhase.set(phase, id)
   const answer = await bot.prompt(text)
   const parent = bot.lastTaskResult?.verification
   const tasks = bot.agentTasks.list().tasks.filter(task => !before.has(task.taskId) || before.get(task.taskId) !== task.turn)
@@ -157,50 +197,56 @@ async function runProviderHealth() {
   await mkdir(process.env.PI_CODING_AGENT_DIR, { recursive: true, mode: 0o700 })
   report.health = {}
   const failures = []
-  phase = 'provider-health:generation'
-  let runtime
+  enterPhase('provider-health:generation')
   try {
-    runtime = await createRuntime()
-    const model = runtime.getModel(credentials.provider, credentials.model.id)
+    healthRuntime = await createRuntime()
+    const model = healthRuntime.getModel(credentials.provider, credentials.model.id)
     const level = credentials.thinkingLevel
-    const stream = runtime.streamSimple(model, { messages: [{ role: 'user', content: 'Reply READY and nothing else for this isolated synthetic health check.', timestamp: Date.now() }] },
+    const stream = healthRuntime.streamSimple(model, { messages: [{ role: 'user', content: 'Reply READY and nothing else for this isolated synthetic health check.', timestamp: Date.now() }] },
       { maxRetries: 0, signal: controller.signal, ...(level && level !== 'off' ? { reasoning: level } : {}) })
     const message = await stream.result()
+    checkDeadline()
     const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('').trim()
     report.health.generation = { available: message.stopReason === 'stop' && text === 'READY' }
-  } catch (error) { report.health.generation = { available: false, failure: classifyLiveFailure(budget.calls.filter(call => call.phase === phase), { exhausted: budget.exhausted, deadline: controller.signal.aborted, errorCode: error?.code }) } }
-  finally { await runtime?.dispose?.() }
+  } catch (error) { report.health.generation = { available: false, failure: phaseFailure(error) } }
+  finally { await healthRuntime?.dispose?.(); healthRuntime = undefined }
   if (!report.health.generation.available) {
     failures.push(phase)
-    report.health.generation.failure ??= classifyLiveFailure(budget.calls.filter(call => call.phase === phase))
+    report.health.generation.failure ??= phaseFailure()
   }
   const judge = credentials.modelJudgment ? 'judgment' : 'jev'
-  phase = `provider-health:${judge}`
+  enterPhase(`provider-health:${judge}`)
   const input = { signal: controller.signal, state: { status: 'ready' }, questions: { health: { type: 'choice',
     criteria: { ready: 'The synthetic status is ready.', waiting: 'The synthetic status is waiting.' }, instructions: 'Choose the supplied fixed synthetic status.' } } }
   try {
     if (credentials.modelJudgment) {
       const bot = await newBot(join(base, 'health'))
       const result = await bot.judge(input)
+      checkDeadline()
       report.health.judgment = { available: bot.judgmentStatus.provider === 'model' && result.model === modelName && result.answers.health?.choice === 'ready' }
     } else if (offline) { budget.reserve('jev', phase); report.health.jev = { available: true } }
     else {
-      const request = createJevClient({ env, fetchImpl: async (url, options) => {
+      const request = createJevClient({ env, fetchImpl: (url, options) => {
         let call
-        const fetch = createBudgetedFetch({ budget, kind: 'jev', phase: () => phase, signal: controller.signal, onCall: value => { call = value } })
-        const captured = await liveJevResponse(await fetch(url, options), ['health'])
-        Object.assign(call, captured.metadata)
-        return captured.response
+        const fetch = createBudgetedFetch({ budget, kind: 'jev', phase: () => { checkDeadline(); return phase }, signal: controller.signal, onCall: value => { call = value } })
+        // The classifier can return on cancellation before its transport settles.
+        const pending = fetch(url, options).then(response => liveJevResponse(response, ['health'])).then(captured => {
+          Object.assign(call, captured.metadata)
+          return captured.response
+        })
+        usageReports.push(pending)
+        return pending
       } })
       const result = await request(input)
+      checkDeadline()
       report.health.jev = { available: result.answers.health?.type === 'choice' && result.answers.health.choice === 'ready' }
     }
-  } catch (error) { report.health[judge] = { available: false, failure: classifyLiveFailure(budget.calls.filter(call => call.phase === phase), { exhausted: budget.exhausted, deadline: controller.signal.aborted, errorCode: error?.code }) } }
+  } catch (error) { report.health[judge] = { available: false, failure: phaseFailure(error) } }
   if (!report.health[judge].available) {
     failures.push(phase)
-    report.health[judge].failure ??= classifyLiveFailure(budget.calls.filter(call => call.phase === phase))
+    report.health[judge].failure ??= phaseFailure()
   }
-  if (failures.length) { phase = failures[0]; throw Error('Fixed provider health was not established') }
+  if (failures.length) { enterPhase(failures[0]); throw Error('Fixed provider health was not established') }
   mark('provider-health', { generation: true, [judge]: true })
 }
 async function run() {
@@ -223,18 +269,29 @@ async function run() {
   if (evaluation.mode === 'targeted') {
     bot.agentTasks.saveIdentity({ id: 'reporter', name: 'Reporter', avatar: 'book', role: 'Use the report-helper Skill to analyze reports and return RESULT=<number>.' })
   } else {
-    phase = 'install-skill'
+    const verifySetup = target => {
+      assert(verifiedSetup(bot.lastTaskResult?.verification, setupReceipts, target), 'Setup requires verified evidence of the current revision')
+      mark(phase, { verification: 'passed' })
+    }
+    const verifyPackage = async (id, kind) => {
+      const { snapshot, revision } = await catalog.package(id)
+      assert.equal(snapshot.kind, kind)
+      verifySetup({ id, revision })
+    }
+    enterPhase('install-skill')
     await bot.prompt('请安装已准备好的 report-helper Skill。')
-    assert.equal((await catalog.package('report-helper')).snapshot.kind, 'skill'); mark(phase)
-    phase = 'install-mcp'
+    await verifyPackage('report-helper', 'skill')
+    enterPhase('install-mcp')
     await bot.prompt('请安装已准备好的 learning-reports MCP 连接器。')
-    assert.equal((await catalog.package('learning-reports')).snapshot.kind, 'mcp'); mark(phase)
-    phase = 'save-identity'
+    await verifyPackage('learning-reports', 'mcp')
+    enterPhase('save-identity')
     await bot.prompt('创建固化子代理，id 为 reporter，名称 Reporter，头像 book。职责：使用 report-helper Skill 分析指定报告，以 RESULT=<number> 报告结果。')
-    assert.equal(bot.agentTasks.identities().find(identity => identity.id === 'reporter')?.avatar, 'book'); mark(phase)
+    const reporter = bot.agentTasks.identities().find(identity => identity.id === 'reporter')
+    assert.equal(reporter?.avatar, 'book')
+    verifySetup(reporter)
     report.setup.naturalLanguageVerified = !offline
   }
-  phase = 'saved-training'
+  enterPhase('saved-training')
   const training = await delegated(bot, '让固化子代理 reporter 使用 learning-reports 分析 training 报告，并以 RESULT=<number> 返回结果。', 'training', true)
   if (evaluation.mode === 'targeted') { mark(phase, { score: training.score }); await close(bot); return }
   assert.equal(training.task.learning, 'skipped')
@@ -249,36 +306,53 @@ async function run() {
   report.restartExperience = { source: 'host_fixture', entries: ids.length }
   mark(phase, { score: training.score, activeAvatarMetadata: true })
   await close(bot)
-  phase = 'saved-restart'
+  enterPhase('saved-restart')
   bot = await newBot(stateDir, config)
   const beforeRestartRetrieval = retrievals
   const restarted = await delegated(bot, '让固化子代理 reporter 使用 learning-reports 分析 restart 报告，并以 RESULT=<number> 返回结果。', 'restart', true)
   assert(retrievals > beforeRestartRetrieval, 'A restarted saved child must retrieve the full experience fixture')
   mark(phase, { score: restarted.score, experienceReads: retrievals - beforeRestartRetrieval })
   report.taskChecks.at(-1).experienceReads = retrievals - beforeRestartRetrieval
-  phase = 'temporary-child'
+  enterPhase('temporary-child')
   const temporary = await delegated(bot, '请用临时子代理分析 learning-reports 的 temporary 报告，以 RESULT=<number> 返回结果。不要使用或创建固化身份。', 'temporary', false)
   mark(phase, { score: temporary.score })
   await close(bot)
 }
+const execution = run()
+async function cleanup() {
+  const closed = await Promise.allSettled([...bots].map(async bot => bot.close()))
+  // A cancelled probe still owns its runtime. Its result and usage can arrive after abort.
+  await execution.catch(() => {})
+  await Promise.allSettled(usageReports)
+  if (childStore) closed.push(...await Promise.allSettled([Promise.resolve().then(() => childStore.close())]))
+  return !healthRuntime && closed.every(result => result.status === 'fulfilled')
+}
 try {
-  await Promise.race([run(), new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(Error('Live acceptance deadline exceeded')), { once: true }))])
+  await Promise.race([execution, new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(Error('Live acceptance deadline exceeded')), { once: true }))])
+  checkDeadline()
   report.passed = true
 } catch (error) {
   report.passed = false
-  report.failure = { phase, reason: budget.exhausted ? 'request_limit' : controller.signal.aborted ? 'deadline' : 'acceptance_not_proven',
-    ...(report.health?.[phase.split(':')[1]]?.failure ?? classifyLiveFailure(budget.calls.filter(call => call.phase === phase), { exhausted: budget.exhausted, deadline: controller.signal.aborted, errorCode: error?.code })) }
+  const expired = deadlineReached()
+  const healthFailure = expired || budget.exhausted ? undefined : report.health?.[phase.split(':')[1]]?.failure
+  report.failure = { phase, reason: budget.exhausted ? 'request_limit' : expired ? 'deadline' : 'acceptance_not_proven',
+    ...(healthFailure ?? phaseFailure(error)) }
   if (offline) report.failure.fixtureError = String(error.message)
   process.exitCode = 1
 } finally {
+  finishPhase()
   clearTimeout(deadline)
   controller.abort()
-  const closed = await Promise.allSettled([...bots].map(bot => bot.close()))
-  if (childStore) closed.push(...await Promise.allSettled([Promise.resolve().then(() => childStore.close())]))
-  report.cleanupPassed = closed.every(result => result.status === 'fulfilled')
+  // This grace period permits cleanup only, well inside the host's forced removal deadline.
+  let timer
+  try {
+    report.cleanupPassed = await Promise.race([cleanup(), new Promise(resolve => { timer = setTimeout(resolve, 3000, false) })])
+  } finally { clearTimeout(timer) }
   if (!report.cleanupPassed) { report.passed = false; process.exitCode = 1 }
+  finishPhase('cleanup')
   report.completedAt = new Date().toISOString()
   report.externalRequests = offline ? 0 : budget.calls.length
+  report.outputLimitExceededCalls = budget.calls.filter(call => call.outputExceedsLimit).length
   report.truncatedGenerationCalls = budget.calls.filter(call => call.kind === 'generation' && call.stopReason === 'length').length
   report.realModel = !offline && budget.calls.some(call => call.kind === 'generation')
   report.realJev = !offline && budget.calls.some(call => call.kind === 'jev')
@@ -289,4 +363,5 @@ try {
   report.status = !report.functionalPassed ? 'failed' : report.hostValidationRequired ? 'pending_host_validation' : 'passed'
   if (report.hostValidationRequired) report.passed = false
   await writeFile(offline ? join(base, 'report.json') : '/evidence/report.json', JSON.stringify(report, null, 2), { mode: 0o600 })
+  if (!report.cleanupPassed) process.exit(1)
 }

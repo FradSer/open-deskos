@@ -1,9 +1,8 @@
 Feature: Personal Agent owns a bounded plugin runtime
   Scenario: Request a strict schema only for a selected provider and model
     Given the host enables JSON Schema for one model on a supported OpenAI API
-    When Pi selects tools or checks completion
+    When Pi checks completion
     Then Pi requests a closed JSON object with the fields for that operation
-    And tool selection lists only names available for this request
     And a provider cannot change the host schema or the schema for another request
     And the host checks literal citations on both the first reply and the correction
     And the payload keeps existing hooks, tools and inference settings
@@ -33,6 +32,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given a readback confirms the same operation as the result
     When the host requests completion or corrects a malformed reply
     Then the host asks for the minimum evidence that proves the change
+    And both verification requests ask for the exact item ID when the receipt has one
     And a candidate alone cannot establish completion
     And one false quotation still invalidates a check with other correct quotations
 
@@ -205,15 +205,22 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the owner notebook cannot enter a direct bot or room request
     And a running saved child displays its avatar in the conversation
 
+  Scenario: An empty object cannot replace a tool selection
+    Given the provider accepts a completion schema but omits tool names under an array schema
+    When the owner requests a saved item after a previous turn
+    Then the selector requests a tools array through the Alma prompt without a provider schema
+    And the host accepts only an explicit empty tools array as a decision to select no tools
+    And a missing tools field cannot authorize a write or a second request
+
   Scenario: Inspect tool selection without executing an owner request
     Given a synthetic case and the installed capability catalog
     When the operator selects a live tool check
     Then Pi uses the configured model for one private analysis per case
-    And direct analysis and the resident request the same schema for an enabled model
+    And the standalone and resident selectors keep the native Pi request when completion uses a schema
     And the report contains only installed names and bounded metadata
     And the runner accepts a valid empty selection and rejects an unavailable analysis
     And a nonempty list without a tool name cannot become a valid empty selection
-    And the report distinguishes an unavailable decision from unknown names and records the requested schema
+    And the report distinguishes an unavailable decision from unknown names
     And it never dispatches a tool or starts a conversation
     And plan inspection and invalid case IDs require no credentials or inference
 
@@ -258,6 +265,18 @@ Feature: Personal Agent owns a bounded plugin runtime
     And a stale, failed, or truncated receipt cannot verify setup
     And a citation for another inventory entry cannot verify the requested item
     And changing the verifier instructions does not change how the runner identifies its receipts
+
+  Scenario: A setup citation identifies the item that changed
+    Given a receipt has a header and a JSON result for the current package or identity
+    When the verifier quotes only the header, a field name or a value shared by several entries
+    Then the live worker rejects the setup verdict
+    And a quotation of the requested ID or its distinct revision can verify the matching entry
+
+  Scenario: Stop the Docker client before a late container can start
+    Given the live Docker client is waiting for its image
+    When the host reaches the cleanup deadline before Docker creates the container
+    Then the host stops the client and requests removal by the original container name
+    And no worker starts after cleanup
 
   Scenario: Targeted verification has a fixed and limited scope
     Given targeted saved-report verification or the task-evaluation compatibility option
@@ -751,3 +770,16 @@ Feature: Personal Agent owns a bounded plugin runtime
     When cleanup cannot finish within its separate time limit
     Then the runner reports failed cleanup and exits with an error
     And it does not extend the inference deadline or request budget
+
+  Scenario: A response arrives after the deadline before the timer can run
+    Given a health check has a fixed deadline and a valid provider response
+    When the response completes after the deadline but before the timer callback runs
+    Then the active phase fails for exceeding its deadline
+    And no later request starts or counts toward the request limit
+    And cleanup can finish without turning the late response into a pass
+
+  Scenario: A transient provider error arrives after the deadline
+    Given a judgment response has an HTTP 503 status
+    When the response arrives after the deadline but before the timer callback runs
+    Then the report preserves the HTTP status and classifies the deadline as a resource limit
+    And the failed request cannot authorize a retry

@@ -133,6 +133,7 @@ test('completion and format repair prefer direct evidence and reject a redundant
   for (const prompt of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts),
     pluginFormatCorrection(new AgentValidationError('citation'), receipts)]) {
     assert.match(prompt, /direct result or a matching readback/)
+    assert.match(prompt, /quote the exact item ID/i)
     assert.match(prompt, /candidate alone/i)
     assert.doesNotMatch(prompt, /private-/)
   }

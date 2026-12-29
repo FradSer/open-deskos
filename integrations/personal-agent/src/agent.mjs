@@ -486,8 +486,7 @@ export async function createPersonalAgent(config, { createSession = createDurabl
     signal?.throwIfAborted()
     if (model && (session.model?.provider !== model.provider || session.model?.id !== model.id)) await session.setModel(model)
     const selector = config.childAgent ? undefined : createToolSelector({
-      models: modelRuntime, schemaModel: env.ODK_PI_JSON_SCHEMA_MODEL,
-      model: () => session.model ?? model, getThinkingLevel: () => session.getThinkingLevel?.(),
+      models: modelRuntime, model: () => session.model ?? model, getThinkingLevel: () => session.getThinkingLevel?.(),
     })
     await session.setActiveToolsByName(baseTools)
     signal?.throwIfAborted()

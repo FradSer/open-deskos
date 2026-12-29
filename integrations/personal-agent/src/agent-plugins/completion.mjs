@@ -14,7 +14,7 @@ export const completionResponse = { name: 'completion', schema: responseObject({
 }) }
 
 const citationBoundary = 'Never quote headers or the top-level answer. You may quote the text of a verified child_result receipt.'
-const changeEvidence = 'For a change cite its direct result or a matching readback. A candidate alone proves no change. Add a receipt only for another required fact.'
+const changeEvidence = 'For a change cite its direct result or a matching readback. Quote the exact item ID if present. A candidate alone proves no change. Add a receipt only for another required fact.'
 const VALIDATION_CORRECTIONS = Object.freeze({
   schema: 'Use exactly status, summary, and checks. Overall status must be passed or needs_review. Supply a nonempty summary and one to 32 checks.',
   check_schema: 'Every check must contain a nonempty requirement, a valid scope, status passed or needs_review, and an evidence array. Use no extra fields.',

@@ -342,24 +342,19 @@ test('the catalog names ROUTINE without authorizing tools by a keyword', async t
   assert.deepEqual(callable[0], [])
 })
 
-test('standalone tool selection uses the same opt-in schema as a resident', async () => {
-  const models = offlineRuntime(() => assistant('{"tools":[]}'))
+test('a follow-up read keeps its selection without constraining the provider response', async () => {
+  let requests = 0, payload
+  const models = offlineRuntime(() => assistant('{"tools":["intent_list"]}'))
   const stream = models.streamSimple
-  let payload
   models.streamSimple = (model, context, options) => {
+    requests++
     payload = options.onPayload?.({ model: model.id }, model)
     return stream(model, context)
   }
-  const select = createToolSelector({ models, model: () => fixtureModel, schemaModel: fixtureModel.provider + '/' + fixtureModel.id })
-  const decision = await select({ text: 'Say hello', tools: [], references: {}, history: [] })
-  assert.deepEqual(decision.tools, [])
-  assert.equal((await payload)?.text?.format?.name, 'tool_selection')
-  assert.ok(!('enum' in (await payload).text.format.schema.properties.tools.items))
-  for (const names of [['read', 'skill_read'], ['history_search']]) {
-    const tools = names.map(name => ({ name, description: 'private-description' }))
-    await select({ text: 'Show the status', tools, history: [], references: {} })
-    const schema = (await payload).text.format.schema
-    assert.deepEqual(schema.properties.tools.items.enum, names)
-    assert.doesNotMatch(JSON.stringify(schema), /private-description/)
-  }
+  const select = createToolSelector({ models, model: () => fixtureModel })
+  const decision = await select({ text: 'When will you remind me?', tools: [{ name: 'intent_list', description: 'Read reminders' }],
+    references: {}, history: [{ role: 'user', text: 'Remind me to water the plant.' }] })
+  assert.equal(requests, 1)
+  assert.equal((await payload)?.text?.format, undefined)
+  assert.deepEqual(decision.tools, ['intent_list'])
 })

@@ -81,14 +81,62 @@ export function createLivePlan({ maxRequests = agentLivePlan.maxRequests, deadli
 
 /** A single unknown or rejected request does not establish persistent external failure. */
 export function classifyLiveFailure(calls, { exhausted = false, deadline = false, errorCode } = {}) {
-  const call = calls.at(-1)
+  // A parent can still answer after its child verifier stopped. Keep the failed
+  // operation, but never treat an earlier call as eligible for a fresh attempt.
+  const last = calls.at(-1)
+  const call = calls.findLast(entry => entry.httpStatus >= 400 || entry.transportFailure
+    || ['length', 'aborted', 'error'].includes(entry.stopReason)) ?? last
   const category = exhausted || deadline || ['length', 'aborted'].includes(call?.stopReason) ? 'resource'
     : ['EACCES', 'EPERM'].includes(errorCode) ? 'permission'
       : ['ENOENT', 'ENOTDIR', 'EINVAL', 'ERR_MODULE_NOT_FOUND'].includes(errorCode) ? 'configuration'
         : [401, 403].includes(call?.httpStatus) ? 'authorization'
     : [429, 502, 503, 504].includes(call?.httpStatus) || call?.transportFailure ? 'external_transient'
       : call?.httpStatus >= 400 ? 'provider_rejected' : call?.stopReason === 'error' ? 'provider_response' : 'quality'
-  return { category, ...(call ? { provider: call.kind, operation: call.phase } : {}), retryEligible: category === 'external_transient', externalBlocked: false }
+  return { category, ...(call ? { provider: call.kind, operation: call.phase } : {}), retryEligible: call === last && category === 'external_transient', externalBlocked: false }
+}
+
+// Completion has already validated the literal citations. Match their tool
+// results to the exact version that the host read back, regardless of wording.
+export function verifiedSetup(verification, receipts, { id, revision }) {
+  if (verification?.status !== 'passed' || !id || !revision) return false
+  const cited = verification.checks.filter(check => check.status === 'passed' && check.scope === 'completion')
+    .flatMap(check => check.evidence)
+  const matches = entry => entry?.id === id && entry.revision === revision
+  const prefix = 'Tool output:\n'
+  return cited.some(citation => {
+    const receipt = receipts.find(item => item.id === citation.id)
+    if (receipt?.status !== 'succeeded' || receipt.truncated || receipt.admissionOnly
+      || !receipt.text.startsWith(prefix) || !receipt.text.includes(citation.quote)) return false
+    const readback = entries => {
+      const entry = entries.find(matches)
+      if (!entry || entries.some(other => other !== entry && JSON.stringify(other).includes(citation.quote))) return false
+      // A literal match for a header or a shared key proves nothing about the
+      // entry. Check the span of the ID or a distinct revision prefix.
+      const item = JSON.stringify(entry)
+      const offset = receipt.text.indexOf(item)
+      const start = receipt.text.indexOf(citation.quote)
+      const covers = (field, value) => {
+        const prefix = '"' + field + '":"'
+        const position = item.indexOf(prefix + value)
+        const from = offset + position + prefix.length
+        return position >= 0 && start <= from && start + citation.quote.length >= from + value.length
+      }
+      return offset >= 0 && (covers('id', id) || covers('revision', revision.slice(0, 12)))
+    }
+    try {
+      const output = JSON.parse(receipt.text.slice(prefix.length))
+      switch (receipt.tool) {
+        case 'agent_package_install':
+        case 'agent_skill_read':
+        case 'agent_mcp_tools': return readback([output.value])
+        case 'agent_packages_list': return readback(output.value.entries)
+        case 'agent_identity_save':
+        case 'agent_identity_read': return readback([output])
+        case 'agent_identity_list': return readback(output)
+        default: return false
+      }
+    } catch { return false }
+  })
 }
 
 /** Only a successful, complete entry can establish actual memory retrieval. */
@@ -146,33 +194,50 @@ export function checkedLivePayload(previous) {
   }
 }
 
+function liveResponseSchema(payload) {
+  const schema = payload.response_format?.type === 'json_schema' ? payload.response_format.json_schema
+    : payload.text?.format?.type === 'json_schema' ? payload.text.format : undefined
+  if (schema?.strict === true && schema.name === 'completion') return schema.name
+}
+
 function validateGenerationOutput(body, limit) {
   try {
     const payload = JSON.parse(body)
-    const limits = ['max_tokens', 'max_output_tokens', 'max_completion_tokens'].filter(key => Object.hasOwn(payload, key)).map(key => payload[key])
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIVE_OUTPUT_TOKENS || !limits.length
-      || limits.some(value => !Number.isSafeInteger(value) || value < 1 || value > limit)
+    const fields = ['max_tokens', 'max_output_tokens', 'max_completion_tokens'].filter(key => Object.hasOwn(payload, key))
+    const outputLimitField = fields[0], outputLimit = payload[outputLimitField]
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIVE_OUTPUT_TOKENS || fields.length !== 1
+      || !Number.isSafeInteger(outputLimit) || outputLimit < 1 || outputLimit > limit
       || (payload.n !== undefined && payload.n !== 1)) throw Error()
-    return payload
+    const effort = payload.reasoning_effort ?? payload.reasoning?.effort
+    const metadata = { outputLimitField, outputLimit }
+    const schema = liveResponseSchema(payload)
+    if (schema) metadata.jsonSchema = schema
+    if (['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort)) metadata.reasoningEffort = effort
+    return { payload, metadata }
   } catch { throw Error('Invalid live generation output limit') }
 }
 
 export function createBudgetedFetch({ budget, kind, phase, signal, modelId = undefined, maxOutputTokens, fetchImpl = fetch, onCall = () => {} }) {
   return async (input, options = {}) => {
-    signal?.throwIfAborted()
+    const requestSignal = options.signal ?? (input instanceof Request ? input.signal : undefined)
+    const activeSignal = signal && requestSignal ? AbortSignal.any([signal, requestSignal]) : signal ?? requestSignal
+    activeSignal?.throwIfAborted()
     const current = phase()
+    let requested
     if (kind === 'generation' && maxOutputTokens !== undefined) {
-      const body = validateGenerationOutput(options.body, maxOutputTokens)
+      const { payload: body, metadata } = validateGenerationOutput(options.body, maxOutputTokens)
+      requested = metadata
       if (modelId !== undefined && body.model !== modelId) throw Error('Live generation changed its selected model')
       if (current.startsWith('provider-health:') && [body.tools, body.functions].some(value =>
         value !== undefined && (!Array.isArray(value) || value.length))) throw Error('Health probes cannot use tools')
     }
     const call = budget.reserve(kind, current), started = performance.now()
+    if (requested) Object.assign(call, requested)
     onCall(call)
-    const activeSignal = signal && options.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options.signal
     try {
       const response = await fetchImpl(input, { ...options, signal: activeSignal, redirect: 'error' })
       call.httpStatus = response.status
+      if (kind === 'generation') call.headersMs = Math.round(performance.now() - started)
       return response
     } catch (error) {
       call.failed = true
@@ -180,13 +245,14 @@ export function createBudgetedFetch({ budget, kind, phase, signal, modelId = und
       if (['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(code) && !activeSignal?.aborted) call.transportFailure = code
       throw error
     }
-    finally { call.elapsedMs = Math.round(performance.now() - started) }
+    finally { if (call.failed || kind !== 'generation') call.elapsedMs = Math.round(performance.now() - started) }
   }
 }
 
 /** Retain usage metadata without retaining generated content. */
 export function recordLiveGenerationUsage(call, message) {
   if (!call) return
+  if (Array.isArray(message.content)) call.hasText = message.content.some(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim())
   if (['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred'].includes(message.stopReason)) call.stopReason = message.stopReason
   for (const key of ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite']) {
     const count = message.usage?.[key]
@@ -195,6 +261,13 @@ export function recordLiveGenerationUsage(call, message) {
   // Pi excludes cache hits and writes from input. Missing components leave the total unknown.
   const prompt = call.inputTokens + call.cacheReadTokens + call.cacheWriteTokens
   if (Number.isSafeInteger(prompt)) call.promptTokens = prompt
+  if (call.outputLimit !== undefined && call.outputTokens !== undefined) {
+    call.outputExceedsLimit = call.outputTokens > call.outputLimit
+    // Pi also reports zero when the provider omits the reasoning count.
+    if (call.reasoningTokens > 0 && call.reasoningTokens <= call.outputTokens) {
+      call.nonReasoningTokens = call.outputTokens - call.reasoningTokens
+    }
+  }
 }
 
 /** One new handle or one exact continuation is a fresh host admission. */

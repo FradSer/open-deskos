@@ -5,7 +5,6 @@ import { ALWAYS_ACTIVE_TOOL_KEYS, expandActiveToolCompanions } from './alma/acti
 import { capAnalysis, excerptText, gateChosenTools, PRE_TURN_ANALYSIS_TIMEOUT_MS } from './alma/pre-turn.mjs'
 import { buildToolAnalysisSystemPrompt, buildToolAnalysisUserPrompt, normalizePicks, parseToolAnalysisPayload, TOOL_ANALYSIS_TIMEOUT_MS, toolPicksOrFallback } from './alma/tool-analysis.mjs'
 import { runPrivateTask } from './durable-private-task.mjs'
-import { responseObject, withResponseSchema } from './durable-model.mjs'
 import { availableInChat } from './proactive-tools.mjs'
 
 /** References aid interpretation; handlers still resolve the current owner state. */
@@ -90,14 +89,9 @@ export function guardTurnTools(tools, getSelected, getTurn = () => 0, {
   } }))
 }
 
-export function createToolSelector({ models, model, getThinkingLevel = undefined, schemaModel = undefined }) {
+export function createToolSelector({ models, model, getThinkingLevel = undefined }) {
   return ({ text, tools, history, references, signal, timeoutMs = TOOL_ANALYSIS_TIMEOUT_MS }) => runPrivateTask({
-    name: 'odk.tool-analysis', signal,
-    models: withResponseSchema(models, schemaModel, {
-      name: 'tool_selection', schema: responseObject({ tools: { type: 'array',
-        items: { type: 'string', ...(tools.length && { enum: tools.map(tool => tool.name) }) },
-      } }),
-    }),
+    name: 'odk.tool-analysis', signal, models,
   }, (active, runtime) => capAnalysis(async (_live, requestSignal) => {
     const context = history.slice()
     if (Object.keys(references).length) context.push({ role: 'reference', text: JSON.stringify(references) })

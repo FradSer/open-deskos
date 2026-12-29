@@ -18,6 +18,7 @@ if (!options.live) {
   const { fileURLToPath } = await import('node:url')
   let relay
   try {
+    const { useResponseSchema } = await import('../src/durable-model.mjs')
     const pluginTimeoutMs = generationDeadlineMs(process.env.ODK_AGENT_PLUGIN_TIMEOUT_MS)
     const analysisTimeoutMs = toolAnalysisDeadlineMs(process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS)
     const image = process.env.ODK_AGENT_LIVE_IMAGE ?? 'node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e'
@@ -71,6 +72,7 @@ if (!options.live) {
     }
     const fingerprints = await fingerprint()
     const envelope = { provider, providerConfig, model, thinkingLevel, pricingKnown, jevKey, modelJudgment, plan, pluginTimeoutMs, analysisTimeoutMs, fingerprints, evaluation: selection, hostValidationRequired: true, transport: relay ? 'private_host_relay' : 'direct',
+      jsonSchema: useResponseSchema(model, process.env.ODK_PI_JSON_SCHEMA_MODEL),
       candidate: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim() }
     const container = `odk-agent-live-${process.pid}-${createHash('sha256').update(output).digest('hex').slice(0, 12)}`
     console.log(JSON.stringify({ evidence: output, container, maxRequests: plan.maxRequests, maxOutputTokens: plan.maxOutputTokens, deadlineMs: plan.deadlineMs, transport: envelope.transport }))
@@ -85,6 +87,9 @@ if (!options.live) {
     let forcedCleanup = false
     const timer = setTimeout(() => {
       forcedCleanup = true
+      // During an image pull there is no container to remove yet. Stop the
+      // client first so it cannot create a worker after this cleanup.
+      child.kill('SIGKILL')
       const cleanup = spawn('docker', ['rm', '--force', container], { stdio: 'ignore', timeout: 10000 })
       cleanup.once('error', () => {})
     }, plan.deadlineMs + 30000)

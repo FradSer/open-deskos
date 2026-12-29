@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { agentLivePlan, createLivePlan, parseLiveOptions, classifyLiveFailure, fullExperienceReceipt, capLiveModelOutput, recordLiveGenerationUsage, selectLiveChildAdmission, assertLiveChildTurn, createLiveRequestBudget, createBudgetedFetch, finalizeAgentAcceptance, finalizeAgentAcceptanceFile } from './helpers/agent-live-contract.mjs'
+import { agentLivePlan, createLivePlan, parseLiveOptions, classifyLiveFailure, verifiedSetup, fullExperienceReceipt, capLiveModelOutput, recordLiveGenerationUsage, selectLiveChildAdmission, assertLiveChildTurn, createLiveRequestBudget, createBudgetedFetch, finalizeAgentAcceptance, finalizeAgentAcceptanceFile } from './helpers/agent-live-contract.mjs'
 import { reportData, reportScore } from './fixtures/agent-learning-reports.mjs'
 
 test('synthetic report grading is independent of assistant claims and keeps the restart procedure hidden', () => {
@@ -88,19 +88,82 @@ test('actual HTTP dispatch shares the limit, refuses redirects and preserves fai
   assert.equal(budget.calls[0].failed, true)
 })
 
+test('aborted live requests preserve the budget until HTTP dispatch', async () => {
+  const url = 'https://example.invalid'
+  const runner = new AbortController(), model = new AbortController()
+  const budget = createLiveRequestBudget(1)
+  let dispatched = 0
+  const request = createBudgetedFetch({ budget, kind: 'generation', phase: () => 'fixture', signal: runner.signal,
+    fetchImpl: async (_input, { signal }) => {
+      dispatched++
+      model.abort()
+      signal.throwIfAborted()
+      return new Response('{}')
+    } })
+  const cancelled = new Request(url, { signal: AbortSignal.abort() })
+  await assert.rejects(request(cancelled), { name: 'AbortError' })
+  await assert.rejects(request(url, { signal: AbortSignal.abort() }), { name: 'AbortError' })
+  assert.equal(dispatched, 0)
+  assert.equal(budget.calls.length, 0)
+  await assert.rejects(request(new Request(url, { signal: model.signal })), { name: 'AbortError' })
+  runner.abort()
+  await assert.rejects(request(url), { name: 'AbortError' })
+  assert.equal(dispatched, 1)
+  assert.equal(budget.calls.length, 1)
+  assert.equal(budget.calls[0].failed, true)
+})
+
 test('generation transport refuses unbounded or overridden output limits before HTTP dispatch', async () => {
   const budget = createLiveRequestBudget(2)
   let dispatched = 0
   const request = createBudgetedFetch({ budget, kind: 'generation', phase: () => 'fixture', maxOutputTokens: 2048,
     fetchImpl: async () => { dispatched++; return new Response('{}') } })
   for (const payload of [{ max_tokens: 4096 }, { max_tokens: 2048, max_output_tokens: 4096 }, {}, { max_tokens: 0 },
-    { max_tokens: '2048' }, { max_tokens: 2048, n: 2 }]) {
+    { max_tokens: '2048' }, { max_tokens: 2048, n: 2 }, { max_tokens: 32, max_completion_tokens: 64 }]) {
     await assert.rejects(request('https://example.invalid', { body: JSON.stringify(payload) }), /output limit/)
   }
   assert.equal(dispatched, 0)
   assert.equal(budget.calls.length, 0)
   await request('https://example.invalid', { body: JSON.stringify({ max_tokens: 2048 }) })
   assert.equal(dispatched, 1)
+})
+
+test('output accounting uses the actual request and separates excess usage from truncation', async () => {
+  const budget = createLiveRequestBudget(4)
+  const request = createBudgetedFetch({ budget, kind: 'generation', phase: () => 'fixture', maxOutputTokens: 2048,
+    fetchImpl: async () => new Response('{}') })
+  for (const [field, settings, effort, reasoning, other] of [
+    ['max_completion_tokens', { reasoning_effort: 'low' }, 'low', 34, 96],
+    ['max_output_tokens', { reasoning: { effort: 'none' } }, 'none', 131, undefined],
+    ['max_tokens', { reasoning_effort: 'private' }, undefined, undefined, undefined],
+    ['max_tokens', {}, undefined, 0, undefined],
+  ]) {
+    await request('https://example.invalid', { body: JSON.stringify({ [field]: 96, ...settings, input: 'private' }) })
+    const call = budget.calls.at(-1)
+    recordLiveGenerationUsage(call, { stopReason: 'stop', usage: { output: 130, reasoning }, content: 'private' })
+    assert.equal(call.outputLimitField, field)
+    assert.equal(call.outputLimit, 96)
+    assert.equal(call.reasoningEffort, effort)
+    assert.equal(call.outputExceedsLimit, true)
+    assert.equal(call.nonReasoningTokens, other)
+    assert.equal(call.stopReason, 'stop')
+    assert.doesNotMatch(JSON.stringify(call), /private/)
+  }
+})
+
+test('live accounting identifies only requested strict schemas without retaining the body', async () => {
+  const budget = createLiveRequestBudget(4)
+  const request = createBudgetedFetch({ budget, kind: 'generation', phase: () => 'fixture', maxOutputTokens: 2048,
+    fetchImpl: async () => new Response('{}') })
+  const format = { type: 'json_schema', strict: true, schema: { description: 'private schema' } }
+  for (const params of [
+    { text: { format: { ...format, name: 'completion' } } },
+    { response_format: { type: 'json_schema', json_schema: { ...format, name: 'completion' } } },
+    { text: { format: { ...format, name: 'private name' } } },
+    { text: { format: { ...format, name: 'completion', strict: false } } },
+  ]) await request('https://example.invalid', { body: JSON.stringify({ max_tokens: 96, ...params }) })
+  assert.deepEqual(budget.calls.map(call => call.jsonSchema), ['completion', 'completion', undefined, undefined])
+  assert.doesNotMatch(JSON.stringify(budget.calls), /private/)
 })
 
 test('generation usage records reported reasoning only and excludes message content', () => {
@@ -218,9 +281,13 @@ async function offlineReport(t, plan = agentLivePlan, extra = {}, preload = unde
   return { report, code, diagnostics }
 }
 
-test('the counted live client masks synthetic input and sets the resident identity', { timeout: 15000 }, async t => {
-  // Keep the SDK and its request budget. Replace only container paths, input and transport.
-  const preload = `
+// Keep the SDK and its request budget. Replace only container paths, input and transport.
+const healthCredentials = {
+  offlineFixture: false, jevKey: 'offline-only', model: { id: 'fixture', name: 'Fixture', reasoning: false,
+    input: ['text'], contextWindow: 32768, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+  providerConfig: { api: 'openai-completions', apiKey: 'offline-only', baseUrl: 'https://example.invalid/v1' },
+}
+const healthSetup = `
     import { registerHooks } from 'node:module'
     registerHooks({ load(url, context, next) {
       const result = next(url, context)
@@ -230,6 +297,45 @@ test('the counted live client masks synthetic input and sets the resident identi
         .replace('Reply READY', 'fixture@example.invalid Reply READY')
       return { ...result, source }
     } })
+`
+
+for (const stage of ['generation', 'jev', 'stuck']) test(`provider-health drains cancelled requests before exit (${stage})`, { timeout: 15000 }, async t => {
+  const jev = stage === 'jev'
+  const stuck = stage === 'stuck'
+  const plan = createLivePlan({ mode: 'targeted', scenario: 'provider-health', deadlineMs: 1000 })
+  const preload = healthSetup + `
+    globalThis.fetch = async (_url, { signal, body }) => {
+      if (${jev} && !JSON.parse(body).questions?.health) {
+        const chunk = { choices: [{ index: 0, delta: { content: 'READY' }, finish_reason: 'stop' }] }
+        return new Response('data: ' + JSON.stringify(chunk) + '\\n\\ndata: [DONE]\\n\\n', { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      await new Promise(resolve => signal.addEventListener('abort', () => {
+        if (!${stuck}) setTimeout(resolve, 60)
+      }, { once: true }))
+      signal.throwIfAborted()
+    }
+  `
+  const { report, code } = await offlineReport(t, plan, healthCredentials, preload)
+  assert.equal(code, 1)
+  assert.equal(report.passed, false)
+  assert.equal(report.failure.reason, 'deadline')
+  assert.equal(report.failure.phase, jev ? 'provider-health:jev' : 'provider-health:generation')
+  assert.equal(report.limits.deadlineMs, 1000)
+  assert.equal(report.limits.maxRequests, 2)
+  assert.deepEqual(report.calls.map(call => call.kind), jev ? ['generation', 'jev'] : ['generation'])
+  assert.equal(report.cleanupPassed, !stuck)
+  if (!stuck) {
+    assert.equal(report.calls.at(-1).failed, true)
+    assert.equal(report.calls[0].stopReason, jev ? 'stop' : 'aborted')
+    assert(report.calls.at(-1).elapsedMs >= 50)
+    assert(report.phaseDurationsMs.cleanup >= 50)
+    assert.equal(report.health.generation.available, jev)
+    assert.equal(report.health.jev?.available, jev ? false : undefined)
+  }
+})
+
+test('the counted live client masks synthetic input and sets the resident identity', { timeout: 15000 }, async t => {
+  const preload = healthSetup + `
     globalThis.fetch = async (url, options) => {
       if (JSON.parse(options.body).questions?.health) return Response.json({ model: 'jev-latest', answers: {
         health: { type: 'choice', choice: 'ready', confidence: 1, probabilities: { ready: 1, waiting: 0 } } } })
@@ -242,16 +348,16 @@ test('the counted live client masks synthetic input and sets the resident identi
     }
   `
   const plan = createLivePlan({ mode: 'targeted', scenario: 'provider-health', maxRequests: 2 })
-  const credentials = {
-    offlineFixture: false, jevKey: 'offline-only', model: { id: 'fixture', name: 'Fixture', reasoning: false,
-      input: ['text'], contextWindow: 32768, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
-    providerConfig: { api: 'openai-completions', apiKey: 'offline-only', baseUrl: 'https://example.invalid/v1' },
-  }
-  const { report, code } = await offlineReport(t, plan, credentials, preload)
+  const { report, code } = await offlineReport(t, plan, healthCredentials, preload)
   assert.deepEqual(report.calls.map(call => [call.kind, call.httpStatus]), [['generation', 200], ['jev', 200]])
+  assert(report.calls[0].elapsedMs >= report.calls[0].headersMs)
+  assert.equal(report.calls[0].outputLimit, 2048)
+  assert.equal(report.outputLimitExceededCalls, 0)
+  assert(report.phaseDurationsMs['provider-health:generation'] >= report.calls[0].elapsedMs)
+  assert(report.phaseDurationsMs.cleanup >= 0)
   assert.equal(code, 0)
   assert.doesNotMatch(JSON.stringify(report), /fixture@example|_EMAIL_|offline-only/)
-  const wrong = await offlineReport(t, plan, credentials, preload
+  const wrong = await offlineReport(t, plan, healthCredentials, preload
     .replace("content: 'READY'", "content: 'NOT READY'")
     .replace("choice: 'ready'", "choice: 'waiting'").replace('ready: 1, waiting: 0', 'ready: 0, waiting: 1'))
   assert.equal(wrong.code, 1)
@@ -260,7 +366,7 @@ test('the counted live client masks synthetic input and sets the resident identi
   assert.equal(wrong.report.calls.length, 2)
   for (const samplingParams of [{ model: 'other/route' }, { tools: [{ type: 'function', function: { name: 'unexpected' } }] }]) {
     const altered = await offlineReport(t, plan, {
-      ...credentials, thinkingLevel: 'low', model: { ...credentials.model, reasoning: true, samplingParamsByThinkingLevel: { low: samplingParams } },
+      ...healthCredentials, thinkingLevel: 'low', model: { ...healthCredentials.model, reasoning: true, samplingParamsByThinkingLevel: { low: samplingParams } },
     }, preload)
     assert.equal(altered.code, 1)
     assert.equal(altered.report.health.generation.available, false)
@@ -281,6 +387,15 @@ for (const resources of ['default', 'explicit']) test(`the delivery core runner 
   assert.equal(report.passed, false, 'a container cannot approve its own source validation')
   assert.equal(report.functionalPassed, true)
   const restart = report.taskChecks.find(check => check.phase === 'saved-restart')
+  assert.ok(report.pluginChecks.length > 0)
+  for (const check of report.pluginChecks) {
+    const call = report.calls[check.request - 1]
+    assert.equal(call?.phase, check.phase)
+    assert.equal(call.hasText, true)
+    assert.equal(typeof call.formatCorrection, 'boolean')
+    const reportPhase = report.taskChecks.some(task => task.phase === check.phase)
+    assert.equal(check.answerMarkerStatus, reportPhase ? 'valid' : undefined)
+  }
   for (const task of report.taskChecks) {
     assert.equal(task.parentVerification, 'passed')
     assert.equal(task.parentScore?.passed, true)
@@ -314,6 +429,107 @@ for (const resources of ['default', 'explicit']) test(`the delivery core runner 
   assert.deepEqual(report.restartExperience, { source: 'host_fixture', entries: 1 })
 })
 
+test('setup citations distinguish the requested entry from headers, keys and shared values', () => {
+  const target = { id: 'reporter', revision: 'a'.repeat(64), name: 'Shared' }
+  const other = { id: 'second-reporter', revision: 'b'.repeat(64), name: 'Shared' }
+  const receipt = { id: 'tool-1', status: 'succeeded', truncated: false }
+  const verify = (tool, output, quote) => verifiedSetup({
+    status: 'passed', checks: [{ scope: 'completion', status: 'passed', evidence: [{ id: receipt.id, quote }] }],
+  }, [{ ...receipt, tool, text: 'Tool output:\n' + JSON.stringify(output) }], target)
+  for (const [tool, output] of [
+    ['agent_package_install', { value: target }], ['agent_packages_list', { value: { entries: [target] } }],
+    ['agent_skill_read', { value: target }], ['agent_mcp_tools', { value: target }],
+    ['agent_identity_save', target], ['agent_identity_read', target], ['agent_identity_list', [other, target]],
+  ]) {
+    for (const quote of ['Tool output:', '"revision"', '"id"', '{"value":', 'Shared', other.id, '"id":"second-reporter"']) {
+      assert.equal(verify(tool, output, quote), false, tool + ' ' + quote)
+    }
+    for (const quote of [target.revision.slice(0, 12), '"id":"reporter"', JSON.stringify(output)]) {
+      assert.equal(verify(tool, output, quote), true, tool + ' ' + quote)
+    }
+  }
+  const ambiguous = [{ ...other, role: target.id }, target]
+  assert.equal(verify('agent_identity_list', ambiguous, target.id), false)
+  assert.equal(verify('agent_identity_list', ambiguous, '"id":"reporter"'), true)
+})
+
+test('setup accepts only a cited operation or readback for the active revision', () => {
+  const target = { id: 'fixture', revision: 'a'.repeat(64) }
+  const other = { id: 'other', revision: 'b'.repeat(64) }
+  const receipt = { id: 'tool-1', status: 'succeeded', truncated: false }
+  const passed = { status: 'passed', checks: [{ scope: 'completion', status: 'passed', evidence: [{ id: receipt.id, quote: target.id }] }] }
+  for (const [tool, output] of [
+    ['agent_package_install', { value: target }], ['agent_packages_list', { value: { entries: [other, target] } }],
+    ['agent_skill_read', { value: target }], ['agent_mcp_tools', { value: target }],
+    ['agent_identity_save', target], ['agent_identity_read', target], ['agent_identity_list', [other, target]],
+  ]) {
+    const source = { ...receipt, tool, text: 'Tool output:\n' + JSON.stringify(output) }
+    assert.equal(verifiedSetup(passed, [source], target), true, tool)
+    if (tool.endsWith('_list')) {
+      const wrong = structuredClone(passed)
+      wrong.checks[0].evidence[0].quote = other.revision
+      assert.equal(verifiedSetup(wrong, [source], target), false, tool)
+    }
+    for (const patch of [{ status: 'failed' }, { truncated: true }, { id: 'tool-2' }, { admissionOnly: true }, { text: 'invalid' }]) {
+      assert.equal(verifiedSetup(passed, [{ ...source, ...patch }], target), false, tool)
+    }
+    assert.equal(verifiedSetup(passed, [source], { ...target, revision: other.revision }), false)
+    assert.equal(verifiedSetup(passed, [source], { ...target, id: other.id }), false)
+    assert.equal(verifiedSetup({ ...passed, status: 'needs_review' }, [source], target), false)
+  }
+})
+
+for (const mode of ['candidate', 'admission']) test(`setup rejects a passed ${mode} verdict for an installed connector`, { timeout: 60000 }, async t => {
+  const preload = `
+    import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context)
+      const fixture = url.endsWith('/helpers/agent-live-offline.mjs')
+      if (!fixture && !url.endsWith('/agent-plugins/completion.mjs')) return result
+      // Change the verifier wording but keep its input framing and the scripted provider in sync.
+      let source = result.source.toString().replace('Check the current Personal Agent task after', 'Review the assignment after')
+      if (fixture) source = source.replace('const source = handoff', \`const source = phase() === 'install-mcp'
+        ? input.receipts.find(receipt => receipt.tool === '${mode === 'candidate' ? 'agent_package_candidate' : 'agent_package_install'}')
+        : handoff\`).replace('scope: computed ?', "scope: phase() === 'install-mcp' ? '${mode === 'candidate' ? 'completion' : 'admission'}' : computed ?")
+      return { ...result, source }
+    } })
+  `
+  const { report, code } = await offlineReport(t, agentLivePlan, {}, preload)
+  const check = report.pluginChecks.find(item => item.phase === 'install-mcp')
+  assert.equal(check.validation, 'valid')
+  assert.equal(check.status, 'passed')
+  assert.equal(check.checks[0].scope, mode === 'candidate' ? 'completion' : 'admission')
+  assert.equal(code, 1)
+  assert.equal(report.failure.phase, 'install-mcp')
+  assert.equal(report.functionalPassed, false)
+  assert.equal(report.cleanupPassed, true)
+  assert.deepEqual(report.scenarios.map(row => row.name), ['install-skill'])
+})
+
+test('the runner rejects an installed connector with an aborted completion check', { timeout: 60000 }, async t => {
+  const preload = `
+    import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context)
+      if (!url.endsWith('/helpers/agent-live-offline.mjs')) return result
+      const source = result.source.toString().replace('const input = parsePluginInput',
+        "if (phase() === 'install-mcp') return assistant('', 'aborted'); const input = parsePluginInput")
+      return { ...result, source }
+    } })
+  `
+  const { report, code } = await offlineReport(t, agentLivePlan, {}, preload)
+  assert.equal(code, 1)
+  assert.equal(report.functionalPassed, false)
+  assert.equal(report.failure.phase, 'install-mcp')
+  assert.equal(report.calls.at(-1).stopReason, 'aborted')
+  assert.equal(report.calls.at(-1).phase, 'install-mcp')
+  assert.equal(report.calls.at(-1).hasText, false)
+  assert.equal(report.calls.at(-1).formatCorrection, false)
+  assert.equal(report.pluginChecks.at(-1).request, report.calls.length)
+  assert.deepEqual(report.scenarios.map(row => row.name), ['install-skill'])
+  assert.equal(report.cleanupPassed, true)
+})
+
 test('budget exhaustion stops the real runner before dependent stages without replay', { timeout: 15000 }, async t => {
   const { report, code } = await offlineReport(t, { ...agentLivePlan, maxRequests: 2 })
   assert.equal(code, 1)
@@ -342,6 +558,31 @@ test('targeted saved-report labels seeded setup and checks one actual child only
   assert.equal(Object.hasOwn(report.taskChecks[0], 'fixtureAdmission'), false)
   assert.equal(report.taskChecks[0].coordinatorInference, false)
   assert(report.calls.every(call => !['install-skill', 'install-mcp', 'save-identity'].includes(call.phase)))
+})
+
+for (const status of ['valid', 'multiple']) test(`report marker status is ${status} before the review notice`, { timeout: 60000 }, async t => {
+  const markers = status === 'valid' ? 'RESULT=9827441' : 'RESULT=9827441 RESULT=9827441'
+  const preload = `
+    import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context)
+      if (!url.endsWith('/helpers/agent-live-offline.mjs')) return result
+      const source = result.source.toString()
+        .replace('const completed = source &&', 'const completed = !handoff && source &&')
+        .replace('Requested fixture outcome', 'Report as RESULT=<number>')
+        .replace('return assistant(answer?.[0] ??', "return assistant(answer ? 'fixture-only-text ${markers}' :")
+      return { ...result, source }
+    } })
+  `
+  const { report, code } = await offlineReport(t, agentLivePlan, { taskEvaluation: true }, preload)
+  assert.equal(code, 1)
+  assert.equal(report.cleanupPassed, true)
+  assert.equal(report.externalRequests, 0)
+  assert.equal(report.taskChecks[0].parentVerification, 'needs_review')
+  assert.equal(report.taskChecks[0].parentScore.markerStatus, 'multiple')
+  assert.equal(report.taskChecks[0].parentScore.passed, false)
+  assert.doesNotMatch(JSON.stringify(report), /fixture-only-text|9827441|RESULT=/)
+  assert.deepEqual(report.pluginChecks.map(check => check.answerMarkerStatus), ['valid', status])
 })
 
 test('provider-health is a fixed two-request targeted diagnostic without agent actions', { timeout: 15000 }, async t => {
@@ -399,6 +640,20 @@ test('scope conflicts and invalid resources stop before credentials or container
     error => error.code === 1 && /Usage:/.test(error.stderr) && !/credential|models.json|Docker/.test(error.stderr))
 })
 
+test('a completed parent response does not hide a child verification limit in the same phase', () => {
+  const parent = { kind: 'generation', phase: 'temporary-child', httpStatus: 200, stopReason: 'stop' }
+  for (const stopReason of ['aborted', 'length']) {
+    const result = classifyLiveFailure([{ ...parent, stopReason }, { ...parent, stopReason: 'toolUse' }, parent])
+    assert.deepEqual(result, { category: 'resource', provider: 'generation', operation: 'temporary-child',
+      retryEligible: false, externalBlocked: false })
+  }
+  assert.equal(classifyLiveFailure([parent]).category, 'quality')
+  assert.equal(classifyLiveFailure([{ ...parent, stopReason: 'aborted' }, { ...parent, httpStatus: 403 }]).category, 'authorization')
+  const recovered = classifyLiveFailure([{ ...parent, httpStatus: 503 }, parent])
+  assert.equal(recovered.category, 'external_transient')
+  assert.equal(recovered.retryEligible, false)
+})
+
 test('failure classification preserves each causal provider operation without authorizing replay', async () => {
   const calls = [{ kind: 'generation', phase: 'provider-health:generation', httpStatus: 503 },
     { kind: 'jev', phase: 'provider-health:jev', httpStatus: 200 }]
@@ -441,4 +696,35 @@ test('layer acceptance flags require the same host source, process, and cleanup 
     assert.equal(finalizeAgentAcceptance({ ...provisional, cleanupPassed: false }, { exitCode: 0, sourceUnchanged: true })[flag], false)
     assert.equal(finalizeAgentAcceptance(provisional, { exitCode: 0, sourceUnchanged: true })[flag], true)
   }
+})
+
+for (const stage of ['generation', 'jev', 'jev-503']) test(`provider-health rejects late responses before its timer runs (${stage})`, { timeout: 15000 }, async t => {
+  const jev = stage !== 'generation'
+  const plan = createLivePlan({ mode: 'targeted', scenario: 'provider-health', deadlineMs: 5000 })
+  // Advance the monotonic clock without letting the event loop service the timer.
+  const preload = healthSetup + `
+    const now = performance.now.bind(performance)
+    globalThis.fetch = async (_url, options) => {
+      const judgment = Boolean(JSON.parse(options.body).questions?.health)
+      if (judgment === ${jev}) {
+        Object.defineProperty(performance, 'now', { value: () => now() + ${plan.deadlineMs} })
+      }
+      if (judgment && ${stage === 'jev-503'}) return new Response(null, { status: 503 })
+      if (judgment) return Response.json({ model: 'jev-latest', answers: {
+        health: { type: 'choice', choice: 'ready', confidence: 1, probabilities: { ready: 1, waiting: 0 } } } })
+      const chunk = { choices: [{ index: 0, delta: { content: 'READY' }, finish_reason: 'stop' }] }
+      return new Response('data: ' + JSON.stringify(chunk) + '\\n\\ndata: [DONE]\\n\\n', { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+  `
+  const { report, code } = await offlineReport(t, plan, healthCredentials, preload)
+  assert.equal(code, 1)
+  assert.equal(report.functionalPassed, false)
+  assert.equal(report.failure.reason, 'deadline')
+  assert.equal(report.failure.phase, jev ? 'provider-health:jev' : 'provider-health:generation')
+  assert.equal(report.failure.category, 'resource')
+  assert.equal(report.failure.retryEligible, false)
+  if (stage === 'jev-503') assert.equal(report.calls.at(-1).httpStatus, 503)
+  assert.deepEqual(report.calls.map(call => call.kind), jev ? ['generation', 'jev'] : ['generation'])
+  assert.ok(report.phaseDurationsMs[report.failure.phase] >= plan.deadlineMs)
+  assert.equal(report.cleanupPassed, true)
 })

@@ -961,14 +961,7 @@ test('tool selection and private generations respect native provider settings', 
       assert.equal(requests.length, 3)
       const payload = { reasoning_effort: 'high', unrelated: 'preserved' }
       const reasoning = 'high'
-      if (enable && model.provider === 'fixture') {
-        const format = selectionRequest.payload.response_format?.json_schema ?? selectionRequest.payload.text?.format
-        assert.equal(format?.name, 'tool_selection')
-        assert.equal(format.strict, true)
-        assert.deepEqual(format.schema.required, ['tools'])
-        assert.equal(format.schema.additionalProperties, false)
-        assert.equal(selectionRequest.payload.reasoning_effort, 'high')
-      } else assert.deepEqual(selectionRequest, { tools: [], maxTokens: undefined, reasoning, payload })
+      assert.deepEqual(selectionRequest, { tools: [], maxTokens: undefined, reasoning, payload })
       assert.deepEqual(scoped, { tools: [], maxTokens: undefined, reasoning, payload })
       assert.deepEqual(owner.tools.sort(), ['codemode', 'skill_read', 'widgetReadme', 'widgetRenderer'])
       assert.deepEqual(owner.payload, { reasoning_effort: 'high', unrelated: 'preserved' })

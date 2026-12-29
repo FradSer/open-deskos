@@ -39,6 +39,7 @@ async function inspect(ids) {
       const { catalogSize, tools: selected, valid } = liveSelectionEvidence(tools, decision)
       if (!valid) failed++
       console.log(JSON.stringify({ id, model: model.provider + '/' + model.id, catalogSize, tools: selected,
+        ...(!valid && { failure: decision ? 'unknown_tools' : 'no_decision' }),
         passed: valid, latencyMs: Math.round(performance.now() - start) }))
     }
     console.log(JSON.stringify({ cases: ids.length, passed: ids.length - failed, failed }))
