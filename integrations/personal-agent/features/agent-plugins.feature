@@ -689,6 +689,14 @@ Feature: Personal Agent owns a bounded plugin runtime
     And a completion check can cite a later verified status for that exact task and turn
     And a different task or an earlier turn cannot satisfy the handoff
 
+  Scenario: A new assignment cannot replace an unresolved foreground task
+    Given the first foreground task finishes without a verified result
+    When a different task returns a verified answer
+    Then the parent still sees that the original task needs review
+    And the verifier does not receive instructions to certify the handoff with the other result
+    When the parent obtains a verified result for the original task
+    Then the parent can report the results of both tasks
+
   Scenario: A retry replaces only its previous foreground turn
     Given the parent admitted two foreground tasks
     When the parent resumes one task and obtains a verified answer

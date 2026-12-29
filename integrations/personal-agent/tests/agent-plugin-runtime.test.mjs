@@ -803,7 +803,7 @@ test('only a current verified child result enables a handoff instruction', async
   }
   runtime.beginTurn('New work.', selected)
   await observe('agent_start', runningChild, { run_in_background: true })
-  assert.doesNotMatch(runtime.taskContext, report)
+  assert.equal(runtime.taskContext, '')
   await observe('agent_status', finishedChild)
   assert.match(runtime.taskContext, report)
   await observe('agent_input', { ...unverifiedChild, turn: 2 })
@@ -812,8 +812,25 @@ test('only a current verified child result enables a handoff instruction', async
   assert.doesNotMatch(runtime.taskContext, report, 'an older result cannot finish a continuation')
   await assert.rejects(observe('agent_start', Error('No admission')))
   assert.doesNotMatch(runtime.taskContext, report)
+  runtime.beginTurn('Get a child observation.', selected)
+  await observe('agent_start', unverifiedChild)
+  const pending = runtime.taskContext
+  assert.match(pending, /same task/i)
+  assert.doesNotMatch(pending, /Child observation/)
+  await observe('agent_start', otherChild)
+  assert.equal(runtime.taskContext, pending)
+  await observe('agent_input', { ...finishedChild, turn: 2 })
+  assert.match(runtime.taskContext, report)
   runtime.beginTurn('List assignments.', new Set(['agent_list']))
   assert.equal(runtime.taskContext, '')
+})
+
+test('a verified second assignment cannot supply a missing foreground result', async () => {
+  const result = await checkDelegation([['agent_start', unverifiedChild], ['agent_start', otherChild]], [[2, otherChild.response]])
+  assert.equal(result.verification.status, 'needs_review')
+  const prompt = completionPrompt(result)
+  assert.match(prompt, /lacks a verified child_result/)
+  assert.doesNotMatch(prompt, /Compare the final answer with the independently verified child_result/)
 })
 
 test('an unverified child status can substantiate its state but never its response', async () => {

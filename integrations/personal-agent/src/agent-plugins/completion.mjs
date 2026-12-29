@@ -82,7 +82,7 @@ export function foregroundResults(receipts) {
 
 function handoffHint(groups) {
   if (!groups.length) return ''
-  if (groups.some(ids => !ids.length)) return 'A foreground task lacks a verified child_result. Use needs_review for that handoff and the overall status. Parent work cannot supply the missing result.'
+  if (groups.some(ids => !ids.length)) return 'A foreground task lacks a verified child_result. Use needs_review for that handoff and the overall status. Neither parent work nor a different task can supply the missing result.'
   return `For each foreground task cite one child_result in a completion check. Required receipt groups: ${JSON.stringify(groups)}.`
 }
 
@@ -128,7 +128,7 @@ export const completionInstructions = instructions(completionExample([], []))
 export function completionPrompt({ receipts, hostedTask }, worker = undefined) {
   const usable = eligibleReceipts(receipts)
   const groups = foregroundResults(receipts)
-  const child = usable.some(item => item.kind === 'child_result')
+  const child = groups.every(ids => ids.length) && usable.some(item => item.kind === 'child_result')
   return [
     instructions(completionExample(usable, groups)),
     worker && !worker.direct && !hostedTask && [
