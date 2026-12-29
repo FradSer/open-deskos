@@ -763,6 +763,13 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Then the reader gets the next authorized match that fits
     And withdrawing that match invalidates the evidence
 
+  Scenario: An earlier match reduces the bytes available to the rest of the search
+    Given the first match leaves room for a short statement
+    And the next four matches would each fit only in an empty response
+    When the reader asks for five results
+    Then it receives the first match and the next short statement in one search
+    And both fit the original byte limit
+
   Scenario: An unread statement exceeds the remaining byte limit
     Given a search showed one statement and the next match exceeds the remaining byte limit
     When the reader repeats that search with a one-result limit

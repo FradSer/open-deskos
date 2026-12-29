@@ -362,6 +362,20 @@ test('the first search skips oversized and withdrawn matches before applying its
   assert.deepEqual(evidence.collected, [])
 })
 
+test('a first match reduces the space available before the remaining slots are selected', async t => {
+  const rows = Array.from({ length: 16 }, (_, n) => sized(String(n), 'Zephyr ', 31 * 1024 / 16))
+  for (let n = 0; n < 5; n++) rows.push(source('long' + n, 'Cobalt '.repeat(15) + '—'.repeat(200)))
+  rows.push(source('short', 'Cobalt note about a schedule change and the new location.'))
+  const evidence = await createHistoryEvidence(read(rows), 'Zephyr')
+  t.after(evidence.close)
+  const matches = await evidence.search('Cobalt')
+  assert.deepEqual(matches.map(q => q.source), ['long4', 'short'])
+  assert.ok(Buffer.byteLength(JSON.stringify(matches)) + 1 <= 1024)
+  rows.pop()
+  await assert.rejects(evidence.search('Cobalt'), /history changed/)
+  assert.deepEqual(evidence.collected, [])
+})
+
 test('a repeated search skips an oversized match before applying its result count', async t => {
   const rows = Array.from({ length: 16 }, (_, n) => sized(String(n), 'Zephyr ', 31 * 1024 / 16))
   rows.push(source('seen', 'Cobalt '.repeat(9)), source('long', 'Cobalt '.repeat(8) + '—'.repeat(450)),
