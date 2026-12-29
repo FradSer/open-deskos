@@ -32,6 +32,16 @@ Feature: Isolated desktop task runtime
     Then the worker can continue with the next public frame
     And cancellation of a separate waiting task sends no additional frame or input
 
+  Scenario: Keep the generation budget when the operator extends tool analysis
+    Given the operator sets the tool analysis timeout to 180 seconds
+    When the coordinator starts a delegation phase
+    Then the phase deadline includes 120 seconds for execution and the receipt after the analysis budget
+
+  Scenario: Invalid tool analysis settings stop the fixture before setup
+    Given the tool analysis timeout exceeds the allowed maximum
+    When the operator starts the anonymous desktop check
+    Then the check exits before it reads private configuration or resets a display
+
   Scenario: Select a visual model from the operator's Pi files
     Given the operator has declared several image-capable chat models
     When the worker reads the Pi settings beside the model file

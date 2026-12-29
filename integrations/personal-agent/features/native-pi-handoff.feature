@@ -177,3 +177,10 @@ Feature: Continue the original native Pi session
     Then that login is cancelled and its busy hold ends
     And a replacement owner can submit a normal text turn
     And a pending disconnected owner cannot start a late login
+
+  Scenario: The Windows desk restores conversations from a remote POSIX host
+    Given a remote host reports a project under /synthetic
+    And the desk has a private conversation checkpoint
+    When the desk reads pending decisions and completed replies after a restart
+    Then the desk keeps the POSIX project identity
+    And it accepts the checkpoint only with a private Windows ACL

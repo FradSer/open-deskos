@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { runDesktopDelegation } from '../../personal-agent/scripts/test-desktop-delegation-live.mjs';
+import { toolAnalysisDeadlineMs } from '../../personal-agent/src/alma/tool-analysis.mjs';
 import { createDesktopAgentClient } from '../../personal-agent/src/desktop-agent/client.mjs';
 import { createDesktopCoordinatorModel } from '../src/model.mjs';
 
@@ -45,6 +46,7 @@ async function startFixture(config, visual) {
 // Each phase waits for its provider to finish. The worker cannot capture its
 // first frame until the parent receives the coordinator's admission receipt.
 export async function runDelegatedVision({ directory, lifecycle = false, onReceipt, modelsFile, providerId, modelId, thinkingLevel }) {
+  const phaseTimeoutMs = toolAnalysisDeadlineMs(process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS) + 120_000;
   const selection = { modelsFile, providerId, modelId, thinkingLevel };
   const coordinator = await createDesktopCoordinatorModel(selection);
   const local = await mkdtemp(join(await realpath(directory), 'vision-'));
@@ -56,7 +58,7 @@ export async function runDelegatedVision({ directory, lifecycle = false, onRecei
   async function delegate(phase, request) {
     stage = phase;
     const report = await runDesktopDelegation({ socket, directory: local, request, phase, coordinator,
-      signal: AbortSignal.timeout(145000) });
+      signal: AbortSignal.timeout(phaseTimeoutMs) });
     const { result, admissionOnly, reportedOnly } = report.receipt;
     if (reportedOnly !== true || admissionOnly !== ['start', 'resume'].includes(phase)
       || (request.taskId && result.taskId !== request.taskId) || (request.requestId && result.requestId !== request.requestId)) {
@@ -64,7 +66,7 @@ export async function runDelegatedVision({ directory, lifecycle = false, onRecei
     }
     const record = { phase, model: report.coordinator.model, status: result.status,
       tools: [...report.modelFacingTools, ...report.coordinator.callable], executions: report.nestedExecutions,
-      requests: report.coordinator.requests };
+      analysisTimeoutMs: report.coordinator.analysisTimeoutMs, phaseTimeoutMs, requests: report.coordinator.requests };
     delegations.push(record);
     onReceipt?.(record);
     return result;

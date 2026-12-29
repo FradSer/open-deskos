@@ -42,7 +42,7 @@ test('Given canonical capability declarations When loading Then plugins remain f
   const dir = await fixture(t);
   const path = join(dir, 'config.json');
   const base = { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'notes.json') };
-  const browser = { executablePath: '/opt/agent-browser/bin/agent-browser', timeoutMs: 1000 };
+  const browser = { executablePath: join(dir, 'agent-browser'), timeoutMs: 1000 };
   const agentPlugins = { enabled: ['experience', 'completion', 'learning'] };
   await writeFile(path, JSON.stringify({ ...base, capabilities: { browser }, agentPlugins }));
   const loaded = await loadPersonalConfig({ ODK_PERSONAL_AGENT_CONFIG: path });

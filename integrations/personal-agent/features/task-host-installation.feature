@@ -19,6 +19,12 @@ Feature: Managed Pi host installation
     Then the daemon serves its control socket instead of exiting successfully without one
     And importing the module without running it starts no daemon
 
+  Scenario: Check both installed helpers after the task service becomes available
+    Given the listener has opened its socket and the task service is still starting
+    When the installation check tests the resident and standalone helpers
+    Then each check waits for its daemon to publish the endpoint
+    And the first list request from each helper must succeed
+
   Scenario: A configured Mac host owns tasks independently of SSH requests
     Given a logged-in Mac account with Pi credentials and an explicit task configuration
     When its launch agent starts

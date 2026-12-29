@@ -8,6 +8,12 @@ Feature: Reviewed resident capabilities
     Then it produces the same canonical capability declaration
     And conflicting declarations fail before a capability starts
 
+  Scenario: Validate reviewed paths on each host
+    Given a reviewed capability uses an absolute path in the host format
+    When the host loads the personal profile
+    Then the canonical declaration keeps that path
+    And the host rejects a relative path and an alias for the configuration file
+
   Scenario: Reject unsupported capabilities
     Given a coding profile or an unknown capability identifier
     When the host validates the declaration

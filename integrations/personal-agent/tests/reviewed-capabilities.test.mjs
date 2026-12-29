@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { normalizeCapabilityDeclarations, childCapabilityDeclarations, createReviewedCapabilities } from '../src/reviewed-capabilities.mjs';
 
-const didi = { environment: 'sandbox', keyFile: '/private/didi.key' };
-const browser = { executablePath: '/opt/agent-browser/bin/agent-browser' };
-const personal = { profile: 'personal', memoryFile: '/private/notes.json', skillPaths: [] };
+const root = join(tmpdir(), 'odk-capability-test');
+const configPath = join(root, 'config.json');
+const didi = { environment: 'sandbox', keyFile: join(root, 'didi.key') };
+const browser = { executablePath: join(root, 'agent-browser') };
+const personal = { profile: 'personal', memoryFile: join(root, 'notes.json'), skillPaths: [] };
 
 test('Given old or canonical declarations When normalized Then only fixed validated capabilities result', () => {
   assert.deepEqual(normalizeCapabilityDeclarations({ ...personal, didi, browser }), { didi, browser });
@@ -24,8 +26,9 @@ test('Given old or canonical declarations When normalized Then only fixed valida
     { profile: 'coding', capabilities: { browser } },
     { profile: 'coding', capabilities: {} },
     { ...personal, capabilities: { didi: { ...didi, keyFile: personal.memoryFile } } },
-    { ...personal, capabilities: { didi: { ...didi, keyFile: '/private/config.json' } } },
-  ]) assert.throws(() => normalizeCapabilityDeclarations(value, { configPath: '/private/config.json' }), /Invalid reviewed capability/);
+    { ...personal, capabilities: { didi: { ...didi, keyFile: configPath } } },
+    { ...personal, capabilities: { browser: { executablePath: 'relative' } } },
+  ]) assert.throws(() => normalizeCapabilityDeclarations(value, { configPath }), /Invalid reviewed capability/);
 });
 
 test('Given declarations When a child starts Then only isolated browser is inherited without shared mutable config', () => {
@@ -37,7 +40,7 @@ test('Given declarations When a child starts Then only isolated browser is inher
 });
 
 test('Given no declaration When composed Then no capability or bundled Skill is registered', async () => {
-  const capabilities = await createReviewedCapabilities({ declarations: {}, stateDir: '/private/state' });
+  const capabilities = await createReviewedCapabilities({ declarations: {}, stateDir: join(root, 'state') });
   assert.deepEqual(capabilities.tools, []);
   assert.deepEqual(capabilities.skillPaths, []);
   capabilities.beginTurn('request');
@@ -47,14 +50,14 @@ test('Given no declaration When composed Then no capability or bundled Skill is 
 test('Given declared browser When composed Then its reviewed tools and bundled Skill are registered together', async () => {
   // This deliberately absent executable verifies composition without starting a browser.
   const capabilities = await createReviewedCapabilities({
-    declarations: { browser: { executablePath: '/nonexistent/odk-test-agent-browser' } }, stateDir: '/private/browser-test',
+    declarations: { browser }, stateDir: join(root, 'browser-test'),
   });
   assert.deepEqual(capabilities.tools.map(tool => tool.name), [
     'browser_open', 'browser_read', 'browser_snapshot', 'browser_click', 'browser_fill', 'browser_press', 'browser_close',
   ]);
   assert.ok(capabilities.tools.every(tool => tool.annotations && tool.outputSchema));
   assert.equal(capabilities.skillPaths.length, 1);
-  assert.match(capabilities.skillPaths[0], /\/src\/skills\/browser\/SKILL\.md$/);
+  assert.ok(capabilities.skillPaths[0].endsWith(join('src', 'skills', 'browser', 'SKILL.md')));
   assert.equal(capabilities.rideStatus(), undefined);
   await capabilities.close();
   await capabilities.close();

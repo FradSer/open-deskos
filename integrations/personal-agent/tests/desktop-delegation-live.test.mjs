@@ -6,10 +6,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai'
 import { runDesktopDelegation } from '../scripts/test-desktop-delegation-live.mjs'
+import { endpoint } from './helpers/private-channel.mjs'
 
-test('Given real Durable and Code Mode When the synthetic coordinator delegates Then the Unix agent owns all worker execution', { timeout: 30000 }, async t => {
+test('Given real Durable and Code Mode When the synthetic coordinator delegates Then the socket agent owns all worker execution', { timeout: 30000 }, async t => {
   const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-desktop-harness-')))
-  const socketPath=join(directory,'rpc.sock')
+  const socketPath=endpoint(directory,'rpc.sock')
   const requestId='12345678-1234-4234-8234-123456789abc'
   const calls=[]
   const server=http.createServer(async(req,res)=>{
@@ -40,7 +41,7 @@ test('Given real Durable and Code Mode When the synthetic coordinator delegates 
 
 test('the provider selects the tool and Code Mode cannot change the operator request', async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-delegate-')))
-  const socket = join(directory, 'agent.sock')
+  const socket = endpoint(directory, 'agent.sock')
   const request = { taskId: '12345678-1234-4234-8234-123456789abc' }
   const sent = []
   const server = http.createServer(async (req, res) => {
@@ -63,6 +64,15 @@ test('the provider selects the tool and Code Mode cannot change the operator req
   await assert.rejects(runDesktopDelegation(scope), /coordinator/)
   await assert.rejects(runDesktopDelegation({ ...scope, coordinator, synthetic: true }), /coordinator/)
   await assert.rejects(runDesktopDelegation({ ...scope, coordinator, signal: AbortSignal.abort() }), { name: 'AbortError' })
+  const previous = process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS
+  t.after(() => {
+    if (previous === undefined) delete process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS
+    else process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS = previous
+  })
+  process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS = '180001'
+  await assert.rejects(runDesktopDelegation({ ...scope, coordinator }), /Invalid tool analysis timeout/)
+  assert.equal(fake.state.callCount, 0)
+  process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS = '45000'
   fake.setResponses([fauxAssistantMessage('{"tools":["desktop_task_cancel"]}')])
   await assert.rejects(runDesktopDelegation({ ...scope, coordinator }), /select/i)
   assert.equal(fake.state.callCount, 1)
@@ -88,6 +98,7 @@ test('the provider selects the tool and Code Mode cannot change the operator req
   assert.equal(instructions.includes('desktop_task_status(args:'), true)
   assert.equal(instructions.includes('desktop_task_cancel'), false)
   assert.equal(report.coordinator.synthetic, false)
+  assert.equal(report.coordinator.analysisTimeoutMs, 45000)
   assert.equal(report.modelCalls, 3)
   assert.deepEqual(report.modelFacingTools, ['codemode'])
   assert.deepEqual(report.coordinator.callable, ['desktop_task_status'])
