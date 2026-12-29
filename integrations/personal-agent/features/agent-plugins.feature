@@ -1,4 +1,15 @@
 Feature: Personal Agent owns a bounded plugin runtime
+  Scenario: Request a strict schema only for a selected provider and model
+    Given the host enables JSON Schema for one model on a supported OpenAI API
+    When Pi selects tools or checks completion
+    Then Pi requests a closed JSON object with the fields for that operation
+    And tool selection lists only names available for this request
+    And a provider cannot change the host schema or the schema for another request
+    And the host checks literal citations on both the first reply and the correction
+    And the payload keeps existing hooks, tools and inference settings
+    And the live report records only known strict schema names from the actual request
+    And a different model, an unsupported API and ordinary conversation keep their native payloads
+
   Scenario: Two writers compete for the last active lesson slot
     Given two connections to the same full lesson inventory with one free active slot
     When both connections add or restore a lesson
@@ -17,6 +28,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then its result describes the query evidence rather than an external effect
     And automatic procedural learning remains skipped
     And selection alone cannot certify that an operation occurred
+
+  Scenario: A change produces a candidate, a result and a status entry
+    Given a readback confirms the same operation as the result
+    When the host requests completion or corrects a malformed reply
+    Then the host asks for the minimum evidence that proves the change
+    And a candidate alone cannot establish completion
+    And one false quotation still invalidates a check with other correct quotations
 
   Scenario: Plugin models receive literal receipt text at the provider boundary
     Given a tool returns JSON with quotes, backslashes, Unicode, and misleading receipt headers
@@ -191,8 +209,11 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given a synthetic case and the installed capability catalog
     When the operator selects a live tool check
     Then Pi uses the configured model for one private analysis per case
+    And direct analysis and the resident request the same schema for an enabled model
     And the report contains only installed names and bounded metadata
     And the runner accepts a valid empty selection and rejects an unavailable analysis
+    And a nonempty list without a tool name cannot become a valid empty selection
+    And the report distinguishes an unavailable decision from unknown names and records the requested schema
     And it never dispatches a tool or starts a conversation
     And plan inspection and invalid case IDs require no credentials or inference
 
@@ -223,6 +244,21 @@ Feature: Personal Agent owns a bounded plugin runtime
     And a restarted saved child retrieves a full seeded experience fixture
     And plan inspection makes no external request and reads no credentials
 
+  Scenario: Installation still needs the independent completion check
+    Given the delivery core has installed the staged MCP connector
+    When the completion request stops without a verdict
+    Then the runner fails that phase and does not start the saved identity phase
+    And the runner keeps the original request and does not repeat the installation
+
+  Scenario: Setup verification cites the active package or identity
+    Given the host installed a package or saved a child identity
+    When the independent verifier reports success
+    Then a passed completion check must cite the successful change or a readback of the same ID and revision
+    And a candidate inspection or an admission alone cannot verify setup
+    And a stale, failed, or truncated receipt cannot verify setup
+    And a citation for another inventory entry cannot verify the requested item
+    And changing the verifier instructions does not change how the runner identifies its receipts
+
   Scenario: Targeted verification has a fixed and limited scope
     Given targeted saved-report verification or the task-evaluation compatibility option
     When the runner prepares isolated packages and an identity through host APIs
@@ -245,6 +281,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given the owner supplies a retired learning mode or continuation option
     When the live runner parses the command
     Then it reports invalid usage before reading credentials or starting a container
+
+  Scenario: A parent response cannot hide an interrupted verification
+    Given the child verifier reaches its limit before it returns evidence
+    When the parent finishes its reply in the same phase
+    Then the failed phase reports the resource limit
+    And it does not authorize a retry
+    And each verification identifies its request, format correction and presence of visible text without storing the reply
 
   Scenario: Provider health is a bounded non-mutating diagnostic
     Given an explicit targeted provider-health run with Jev enabled
@@ -309,11 +352,21 @@ Feature: Personal Agent owns a bounded plugin runtime
     And stale turns, skipped turns, multiple admissions, and different identities fail acceptance
     And finished state, completion verification, and independent report grading remain required
 
-  Scenario: Live generation limits include provider reasoning tokens
+  Scenario: Live generation requests specify the output limit
     Given a reasoning model with a larger configured token limit and the default live resources
     When the acceptance runner builds a generation request
-    Then the final HTTP payload permits at most 2048 total output tokens
+    Then the final HTTP payload requests at most 2048 output tokens
     And a sampling override above that limit is refused before dispatch
+
+  Scenario: A provider reports more output than the requested limit
+    Given a generation request with a single output limit and a reasoning effort
+    When the provider reports its output and reasoning token counts
+    Then the report compares the total with the limit in the final request
+    And the report subtracts reasoning only when the count is positive and does not exceed output
+    And a zero count from Pi leaves the difference unknown
+    And the report counts truncation separately from excess usage
+    And the report records phase durations and distinguishes headers from stream completion
+    And the report excludes prompts, arbitrary provider strings and reply text
 
   Scenario: Explicit live output resources preserve the default and independent bounds
     Given the default live output limit is 2048 tokens
@@ -553,6 +606,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the host rejects a paraphrase even if another citation proves the correct number
     And the correction cannot add private text to the instructions
 
+  Scenario: A verifier returns invalid JSON or changes the completion schema
+    Given the host has a successful computation and untrusted receipt text
+    When the verifier gets one format correction
+    Then the host supplies the original JSON example with the eligible receipt ID and scope
+    And the correction excludes the failed answer, receipt text and parser diagnostics
+    And a missing foreground result still requires review
+
   Scenario: An observation requires evidence from the source
     Given successful observation receipts without a computation
     When the verifier checks the reported value
@@ -638,6 +698,20 @@ Feature: Personal Agent owns a bounded plugin runtime
     When the completion checker reads the task receipt
     Then the receipt contains the original response once with its line breaks and quotes
     And a different response in structured metadata cannot certify the handoff
+    And the initial and repair instructions distinguish child receipt text from the top-level answer
+
+  Scenario: The owner requests a single formatted result
+    Given the worker completes a calculation and the parent relays the result
+    When a saved or temporary worker prepares its answer
+    Then the instructions exclude extra copies of the requested result and the format template
+    And the checker verifies the complete answer against the requested format
+    And the independent report grade rejects multiple result markers even if their values agree
+
+  Scenario: A review notice can repeat a report marker
+    Given the parent returns one report marker or repeats it in the answer
+    When the completion check requires review and its notice includes the format template
+    Then each report check records the marker status before the notice without the answer or its value
+    And the final grade still rejects multiple markers in the delivered answer
 
   Scenario: A verifier separates a calculation into dependent checks
     Given the host observes a source read and a completed computation
@@ -652,3 +726,28 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the host rejects the citation
     And an exact excerpt from the child's answer is eligible evidence
     And a truncated response cannot establish completion
+
+  Scenario: Live request accounting respects cancellation
+    Given the runner and the model can each cancel a request
+    When either cancels before HTTP dispatch
+    Then the runner does not reserve a request or invoke the transport
+    And cancellation during dispatch reaches the transport and retains one attempt
+
+  Scenario: The provider health deadline stops inference before final accounting
+    Given a generation request is waiting for the provider
+    When the live deadline expires
+    Then no judgment request or retry starts
+    And the failed report includes the cancelled request and its final timing
+    And the cleanup duration includes the wait for the provider to stop
+
+  Scenario: The health deadline expires during the Jev judgment
+    Given the generation probe passed and the judgment request is in flight
+    When Jev stops after the deadline
+    Then the report includes both attempts and the final judgment timing
+    And the failed phase is the Jev check
+
+  Scenario: A provider ignores cancellation during a health check
+    Given the live deadline has expired
+    When cleanup cannot finish within its separate time limit
+    Then the runner reports failed cleanup and exits with an error
+    And it does not extend the inference deadline or request budget

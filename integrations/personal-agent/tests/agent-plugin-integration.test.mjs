@@ -103,12 +103,28 @@ test('completion receives literal Durable tool receipts without promoting them t
     if (context.messages.at(-1).role !== 'toolResult') return assistant([{ type: 'toolCall', id: 'literal-read', name: 'codemode', arguments: { code: 'text(await tools.read({path:"procedure.txt"}));' } }], 'toolUse')
     return assistant('Read the supplied procedure.')
   })
+  config.env.ODK_PI_JSON_SCHEMA_MODEL = fixtureModel.provider + '/' + fixtureModel.id
+  const formats = []
+  const stream = models.streamSimple
+  models.streamSimple = (model, context, options) => {
+    formats.push(Promise.resolve(options.onPayload?.({ model: model.id }, model)).then(payload => payload?.text?.format))
+    return stream(model, context, options)
+  }
   const bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: ['coding_task_start', 'coding_targets', 'coding_task_status', 'read', 'grep', 'ls', 'find', 'coding_task_verify'] }) })
   try {
     await bot.prompt('Read the supplied procedure.')
     assert.equal(config.sag2.requests.filter(item => item.kind === 'experience' && item.operation === 'search').length, 1)
     assert.equal(literalObserved[0], true, 'The provider-visible user message must contain the original literal JSON')
     assert.deepEqual(seen, ['completion', 'completion'])
+    const sent = await Promise.all(formats)
+    assert.deepEqual(sent.map(format => format?.name), [undefined, undefined, 'completion', 'completion'])
+    for (const format of sent.slice(-2)) {
+      assert.equal(format.type, 'json_schema')
+      assert.equal(format.strict, true)
+      assert.equal(format.schema.additionalProperties, false)
+      assert.deepEqual(format.schema.properties.checks.items.required, ['requirement', 'scope', 'status', 'evidence'])
+      assert.doesNotMatch(JSON.stringify(format), /tool-999|literal-read|procedure.txt/)
+    }
     assert.equal(bot.lastTaskResult.verification.status, 'passed')
     assert.equal(bot.lastTaskResult.learning.status, 'skipped')
   } finally { await bot.close() }
@@ -134,12 +150,15 @@ test('explicit owner notes reach real Durable context after restart and reflect 
     inspected++
     const receipt = noteReceipt(context)
     if (receipt) return assistant(receipt)
-    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), ['codemode', 'memory_read', 'memory_update', 'memory_forget'].sort())
     const message = context.messages.findLast(message => message.role === 'user')
     const text = typeof message.content === 'string' ? message.content : message.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
     const currentMemory = /Current saved MEMORY data [^\n]*\n([^\n]*)\nEnd MEMORY data\./.exec(text)
     assert(currentMemory, 'The actual provider request must carry the current memory block')
     const request = text.split('Personal Agent request:\n').at(-1)
+    const allowed = ['codemode', 'memory_read']
+    if (request.startsWith('remember ')) allowed.push('memory_update')
+    if (request === 'forget beverage') allowed.push('memory_forget')
+    assert.deepEqual(visibleTools(context).map(tool => tool.name).sort(), allowed.sort())
     const memory = JSON.parse(currentMemory[1])
     assert.deepEqual(Object.fromEntries(memory.entries.map(entry => [entry.category, entry.value])), expected)
     assert.equal(memory.total, Object.keys(expected).length)
@@ -897,11 +916,15 @@ test('tool selection and private generations respect native provider settings', 
     { provider: 'magpie', id: 'hunyuan-eval/another-model', api: 'openai-completions', checkBatch: false },
     { provider: 'other-provider', id: 'hunyuan-eval/hy4-dev', api: 'openai-completions', checkBatch: false },
     { provider: 'magpie', id: 'hunyuan-eval/hy4-dev', api: 'openai-responses', checkBatch: false },
+    { provider: 'fixture', id: 'group/lite', api: 'openai-completions', enable: true },
+    { provider: 'fixture', id: 'group/lite', api: 'openai-responses', enable: true },
+    { provider: 'other', id: 'group/lite', api: 'openai-responses', enable: true },
   ]
-  for (const { checkBatch, ...selection } of cases) await t.test(JSON.stringify(selection), async t => {
+  for (const { checkBatch, enable, ...selection } of cases) await t.test(JSON.stringify(selection), async t => {
     const { config } = await fixture(t)
     config.personal.agentPlugins = undefined
     config.env.ODK_JEV_PROVIDER = 'disabled'
+    if (enable) config.env.ODK_PI_JSON_SCHEMA_MODEL = 'fixture/group/lite'
     const model = { ...fixtureModel, ...selection, reasoning: true }
     const requests = []
     const runtime = offline(context => {
@@ -938,7 +961,14 @@ test('tool selection and private generations respect native provider settings', 
       assert.equal(requests.length, 3)
       const payload = { reasoning_effort: 'high', unrelated: 'preserved' }
       const reasoning = 'high'
-      assert.deepEqual(selectionRequest, { tools: [], maxTokens: undefined, reasoning, payload })
+      if (enable && model.provider === 'fixture') {
+        const format = selectionRequest.payload.response_format?.json_schema ?? selectionRequest.payload.text?.format
+        assert.equal(format?.name, 'tool_selection')
+        assert.equal(format.strict, true)
+        assert.deepEqual(format.schema.required, ['tools'])
+        assert.equal(format.schema.additionalProperties, false)
+        assert.equal(selectionRequest.payload.reasoning_effort, 'high')
+      } else assert.deepEqual(selectionRequest, { tools: [], maxTokens: undefined, reasoning, payload })
       assert.deepEqual(scoped, { tools: [], maxTokens: undefined, reasoning, payload })
       assert.deepEqual(owner.tools.sort(), ['codemode', 'skill_read', 'widgetReadme', 'widgetRenderer'])
       assert.deepEqual(owner.payload, { reasoning_effort: 'high', unrelated: 'preserved' })

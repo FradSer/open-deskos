@@ -1,5 +1,5 @@
 import { withDeadline } from './agent-catalog/mcp.mjs'
-import { initialRecords, memoryDigest, NOTE_BYTES } from './sag2.mjs'
+import { initialRecords, memoryDigest, MemoryRevisionConflict, NOTE_BYTES } from './sag2.mjs'
 import { isMemoryCategory } from './personal-config.mjs'
 import { readProactiveFile, sensitiveMemoryPattern } from './proactive-private.mjs'
 
@@ -73,6 +73,7 @@ export function noteCommand(text) {
 export function createMemoryStore({ scope, legacyFile = undefined, stateDir, onRead = undefined }) {
   /** @type {{operation: string, category: string, value?: string, unnamed?: boolean, target?: {name: string, revision?: string}} | undefined} */
   let grant
+  /** @type {{message: string, rejected: boolean} | undefined} */
   let receipt
   let turnRevision = 0, serial = Promise.resolve()
   const ready = initialRecords(scope, stateDir, 'notes', legacyFile, NOTE_BYTES, data => {
@@ -156,13 +157,18 @@ export function createMemoryStore({ scope, legacyFile = undefined, stateDir, onR
       const { data, rows } = await load()
       if (revision !== turnRevision) throw Error('Memory command was superseded.')
       const revisions = new Map(rows.map(row => [row.id, row.revision]))
-      if (target && revisions.get(target.name) !== target.revision) {
-        receipt = 'Memory changed. This command did not change the note.'
-        throw Error(receipt)
+      try {
+        if (target && revisions.get(target.name) !== target.revision) throw new MemoryRevisionConflict()
+        const result = await change(data, revisions)
+        if (revision === turnRevision) receipt = { message: result, rejected: false }
+        return result
+      } catch (error) {
+        // Only a rejected write proves that this command made no change.
+        if (revision === turnRevision && error instanceof MemoryRevisionConflict) {
+          receipt = { message: 'Memory changed. This command did not change the note.', rejected: true }
+        }
+        throw error
       }
-      const result = await change(data, revisions)
-      if (revision === turnRevision) receipt = result
-      return result
     })
   }
 
@@ -238,7 +244,7 @@ export function createMemoryStore({ scope, legacyFile = undefined, stateDir, onR
         if (Buffer.byteLength(JSON.stringify({ ...data, [name]: value })) > NOTE_BYTES) throw Error('Private memory exceeds the 16 KiB limit.')
         const expectedRevision = revisions.get(name)
         const result = await scope.put(name, value, {}, { signal, expectedRevision, replace: expectedRevision !== undefined })
-        if (expectedRevision === undefined && !result.created) throw Error('Memory changed. Read its current revision.')
+        if (expectedRevision === undefined && !result.created) throw new MemoryRevisionConflict()
         if ((await load()).data[name] !== value) throw Error('SAG2 could not confirm the note.')
         return name === category ? 'Memory updated.' : `Memory updated as ${name}.`
       })
@@ -248,7 +254,7 @@ export function createMemoryStore({ scope, legacyFile = undefined, stateDir, onR
       return mutate(permission, async (data, revisions) => {
         signal?.throwIfAborted()
         if (!Object.hasOwn(data, category)) return 'The note was already absent. Nothing was deleted.'
-        if (!await scope.remove(category, signal, revisions.get(category))) throw Error('Memory changed. Read its current revision.')
+        if (!await scope.remove(category, signal, revisions.get(category))) throw new MemoryRevisionConflict()
         if (Object.hasOwn((await load()).data, category)) throw Error('SAG2 could not confirm the deletion.')
         return 'The note existed and was deleted.'
       })

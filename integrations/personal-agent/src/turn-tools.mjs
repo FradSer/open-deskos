@@ -5,6 +5,7 @@ import { ALWAYS_ACTIVE_TOOL_KEYS, expandActiveToolCompanions } from './alma/acti
 import { capAnalysis, excerptText, gateChosenTools, PRE_TURN_ANALYSIS_TIMEOUT_MS } from './alma/pre-turn.mjs'
 import { buildToolAnalysisSystemPrompt, buildToolAnalysisUserPrompt, normalizePicks, parseToolAnalysisPayload, TOOL_ANALYSIS_TIMEOUT_MS, toolPicksOrFallback } from './alma/tool-analysis.mjs'
 import { runPrivateTask } from './durable-private-task.mjs'
+import { responseObject, withResponseSchema } from './durable-model.mjs'
 import { availableInChat } from './proactive-tools.mjs'
 
 /** References aid interpretation; handlers still resolve the current owner state. */
@@ -89,9 +90,14 @@ export function guardTurnTools(tools, getSelected, getTurn = () => 0, {
   } }))
 }
 
-export function createToolSelector({ models, model, getThinkingLevel = undefined }) {
+export function createToolSelector({ models, model, getThinkingLevel = undefined, schemaModel = undefined }) {
   return ({ text, tools, history, references, signal, timeoutMs = TOOL_ANALYSIS_TIMEOUT_MS }) => runPrivateTask({
-    name: 'odk.tool-analysis', signal, models,
+    name: 'odk.tool-analysis', signal,
+    models: withResponseSchema(models, schemaModel, {
+      name: 'tool_selection', schema: responseObject({ tools: { type: 'array',
+        items: { type: 'string', ...(tools.length && { enum: tools.map(tool => tool.name) }) },
+      } }),
+    }),
   }, (active, runtime) => capAnalysis(async (_live, requestSignal) => {
     const context = history.slice()
     if (Object.keys(references).length) context.push({ role: 'reference', text: JSON.stringify(references) })
@@ -109,7 +115,7 @@ export function createToolSelector({ models, model, getThinkingLevel = undefined
 // Only the host creates a child. Its catalog is already restricted at registration.
 export function createToolTurn({ select, catalog, child = false, baseTools = [], hasExperience = async (_signal) => true,
   getAnalysisContext = async (_signal) => [], getWatch = undefined, getRemoteContext = () => '',
-  getWorkReferences = () => [], canActivate = (_name) => true, analysisTimeoutMs = TOOL_ANALYSIS_TIMEOUT_MS,
+  getWorkReferences = () => [], canActivate = (_name, _text) => true, analysisTimeoutMs = TOOL_ANALYSIS_TIMEOUT_MS,
   timeoutMs = PRE_TURN_ANALYSIS_TIMEOUT_MS + Math.max(0, analysisTimeoutMs - TOOL_ANALYSIS_TIMEOUT_MS) }) {
   let turn = 0, requested, selected, analysis, lifetime
   const clear = () => {
@@ -168,11 +174,11 @@ export function createToolTurn({ select, catalog, child = false, baseTools = [],
       // Historical quotes are isolated from live actions, notes and external calls.
       // A disabled tool cannot widen a private request into an ordinary turn.
       requested = new Set(activeTools.includes('history_search') ? ['history_search'] : activeTools)
-      selected = new Set([...requested].filter(canActivate))
+      selected = new Set([...requested].filter(name => canActivate(name, text)))
       // The chat renderer is Alma's always-on display tool. Private lookups
       // and headless workers have no display surface.
       if (!child && ![...requested].some(name => name === 'history_search' || name.startsWith('memory_'))) {
-        for (const name of ALWAYS_ACTIVE_TOOL_KEYS) if (installed.get(name)?.annotations?.readOnlyHint && canActivate(name)) selected.add(name)
+        for (const name of ALWAYS_ACTIVE_TOOL_KEYS) if (installed.get(name)?.annotations?.readOnlyHint && canActivate(name, text)) selected.add(name)
       }
       // Alma agentExecutor.ts injects the script executor into the worker's tool set.
       // Give Pi and the model the same names without granting nested script access.

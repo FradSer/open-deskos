@@ -18,7 +18,7 @@ import { memoryReportStep, readAnalysisContext, readResidentHistory } from './hi
 
 /** @typedef {{status: 'succeeded'|'failed', output: string, diagnostics: {severity: 'info'|'warn'|'error', code?: string, message: string}[], truncated: boolean}} ComputationOutcome */
 /** @typedef {{requestId: string, taskId: string, callId: string, source: string, truncated: boolean, kind: 'computation', learningEligible: false}} ComputationStart */
-/** @typedef {{read: (signal?: AbortSignal) => Promise<{content: string, privateData: boolean}>, currentOnly: boolean, finalInstructions?: string, onPrivateData?: () => void, validate?: () => unknown}} OwnerMemoryProjection */
+/** @typedef {{read: (signal?: AbortSignal) => Promise<{content: string, privateData: boolean}>, currentOnly: boolean, finalInstructions?: string, rejectionNotice?: string, onPrivateData?: () => void, validate?: () => unknown}} OwnerMemoryProjection */
 
 const Thread = defineDoc({
   kind: 'odk.bot-thread', version: 1, scope: 'conversation', history: 'latest', fork: 'current',
@@ -104,7 +104,10 @@ function residentModels(source, admissions, current) {
       return source.streamSimple(model, context, options)
     }
     if (!approval || !current(approval.requestId)) throw Error('Missing current model admission')
-    const events = source.streamSimple(model, context, approval.toolChoice ? { ...options, toolChoice: approval.toolChoice } : options)
+    const signal = options?.signal ? AbortSignal.any([options.signal, approval.signal]) : approval.signal
+    const events = source.streamSimple(model, context, {
+      ...options, signal, ...(approval.toolChoice ? { toolChoice: approval.toolChoice } : {}),
+    })
     return approval.privateRounds ? privateResponseStream(events, approval) : events
   }
   return projectModelMethods(source, key => key === 'streamSimple' ? stream : undefined)
@@ -138,6 +141,8 @@ function priorTurns(messages, end) {
     }
     for (let j = start; j < i; j++) {
       const item = priorInput(messages[j])
+      // Older journals can contain private drafts that never reached validation.
+      if (item.role === 'assistant' && item.stopReason !== 'stop' && item.stopReason !== 'toolUse') continue
       if (item.role === 'user') {
         const note = priorNote(item)
         if (note) sensitive = true
@@ -196,12 +201,24 @@ function restorePrivateThinking(messages, start, privateRounds) {
 }
 
 /** @param {ReturnType<import('@earendil-works/pi-ai').Models['streamSimple']>} events
- * @param {{privateRounds: PrivateRounds, finalMemoryStep: boolean, validate?: OwnerMemoryProjection['validate']}} approval */
-function privateResponseStream(events, { privateRounds, finalMemoryStep, validate }) {
+ * @param {{privateRounds: PrivateRounds, finalMemoryStep: boolean, rejectionNotice?: string, validate?: OwnerMemoryProjection['validate']}} approval */
+function privateResponseStream(events, { privateRounds, finalMemoryStep, rejectionNotice, validate }) {
   // Even an ordinary tool call can quote a private input. Mark the call itself
   // so recovery and compaction do not depend on a matching result arriving.
   const withoutThinking = message => ({ ...message, ...(hasToolCall(message) && { odkPrivateExchange: true }),
     content: message.content.filter(part => part.type !== 'thinking') })
+  const terminal = message => {
+    // Pi can journal an interrupted generation. It never passed the final evidence check.
+    if (message.stopReason !== 'stop') {
+      if (message.stopReason === 'toolUse' && hasToolCall(message)) return withoutThinking(message)
+      return { ...message, content: [] }
+    }
+    // A rejected write has an authoritative result. Persist the same notice the owner sees.
+    if (rejectionNotice && !hasToolCall(message)) {
+      return { ...message, odkNoteRejected: true, content: [{ type: 'text', text: rejectionNotice }] }
+    }
+    return withoutThinking(message)
+  }
   return new Proxy(events, { get(target, key) {
     if (key === 'result') return async () => {
       const response = await target.result()
@@ -214,13 +231,13 @@ function privateResponseStream(events, { privateRounds, finalMemoryStep, validat
       if (response.stopReason === 'toolUse' && hasToolCall(response)) {
         privateRounds.push(response.content.flatMap((part, index) => part.type === 'thinking' ? [{ index, part: { ...part } }] : []))
       }
-      return withoutThinking(response)
+      return terminal(response)
     }
     if (key === Symbol.asyncIterator) return async function* () {
       for await (const event of target) {
         if (event.type.startsWith('thinking_')) continue
-        if (event.type === 'done') yield { ...event, message: withoutThinking(event.message) }
-        else if (event.type === 'error') yield { ...event, error: withoutThinking(event.error) }
+        if (event.type === 'done') yield { ...event, message: terminal(event.message) }
+        else if (event.type === 'error') yield { ...event, error: terminal(event.error) }
         else yield { ...event, partial: withoutThinking(event.partial) }
       }
     }
@@ -295,6 +312,13 @@ export async function createDurableAgentSession(options, { createTarget = create
     ...(resourceLoader?.getSkills().skills ?? []).map(skill => `Available Skill: ${skill.name}. ${skill.description}\nRead ${skill.filePath} when this Skill applies.`),
   ].filter(Boolean).join('\n\n')
   let runtime, activeRequestId, activeInput, clock, projectSteers, streaming = false, disposed = false, closing
+  let requestStop
+  function abortRequest() {
+    // Queue the Durable cancellation before the provider can report its terminal event.
+    const stopping = runtime.abort()
+    requestStop?.abort()
+    return stopping
+  }
   /** @type {{requestId: string, text: string, projection: OwnerMemoryProjection, privateResponse: boolean, privateRounds: PrivateRounds} | undefined} */
   let ownerMemory
   const admissions = new WeakMap()
@@ -425,6 +449,8 @@ export async function createDurableAgentSession(options, { createTarget = create
         projected = collapseSystemMessages(normalizeContext({ messages: projected })).messages
       }
       if (projectSteers) projected = projectSteers(projected)
+      const rejectionNotice = bound?.projection.rejectionNotice
+      if (rejectionNotice) projected = projected.filter(item => item.role === 'system')
       const step = finalInstructions ? memoryReportStep(projected, finalInstructions)
         : maxSteps === undefined ? null : budgetStep(run.turns, maxSteps, projected)
       if (step) projected = step.messages
@@ -432,7 +458,7 @@ export async function createDurableAgentSession(options, { createTarget = create
       if (!isActive(requestId, context)) return undefined
       const last = { ...projected.at(-1) }
       projected[projected.length - 1] = last
-      admissions.set(last, { requestId, toolChoice: step?.toolChoice, finalMemoryStep,
+      admissions.set(last, { requestId, signal: requestStop.signal, toolChoice: step?.toolChoice, finalMemoryStep, rejectionNotice,
         privateRounds: bound?.privateResponse ? bound.privateRounds : undefined, validate: bound?.projection.validate })
       return { messages: projected }
     },
@@ -569,7 +595,8 @@ export async function createDurableAgentSession(options, { createTarget = create
         streaming = true
         connector = undefined
         const requestId = activeRequestId = turnOptions?.requestId ?? options.requestId ?? randomUUID()
-        const cancel = () => { if (requestId === activeRequestId) void runtime.abort().catch(() => {}) }
+        requestStop = new AbortController()
+        const cancel = () => { if (requestId === activeRequestId) void abortRequest().catch(() => {}) }
         projectSteers = options.subagent ? subagentProjection(options.subagent) : undefined
         const saved = codeMode ? turnOptions?.journalInput ?? text : text
         activeInput = saved === text ? undefined : { saved, text }
@@ -594,6 +621,7 @@ export async function createDurableAgentSession(options, { createTarget = create
           emit({ type: 'message_end', message: result.message })
         } finally {
           connector?.signal.removeEventListener('abort', cancel)
+          requestStop = undefined
           streaming = false
           activeRequestId = activeInput = clock = undefined
           projectSteers = undefined
@@ -601,7 +629,13 @@ export async function createDurableAgentSession(options, { createTarget = create
           clearComputations()
         }
       },
-      abort: () => { activeRequestId = activeInput = clock = undefined; ownerMemory = undefined; connector?.revoke(); clearComputations(); return runtime.abort() },
+      abort() {
+        activeRequestId = activeInput = clock = undefined
+        ownerMemory = undefined
+        connector?.revoke()
+        clearComputations()
+        return abortRequest()
+      },
       dispose() {
         if (!closing) {
           disposed = true
