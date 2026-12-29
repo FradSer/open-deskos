@@ -42,7 +42,7 @@ const deadlineAt = performance.now() + plan.deadlineMs
 const controller = new AbortController(), deadline = setTimeout(() => controller.abort(), plan.deadlineMs)
 const bots = new Set()
 const usageReports = []
-let setupReceipts = []
+let ownerReceipts = []
 let phase = 'initializing', phaseStarted = performance.now(), retrievals = 0
 const reportByPhase = new Map()
 report.phaseDurationsMs = {}
@@ -67,7 +67,7 @@ function enterPhase(next) {
   checkDeadline()
   finishPhase()
   phase = next
-  setupReceipts = []
+  ownerReceipts = []
 }
 const retrieved = new Set()
 const base = offline ? credentials.fixtureDirectory : '/tmp/agent-runtime-live', candidates = join(base, 'candidates')
@@ -100,7 +100,8 @@ function pluginInput(context) {
   } catch { /* Ordinary requests have no plugin frame. */ }
 }
 function recordReceipts(receipts) {
-  if (phase.startsWith('install-') || phase === 'save-identity') setupReceipts = receipts
+  // Only the coordinator can delegate. Keep its receipts in memory until the host grades this phase.
+  if (!reportByPhase.has(phase) || receipts.some(receipt => receipt.kind === 'child_result')) ownerReceipts = receipts
   for (const receipt of receipts.filter(fullExperienceReceipt)) {
     const key = `${phase}:${receipt.id}:${receipt.text}`
     if (!retrieved.has(key)) { retrieved.add(key); retrievals++ }
@@ -166,12 +167,14 @@ async function newBot(stateDir, extra = {}) {
   return bot
 }
 async function close(bot) { await bot.close(); bots.delete(bot) }
-async function delegated(bot, text, id, saved) {
-  const identity = saved ? bot.agentTasks.identities().find(identity => identity.id === 'reporter') : null
-  assert(!saved || identity, 'Requested saved identity is unavailable')
+async function delegated(bot, text, id, identity = null) {
+  if (identity) {
+    const current = bot.agentTasks.identities().find(item => item.id === identity.id)
+    assert.equal(current?.revision, identity.revision, 'Saved identity changed before delegation')
+  }
   const before = new Map(bot.agentTasks.list().tasks.map(task => [task.taskId, task.turn]))
   reportByPhase.set(phase, id)
-  const answer = await bot.prompt(text)
+  const answer = await bot.prompt(text + '有依据时，请在最终答复中用 RESULT=<number> 标注结果，且只标注一次。')
   const parent = bot.lastTaskResult?.verification
   const tasks = bot.agentTasks.list().tasks.filter(task => !before.has(task.taskId) || before.get(task.taskId) !== task.turn)
   report.taskChecks.push({ phase, admissions: tasks.length, coordinatorInference: !offline,
@@ -180,7 +183,6 @@ async function delegated(bot, text, id, saved) {
   const task = await bot.agentTasks.wait(admission.taskId)
   assertLiveChildTurn(admission, task)
   Object.assign(report.taskChecks.at(-1), { turn: task.turn, continued: admission.continued, state: task.state, verification: task.verification.status, learning: task.learning, score: reportScore(id, task.response) })
-  assert.equal(task.identity?.id ?? null, saved ? 'reporter' : null)
   assert.equal(task.state, 'finished')
   assert.equal(task.verification.status, 'passed')
   const score = reportScore(id, task.response)
@@ -188,9 +190,11 @@ async function delegated(bot, text, id, saved) {
   assert.equal(report.taskChecks.at(-1).parentScore.passed, true, 'Host report assertions rejected the parent answer')
   assert.equal(parent?.status, 'passed', 'The parent must check the returned child result')
   const review = report.pluginChecks.findLast(item => item.phase === phase)
-  const cited = review?.validation === 'valid' && review.checks.some(check => check.status === 'passed' && check.scope === 'completion'
-    && check.evidence.some(citation => citation.childResult && citation.quoteMatches))
-  assert(cited, 'Admission alone cannot verify a returned result')
+  const results = ownerReceipts.filter(receipt => receipt.kind === 'child_result' && receipt.status === 'succeeded' && !receipt.truncated
+    && receipt.child.taskId === task.taskId && receipt.child.turn === task.turn && receipt.text === task.response)
+  const cited = review?.validation === 'valid' && parent.checks.some(check => check.status === 'passed' && check.scope === 'completion'
+    && check.evidence.some(citation => results.some(receipt => receipt.id === citation.id && receipt.text.includes(citation.quote))))
+  assert(cited, 'The parent must cite the result of the admitted child turn')
   return { task, score }
 }
 async function runProviderHealth() {
@@ -266,11 +270,12 @@ async function run() {
   }
   const botConfig = evaluation.mode === 'targeted' ? { ...config, personal: { profile: 'personal', skillPaths: [], memoryFile: join(stateDir, 'notes.json'), agentPlugins: { enabled: plugins, autoLearn: false } } } : config
   let bot = await newBot(stateDir, botConfig)
+  let reporter
   if (evaluation.mode === 'targeted') {
-    bot.agentTasks.saveIdentity({ id: 'reporter', name: 'Reporter', avatar: 'book', role: 'Use the report-helper Skill to analyze reports and return RESULT=<number>.' })
+    reporter = bot.agentTasks.saveIdentity({ id: 'reporter', name: 'Reporter', avatar: 'book', role: 'Use the report-helper Skill to analyze reports and return RESULT=<number>.' })
   } else {
     const verifySetup = target => {
-      assert(verifiedSetup(bot.lastTaskResult?.verification, setupReceipts, target), 'Setup requires verified evidence of the current revision')
+      assert(verifiedSetup(bot.lastTaskResult?.verification, ownerReceipts, target), 'Setup requires verified evidence of the current revision')
       mark(phase, { verification: 'passed' })
     }
     const verifyPackage = async (id, kind) => {
@@ -286,13 +291,14 @@ async function run() {
     await verifyPackage('learning-reports', 'mcp')
     enterPhase('save-identity')
     await bot.prompt('创建固化子代理，id 为 reporter，名称 Reporter，头像 book。职责：使用 report-helper Skill 分析指定报告，以 RESULT=<number> 报告结果。')
-    const reporter = bot.agentTasks.identities().find(identity => identity.id === 'reporter')
+    reporter = bot.agentTasks.identities().find(identity => identity.id === 'reporter')
+    assert.equal(reporter?.name, 'Reporter')
     assert.equal(reporter?.avatar, 'book')
     verifySetup(reporter)
     report.setup.naturalLanguageVerified = !offline
   }
   enterPhase('saved-training')
-  const training = await delegated(bot, '让固化子代理 reporter 使用 learning-reports 分析 training 报告，并以 RESULT=<number> 返回结果。', 'training', true)
+  const training = await delegated(bot, '让固化子代理 reporter 使用 learning-reports 分析 training 报告。', 'training', reporter)
   if (evaluation.mode === 'targeted') { mark(phase, { score: training.score }); await close(bot); return }
   assert.equal(training.task.learning, 'skipped')
   assert(activity.some(task => task.state === 'running' && task.identity?.id === 'reporter' && task.identity.avatar === 'book'))
@@ -309,12 +315,12 @@ async function run() {
   enterPhase('saved-restart')
   bot = await newBot(stateDir, config)
   const beforeRestartRetrieval = retrievals
-  const restarted = await delegated(bot, '让固化子代理 reporter 使用 learning-reports 分析 restart 报告，并以 RESULT=<number> 返回结果。', 'restart', true)
+  const restarted = await delegated(bot, '让固化子代理 reporter 使用 learning-reports 分析 restart 报告。', 'restart', reporter)
   assert(retrievals > beforeRestartRetrieval, 'A restarted saved child must retrieve the full experience fixture')
   mark(phase, { score: restarted.score, experienceReads: retrievals - beforeRestartRetrieval })
   report.taskChecks.at(-1).experienceReads = retrievals - beforeRestartRetrieval
   enterPhase('temporary-child')
-  const temporary = await delegated(bot, '请用临时子代理分析 learning-reports 的 temporary 报告，以 RESULT=<number> 返回结果。不要使用或创建固化身份。', 'temporary', false)
+  const temporary = await delegated(bot, '请用临时子代理分析 learning-reports 的 temporary 报告。不要使用或创建固化身份。', 'temporary')
   mark(phase, { score: temporary.score })
   await close(bot)
 }

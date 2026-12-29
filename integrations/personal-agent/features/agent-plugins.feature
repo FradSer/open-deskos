@@ -272,6 +272,12 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the live worker rejects the setup verdict
     And a quotation of the requested ID or its distinct revision can verify the matching entry
 
+  Scenario: Delivery core keeps the requested saved identity through restart
+    Given the owner requests the reporter identity with the name Reporter and the book avatar
+    When the host checks the saved identity and restarts the resident
+    Then a different name fails setup even if the verifier passed the save
+    And a different identity revision fails the restart before another assignment
+
   Scenario: Stop the Docker client before a late container can start
     Given the live Docker client is waiting for its image
     When the host reaches the cleanup deadline before Docker creates the container
@@ -370,6 +376,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the requested identity and revision stay fixed through the exact completed turn
     And stale turns, skipped turns, multiple admissions, and different identities fail acceptance
     And finished state, completion verification, and independent report grading remain required
+
+  Scenario: Live acceptance binds the parent citation to the admitted result
+    Given the parent can read verified results from more than one child turn
+    When the parent cites a child result in a passed completion check
+    Then the cited receipt must match the admitted task, turn and complete child answer
+    And a different result cannot verify the handoff even if the two report scores agree
+    And the report excludes the receipt text and task handle
 
   Scenario: Live generation requests specify the output limit
     Given a reasoning model with a larger configured token limit and the default live resources
@@ -723,6 +736,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given the worker completes a calculation and the parent relays the result
     When a saved or temporary worker prepares its answer
     Then the instructions exclude extra copies of the requested result and the format template
+    And each report request asks the parent for exactly one result marker without the expected value
     And the checker verifies the complete answer against the requested format
     And the independent report grade rejects multiple result markers even if their values agree
 

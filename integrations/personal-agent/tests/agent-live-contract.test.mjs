@@ -506,6 +506,69 @@ for (const mode of ['candidate', 'admission']) test(`setup rejects a passed ${mo
   assert.deepEqual(report.scenarios.map(row => row.name), ['install-skill'])
 })
 
+// Inject a single fault in the offline process without changing the stored task or its grade.
+function replaceInFixture(path, before, after) {
+  return `
+    import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context)
+      if (!url.endsWith(${JSON.stringify(path)})) return result
+      const source = result.source.toString().replace(${JSON.stringify(before)}, ${JSON.stringify(after)})
+      if (source === result.source.toString()) throw Error('Missing fixture injection point')
+      return { ...result, source }
+    } })
+  `
+}
+
+for (const [field, fault] of [
+  ['task', "receipt.child.taskId = '00000000-1111-2222-3333-444444444444'"],
+  ['turn', 'receipt.child.turn++'],
+  ['answer', "receipt.text += ' other-fixture-answer'"],
+]) test(`live acceptance rejects a valid citation for a different child ${field}`, { timeout: 60000 }, async t => {
+  const kind = "receipt.kind = 'child_result'"
+  const preload = replaceInFixture('/agent-plugins/runtime.mjs', kind, kind + '; ' + fault)
+  const { report, code } = await offlineReport(t, agentLivePlan, { taskEvaluation: true }, preload)
+  const check = report.taskChecks[0]
+  assert.equal(check.parentVerification, 'passed')
+  assert.equal(check.parentScore.passed && check.score.passed, true)
+  assert.equal(report.pluginChecks.at(-1).checks[0].evidence[0].quoteMatches, true)
+  assert.equal(code, 1)
+  assert.equal(report.failure.phase, 'saved-training')
+  assert.equal(report.externalRequests, 0)
+  assert.doesNotMatch(JSON.stringify(report), /00000000-1111|other-fixture-answer|RESULT=/)
+})
+
+test('live setup checks the requested reporter name despite a passed save', { timeout: 60000 }, async t => {
+  const preload = replaceInFixture('/helpers/agent-live-offline.mjs', 'name:"Reporter"', 'name:"Other"')
+  const { report, code } = await offlineReport(t, agentLivePlan, {}, preload)
+  assert.equal(code, 1)
+  assert.equal(report.failure.phase, 'save-identity')
+  assert.equal(report.pluginChecks.at(-1).status, 'passed')
+  assert.equal(report.taskChecks.length, 0)
+})
+
+test('live acceptance rejects a changed reporter revision before restart inference', { timeout: 60000 }, async t => {
+  const training = 'mark(phase, { score: training.score, activeAvatarMetadata: true })'
+  const preload = replaceInFixture('/acceptance/agent-runtime-live.mjs', training, training + `
+    const { revision, ...prior } = bot.agentTasks.identities()[0]
+    bot.agentTasks.saveIdentity({ ...prior, role: 'Updated role', expectedRevision: revision })`)
+  const { report, code } = await offlineReport(t, agentLivePlan, {}, preload)
+  assert.equal(code, 1)
+  assert.equal(report.failure.phase, 'saved-restart')
+  assert.equal(report.calls.some(call => call.phase === 'saved-restart'), false)
+  assert.equal(report.taskChecks.length, 1)
+})
+
+test('all three report requests specify one result marker without a value', { timeout: 60000 }, async t => {
+  const preload = replaceInFixture('/helpers/agent-live-offline.mjs', 'const computed = !handoff', `
+    if (handoff && /只[^。]*一次/.test(input.request) && input.request.includes('RESULT=<number>')
+      && !/RESULT\\s*=\\s*[-+]?\\d/.test(input.request)) console.log('single-marker ' + phase())
+    const computed = !handoff`)
+  const { code, diagnostics } = await offlineReport(t, agentLivePlan, {}, preload)
+  assert.equal(code, 0)
+  for (const phase of ['saved-training', 'saved-restart', 'temporary-child']) assert(diagnostics.includes('single-marker ' + phase), phase)
+})
+
 test('the runner rejects an installed connector with an aborted completion check', { timeout: 60000 }, async t => {
   const preload = `
     import { registerHooks } from 'node:module'
