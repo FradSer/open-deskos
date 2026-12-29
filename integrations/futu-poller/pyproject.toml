@@ -3,11 +3,12 @@ name = "odk-futu-poller"
 version = "0.1.0"
 requires-python = ">=3.12.11,<3.13"
 dependencies = [
-    "futu-api==10.3.6308",
-    "protobuf==5.29.6",
+    "futu-api==10.14.7408",
+    # Futu converts JSON through FieldDescriptor.label, removed in Protobuf 7.
+    "protobuf==6.33.6",
 ]
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1.1",
+    "pytest>=9.2.0",
 ]

@@ -89,10 +89,30 @@ def test_real_futu_python_package_uses_manager_and_foreground_supervisor():
         first = runtime.install(package, config, trusted=True)
         revision = runtime.root / "revisions" / SERVICE / first["selected"]
         assert (revision / ".venv/bin/python").is_file()
-        installed = subprocess.run([str(revision / ".venv/bin/python"), "-I", "-c",
-                                    "import platform; from importlib.metadata import version; print(platform.python_version()); print(version('futu-api'))"],
-                                   check=True, capture_output=True, text=True, timeout=5)
-        assert installed.stdout.splitlines() == ["3.12.11", "10.2.6208"]
+        probe = """
+import platform, tomllib
+from importlib.metadata import version
+from futu.common.pb.Trd_GetPositionList_pb2 import Request
+from futu.common.pbjson import json2pb
+from google.protobuf.json_format import MessageToJson
+
+request = Request()
+header = request.c2s.header
+header.trdEnv, header.accID, header.trdMarket = 0, 1, 1
+assert Request.FromString(request.SerializeToString()) == request
+assert json2pb(Request, MessageToJson(request)) == request
+with open("uv.lock", "rb") as source:
+    packages = tomllib.load(source)["package"]
+print(platform.python_version())
+print(version("futu-api"))
+print(next(p["version"] for p in packages if p["name"] == "futu-api"))
+"""
+        installed = subprocess.run([str(revision / ".venv/bin/python"), "-I", "-c", probe],
+                                   cwd=revision, env={"HOME": str(directory)}, check=True,
+                                   capture_output=True, text=True, timeout=60)
+        python, sdk, locked = installed.stdout.splitlines()
+        assert python == (revision / ".python-version").read_text().strip()
+        assert sdk == locked
         assert not control.exists()
         try:
             active = runtime.enable(SERVICE)

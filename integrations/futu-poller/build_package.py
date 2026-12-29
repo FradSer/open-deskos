@@ -36,8 +36,13 @@ def build_package(destination: Path, *, backend: str = "python", image: str | No
             data = file.read_bytes()
             (temporary / name).write_bytes(data)
             files.append({"path": name, "sha256": hashlib.sha256(data).hexdigest()})
-        runtime = {"kind": "python", "python": "3.12.11", "entry": "poller.py", "args": []} if backend == "python" else {
-            "kind": "docker", "image": image, "platform": platform, "args": []}
+        if backend == "python":
+            version = (temporary / ".python-version").read_text(encoding="ascii").strip()
+            if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                raise ValueError("Specify an exact Python version in .python-version.")
+            runtime = {"kind": "python", "python": version, "entry": "poller.py", "args": []}
+        else:
+            runtime = {"kind": "docker", "image": image, "platform": platform, "args": []}
         manifest = {"schemaVersion": 1, "id": "odk.futu.poller", "name": "Futu holdings", "version": "1.0.0",
                     "files": files, "runtime": runtime, "health": {"kind": "exec", "argv": ["{python}", "healthcheck.py"] if backend == "python" else ["python", "/app/healthcheck.py"], "timeoutSeconds": 60},
                     "stopTimeoutSeconds": 20}

@@ -194,12 +194,10 @@ def test_a_unix_socket_target_sends_hello_without_a_handshake(monkeypatch, tmp_p
         "a Unix socket is authenticated by ownership, so no handshake line is sent"
 
 
-def test_a_tcp_target_sends_the_handshake_before_hello(monkeypatch, tmp_path):
+def test_a_tcp_target_sends_the_handshake_before_hello(monkeypatch, tmp_path, channel_file):
     isolate_home(monkeypatch, tmp_path)
     server, port = tcp_server()
-    token_file = tmp_path / "handheld-channel.token"
-    token_file.write_text("handheld-secret\n", encoding="utf-8")
-    token_file.chmod(0o600)
+    token_file = channel_file("handheld-secret\n", "handheld-channel.token")
     links = links_with_handheld_target(monkeypatch, tmp_path, port, token_file)
     assert len(links.links) == 1
     links.send(dict(DATA))
@@ -213,12 +211,10 @@ def test_a_tcp_target_sends_the_handshake_before_hello(monkeypatch, tmp_path):
     assert json.loads(lines[1])["type"] == "hello"
 
 
-def test_a_tcp_target_falls_back_to_the_shared_token_file(monkeypatch, tmp_path):
+def test_a_tcp_target_falls_back_to_the_shared_token_file(monkeypatch, tmp_path, channel_file):
     isolate_home(monkeypatch, tmp_path)
     server, port = tcp_server()
-    token_file = tmp_path / "local-channel.token"
-    token_file.write_text("shared-token\n", encoding="utf-8")
-    token_file.chmod(0o600)
+    token_file = channel_file("shared-token\n", "local-channel.token")
     targets_file = write_targets(tmp_path, [
         {"name": "handheld", "endpoint": "tcp://127.0.0.1:%d" % port},
     ])
@@ -258,12 +254,10 @@ def test_a_missing_token_file_is_refused_instead_of_sending_a_bad_handshake(
 
 
 def test_an_empty_token_file_is_refused_instead_of_sending_a_bad_handshake(
-        monkeypatch, tmp_path, capsys):
+        monkeypatch, tmp_path, capsys, channel_file):
     isolate_home(monkeypatch, tmp_path)
     server, port = tcp_server()
-    token_file = tmp_path / "handheld-channel.token"
-    token_file.write_text("  \n", encoding="utf-8")
-    token_file.chmod(0o600)
+    token_file = channel_file("  \n", "handheld-channel.token")
     links = links_with_handheld_target(monkeypatch, tmp_path, port, token_file)
     assert len(links.links) == 1
     links.links[0].send(dict(DATA))
@@ -290,14 +284,12 @@ def test_a_token_endpoint_with_no_token_configured_is_refused_by_name(
 
 
 def test_two_targets_receive_the_same_records_and_a_refused_one_does_not_stop_them(
-        monkeypatch, tmp_path, socket_dir):
+        monkeypatch, tmp_path, socket_dir, channel_file):
     isolate_home(monkeypatch, tmp_path)
     local_path = socket_dir / "futu-poller.sock"
     local_server = unix_server(local_path)
     handheld_server, port = tcp_server()
-    token_file = tmp_path / "handheld-channel.token"
-    token_file.write_text("handheld-secret\n", encoding="utf-8")
-    token_file.chmod(0o600)
+    token_file = channel_file("handheld-secret\n", "handheld-channel.token")
 
     links = links_with_handheld_target(
         monkeypatch, tmp_path, port, token_file,

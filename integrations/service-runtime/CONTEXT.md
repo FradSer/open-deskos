@@ -24,7 +24,7 @@ Original worktree: `/Users/FradSer/.codex/worktrees/external-service-runtime/ope
 - `runtime/shell/scripts/package-service-runtime.js` seals the manager sources for CM5 releases.
 - Release packaging excludes Python environments, caches, and operator authentication files.
 - `integrations/futu-poller/build_package.py` builds exact source inventories for both backends.
-- Futu pins Python 3.12.11 and `futu-api==10.2.6208` with a complete uv lock.
+- The [Futu package](../futu-poller/README.md#gateway-compatibility) specifies the Python and SDK versions.
 
 The manager saves resource ownership before creation and commits version selection with activation state. Damaged executable files cannot prevent cleanup of an independently verified runtime handle. Unconfirmed Docker creation remains pending, even when its reserved container is absent; the runtime contract explains this recovery limit.
 

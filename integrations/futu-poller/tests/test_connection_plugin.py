@@ -12,10 +12,8 @@ class Connection:
 
 
 @pytest.mark.parametrize("endpoint", ["/tmp/controlled.sock", "tcp://127.0.0.1:9876", r"\\.\pipe\controlled"])
-def test_replacement_transport_opens_each_endpoint_without_default_factory(monkeypatch, tmp_path, endpoint):
-    token = tmp_path / "token"
-    token.write_text("controlled-token")
-    token.chmod(0o600)
+def test_replacement_transport_opens_each_endpoint_without_default_factory(monkeypatch, channel_file, endpoint):
+    token = channel_file("controlled-token")
     calls = []
     connection = Connection()
     class Transport:
@@ -24,7 +22,7 @@ def test_replacement_transport_opens_each_endpoint_without_default_factory(monke
             return connection
     def forbidden(_endpoint): raise AssertionError("default connection factory ran")
     monkeypatch.setattr(poller, "open_connection", forbidden)
-    runtime = poller.create_poller({"ODK_FUTU_SOCKET": endpoint, poller.TOKEN_ENV: str(token)},
+    runtime = poller.create_poller({"ODK_FUTU_SOCKET": endpoint, poller.TOKEN_ENV: str(token), "ODK_FUTU_CONTROL": ""},
                                    transport_factory=lambda context: Transport())
     runtime.start()
     runtime.host.get(poller.PORTS["publisher"]).send({"type": "data", "snapshot": {"positions": []}})

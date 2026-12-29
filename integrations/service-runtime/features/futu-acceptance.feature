@@ -3,6 +3,8 @@ Feature: Real Futu worker packages use the generic service runtime
     Given an explicitly selected real Futu source package and private test configuration
     When the generic manager installs and enables its locked revision
     Then a real foreground supervisor starts the installed worker
+    And the installed Python and Futu SDK versions match the selected package
+    And the SDK preserves a synthetic position request in binary and JSON formats
     And its local control health command succeeds without provider authentication
     When the generic manager disables the service
     Then SIGTERM releases the worker and its management endpoint
