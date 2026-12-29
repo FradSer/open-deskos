@@ -188,19 +188,18 @@ function retrieve(index, query, retained, limit, bytes, shown = undefined) {
   // Rank the two speakers separately before truncating. Repeated suggestions
   // must not push a matching owner statement out of the candidate set.
   const topic = query.replace(qualifiers, ' ')
-  // An oversized unread quote must not take the last result slot.
-  const unread = quote => {
-    if (!shown) return true
+  // Skip oversized quotes before ranking reaches the result limit, even on the first search.
+  const eligible = quote => {
     const key = JSON.stringify(quote)
-    return !shown.has(key) && Buffer.byteLength(key) + FACT_SEPARATOR.length <= bytes
+    return !shown?.has(key) && Buffer.byteLength(key) + FACT_SEPARATOR.length <= bytes
   }
   const rank = role => index.rank(query, limit,
-    row => row.quote.attributed_to === role && retained.has(row.id) && unread(row.quote), topic)
+    row => row.quote.attributed_to === role && retained.has(row.id) && eligible(row.quote), topic)
   const hits = rank('user'), replies = rank('assistant')
   // If both speakers match, keep the best reply without displacing the best owner statement.
   if (limit > 1 && hits.length === limit && replies.length) hits.splice(limit - 1, 0, replies.shift())
   hits.push(...replies)
-  let quotes = [...new Set(hits.flatMap(hit => hit.context))].filter(unread)
+  let quotes = [...new Set(hits.flatMap(hit => hit.context))].filter(eligible)
   if (quotes.length > limit || Buffer.byteLength(serializeFacts(quotes)) > bytes) {
     // Prefer a matching statement over its neighbors when a passage cannot fit.
     quotes = [...new Set([...hits.map(hit => hit.quote), ...quotes])]

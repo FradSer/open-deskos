@@ -751,6 +751,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the original relevance order applies to the remaining matches
     And each search uses the same count, byte and withdrawal limits
 
+  Scenario: Oversized matches cannot hide a shorter statement on the first search
+    Given the first five matches exceed the bytes left after the preview
+    When the reader searches with the default result limit
+    Then the reader gets the next authorized match that fits
+    And withdrawing that match invalidates the evidence
+
   Scenario: An unread statement exceeds the remaining byte limit
     Given a search showed one statement and the next match exceeds the remaining byte limit
     When the reader repeats that search with a one-result limit

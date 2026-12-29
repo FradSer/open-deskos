@@ -333,6 +333,19 @@ test('repeating the preview query reads the next ranked statements within two se
   await assert.rejects(evidence.search('Zephyr'), /budget exhausted/)
 })
 
+test('the first search skips oversized and withdrawn matches before applying its default limit', async t => {
+  const rows = Array.from({ length: 16 }, (_, n) => sized(String(n), 'Zephyr ', 31 * 1024 / 16))
+  for (let n = 0; n < 5; n++) rows.push(source('long' + n, 'Cobalt '.repeat(8) + '—'.repeat(450)))
+  rows.push(source('small', 'Cobalt trail.'), source('withdrawn', 'Cobalt '.repeat(6)))
+  const evidence = await createHistoryEvidence(read(rows), 'Zephyr')
+  t.after(evidence.close)
+  rows.pop()
+  assert.deepEqual((await evidence.search('Cobalt')).map(hit => hit.source), ['small'])
+  rows.pop()
+  await assert.rejects(evidence.search('Cobalt'), /history changed/)
+  assert.deepEqual(evidence.collected, [])
+})
+
 test('a repeated search skips an oversized match before applying its result count', async t => {
   const rows = Array.from({ length: 16 }, (_, n) => sized(String(n), 'Zephyr ', 31 * 1024 / 16))
   rows.push(source('seen', 'Cobalt '.repeat(9)), source('long', 'Cobalt '.repeat(8) + '—'.repeat(450)),
