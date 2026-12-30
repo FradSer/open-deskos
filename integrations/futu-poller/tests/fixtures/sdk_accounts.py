@@ -83,9 +83,12 @@ def check(case):
     if case in ("shared", "reordered"):
         assert queries == [("positions", 42001, "HK", "USD"), ("cash", 42001, "HK", "HKD")]
     assert snapshot["totals"]["cash"] == (123 if case in ("shared", "reordered") else 246)
-    assert snapshot["totals"]["marketVal"] == (20 if case == "reordered" else 40)
     if case in ("shared", "markets"):
         assert [row["market"] for row in snapshot["positions"]] == ["HK", "US"]
+        assert [row["currency"] for row in snapshot["positions"]] == ["HKD", "USD"]
+        assert snapshot["totals"]["marketVal"] is None
+    else:
+        assert snapshot["totals"]["marketVal"] == (20 if case == "reordered" else 40)
     payload = poller.frame(snapshot)
     assert all(key not in payload for key in (b"acc_id", b"position_id", b"42001", b"42002"))
 

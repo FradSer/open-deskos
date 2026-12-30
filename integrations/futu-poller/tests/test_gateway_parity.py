@@ -20,6 +20,20 @@ def test_locked_sdk_account_selection(case, worker_env, tmp_path):
                    env=worker_env, check=True, timeout=60)
 
 
+def test_mixed_currencies_stay_separate_even_when_only_one_currency_is_visible(monkeypatch):
+    monkeypatch.setattr(poller, "MAX_POSITIONS", 1)
+    positions = [
+        {"code": "HK.LARGE", "currency": "HKD", "market_val": 200, "pl_val": 25, "today_pl_val": 20},
+        {"code": "US.SMALL", "currency": "USD", "market_val": 100, "pl_val": 15, "today_pl_val": 10},
+    ]
+    result = poller.snapshot_from_frames([dict(p, qty=1, nominal_price=p["market_val"]) for p in positions], [{"cash": 7}])
+    assert result["totals"] == {"marketVal": None, "plVal": None, "dayPlVal": None, "plRatio": None,
+                                "cash": 7, "dayByCcy": {"HKD": 20, "USD": 10}}
+    [visible] = result["positions"]
+    assert (visible["code"], visible["marketVal"], visible["plVal"], visible["dayPlVal"]) == ("HK.LARGE", 200, 25, 20)
+    assert visible["dayRatio"] == pytest.approx(20 / 180)
+
+
 def test_sdk_optional_values_do_not_hide_quotes_or_invent_totals():
     row = {"code": "HK.TEST", "position_market": "HK", "qty": 2, "market_val": 10, "nominal_price": 5,
            "cost_price": "N/A", "cost_price_valid": False, "pl_val": 0, "pl_val_valid": False,
@@ -32,7 +46,8 @@ def test_sdk_optional_values_do_not_hide_quotes_or_invent_totals():
     assert all(missing[key] is None for key in ("cost", "plVal", "plRatio", "dayPlVal", "dayRatio"))
     assert (known["cost"], known["plVal"], known["plRatio"], known["dayRatio"]) == (0, 0, 0, 0.25)
     totals = result["totals"]
-    assert totals["marketVal"] == 30
+    assert totals["marketVal"] is None
+    assert poller.snapshot_from_frames([row], [])["totals"]["marketVal"] == 10
     assert totals["dayByCcy"] == {"HKD": None, "USD": 2}
     assert all(totals[key] is None for key in ("plVal", "dayPlVal", "plRatio"))
     json.dumps(result, allow_nan=False)

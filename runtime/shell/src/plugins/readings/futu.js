@@ -60,24 +60,24 @@ const projectPosition = position => pick(position, {
   dayChangePercent: position => percent(position.dayRatio),
 })
 
-const portfolioPercent = reading => summarize(reading?.snapshot)?.summary.mixedCurrencies
-  ? null : percent(reading?.snapshot?.totals?.plRatio) ?? null
-
-const projectHoldings = snapshot => ({
-  todayChangePercent: portfolioPercent(snapshot),
-  asOf: isoTime(snapshot?.updatedAt) ?? undefined,
-  positions: (Array.isArray(snapshot?.snapshot?.positions) ? snapshot.snapshot.positions : []).slice(0, READING_LIMIT).map(projectPosition),
-  totals: snapshot?.snapshot?.totals ? pick(snapshot.snapshot.totals, {
-    marketValue: totals => totals.marketVal,
-    profitLoss: totals => totals.plVal,
-    cash: totals => totals.cash,
-    dayProfitLoss: totals => totals.dayPlVal,
-    dayProfitLossByCurrency: totals => totals.dayByCcy,
-    // The poller's totals ratio is the day's change over yesterday's base, so it
-    // is named as the day it is rather than as an overall profit.
-    todayChangePercent: () => portfolioPercent(snapshot),
-  }) : null,
-})
+function projectHoldings({ snapshot, updatedAt }) {
+  // Earlier pollers added unconverted positions even when the currencies differed.
+  const mixed = summarize(snapshot)?.summary.mixedCurrencies
+  const todayChangePercent = mixed ? null : percent(snapshot?.totals?.plRatio) ?? null
+  return {
+    todayChangePercent,
+    asOf: isoTime(updatedAt) ?? undefined,
+    positions: (Array.isArray(snapshot?.positions) ? snapshot.positions : []).slice(0, READING_LIMIT).map(projectPosition),
+    totals: snapshot?.totals ? pick(snapshot.totals, {
+      marketValue: totals => mixed ? null : totals.marketVal,
+      profitLoss: totals => mixed ? null : totals.plVal,
+      cash: totals => totals.cash,
+      dayProfitLoss: totals => mixed ? null : totals.dayPlVal,
+      dayProfitLossByCurrency: totals => totals.dayByCcy,
+      todayChangePercent: () => todayChangePercent,
+    }) : null,
+  }
+}
 
 /** A plugin that declares no name is still answerable: its service id names it. */
 const serviceLabel = (label, id) => (typeof label === 'string' && label.trim() ? label : id)

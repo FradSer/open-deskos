@@ -11,6 +11,13 @@ Feature: Futu poller Open DeskOS Links
     Then the published positions remain in descending absolute market value order
     And the daily ratio includes positions outside the published rows
 
+  Scenario: Keep totals separate for positions in different currencies
+    Given OpenD returns positions in HKD and USD and cash in HKD
+    When the poller publishes only the largest position
+    Then the portfolio market value, profit, daily profit and daily ratio are null
+    And daily profit by currency includes all positions
+    And the cash balance and each published position retain their values
+
   Scenario: Keep available quotes when OpenD omits optional values
     Given OpenD supplies a position market and marks the cost or profit as unavailable
     When the poller builds the snapshot

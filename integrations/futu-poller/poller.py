@@ -694,7 +694,7 @@ def _total(values):
 
 
 def _day_ratio(market, profit):
-    if profit is None or market == profit:
+    if market is None or profit is None or market == profit:
         return None
     ratio = profit / (market - profit)
     return ratio if math.isfinite(ratio) else None
@@ -725,14 +725,16 @@ def snapshot_from_frames(position_frames, fund_frames):
         p["dayRatio"] = _day_ratio(p["marketVal"], p["dayPlVal"])
     # Today ratio: the day's profit over yesterday's base. It freezes at close,
     # so a closed market honestly reports the finished session.
-    market = math.fsum(p["marketVal"] for p in positions)
-    day_pl = _total(p["dayPlVal"] for p in positions)
     day_by_ccy = {}
     for p in positions:
         day_by_ccy.setdefault(p["currency"] or "?", []).append(p["dayPlVal"])
+    # OpenD returns cash in HKD but reports positions in their own currencies.
+    mixed = len(day_by_ccy) > 1
+    market = None if mixed else math.fsum(p["marketVal"] for p in positions)
+    day_pl = None if mixed else _total(p["dayPlVal"] for p in positions)
     totals = {
         "marketVal": market,
-        "plVal": _total(p["plVal"] for p in positions),
+        "plVal": None if mixed else _total(p["plVal"] for p in positions),
         "cash": math.fsum(_amount(f, "cash") for f in fund_frames),
         "dayPlVal": day_pl,
         "dayByCcy": {ccy: _total(values) for ccy, values in day_by_ccy.items()},

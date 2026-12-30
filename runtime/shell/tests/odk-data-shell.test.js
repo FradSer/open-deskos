@@ -389,12 +389,15 @@ test('Overview and the display agree when a portfolio mixes unconverted currenci
   const { projectFutuPresentation } = require('../src/plugins/readings/futu')
   const reading = { state: 'live', updatedAt: 1700000000000, snapshot: {
     positions: [{ code: 'US.TEST', currency: 'USD', dayRatio: 0.01 }, { code: 'HK.TEST', currency: 'HKD', dayRatio: -0.02 }],
-    totals: { plRatio: 0.0123, dayByCcy: { USD: 1, HKD: -2 } },
+    totals: { marketVal: 300, plVal: 20, cash: 7, dayPlVal: -1, plRatio: 0.0123, dayByCcy: { USD: 1, HKD: -2 } },
   } }
   const data = shellOdkData({ futu: { snapshot: () => reading } })
   const result = await data.registry.read('futu-poller')
   assert.equal(result.reading.value.todayChangePercent, null)
-  assert.equal(result.reading.value.totals.todayChangePercent, null)
+  assert.deepEqual(result.reading.value.totals, {
+    marketValue: null, profitLoss: null, cash: 7, dayProfitLoss: null,
+    dayProfitLossByCurrency: { USD: 1, HKD: -2 }, todayChangePercent: null,
+  })
   assert.equal(projectFutuPresentation(reading).todayRatio, null)
   assert.equal(result.reading.value.positions[0].dayChangePercent, 1)
   assert.equal(result.reading.value.positions[1].dayChangePercent, -2)
