@@ -84,20 +84,25 @@ static void video_init(void)
 
 static bool video_control(uint8_t rhport, uint8_t stage, const tusb_control_request_t *request)
 {
-    const bool setup = stage == CONTROL_STAGE_SETUP && request->wIndex == P4_USB_VIDEO_STREAM_INTERFACE
+    const bool stream = (uint8_t)request->wIndex == P4_USB_VIDEO_STREAM_INTERFACE
         && request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_INTERFACE;
-    const bool control = setup && request->bmRequestType_bit.type == TUSB_REQ_TYPE_CLASS;
+    const bool control = stream && request->bmRequestType_bit.type == TUSB_REQ_TYPE_CLASS;
     const uint8_t selector = request->wValue >> 8;
-    const bool negotiate = control && request->bRequest == VIDEO_REQUEST_SET_CUR
-        && (selector == VIDEO_VS_CTL_PROBE || selector == VIDEO_VS_CTL_COMMIT);
 
     /* Serialize frame submission with TinyUSB dropping its frame on SET_INTERFACE.
        A host can close and reopen the interface between two camera frames. */
     xSemaphoreTake(s_video_lock, portMAX_DELAY);
-    /* TinyUSB negotiates against the selected alternate. Only alternate 0
-       contains format descriptors. Reject a write on alternate 1 at SETUP. */
-    const bool accepted = !(s_video_alt1 && negotiate) && videod_control_xfer_cb(rhport, stage, request);
-    if (setup) {
+    /* Any PROBE puts TinyUSB back in probing mode. COMMIT uses the same
+       payload, length and capabilities without touching the stream state.
+       Only alternate 0 has the descriptors for range queries and writes. */
+    const bool active_control = s_video_alt1 && control
+        && (selector == VIDEO_VS_CTL_PROBE || selector == VIDEO_VS_CTL_COMMIT);
+    tusb_control_request_t query = *request;
+    if (active_control) query.wValue = VIDEO_VS_CTL_COMMIT << 8;
+    const bool read = request->bmRequestType_bit.direction && (request->bRequest == VIDEO_REQUEST_GET_CUR
+        || request->bRequest == VIDEO_REQUEST_GET_LEN || request->bRequest == VIDEO_REQUEST_GET_INFO);
+    const bool accepted = (!active_control || read) && videod_control_xfer_cb(rhport, stage, &query);
+    if (stream && stage == CONTROL_STAGE_SETUP) {
         const int state = atomic_load(&s_video_state);
         /* TinyUSB enters probing before it validates a PROBE request. This
            invalidates an unused commit but does not release a pending frame. */

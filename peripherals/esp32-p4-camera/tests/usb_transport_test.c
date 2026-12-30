@@ -25,6 +25,9 @@ typedef void *i2c_master_bus_handle_t;
 #define VIDEO_VS_CTL_COMMIT 2
 #define VIDEO_REQUEST_SET_CUR 0x01
 #define VIDEO_REQUEST_GET_CUR 0x81
+#define VIDEO_REQUEST_GET_MIN 0x82
+#define VIDEO_REQUEST_GET_LEN 0x85
+#define VIDEO_REQUEST_GET_INFO 0x86
 typedef struct {
     union {
         uint8_t bmRequestType;
@@ -91,6 +94,11 @@ static bool videod_control_xfer_cb(uint8_t rhport,uint8_t stage,const tusb_contr
     assert(rhport==0 && s_video_lock->busy);
     ++forwarded_controls;
     if (reject_control) return false;
+    if (request->bmRequestType_bit.type==TUSB_REQ_TYPE_CLASS && request->wIndex==1) {
+        /* TinyUSB enters VS_STATE_PROBING even for a read or a rejected request. */
+        if (request->wValue>>8==VIDEO_VS_CTL_PROBE) stream_active=false;
+        if (request->wValue>>8==VIDEO_VS_CTL_COMMIT && request->bRequest==VIDEO_REQUEST_GET_MIN) return false;
+    }
     if (stage==CONTROL_STAGE_SETUP && request->bmRequestType==TUSB_REQ_RCPT_INTERFACE &&
         request->bRequest==TUSB_REQ_SET_INTERFACE && request->wIndex==1) {
         /* TinyUSB _open_vs_itf drops any frame without notifying the application. */
@@ -164,7 +172,20 @@ int main(void) {
     check_negotiation(false);
     const tusb_control_request_t probe={.bmRequestType=0xa1,.bRequest=VIDEO_REQUEST_GET_CUR,
         .wIndex=1,.wValue=VIDEO_VS_CTL_PROBE<<8};
-    assert(driver->control_xfer_cb(0,CONTROL_STAGE_SETUP,&probe));
+    const uint8_t reads[]={VIDEO_REQUEST_GET_CUR,VIDEO_REQUEST_GET_LEN,VIDEO_REQUEST_GET_INFO};
+    for (size_t i=0;i<sizeof(reads);i++) {
+        tusb_control_request_t query=probe;
+        query.bRequest=reads[i];
+        assert(driver->control_xfer_cb(0,CONTROL_STAGE_SETUP,&query));
+        assert(driver->control_xfer_cb(0,CONTROL_STAGE_ACK,&query));
+        assert(stream_active);
+    }
+    tusb_control_request_t range=probe;
+    range.bRequest=VIDEO_REQUEST_GET_MIN;
+    assert(!driver->control_xfer_cb(0,CONTROL_STAGE_SETUP,&range));
+    tusb_control_request_t wrong_direction=probe;
+    wrong_direction.bmRequestType=0x21;
+    assert(!driver->control_xfer_cb(0,CONTROL_STAGE_SETUP,&wrong_direction));
     assert(port->video.busy(port->video.context) && usb_owns_frame);
     tusb_control_request_t request={.bmRequestType=TUSB_REQ_RCPT_INTERFACE,
         .bRequest=TUSB_REQ_SET_INTERFACE,.wIndex=0,.wValue=1};

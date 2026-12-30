@@ -60,6 +60,13 @@ Feature: ESP32-P4 SC2336 generic UVC camera subsystem for Open DeskOS Linux
     And a pending JPEG stays available to TinyUSB
     And the host can read the controls and negotiate again on alternate setting 0
 
+  Scenario: The host reads the probe control during video transfer
+    Given TinyUSB is sending a JPEG on alternate setting 1
+    When the host reads the current probe value, length, or capabilities
+    Then the camera returns the same data as the commit control
+    And the camera rejects range requests that need the idle format descriptors
+    And TinyUSB finishes the current JPEG and accepts the next JPEG
+
   Scenario: Reset an interrupted encoder stream
     Given the encoder repeatedly fails to produce a JPEG
     When the worker resets the pipeline
