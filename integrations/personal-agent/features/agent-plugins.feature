@@ -693,6 +693,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given the host has a successful computation and untrusted receipt text
     When the verifier gets one format correction
     Then the host supplies the original JSON example with the eligible receipt ID and scope
+    And the correction reserves computation receipts for derivation even when source receipts are available
     And the correction excludes the failed answer, receipt text and parser diagnostics
     And a missing foreground result still requires review
 

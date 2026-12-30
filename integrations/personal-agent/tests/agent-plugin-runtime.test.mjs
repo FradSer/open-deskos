@@ -811,6 +811,7 @@ test('the parent distinguishes a verified child calculation from its own script'
 
 test('malformed completion replies get the same safe JSON example on correction', () => {
   const result = { id: 'tool-3', kind: 'computation', text: 'private output', status: 'succeeded' }
+  const source = { id: 'tool-1', readOnly: true, status: 'succeeded', text: 'private source' }
   const receipts = [result, { ...result, id: 'tool-4', truncated: true }, { ...result, id: 'private-id' }]
   for (const error of [new SyntaxError('private answer'), new AgentValidationError('schema'), new AgentValidationError('check_schema')]) {
     const correction = pluginFormatCorrection(error, receipts)
@@ -819,6 +820,8 @@ test('malformed completion replies get the same safe JSON example on correction'
     const [check] = JSON.parse(example).checks
     assert.equal(check.scope, 'derivation')
     assert.equal(check.evidence[0].id, 'tool-3')
+    assert.match(correction, /never cite computation for completion or admission/i)
+    assert.match(pluginFormatCorrection(error, [source, ...receipts]), /never cite computation for completion or admission/i)
     assert.doesNotMatch(correction, /private|tool-4/)
   }
   const pending = { foreground: true, child: { taskId: 'private', turn: 1 } }

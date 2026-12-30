@@ -43,8 +43,10 @@ export function pluginFormatCorrection(error, receipts = []) {
   const known = error instanceof AgentValidationError && Object.hasOwn(VALIDATION_CORRECTIONS, error.code)
   const usable = eligibleReceipts(receipts)
   const groups = foregroundResults(receipts)
+  const calculation = usable.some(item => item.kind === 'computation') && computationHint(usable)
   if (!known || error.code === 'schema' || error.code === 'check_schema') {
     return [base, known && VALIDATION_CORRECTIONS[error.code], handoffHint(groups), evidenceHint(usable, groups),
+      groups.every(ids => ids.length) && calculation,
       completionExample(usable, groups)].filter(Boolean).join(' ')
   }
   const positions = error.positions.filter(item => /^checks\[\d+\](?:\.evidence\[\d+\])?$/.test(item))
@@ -55,8 +57,7 @@ export function pluginFormatCorrection(error, receipts = []) {
       base,
       checks.length && `Invalid evidence array at ${checks.join(', ')}. Every passed check requires an array of one to four citations.`,
       citations.length && `Replace invalid citations at ${citations.join(', ')}. Copy a distinctive value or phrase directly from a single line of the matching receipt.`,
-      VALIDATION_CORRECTIONS.citation, evidenceHint(usable, groups),
-      usable.some(item => item.kind === 'computation') && computationHint(usable),
+      VALIDATION_CORRECTIONS.citation, evidenceHint(usable, groups), calculation,
     ].filter(Boolean).join(' ')
   }
   const location = positions.length ? ` Check ${positions.join(', ')}.` : ''
