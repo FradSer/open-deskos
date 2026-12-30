@@ -710,6 +710,15 @@ Feature: Personal Agent owns a bounded plugin runtime
     And a completion check can cite a later verified status for that exact task and turn
     And a different task or an earlier turn cannot satisfy the handoff
 
+  Scenario: A parent cites a verified child answer after a format correction
+    Given a child returns a verified calculation as a single line
+    And its identity and task handle appear only in the receipt metadata
+    When the parent verifier proposes a quote from that metadata or an unsupported local derivation
+    Then the host rejects the check
+    And the correction directs the verifier to the child response text for the handoff
+    And the correction does not ask for an item ID from the metadata
+    And a separate action by the parent still needs direct evidence
+
   Scenario: A completion example covers all foreground tasks
     Given multiple foreground tasks have verified results
     When the verifier gets its initial instructions or a format correction

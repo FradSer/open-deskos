@@ -121,6 +121,31 @@ test('citation instructions separate the verified child receipt from the answer 
   }
 })
 
+test('a handoff correction points to the child answer without asking for a metadata quote', () => {
+  const receipt = { id: 'tool-1', kind: 'child_result', status: 'succeeded', foreground: true,
+    text: 'private total 42', child: { identity: { id: 'private-worker' }, taskId: 'private-task', turn: 1 } }
+  const check = { requirement: 'Delegate a calculation', scope: 'completion', status: 'passed',
+    evidence: [{ id: receipt.id, quote: receipt.child.identity.id }] }
+  const value = { status: 'passed', summary: 'Checked.', checks: [check] }
+  assert.throws(() => validateCompletion(value, [receipt]), { code: 'citation' })
+  check.evidence[0].quote = receipt.text
+  assert.equal(validateCompletion(value, [receipt]).status, 'passed')
+  check.scope = 'derivation'
+  assert.throws(() => validateCompletion(value, [receipt]), { code: 'computation_required' })
+  for (const text of [completionPrompt({ receipts: [receipt] }), ...['citation', 'schema', 'computation_required'].map(code =>
+    pluginFormatCorrection(new AgentValidationError(code), [receipt]))]) {
+    assert.match(text, /below.*Receipt text/)
+    assert.match(text, /metadata.*never quote/i)
+    assert.match(text, /completion.*verified calculation/i)
+    assert.doesNotMatch(text, /quote the exact item ID|private-/i)
+    assert.doesNotMatch(text, /private total/)
+  }
+  const change = { id: 'tool-2', status: 'succeeded', readOnly: false, openWorldHint: false }
+  const correction = pluginFormatCorrection(new AgentValidationError('citation'), [receipt, change])
+  assert.match(correction, /direct result or a matching readback/)
+  assert.match(correction, /below.*Receipt text/)
+})
+
 test('completion and format repair prefer direct evidence and reject a redundant false quote', () => {
   const receipts = ['prepared', 'updated', 'confirmed'].map((text, i) => ({
     id: 'tool-' + (i + 1), kind: 'tool', status: 'succeeded', text: 'private-' + text,
