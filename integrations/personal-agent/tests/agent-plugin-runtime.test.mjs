@@ -161,6 +161,26 @@ test('a handoff correction points to the child answer without asking for a metad
   assert.match(correction, /below.*Receipt text/)
 })
 
+test('only local changes prompt for item IDs across source reads, external calls and handoffs', () => {
+  const source = { id: 'tool-1', status: 'succeeded', readOnly: true, openWorldHint: false, text: 'private source' }
+  const external = { ...source, id: 'tool-2', readOnly: false, openWorldHint: true }
+  const child = { ...source, id: 'tool-3', kind: 'child_result', foreground: true, child: { taskId: 'private', turn: 1 } }
+  const write = { ...source, id: 'tool-4', readOnly: false }
+  const prompts = receipts => [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts),
+    pluginFormatCorrection(new AgentValidationError('citation'), receipts)]
+  for (const receipts of [[source], [external], [source, child], [source, external, { ...write, truncated: true }]]) {
+    for (const text of prompts(receipts)) {
+      assert.match(text, /direct result or a matching readback/)
+      assert.match(text, /candidate alone/i)
+      assert.doesNotMatch(text, /item ID|revision|private/i)
+    }
+  }
+  for (const text of prompts([source, external, child, write])) {
+    assert.match(text, /quote the exact item ID.*revision/i)
+    assert.match(text, /verified child_result/)
+  }
+})
+
 test('a faithful child relay checks the requested format without a second derivation', () => {
   const receipt = { id: 'tool-1', kind: 'child_result', status: 'succeeded', foreground: true,
     text: 'private total 19', child: { taskId: 'private-task', turn: 2 } }

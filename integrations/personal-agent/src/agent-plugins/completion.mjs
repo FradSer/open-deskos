@@ -14,7 +14,8 @@ export const completionResponse = { name: 'completion', schema: responseObject({
 }) }
 
 const citationBoundary = 'Quote only the text below the matching Receipt text header. Never quote headers, receipt metadata or the top-level answer.'
-const changeEvidence = 'For a change cite its direct result or a matching readback. Check the latest state and revision. Set evidence.id to the receipt id. When available, quote the exact item ID or the first 12 characters of its revision in evidence.quote. Copy the full JSON field if ambiguous. A candidate alone proves no change. Execution after configuration needs separate evidence.'
+const changeEvidence = 'For a change cite its direct result or a matching readback. A candidate alone proves no change. Execution after configuration needs separate evidence.'
+const localChangeEvidence = 'For a local write check the latest state and revision. Set evidence.id to the receipt id. When available, quote the exact item ID or the first 12 characters of its revision in evidence.quote. Copy the full JSON field if ambiguous. A ready draft needs no new version.'
 const VALIDATION_CORRECTIONS = Object.freeze({
   schema: 'Use exactly status, summary, and checks. Overall status must be passed or needs_review. Supply a nonempty summary and one to 32 checks.',
   check_schema: 'Every check must contain a nonempty requirement, a valid scope, status passed or needs_review, and an evidence array. Use no extra fields.',
@@ -152,10 +153,11 @@ function handoffHint(groups) {
 // A task ID identifies the handoff. Only the child response is quotable.
 function evidenceHint(usable, groups) {
   const child = groups.every(ids => ids.length) && usable.some(item => item.kind === 'child_result')
-  const direct = usable.some(item => !item.admissionOnly && item.kind !== 'computation' && item.kind !== 'child_result')
+  const direct = usable.filter(item => !item.admissionOnly && item.kind !== 'computation' && item.kind !== 'child_result')
   return [
     child && 'Match the task, turn and worker in child metadata. Never quote metadata. No identity means a temporary child. Compare the final answer with the independently verified child_result. Use one completion check for a handoff, its verified calculation and its requested format together. Related handoffs can share a check. Relaying a result adds no calculation. A new parent calculation requires separate derivation. External actions require direct evidence.',
-    direct && `${changeEvidence} A ready draft needs no new version.`,
+    direct.length && changeEvidence,
+    direct.some(item => item.readOnly !== true && item.openWorldHint !== true) && localChangeEvidence,
   ].filter(Boolean).join(' ')
 }
 

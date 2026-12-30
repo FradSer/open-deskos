@@ -745,6 +745,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the correction does not ask for an item ID from the metadata
     And a separate action by the parent still needs direct evidence
 
+  Scenario: Source reads and external calls do not imply a local change
+    Given a worker reads a source or calls an external tool
+    And the parent can read the task list before it relays the verified result
+    When the verifier receives its instructions or a format correction
+    Then it requires evidence of effects without requesting a local item ID or revision
+    And a separate local write still requires its own version evidence
+
   Scenario: A completion example covers all foreground tasks
     Given multiple foreground tasks have verified results
     When the verifier gets its initial instructions or a format correction
