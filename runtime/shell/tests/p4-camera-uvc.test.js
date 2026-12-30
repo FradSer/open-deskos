@@ -256,10 +256,13 @@ test('CM5 P4 camera acceptance validates a live UVC MJPEG frame without storing 
 function bench(t) {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'p4-bench-'))
   t.after(() => fs.rmSync(dir, { force: true, recursive: true }))
-  const tools = 'awk cat grep python3 sed'
-  const paths = spawnSync('/bin/bash', ['-c', 'command -v ' + tools], { encoding: 'utf8' })
+  const paths = spawnSync('/bin/bash', ['-c', 'command -v awk cat grep sed'], { encoding: 'utf8' })
   assert.equal(paths.status, 0, paths.stderr)
   for (const tool of paths.stdout.trim().split('\n')) fs.symlinkSync(tool, path.join(dir, path.basename(tool)))
+  // A version manager's launcher may itself need tools outside the isolated PATH.
+  const python = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' })
+  assert.equal(python.status, 0, python.stderr)
+  fs.symlinkSync(python.stdout.trim(), path.join(dir, 'python3'))
   fs.writeFileSync(path.join(dir, 'device'), `#!/bin/bash
 set -eu
 case "\${0##*/}" in
