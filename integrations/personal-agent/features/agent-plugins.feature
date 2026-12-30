@@ -701,6 +701,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the host identifies the citation with the conflicting scope
     And the answer still needs review until the verifier checks the actual derivation
 
+  Scenario: A script can call a tool without calculating a result
+    Given one script calculates a result and another script only reads a source
+    When the host prepares the initial check or a correction for invalid JSON
+    Then the instructions identify both eligible scripts without selecting one by execution order
+    And a calculation example applies only if the script actually computes the result
+    And an external effect still needs evidence from the underlying tool
+
   Scenario: A verifier cites the source and computation for one requested result
     Given the child used several tools to produce one requested result
     When the host asks the verifier to check that result
@@ -710,7 +717,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the correction cannot add private text to the instructions
 
   Scenario: A verifier returns invalid JSON or changes the completion schema
-    Given the host has a successful computation and untrusted receipt text
+    Given the host has one successful computation and untrusted receipt text
     When the verifier gets one format correction
     Then the host supplies the original JSON example with the eligible receipt ID and scope
     And the correction reserves computation receipts for derivation even when source receipts are available

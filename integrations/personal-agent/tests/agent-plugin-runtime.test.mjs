@@ -819,6 +819,29 @@ test('completion and correction distinguish script dispatch from a requested cal
   }
 })
 
+test('multiple scripts cannot nominate the last script as the calculation', () => {
+  const script = { status: 'succeeded', kind: 'computation', tool: 'codemode' }
+  const read = { id: 'tool-2', status: 'succeeded', readOnly: true, text: 'private input' }
+  const compute = 'Executed source:\ntext(7 * 9)\nObserved output:\n63'
+  const dispatch = 'Executed source:\nawait tools.read()\nObserved output:\nprivate input'
+  for (const [first, last] of [[compute, dispatch], [dispatch, compute]]) {
+    const receipts = [{ ...script, id: 'tool-1', text: first }, read, { ...script, id: 'tool-3', text: last }]
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      assert.match(text, /actual calculation.*tool-1.*tool-3/)
+      assert.doesNotMatch(text, /"id":"tool-[13]"|private input|text\(7|tools\.read/)
+    }
+  }
+})
+
+test('a single script example is conditional and cannot replace direct evidence of an effect', () => {
+  const receipts = [{ id: 'tool-1', status: 'succeeded', kind: 'computation', tool: 'codemode', text: 'private script' }]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+    assert.match(text, /only if this script computes/i)
+    assert.match(text, /effects?.*underlying tool/i)
+    assert.doesNotMatch(text, /private script/)
+  }
+})
+
 test('no eligible receipt cannot demonstrate a passed check with a fabricated ID', () => {
   const receipts = [{ id: 'tool-1', status: 'failed' }, { id: 'tool-2', status: 'succeeded', truncated: true }]
   for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {

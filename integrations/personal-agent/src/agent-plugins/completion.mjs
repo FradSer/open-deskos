@@ -205,7 +205,7 @@ function evidenceHint(usable, groups) {
 
 function computationHint(usable) {
   const ids = usable.filter(item => item.kind === 'computation').map(item => item.id)
-  return ids.length ? `If this agent calculated a result, verify it and its format in one derivation check. Cite the actual calculation from [${ids.join(', ')}] and its supporting source or method. Never cite computation for completion or admission.`
+  return ids.length ? `If this agent calculated a result, verify the inputs, method, result and format in one derivation check. Cite the actual calculation from [${ids.join(', ')}] and its supporting source or method. Never cite computation for completion or admission.`
     : 'Use needs_review for any new calculation this agent made without a computation receipt.'
 }
 
@@ -223,13 +223,21 @@ function completionExample(usable, groups, receipts) {
   const status = missing ? 'needs_review' : 'passed'
   const shape = 'Return JSON only with status, summary and checks. Each check needs requirement, scope, status and evidence (an array of id and quote objects).'
   if (!missing && groups.length > 4) return `${shape} Cover all foreground tasks across completion checks with at most four citations per check.`
+  let label = 'Example'
+  if (scope === 'derivation') {
+    const direct = 'For observations and effects cite the underlying tool as completion. Without direct evidence use needs_review.'
+    if (usable.some(item => item.kind === 'computation' && item !== example)) {
+      return `${shape} ${direct} Select the calculation by its source and observed output.`
+    }
+    label = `${direct} Example only if this script computes a new result`
+  }
   if (!missing && usable.every(item => item.readOnly) && receipts.some(item => item.readOnly === false && (item.status === 'failed' || item.truncated))) {
     return `${shape} A read can establish observed state. A failed or truncated write cannot prove a change.`
   }
   const ids = missing ? [] : groups.length ? groups.map(([id]) => id) : [example.id]
   const quote = example && !groups.length && localChangeItem(example) ? 'exact item ID from this receipt' : 'literal receipt excerpt'
   const evidence = JSON.stringify(ids.map(id => ({ id, quote })))
-  return `Return JSON only. Example {"status":"${status}","summary":"brief reason in the request language","checks":[{"requirement":"requested outcome","scope":"${scope}","status":"${status}","evidence":${evidence}}]}.`
+  return `Return JSON only. ${label} {"status":"${status}","summary":"brief reason in the request language","checks":[{"requirement":"requested outcome","scope":"${scope}","status":"${status}","evidence":${evidence}}]}.`
 }
 
 export const completionInstructions = [
