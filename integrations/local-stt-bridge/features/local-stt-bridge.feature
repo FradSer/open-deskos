@@ -79,3 +79,40 @@ Feature: Device-local speech-to-text bridge
     And the Personal Agent reaches it over plain HTTP loopback without cloud credentials
     And provisioning fails if there is no matching listener
     And a listener owned by another process cannot receive the sample
+
+  Scenario: Transcribe short Mandarin commands without a vocabulary
+    Given the operator selects SenseVoiceSmall on a Linux arm64 host
+    And the Personal Agent uses automatic language identification without a prompt
+    When the bridge receives synthetic Mandarin and English WAV files on loopback
+    Then it transcribes the spoken language without rewriting words or numbers
+    And it distinguishes 土壤湿度 from 土壤温度 and 适度 at different speech rates
+    And the bridge rejects unsupported recognition settings and malformed or oversized audio
+    And it never sends audio to a cloud service
+
+  Scenario: Use one model for requests in different languages
+    Given the bridge has loaded one SenseVoiceSmall model
+    When the resident requests Mandarin and the next request asks for English
+    Then the recognizer uses the language of each request
+    And a request without a language uses automatic identification
+    And the server releases the previous recognizer before it loads the next language
+
+  Scenario: Reject invalid PCM and incomplete RIFF chunks before recognition
+    Given a recording uses an inconsistent PCM rate or alignment, duplicate chunks or a truncated trailer
+    When the bridge receives the recording
+    Then it rejects the file without transcription
+    And complete metadata chunks remain valid
+
+  Scenario: Keep one bounded queue when clients disconnect
+    Given one transcription is active and clients submit more audio
+    When clients disconnect before their requests start
+    Then the bridge skips their recordings and keeps at most four accepted requests
+    And an unexpected recognizer exit stops the service for a supervised restart
+
+  Scenario: Switch between SenseVoiceSmall and whisper.cpp
+    Given the operator has an existing local whisper.cpp model
+    When the operator installs the optional SenseVoiceSmall model twice
+    Then provisioning verifies the model, token table and runtime before use
+    And it restarts the bridge once and keeps the whisper.cpp files
+    And a retry after an interrupted Node executable change uses the selected executable
+    And an unchanged process or an unexpected launcher cannot receive the sample or confirm an update
+    And the operator can select the original model without another download
