@@ -676,6 +676,52 @@ test('the completion example only cites scopes supported by observed receipt typ
   assert.doesNotMatch(completionPrompt({ receipts: [observed, calculation] }), /private source/)
 })
 
+test('completion and correction distinguish script dispatch from a requested calculation', async () => {
+  for (const [name, openWorldHint, scope, id] of [
+    ['fixture_change', false, 'completion', 'tool-2'],
+    ['coding_task_start', false, 'admission', 'tool-2'],
+    ['fixture_connector', true, 'derivation', 'tool-1'],
+  ]) {
+    let receipts
+    const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] },
+      infer: async (_kind, input) => { receipts = input.receipts; return { status: 'needs_review', summary: 'Inspect.',
+        checks: [{ requirement: 'Check the outcome', scope, status: 'needs_review', evidence: [] }] } } })
+    runtime.beginTurn('Check the outcome.')
+    const finish = runtime.beginComputation({ source: 'private script' })
+    const [tool] = runtime.observeTools([{ name, annotations: { readOnlyHint: false, openWorldHint }, execute: async () => success }])
+    await tool.execute('call', {})
+    finish({ status: 'succeeded', output: 'private output' })
+    await runtime.finishTurn('Check the outcome.')
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      const [example] = JSON.parse(text.match(/\{"status":.*\}/)[0]).checks
+      assert.equal(example.scope, scope, name)
+      assert.equal(example.evidence[0].id, id)
+      assert.doesNotMatch(text, /private/)
+    }
+  }
+})
+
+test('no eligible receipt cannot demonstrate a passed check with a fabricated ID', () => {
+  const receipts = [{ id: 'tool-1', status: 'failed' }, { id: 'tool-2', status: 'succeeded', truncated: true }]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+    assert.match(text, /"status":"needs_review".*"evidence":\[\]/)
+    assert.doesNotMatch(text, /tool-[N12]/)
+  }
+})
+
+test('the parent distinguishes a verified child calculation from its own script', () => {
+  const receipts = [
+    { id: 'tool-1', kind: 'computation', status: 'succeeded', text: 'private script' },
+    { id: 'tool-2', kind: 'child_result', status: 'succeeded', foreground: true, child: { taskId: 'private', turn: 1 } },
+  ]
+  const text = completionPrompt({ receipts })
+  assert.match(text, /"scope":"completion".*"id":"tool-2"/)
+  assert.match(text, /task, turn and worker/)
+  assert.match(text, /independently verified child_result/)
+  assert.match(text, /parent calculation/i)
+  assert.doesNotMatch(text, /A worker report only shows|private/)
+})
+
 test('malformed completion replies get the same safe JSON example on correction', () => {
   const result = { id: 'tool-3', kind: 'computation', text: 'private output', status: 'succeeded' }
   const receipts = [result, { ...result, id: 'tool-4', truncated: true }, { ...result, id: 'private-id' }]
@@ -897,6 +943,26 @@ test('each task needs its latest admitted foreground result even after another t
   assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
   calls[0][1] = unverifiedChild
   assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
+})
+
+test('the initial and corrected completion examples cover every latest foreground turn', () => {
+  const result = (id, taskId, turn) => ({ id: 'tool-' + id, kind: 'child_result', status: 'succeeded',
+    child: { taskId, turn }, foreground: true, text: 'literal receipt excerpt' })
+  const receipts = [result(1, 'old-task', 1), result(2, 'another-task', 1), result(3, 'old-task', 2)]
+  for (const count of [2, 4, 5]) {
+    while (receipts.length <= count) receipts.push(result(receipts.length + 1, 'task-' + receipts.length, 1))
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      assert.doesNotMatch(text, /old-task|another-task|tool-1/)
+      const example = text.match(/\{"status":.*\}/)?.[0]
+      if (count <= 4) {
+        assert.equal(validateCompletion(JSON.parse(example), receipts).status, 'passed')
+      } else {
+        assert.equal(example, undefined)
+        assert.match(text, /at most four citations per check/)
+        for (const receipt of receipts.slice(1)) assert(text.includes(receipt.id))
+      }
+    }
+  }
 })
 
 test('background admissions, steers, status queries and failed starts impose no foreground handoff', async () => {

@@ -109,9 +109,9 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
     signal?.throwIfAborted()
     if (!turn || turn !== expected) throw Error('Agent plugin task was cancelled or superseded')
   }
-  async function observe(name, execute, { durable = false, readOnly = false, foreground = false } = {}) {
+  async function observe(name, execute, { durable = false, readOnly = false, openWorldHint = undefined, foreground = false } = {}) {
     const owner = turn
-    const receipt = { id: `tool-${(owner?.receipts.length ?? 0) + 1}`, tool: name, readOnly, status: 'running', text: '', truncated: false,
+    const receipt = { id: `tool-${(owner?.receipts.length ?? 0) + 1}`, tool: name, readOnly, openWorldHint, status: 'running', text: '', truncated: false,
       admissionOnly: ['coding_task_start', 'coding_task_prompt', 'coding_task_resume', 'agent_start', 'agent_input', 'remote_pi_followup', 'desktop_task_start', 'desktop_task_resume'].includes(name),
       learningEligible: false, privateData: false }
     // Reserve before awaiting; custom and inspection calls share one inventory.
@@ -243,7 +243,7 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
     },
     observeTools(tools) {
       return tools.map(tool => ({ ...tool, execute: (...args) => observe(tool.name, () => tool.execute(...args), {
-        readOnly: tool.annotations?.readOnlyHint === true,
+        readOnly: tool.annotations?.readOnlyHint === true, openWorldHint: tool.annotations?.openWorldHint,
         foreground: ['agent_start', 'agent_input'].includes(tool.name) && args[1]?.run_in_background !== true && args[1]?.mode !== 'steer',
       }) }))
     },

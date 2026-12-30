@@ -125,7 +125,7 @@ export function createAgentCatalogRuntime({ catalog, candidatesDirectory = undef
       const previous = (await catalog.list()).find(item => item.id === id)?.revision ?? null
       signal.throwIfAborted()
       owner.drafts.set(id, { revision, previous })
-      return response({ id: snapshot.id, kind: snapshot.kind, revision, ...(snapshot.kind === 'skill'
+      return response({ state: 'staged', id: snapshot.id, kind: snapshot.kind, revision, ...(snapshot.kind === 'skill'
         ? { description: snapshot.description, files: snapshot.files.map(file => file.path) } : { manifest: snapshot }) })
     })] : []),
     tool('agent_package_install', 'Inspect with agent_package_candidate first, then pass only id to install the inspected revision for the actual owner request. Installation does not execute package code.', {
@@ -142,7 +142,7 @@ export function createAgentCatalogRuntime({ catalog, candidatesDirectory = undef
       await disconnect(id)
       const installed = await catalog.installCandidate(selected, { expectedRevision, signal })
       await refresh(signal)
-      return response(installed)
+      return response({ state: 'installed', ...installed })
     }, true),
     tool('agent_package_remove', 'Remove an installed Skill or MCP package for the actual owner request. Retain its revision snapshots.', {
       id: idSchema, expectedRevision: Type.Optional(revisionSchema),

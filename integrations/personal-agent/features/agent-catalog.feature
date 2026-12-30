@@ -7,6 +7,13 @@ Feature: Personal Agent installs declarative Skills and MCP packages
     And the model can still select inventory search on a later turn
     And the retained package metadata contains no instructions for earlier operations
 
+  Scenario: Inspection and installation return distinct receipts
+    Given a staged Skill or MCP package
+    When the owner inspects and installs the same revision
+    Then the inspection receipt identifies the staged revision
+    And the installation receipt identifies the installed revision
+    And neither receipt claims that the package ran
+
   Scenario: A Skill installation uses an immutable source snapshot
     Given a local Skill directory with valid metadata and bounded text resources
     When the owner installs that directory

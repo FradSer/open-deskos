@@ -28,6 +28,20 @@ Feature: Personal Agent owns a bounded plugin runtime
     And automatic procedural learning remains skipped
     And selection alone cannot certify that an operation occurred
 
+  Scenario: A Code Mode script dispatches a tool
+    Given Code Mode calls a local change tool or starts a background task
+    When the host requests completion or corrects a malformed reply
+    Then the example cites the direct result or admission instead of the script
+    And a script that calculates a result from connector data retains derivation checks
+    And no example claims success without an eligible receipt
+
+  Scenario: A parent relays a verified child calculation
+    Given the child checked its own calculation and returned a verified result
+    When the parent checks the handoff
+    Then it compares the answer with the exact result for the assigned task and turn
+    And it checks any additional parent calculation separately
+    And the child result cannot prove an external effect
+
   Scenario: A change produces a candidate, a result and a status entry
     Given a readback confirms the same operation as the result
     When the host requests completion or corrects a malformed reply
@@ -688,6 +702,12 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then those receipts cannot substitute for the child's verified answer
     And a completion check can cite a later verified status for that exact task and turn
     And a different task or an earlier turn cannot satisfy the handoff
+
+  Scenario: A completion example covers all foreground tasks
+    Given multiple foreground tasks have verified results
+    When the verifier gets its initial instructions or a format correction
+    Then a passed example cites one result from each latest task turn
+    And more than four tasks require separate checks within the citation limit
 
   Scenario: A new assignment cannot replace an unresolved foreground task
     Given the first foreground task finishes without a verified result
