@@ -1,4 +1,4 @@
-"""Reviewed TinyUSB worker and driver cleanup retain retry ownership."""
+"""Exercise the generated TinyUSB lifecycle and video drivers on the host."""
 from pathlib import Path
 import importlib.util
 import shutil
@@ -22,9 +22,11 @@ def module():
 def generated(tmp_path):
     if not WRAPPER.is_dir() or not CORE.is_dir(): pytest.skip('Install the P4 managed dependencies first')
     extension=module()
-    original={name: ((CORE if name=='usbd.c' else WRAPPER)/name).read_bytes() for name in extension.REVIEWED}
+    core_dirs = {'usbd.c': CORE, 'video_device.c': CORE.parent / 'class/video'}
+    sources = [core_dirs.get(name, WRAPPER) / name for name in extension.REVIEWED]
+    original = [source.read_bytes() for source in sources]
     extension.generate(WRAPPER,CORE,tmp_path)
-    assert original=={name: ((CORE if name=='usbd.c' else WRAPPER)/name).read_bytes() for name in extension.REVIEWED}
+    assert original == [source.read_bytes() for source in sources]
     return extension,(tmp_path/'odk_tinyusb_task.c').read_text()
 
 
@@ -82,3 +84,28 @@ def test_generated_driver_retains_phy_until_cleanup_succeeds(tmp_path):
     fixture=fixture.replace('/* GENERATED_DRIVER_CONTEXT */',driver[context_start:context_end])
     fixture=fixture.replace('/* GENERATED_DRIVER_FUNCTIONS */','\n'.join(function(driver,name) for name in ('tinyusb_driver_install','tinyusb_driver_uninstall')))
     compile_run(tmp_path,fixture)
+
+
+def test_video_payload_fits_the_selected_endpoint(tmp_path):
+    generated(tmp_path)
+    main = MANAGED.parent / 'main'
+    sdk = CORE.parent
+    config = (main / 'tusb_config.h').read_text().splitlines()
+    (tmp_path / 'tusb_config.h').write_text(
+        '#define CFG_TUSB_MCU OPT_MCU_ESP32P4\n#define CFG_TUSB_OS OPT_OS_NONE\n'
+        + '\n'.join(line for line in config if line.startswith('#define CFG_')) + '\n')
+    # Use the firmware's two USB configurations. Stop at the next function's IAD.
+    headers = (main / 'p4_uvc_stream.h').read_text() + (main / 'p4_plugin_ports.h').read_text()
+    constants = [line for line in headers.splitlines() if line.startswith(
+        ('#define P4_UVC_', '#define P4_USB_VIDEO_STREAM_INTERFACE'))]
+    descriptors = (main / 'usb_descriptors.c').read_text()
+    video = descriptors[descriptors.index('#define USB_VID'):descriptors.index('static const uint8_t s_audio_part')]
+    video += 'static const uint8_t s_audio_part[] = {8, TUSB_DESC_INTERFACE_ASSOCIATION, 2, 2, 1, 0, 0, 0};\n'
+    video += descriptors[descriptors.index('#define P4_CONFIG_BUFSIZE'):descriptors.index('const tinyusb_desc_config_t *')]
+    (tmp_path / 'video_descriptors.h').write_text('\n'.join(constants) + '\n' + video)
+    fixture = Path(__file__).with_name('video_payload_test.c')
+    binary = tmp_path / 'video_payload'
+    driver = tmp_path / 'odk_video_device.c'
+    subprocess.run(['cc', '-std=c11', '-I', tmp_path, '-I', sdk,
+                    fixture, driver, '-o', binary], check=True)
+    subprocess.run([binary], check=True)

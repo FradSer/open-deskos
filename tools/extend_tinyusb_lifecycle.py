@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build reviewed TinyUSB sources with serialized, cooperative plugin cleanup."""
+"""Build reviewed TinyUSB sources for P4 cleanup and UVC payload negotiation."""
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -7,6 +7,7 @@ import sys
 REVIEWED = {
     'tinyusb_task.c': '7070f0b54939559ab67b70a96c404223cd2696ba68b108934620e12a64d590f2',
     'tinyusb.c': '6c9259a905910a50b476fa7027700769592ed9d1b414a6a3f7b2710ff1db85c8',
+    'video_device.c': 'c3a99094c039c51de88ad06eb70807d2d645cbb552bc262577ce7b2404012315',
     'usbd.c': 'dbae656d1a0e034c0553490e7c30473baea16999f40b7468277b5fc832d50740',
 }
 STATE = """
@@ -138,8 +139,9 @@ def replace_function(source: str, name: str, replacement: str) -> str:
 
 def generate(wrapper_dir: Path, core_dir: Path, output_dir: Path) -> None:
     sources: dict[str, str] = {}
+    core_dirs = {'usbd.c': core_dir, 'video_device.c': core_dir.parent / 'class/video'}
     for name, expected in REVIEWED.items():
-        source = (core_dir if name == 'usbd.c' else wrapper_dir) / name
+        source = core_dirs.get(name, wrapper_dir) / name
         original = source.read_bytes()
         if sha256(original).hexdigest() != expected:
             raise ValueError('TinyUSB source does not match the reviewed lifecycle revision: ' + name)
@@ -186,8 +188,16 @@ esp_err_t tinyusb_driver_uninstall(void)
     core = sources['usbd.c']
     core = core.replace('void tud_task_ext(uint32_t timeout_ms, bool in_isr) {', 'extern bool p4_tinyusb_stopping(void);\nvoid tud_task_ext(uint32_t timeout_ms, bool in_isr) {', 1)
     core = core.replace('  // Loop until there is no more events in the queue\n  while (1) {', '  // Preserve each event; check plugin cancellation between callbacks.\n  while (!p4_tinyusb_stopping()) {', 1)
+    # The P4 DWC2 driver already measures the isochronous endpoint when it opens
+    # each stream. Both range queries and PROBE/COMMIT must fit that endpoint.
+    video = sources['video_device.c'].replace('#include "video_device.h"', '#include "class/video/video_device.h"')
+    video = video.replace('} videod_streaming_interface_t;', '  uint16_t packet_limit;\n} videod_streaming_interface_t;')
+    video = video.replace('    if(ep_addr > 0 && ep_size > 0)', '    stm->packet_limit = ep_size;\n    if(ep_addr > 0 && ep_size > 0)')
+    video = video.replace('param->dwMaxPayloadTransferSize = payload_size;',
+                          'param->dwMaxPayloadTransferSize = TU_MIN(payload_size, stm->packet_limit);')
     output_dir.mkdir(parents=True, exist_ok=True)
-    for name, source in (('odk_tinyusb_task.c', task), ('odk_tinyusb.c', driver), ('odk_usbd.c', core)):
+    for name, source in (('odk_tinyusb_task.c', task), ('odk_tinyusb.c', driver), ('odk_usbd.c', core),
+                         ('odk_video_device.c', video)):
         (output_dir / name).write_text(source, encoding='utf-8')
 
 
