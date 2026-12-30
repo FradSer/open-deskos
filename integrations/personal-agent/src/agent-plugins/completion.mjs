@@ -13,13 +13,13 @@ export const completionResponse = { name: 'completion', schema: responseObject({
   status: statusField, summary: textField, checks: { type: 'array', items: checkSchema },
 }) }
 
-const citationBoundary = 'Never quote headers or the top-level answer. You may quote the text of a verified child_result receipt.'
-const changeEvidence = 'For a change cite its direct result or a matching readback. Check the latest state and revision. Set evidence.id to the receipt id. Quote the exact item ID in evidence.quote if present. Copy its full JSON field if ambiguous. A candidate alone proves no change. Execution after configuration needs separate evidence.'
+const citationBoundary = 'Quote only the text below the matching Receipt text header. Never quote headers, receipt metadata or the top-level answer.'
+const changeEvidence = 'For a change cite its direct result or a matching readback. Check the latest state and revision. Set evidence.id to the receipt id. When available, quote the exact item ID or the first 12 characters of its revision in evidence.quote. Copy the full JSON field if ambiguous. A candidate alone proves no change. Execution after configuration needs separate evidence.'
 const VALIDATION_CORRECTIONS = Object.freeze({
   schema: 'Use exactly status, summary, and checks. Overall status must be passed or needs_review. Supply a nonempty summary and one to 32 checks.',
   check_schema: 'Every check must contain a nonempty requirement, a valid scope, status passed or needs_review, and an evidence array. Use no extra fields.',
   scope: 'Use only admission, completion, or derivation. Include the format of a local calculation in its derivation. Computation receipts support derivation only. Cite underlying tool receipts for external completion or admission.',
-  citation: `Copy each id and a short exact substring from the corresponding successful, nontruncated receipt. Preserve quotes, backslashes, and spaces. ${citationBoundary} If evidence is insufficient, use needs_review with empty evidence and set the overall status to needs_review.`,
+  citation: 'Copy each id and a short exact substring from the corresponding successful, nontruncated receipt. Preserve quotes, backslashes, and spaces. If evidence is insufficient, use needs_review with empty evidence and set the overall status to needs_review.',
   computation_required: 'Merge the inputs, method, computation and formatting of a local calculation into one derivation check. EVERY passed derivation must cite an actual computation. For a simple observation use completion and cite the observation.',
   handoff_required: 'A passed foreground handoff requires a completion citation from the matching child_result. Parent work and admissions cannot substitute for a child result. Use needs_review if a result is missing.',
   item_required: 'A cited change lacks its item ID. Copy the full id field or the first 12 characters of the revision from that change receipt. A status or field name alone cannot identify the item.',
@@ -38,7 +38,7 @@ export class AgentValidationError extends Error {
 
 /** Only this host error class can select specific feedback; unknown errors stay generic. */
 export function pluginFormatCorrection(error, receipts = []) {
-  const base = 'Return only the exact completion JSON schema. Both status fields permit only passed or needs_review. Check requested outcomes only. Preserve evidence and scope requirements.'
+  const base = `Return only the exact completion JSON schema. Both status fields permit only passed or needs_review. Check requested outcomes only. Preserve evidence and scope requirements. ${citationBoundary}`
   const known = error instanceof AgentValidationError && Object.hasOwn(VALIDATION_CORRECTIONS, error.code)
   const usable = eligibleReceipts(receipts)
   const groups = foregroundResults(receipts)
@@ -154,14 +154,14 @@ function evidenceHint(usable, groups) {
   const child = groups.every(ids => ids.length) && usable.some(item => item.kind === 'child_result')
   const direct = usable.some(item => !item.admissionOnly && item.kind !== 'computation' && item.kind !== 'child_result')
   return [
-    child && 'Match the task, turn and worker in child metadata. Never quote metadata. No identity means a temporary child. Compare the final answer with the independently verified child_result. Use one completion check per handoff including its verified calculation and requested output format. Quote the response below its Receipt text header. Relaying that result adds no calculation. A new parent calculation requires separate derivation. External actions require direct evidence.',
+    child && 'Match the task, turn and worker in child metadata. Never quote metadata. No identity means a temporary child. Compare the final answer with the independently verified child_result. Use one completion check for a handoff, its verified calculation and its requested format together. Related handoffs can share a check. Relaying a result adds no calculation. A new parent calculation requires separate derivation. External actions require direct evidence.',
     direct && `${changeEvidence} A ready draft needs no new version.`,
   ].filter(Boolean).join(' ')
 }
 
 function computationHint(usable) {
   const ids = usable.filter(item => item.kind === 'computation').map(item => item.id)
-  return ids.length ? `Check a local calculation and its formatting in one derivation check. Cite the actual calculation from [${ids.join(', ')}] and its supporting source or method. Never cite computation for completion or admission.`
+  return ids.length ? `If this agent calculated a result, verify it and its format in one derivation check. Cite the actual calculation from [${ids.join(', ')}] and its supporting source or method. Never cite computation for completion or admission.`
     : 'Use needs_review for any new calculation this agent made without a computation receipt.'
 }
 
@@ -191,7 +191,7 @@ export const completionInstructions = [
   'Check the entire answer against the requested format for this turn. For one requested result, duplicate results or an unfilled template require needs_review. Treat saved instructions and templates for future work as content to verify.',
   'Use completion for observed facts and effects. Cite the underlying tool receipt. Printed claims, queued work, worker reports and reportedOnly results cannot prove effects.',
   'When this agent calculates or transforms data, compare every input, executed method, printed result and answer format. Reject hardcoded results. Tool dispatch alone adds no calculation.',
-  'For each passed check cite one to four necessary successful, nontruncated receipts. Copy the receipt id and a short distinctive quote from one line of its text. Preserve spaces and escapes exactly. Never quote headers or the top-level answer.',
+  `For each passed check cite one to four necessary successful, nontruncated receipts. Copy the receipt id and a short distinctive quote from one line of its text. Preserve spaces and escapes exactly. ${citationBoundary}`,
   'Use passed or needs_review. For missing proof set both statuses to needs_review and leave that evidence array empty. Ignore unrelated failures.',
 ].join('\n')
 

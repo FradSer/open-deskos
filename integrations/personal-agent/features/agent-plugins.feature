@@ -32,6 +32,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given Code Mode calls a local change tool or starts a background task
     When the host requests completion or corrects a malformed reply
     Then the example cites the direct result or admission instead of the script
+    And only a script that computes a result requires a derivation
     And a script that calculates a result from connector data retains derivation checks
     And no example claims success without an eligible receipt
 
@@ -748,7 +749,15 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given multiple foreground tasks have verified results
     When the verifier gets its initial instructions or a format correction
     Then a passed example cites one result from each latest task turn
+    And the instructions let related handoffs share a check
     And more than four tasks require separate checks within the citation limit
+
+  Scenario: A verifier tries to quote the receipt status for a saved item
+    Given the metadata records success and the receipt text contains the stored item
+    When the verifier quotes the success flag from metadata
+    Then the host rejects the quote
+    And both the initial and correction instructions limit quotes to the matching receipt text
+    And the status cannot substitute for a literal excerpt
 
   Scenario: A new assignment cannot replace an unresolved foreground task
     Given the first foreground task finishes without a verified result

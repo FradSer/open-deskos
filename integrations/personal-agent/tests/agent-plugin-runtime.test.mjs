@@ -121,6 +121,21 @@ test('citation instructions separate the verified child receipt from the answer 
   }
 })
 
+test('receipt metadata identifies a source but does not supply a quote for a local change', () => {
+  const receipt = { id: 'tool-1', tool: 'agent_identity_save', status: 'succeeded', readOnly: false, openWorldHint: false,
+    text: 'Tool output:\n' + JSON.stringify({ id: 'private-name', revision: 'b'.repeat(64) }) }
+  const receipts = [receipt]
+  const check = { requirement: 'Save', scope: 'completion', status: 'passed',
+    evidence: [{ id: receipt.id, quote: '"status":"succeeded"' }] }
+  assert.throws(() => validateCompletion({ status: 'passed', summary: 'Saved', checks: [check] }, receipts), { code: 'citation' })
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new AgentValidationError('citation'), receipts),
+    pluginFormatCorrection(new SyntaxError(), receipts)]) {
+    assert.match(text, /below the matching Receipt text header/i)
+    assert.match(text, /never quote.*receipt metadata/i)
+    assert.doesNotMatch(text, /private-name|bbbbbbbb/)
+  }
+})
+
 test('a handoff correction points to the child answer without asking for a metadata quote', () => {
   const receipt = { id: 'tool-1', kind: 'child_result', status: 'succeeded', foreground: true,
     text: 'private total 42', child: { identity: { id: 'private-worker' }, taskId: 'private-task', turn: 1 } }
@@ -768,6 +783,9 @@ test('the parent distinguishes a verified child calculation from its own script'
   assert.match(text, /task, turn and worker/)
   assert.match(text, /independently verified child_result/)
   assert.match(text, /parent calculation/i)
+  for (const prompt of [text, pluginFormatCorrection(new AgentValidationError('citation'), receipts)]) {
+    assert.match(prompt, /if this agent calculated.*one derivation check.*tool-1/i)
+  }
   assert.doesNotMatch(text, /A worker report only shows|private/)
 })
 
@@ -998,10 +1016,12 @@ test('the initial and corrected completion examples cover every latest foregroun
   const result = (id, taskId, turn) => ({ id: 'tool-' + id, kind: 'child_result', status: 'succeeded',
     child: { taskId, turn }, foreground: true, text: 'literal receipt excerpt' })
   const receipts = [result(1, 'old-task', 1), result(2, 'another-task', 1), result(3, 'old-task', 2)]
-  for (const count of [2, 4, 5]) {
+  for (const count of [2, 3, 4, 5]) {
     while (receipts.length <= count) receipts.push(result(receipts.length + 1, 'task-' + receipts.length, 1))
     for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
       assert.doesNotMatch(text, /old-task|another-task|tool-1/)
+      assert.doesNotMatch(text, /one completion check per handoff/)
+      assert.match(text, /related handoffs can share a check/i)
       const example = text.match(/\{"status":.*\}/)?.[0]
       if (count <= 4) {
         assert.equal(validateCompletion(JSON.parse(example), receipts).status, 'passed')

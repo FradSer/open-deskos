@@ -32,7 +32,9 @@ test('completion binds a cited versioned local write to its item without copying
     }
     assert.equal(check({ ...receipt, readOnly: true }, ['installed']).status, 'passed')
     assert.equal(check({ ...receipt, openWorldHint: true }, ['installed']).status, 'passed')
-    assert.doesNotMatch(completionPrompt({ receipts: [receipt] }), /private-module|acbe/)
+    const prompt = completionPrompt({ receipts: [receipt] })
+    assert.match(prompt, /quote the exact item ID.*or the first 12 characters of its revision/i)
+    assert.doesNotMatch(prompt, /private-module|acbe/)
   }
 })
 
