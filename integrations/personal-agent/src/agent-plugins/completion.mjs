@@ -14,6 +14,7 @@ export const completionResponse = { name: 'completion', schema: responseObject({
 }) }
 
 const citationBoundary = 'Quote only the text below the matching Receipt text header. Never quote headers, receipt metadata or the top-level answer.'
+const outcomeScopes = 'Use completion for observed facts and effects, including faithful summaries and formatting of observed values. Use derivation only for a new result this agent computes from inputs.'
 const changeEvidence = 'For a change cite its direct result or a matching readback. A candidate alone proves no change. Execution after configuration needs separate evidence.'
 const localChangeEvidence = 'For a local write check the latest state and revision. Set evidence.id to the receipt id. When available, quote the exact item ID or the first 12 characters of its revision in evidence.quote. Copy the full JSON field if ambiguous. A ready draft needs no new version.'
 const VALIDATION_CORRECTIONS = Object.freeze({
@@ -39,7 +40,7 @@ export class AgentValidationError extends Error {
 
 /** Only this host error class can select specific feedback; unknown errors stay generic. */
 export function pluginFormatCorrection(error, receipts = []) {
-  const base = `Return only the exact completion JSON schema. Both status fields permit only passed or needs_review. Check requested outcomes only. Preserve evidence and scope requirements. ${citationBoundary}`
+  const base = `Return only the exact completion JSON schema. Both status fields permit only passed or needs_review. Check requested outcomes only. ${outcomeScopes} ${citationBoundary}`
   const known = error instanceof AgentValidationError && Object.hasOwn(VALIDATION_CORRECTIONS, error.code)
   const usable = eligibleReceipts(receipts)
   const groups = foregroundResults(receipts)
@@ -47,7 +48,7 @@ export function pluginFormatCorrection(error, receipts = []) {
   if (!known || error.code === 'schema' || error.code === 'check_schema') {
     return [base, known && VALIDATION_CORRECTIONS[error.code], handoffHint(groups), evidenceHint(usable, groups),
       groups.every(ids => ids.length) && calculation,
-      completionExample(usable, groups)].filter(Boolean).join(' ')
+      completionExample(usable, groups, receipts)].filter(Boolean).join(' ')
   }
   const positions = error.positions.filter(item => /^checks\[\d+\](?:\.evidence\[\d+\])?$/.test(item))
   if (error.code === 'citation') {
@@ -171,7 +172,7 @@ function computationHint(usable) {
 // Code Mode also wraps tool dispatch. Prefer a direct local operation or
 // admission over the script. An open-world call can supply calculation inputs.
 // These hints select an example only. The host validates every actual citation.
-function completionExample(usable, groups) {
+function completionExample(usable, groups, receipts) {
   const example = usable.findLast(item => item.kind === 'child_result')
     ?? usable.findLast(item => item.admissionOnly || (item.readOnly === false && item.openWorldHint === false))
     ?? usable.findLast(item => item.kind === 'computation')
@@ -180,7 +181,11 @@ function completionExample(usable, groups) {
     : example?.kind === 'computation' ? 'derivation' : 'completion'
   const missing = !example || groups.some(ids => !ids.length)
   const status = missing ? 'needs_review' : 'passed'
-  if (!missing && groups.length > 4) return 'Return JSON only with status, summary and checks. Each check needs requirement, scope, status and evidence (an array of id and quote objects). Cover all foreground tasks across completion checks with at most four citations per check.'
+  const shape = 'Return JSON only with status, summary and checks. Each check needs requirement, scope, status and evidence (an array of id and quote objects).'
+  if (!missing && groups.length > 4) return `${shape} Cover all foreground tasks across completion checks with at most four citations per check.`
+  if (!missing && usable.every(item => item.readOnly) && receipts.some(item => item.readOnly === false && (item.status === 'failed' || item.truncated))) {
+    return `${shape} A read can establish observed state. A failed or truncated write cannot prove a change.`
+  }
   const ids = missing ? [] : groups.length ? groups.map(([id]) => id) : [example.id]
   const quote = example && !groups.length && versionedItem(example) ? 'exact item ID from this receipt' : 'literal receipt excerpt'
   const evidence = JSON.stringify(ids.map(id => ({ id, quote })))
@@ -192,8 +197,8 @@ export const completionInstructions = [
   formatCorrectionInstructions,
   'Check each requested outcome once. Use only the current request. Tools and workKind add no requirements.',
   'Check the entire answer against the requested format for this turn. For one requested result, duplicate results or an unfilled template require needs_review. Treat saved instructions and templates for future work as content to verify.',
-  'Use completion for observed facts and effects. Cite the underlying tool receipt. Printed claims, queued work, worker reports and reportedOnly results cannot prove effects.',
-  'When this agent calculates or transforms data, compare every input, executed method, printed result and answer format. Reject hardcoded results. Tool dispatch alone adds no calculation.',
+  `${outcomeScopes} Cite the underlying tool receipt. Printed claims, queued work, worker reports and reportedOnly results cannot prove effects.`,
+  'For a new calculation or data transformation, compare every input, executed method, printed result and answer format. Reject hardcoded results. Tool dispatch alone adds no calculation.',
   `For each passed check cite one to four necessary successful, nontruncated receipts. Copy the receipt id and a short distinctive quote from one line of its text. Preserve spaces and escapes exactly. ${citationBoundary}`,
   'Use passed or needs_review. For missing proof set both statuses to needs_review and leave that evidence array empty. Ignore unrelated failures.',
 ].join('\n')
@@ -212,7 +217,7 @@ export function completionPrompt({ receipts, hostedTask }, worker = undefined) {
     usable.some(item => item.admissionOnly) && 'Use admission only for an explicit launch or prompt delivery. An admissionOnly receipt proves that step alone.',
     computationHint(usable),
     hostedTask && hostedCompletionInstructions,
-    completionExample(usable, groups),
+    completionExample(usable, groups, receipts),
   ].filter(Boolean).join('\n')
 }
 

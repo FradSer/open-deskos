@@ -710,6 +710,19 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then its example uses a source receipt with completion scope
     And the host rejects a derivation without a computation
 
+  Scenario: Report observed facts in a requested format
+    Given a source supplies several fields and no calculation
+    When the assistant summarizes those fields without changing their values
+    Then the verifier includes the presentation in the observation check
+    And format correction keeps the same distinction between observation and derivation
+    And any new calculated value still needs its own computation evidence
+
+  Scenario: A read succeeds but the only write fails
+    Given the host has a read-only observation and a failed or truncated write
+    When the verifier receives instructions or a correction for invalid JSON
+    Then the example does not present the observation as a successful change
+    And the observation remains eligible to prove the state it actually reports
+
   Scenario: A foreground result belongs to both the child and the owner turn
     Given the parent delegates a calculation and waits for the result
     When the host observes a finished child with a passed verification

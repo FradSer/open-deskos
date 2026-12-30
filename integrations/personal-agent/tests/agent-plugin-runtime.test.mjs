@@ -181,6 +181,39 @@ test('only local changes prompt for item IDs across source reads, external calls
   }
 })
 
+test('faithful summaries of observed fields stay in completion during generation and repair', () => {
+  const source = { id: 'tool-1', status: 'succeeded', readOnly: true, text: 'private reading 64' }
+  const receipts = [source]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts),
+    pluginFormatCorrection(new AgentValidationError('computation_required'), receipts)]) {
+    assert.match(text, /completion.*faithful summaries.*formatting/i)
+    assert.match(text, /derivation only.*new result/i)
+    assert.doesNotMatch(text, /private reading/)
+  }
+  const check = { requirement: 'Report the reading', scope: 'completion', status: 'passed',
+    evidence: [{ id: 'tool-1', quote: 'reading 64' }] }
+  const verdict = { status: 'passed', summary: 'Reported', checks: [check] }
+  assert.equal(validateCompletion(verdict, receipts), verdict)
+  check.scope = 'derivation'
+  assert.throws(() => validateCompletion(verdict, receipts), { code: 'computation_required' })
+})
+
+test('read-only evidence after an incomplete write gets no affirmative change example', () => {
+  const read = { id: 'tool-1', status: 'succeeded', readOnly: true, text: 'private draft' }
+  const write = { id: 'tool-2', status: 'failed', readOnly: false, text: 'private diagnosis' }
+  for (const change of [write, { ...write, status: 'succeeded', truncated: true }]) {
+    const receipts = [read, change]
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      assert.doesNotMatch(text, /"status":"passed"|private draft|private diagnosis/)
+      assert.match(text, /observed state/i)
+      assert.match(text, /evidence.*quote/i)
+    }
+    assert.equal(validateCompletion({ status: 'passed', summary: 'Draft found', checks: [
+      { requirement: 'Read', status: 'passed', scope: 'completion', evidence: [{ id: read.id, quote: 'draft' }] },
+    ] }, receipts).status, 'passed')
+  }
+})
+
 test('a faithful child relay checks the requested format without a second derivation', () => {
   const receipt = { id: 'tool-1', kind: 'child_result', status: 'succeeded', foreground: true,
     text: 'private total 19', child: { taskId: 'private-task', turn: 2 } }
