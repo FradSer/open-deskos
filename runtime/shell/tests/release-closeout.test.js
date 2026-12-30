@@ -446,11 +446,16 @@ test('Given a real Linux flock holder When its private fixture gate is observed 
   f.processView.pidNamespace = fs.readlinkSync('/proc/self/ns/pid')
   f.processView.mountNamespace = fs.readlinkSync('/proc/self/ns/mnt')
   f.seal(row); f.save()
+  const lockTables = []
   const observe = () => observeReleaseCloseouts({ root: f.root, procRoot: '/proc', observedAt: Date.now(),
     releases: [{ path: row.candidate.path, metadataValid: true, complete: true }], maxEntries: 10000,
     io: {
       tick() {},
-      read: file => fs.readFileSync(file, 'utf8'),
+      read(file) {
+        const body = fs.readFileSync(file, 'utf8')
+        if (file === '/proc/locks') lockTables.push(body)
+        return body
+      },
       list: directory => fs.readdirSync(directory).sort(),
       optionalStat(file) { try { return fs.lstatSync(file) } catch (error) { if (error.code === 'ENOENT') return null; throw error } },
       // A kiosk preflight cannot read init's namespace links (EACCES). The
@@ -491,10 +496,21 @@ test('Given a real Linux flock holder When its private fixture gate is observed 
   const [code, signal] = await exited
   assert.equal(code, 0)
   assert.equal(signal, null)
-  const idle = observe()
-  assert.equal(idle.result.complete, true, JSON.stringify(idle.result))
-  assert.deepEqual(idle.gateObservations.get(filename), { status: 'idle', reconciled: true })
-  assert.equal(idle.revalidate(), true)
+  // Other processes share /proc/locks. Require rejection on observed drift
+  // and a successful fresh snapshot before this test can pass.
+  for (let attempt = 1; ; attempt++) {
+    lockTables.length = 0
+    const idle = observe()
+    assert.equal(idle.result.complete, true, JSON.stringify(idle.result))
+    assert.deepEqual(idle.gateObservations.get(filename), { status: 'idle', reconciled: true })
+    const valid = idle.revalidate()
+    assert.equal(lockTables.length, 2)
+    assert.equal(valid, lockTables[0] === lockTables[1])
+    if (valid) break
+    assert.equal(idle.result.complete, false)
+    assert.deepEqual(idle.result.unresolved, [{ reason: 'closeout-snapshot-changed' }])
+    assert.ok(attempt < 5, 'the kernel lock table did not stabilize')
+  }
   assert.equal(fs.readFileSync(filename, 'utf8'), '4242\n')
   assert.ok(fs.existsSync(row.terminalEvidence.path))
 })
