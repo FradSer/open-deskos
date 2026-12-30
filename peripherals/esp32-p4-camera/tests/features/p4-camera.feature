@@ -28,6 +28,18 @@ Feature: ESP32-P4 SC2336 generic UVC camera subsystem for Open DeskOS Linux
     And the stream carries MJPEG frames at 1280x720
     And the transmission recovers gracefully if USB disconnects or restarts
 
+  Scenario Outline: Video payloads fit the selected USB speed
+    Given the video endpoint permits <bytes> bytes per packet at <speed>
+    When the host probes and commits a 1280x720 MJPEG stream at 30 frames per second
+    Then the probe and commit report a maximum payload of <bytes> bytes
+    And the host can select alternate setting 1
+    And the first video packet fits the endpoint
+
+    Examples:
+      | speed      | bytes |
+      | full speed |   512 |
+      | high speed |  1024 |
+
   Scenario: USB still owns a JPEG between isochronous packets
     Given TinyUSB accepted a frame and did not complete its transfer
     When the encoder produces another frame or the cable disconnects

@@ -90,7 +90,7 @@ idf_component_get_property(tinyusb_dir espressif__tinyusb COMPONENT_DIR)
 set(ODK_TINYUSB_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tinyusb-lifecycle")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${esp_tinyusb_dir}/tinyusb.c" "${esp_tinyusb_dir}/tinyusb_task.c"
-  "${tinyusb_dir}/src/device/usbd.c"
+  "${tinyusb_dir}/src/device/usbd.c" "${tinyusb_dir}/src/class/video/video_device.c"
   "${CMAKE_CURRENT_LIST_DIR}/../../../tools/extend_tinyusb_lifecycle.py")
 execute_process(
   COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../../../tools/extend_tinyusb_lifecycle.py"
@@ -104,6 +104,6 @@ list(FILTER ODK_TINYUSB_WRAPPER_SOURCES EXCLUDE REGEX "(^|/)tinyusb(_task)?\\.c$
 set_property(TARGET ${esp_tinyusb_lib} PROPERTY SOURCES ${ODK_TINYUSB_WRAPPER_SOURCES}
   "${ODK_TINYUSB_OUTPUT}/odk_tinyusb.c" "${ODK_TINYUSB_OUTPUT}/odk_tinyusb_task.c")
 get_target_property(ODK_TINYUSB_CORE_SOURCES ${tusb_lib} SOURCES)
-list(FILTER ODK_TINYUSB_CORE_SOURCES EXCLUDE REGEX "(^|/)usbd\\.c$")
+list(FILTER ODK_TINYUSB_CORE_SOURCES EXCLUDE REGEX "(^|/)(usbd|video_device)\\.c$")
 set_property(TARGET ${tusb_lib} PROPERTY SOURCES ${ODK_TINYUSB_CORE_SOURCES}
-  "${ODK_TINYUSB_OUTPUT}/odk_usbd.c")
+  "${ODK_TINYUSB_OUTPUT}/odk_usbd.c" "${ODK_TINYUSB_OUTPUT}/odk_video_device.c")
