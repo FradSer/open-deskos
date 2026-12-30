@@ -115,6 +115,7 @@ Feature: A Service Plugin's data keeps arriving for as long as the service does
     When a data record arrives
     Then the Shell uses the record time if present and otherwise uses the snapshot time
     And an invalid timestamp cannot replace the last accepted measurement
+    And the Shell rejects a time outside the range of a JavaScript Date in either field
 
   Scenario: The poller clock runs ahead of the Shell clock
     Given the poller sent a measurement dated one hour ahead

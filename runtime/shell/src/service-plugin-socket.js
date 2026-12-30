@@ -103,7 +103,8 @@ function createServicePluginSocket({ socketPath, endpoint, channelToken = '', st
     if (record.type === 'data') {
       // PollLoop timestamps the reading before the transport adds the envelope.
       const updatedAt = record.updatedAt ?? record.snapshot?.updatedAt ?? Date.now()
-      if (!record.snapshot || typeof record.snapshot !== 'object' || !Number.isSafeInteger(updatedAt) || updatedAt < 0) {
+      if (!record.snapshot || typeof record.snapshot !== 'object' || !Number.isSafeInteger(updatedAt)
+        || updatedAt < 0 || Number.isNaN(new Date(updatedAt).getTime())) {
         send(socket, { v: 1, type: 'ack', ok: false, error: 'malformed-record' })
         return
       }

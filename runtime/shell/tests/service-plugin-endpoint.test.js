@@ -296,9 +296,12 @@ test('the declared service timestamp takes precedence and malformed times are no
   await push(endpoint, [
     HELLO, { ...DATA, updatedAt: 42, snapshot: { updatedAt: 1 } },
     { ...DATA, updatedAt: -1 }, { ...DATA, updatedAt: 1.5 },
+    { ...DATA, updatedAt: 8_640_000_000_000_000 },
+    { ...DATA, updatedAt: 8_640_000_000_000_001 },
+    { ...DATA, updatedAt: undefined, snapshot: { updatedAt: Number.MAX_SAFE_INTEGER } },
     { ...DATA, updatedAt: undefined, snapshot: { updatedAt: 'invalid' } },
   ], { token })
-  assert.deepEqual(sink.snapshots.map(record => record.updatedAt), [42])
+  assert.deepEqual(sink.snapshots.map(record => record.updatedAt), [42, 8_640_000_000_000_000])
 })
 
 test('a declared tcp endpoint carries a plugin snapshot all the way to the source', async (t) => {
