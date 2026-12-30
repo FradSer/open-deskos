@@ -26,6 +26,7 @@ test('Android preserves the existing launcher and data boundary on its native My
     assert.match(policy, /<exclude domain="file" path="\."/)
   }
   assert.match(manifest, /android:allowBackup="false"/)
+  assert.match(manifest, /<uses-permission\s+android:name="android\.permission\.ACCESS_LOCAL_NETWORK"/)
   assert.doesNotMatch(manifest, /android\.permission\.(?:RECORD_AUDIO|CAMERA|READ_EXTERNAL_STORAGE|POST_NOTIFICATIONS)/)
 })
 

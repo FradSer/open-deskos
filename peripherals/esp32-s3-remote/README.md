@@ -147,6 +147,9 @@ A state contains at most 512 bytes and uses chunks of at most 226 bytes.
 Only a complete, valid state replaces the display state and receives a state acknowledgement.
 Duplicate, conflicting, stale, expired, and embedded-NUL fragments do not commit another state.
 The host session expires after 3.5 seconds without a valid host handshake acknowledgement.
+If the driver rejects a send or reports a delivery failure, the Remote clears the controls.
+A new handshake and a complete state restore the controls.
+The Remote discards offline gestures.
 The receiver processes at most eight queued frames per poll to preserve touch polling.
 
 Pairing data stays in the existing private `odk_radio` NVS namespace.

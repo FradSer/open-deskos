@@ -10,7 +10,9 @@ The phone accepts typed input. It has no local model, Node service or microphone
 
 ## Toolchain
 
-Use JDK 17, Android SDK platform 36, build tools 36.0.0 and NDK 30.0.16248370.
+Use JDK 17, Android SDK platforms 36 and 37, build tools 36.0.0 and NDK 30.0.16248370.
+The app uses API 37 for both `compileSdk` and `targetSdk`.
+The MyGo library compiles against API 36.
 Set `JAVA_HOME` and `ANDROID_HOME` to the local installations.
 If `runtime/android/local.properties` exists, check its `sdk.dir` against this SDK.
 Set `ANDROID_NDK_HOME` only if this NDK is outside the SDK directory.
@@ -81,9 +83,26 @@ adb -s "$ANDROID_SERIAL" shell -T "run-as com.odk.shell sh -c 'umask 077 && mkdi
 ```
 
 Send the app to the background. Open it again.
-The host reads `files/odk-link.json` when the activity starts.
+The host reads `files/odk-link.json` when the activity resumes without a link.
 It closes the connection when the activity stops.
 Without a valid configuration, the Personal Agent shows the unavailable state.
+
+## Local network access
+
+On Android 17 and later, the [local network permission](https://developer.android.com/privacy-and-security/local-network-permission) controls the direct connection to the configured desk.
+Without a valid configuration, the Shell does not request access.
+
+Select `Connect` to request access.
+If Android does not show a prompt, check the app permissions in Android Settings.
+Return to the Shell after you grant access.
+The host checks the permission each time the activity resumes.
+It connects automatically if the app already has access or Android uses API 26 through 36.
+
+You can use Home and edit a draft without access.
+A status check cannot request access.
+The Shell does not send a draft when the link opens.
+Android can stop the app process when you revoke access.
+The Shell loses unsent text when that process stops.
 
 ## Default Home app
 
@@ -100,7 +119,7 @@ Back closes the active dialog or returns to the desk.
 ## Host controls
 
 The [Android application](../../android/app/src/main/kotlin/com/odk/shell/DeskApplication.kt) registers a MyGo plugin.
-The [mobile adapter](../internal/mobile/session.go) accepts status requests and typed owner turns.
+The [mobile adapter](../internal/mobile/session.go) accepts status requests, connection requests and typed owner turns.
 The plugin checks the Home intent before it opens system settings.
 A status change from an old connection cannot replace a newer status.
 
@@ -143,8 +162,17 @@ It does not modify display settings, app data or ADB forwards.
 
 Complete the [Android scenarios](../tests/features/android-host.feature) on that device.
 Check touch and keyboard input with the desk link disconnected.
-Switch between `System` and `Pixel`.
-Check the saved appearance after a restart.
+Test a new installation on Android 17.
+Repeat the test after you update the app from the API 36 build.
+Check denial, grant and revocation with a configured desk.
+Check foreground recovery after each permission change.
+Record whether Android restarted the process.
+Make sure that a new connection does not send unsent text.
+Select `Pixel`.
+Restart the Shell.
+Make sure that the Shell still uses `Pixel`.
+Check `Instrument`, `Border Beam` and `Liquid Glass`.
+Return to `System`.
 Check `Home settings` after both launch paths.
 Use the development desk to verify disconnection, retained drafts, reply references and read-only refusal.
 Record the Android device results separately from desktop and live CM5 acceptance.

@@ -52,10 +52,14 @@ bash runtime/shell/scripts/p4-camera-acceptance.sh
 bash runtime/shell/scripts/p4-microphone-acceptance.sh
 ```
 
-The camera check requires USB identity `303a:7002`, resolves the V4L2 video device, and captures one bounded MJPEG frame to `/tmp/p4-camera-frame.*.mjpg`, removed on exit.
-The microphone check requires the same USB identity and resolves its ALSA card.
-It streams bounded raw PCM through a pipe without writing speech to disk.
-It rejects silence, constant data, clipping, and truncated capture.
+Both checks require USB identity `303a:7002`.
+The camera check reads one frame through a pipe within 10 seconds after it obtains the camera lock.
+It checks the JPEG markers and the 1280x720 frame header.
+The microphone check verifies the USB identity of the selected ALSA card.
+It reads three seconds of raw PCM by default.
+To change the duration, set `P4_MIC_CAPTURE_SECONDS` to an integer from 1 to 30.
+The check rejects silence, constant data, clipping, and incorrect sample counts.
+Neither check saves media.
 After acceptance, set `ODK_PERSONAL_AGENT_AUDIO_DEVICE=plughw:CARD=Microphone,DEV=0` in the device-local Personal Agent environment rather than hardcoding a numeric card index in a release.
 
 The board-level wiring authority is the OSPTEK [`esp32-p4c6-module-dev-board`](https://gitee.com/osptek/esp32-p4c6-module-dev-board) repository at the reviewed V1.3 baseboard schematic.
@@ -123,6 +127,10 @@ It also retains pending sensor and SCCB resources across cleanup retries.
 DVP cleanup remains upstream; this board uses CSI.
 
 The TinyUSB build extension lets the USB worker complete its current callback before it exits.
+The USB transport keeps each JPEG until the last packet completes or the stream stops.
+The encoder can recycle its buffer while TinyUSB reads the separate copy.
+The camera waits for the encoder to return each input buffer before it reuses that buffer.
+A failed pipeline reset stops the worker and preserves the remaining resources for cleanup.
 Cleanup retains the task context and descriptors if the worker misses its exit deadline.
 Stack and PHY cleanup retain ownership after failure and retry incomplete phases.
 Early stack initialization can allocate resources before the SDK records its initialized state.

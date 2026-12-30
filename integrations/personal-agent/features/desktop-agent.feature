@@ -1,4 +1,17 @@
 Feature: Delegate isolated desktop work
+  Scenario: Exercise desktop delegation through an isolated host endpoint
+    Given the synthetic worker listens on a temporary endpoint
+    When the host sends an authorized desktop operation
+    Then the test uses a named pipe on Windows or a Unix socket on other hosts
+    And the worker receives exactly one authorized request
+
+  Scenario: Desktop delegation uses the resident tool analysis deadline
+    Given an operator configured a bounded tool analysis timeout for the live check
+    When the coordinator selects a desktop operation
+    Then the selector uses that timeout and reports its effective value
+    And invalid values stop the check before inference or desktop access
+    And the outer cancellation signal still stops the operation
+
   Scenario: Submit and observe an independent desktop task
     Given the operator configured a private desktop agent socket
     When the owner delegates an anonymous Chrome task with a stable request ID

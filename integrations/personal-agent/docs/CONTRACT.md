@@ -303,6 +303,8 @@ The first notebook read records the target revision or its absence.
 An intervening edit prevents the older command from changing the note.
 After a verified change or a revision conflict, the final model step receives the result without earlier tool output.
 This step has no tools.
+If the revision changed, the host displays and saves only the rejection notice for a completed reply.
+The host discards incomplete private answers before Pi records them.
 The complete note map has a 16 KiB limit.
 Automatic note context has a 4096-byte limit.
 A saved-note request reads the current notes in isolation.
@@ -362,7 +364,17 @@ If both speakers match, a result limit above one leaves room for the best matchi
 An assistant suggestion cannot establish that the owner completed an action.
 
 An explicit history request starts with up to 16 statements in relevance order.
+A full preview can replace a repeated owner match with a related value or a reply to a leading match.
+It keeps each source, all selected replies and the first four owner matches.
+The preview uses at most 31 KiB of the shared limit.
 The model can call `history_search` twice for missing evidence.
+The tool instructions tell the model to search for a referenced record by its exact name.
+A reference alone cannot establish the contents of the record.
+A repeated query, including the preview query, returns unread matches in relevance order.
+The reader ignores different letter case and spacing when it compares queries.
+A new query uses the original ranking.
+Each search skips matches that exceed the remaining byte limit before it applies the result count limit.
+If no unread matches fit, the reader can return earlier statements for verification.
 Each call returns five results by default and at most 16 results.
 The preview and both searches share a 32 KiB limit.
 The host checks disclosed sources again before a follow-up search and each projection.

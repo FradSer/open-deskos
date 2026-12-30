@@ -1,4 +1,10 @@
 Feature: Personal Agent uses the current Pi Durable Harness
+  Scenario: Resident tests own their files on each host
+    Given a temporary resident uses a private owner document and a child database
+    When the test starts and closes the resident on Windows or Unix
+    Then the document has the required host permissions
+    And the resident releases its database and journal locks before the test removes its directory
+
   Scenario: Repeated owner questions cannot hide a prior reply
     Given many owner statements match a search and one prior assistant reply also matches
     When the result limit allows more than one statement
@@ -19,11 +25,37 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the other writer's current note remains intact
     And the conflict notice contains no prior note text or tool output
 
+  Scenario: A concurrent write reaches storage before a note command
+    Given the resident has checked the target revision or confirmed its absence
+    When a different writer saves the target before the database applies the command
+    Then the database rejects the older creation, update or deletion
+    And the final model step receives only the conflict receipt without tools or note values
+
+  Scenario: A rejected note command cannot appear successful
+    Given storage rejected the command because another writer changed the note
+    When the model claims that the command succeeded
+    Then the owner receives the conflict notice once
+    And a later turn cannot read the false confirmation from the conversation
+
+  Scenario: A private answer ends before validation
+    Given a private answer contains a withdrawn note or a false confirmation
+    When the provider stops early
+    Then the turn fails without a visible answer
+    And the journal, later turns and reopened sessions exclude the unfinished answer
+    And an unfinished answer in an older journal stays outside the next request and compaction
+
   Scenario: A note withdrawal stops a pending inventory read
     Given the current inventory includes a named note
     When a different writer removes it while the model requests a search
     Then the host stops the request before another model step can quote the note
     And the display receives no intermediate answer with the old value
+
+  Scenario: Tool selection mistakes an example for a note command
+    Given the owner has named notes and a private Markdown file
+    When the model selects only a write tool for a quoted command
+    Then the host excludes both stores and earlier turns from the request
+    And the model cannot change a note
+    And a separate authorized read can still use both sources
 
   Scenario: An explicit notebook read has one inventory per request
     Given the model sees the initial notebook even when it is empty
@@ -119,13 +151,28 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the original submission keeps its scheduler request ID
     And a completed attempt cannot publish a later draft
 
+  Scenario: Only the exact note command can enable a change
+    Given the selector requests the note reader, writer and eraser
+    When a message quotes or embeds a note command
+    Then the provider can read notes but cannot request an update or deletion
+    And a complete update command enables only the writer and reader
+    And a complete deletion command enables only the eraser and reader
+
   Scenario: Stop the current owner generation and its background work
     Given the owner has a running delegation and a new text or voice request
     When the owner stops the displayed turn during preparation or generation
     Then the resident stops its current request and the thread's active delegations once
+    And the current provider receives cancellation before the stop action returns
+    And Durable records the cancellation before it handles a competing provider completion
     And late messages and partial replies cannot become a completed response
     And the next turn cannot start until cleanup ends
     And an old turn ID cannot stop the new turn
+
+  Scenario: Closing the owner stops the active response before child cleanup
+    Given a resident with subagents is waiting for an owner response
+    When shutdown and the provider's final response occur in the same turn
+    Then shutdown immediately signals the provider and rejects new prompts
+    And a new resident cannot read the late response from the previous conversation
 
   Scenario: A delegation error cannot reverse an owner stop
     Given the owner can stop the current generation
@@ -197,6 +244,12 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And a generator receives only host instructions and its explicit capabilities
     And a generator cannot load a workspace, extension, or saved session
     And closing a generator releases its storage and execution resources
+
+  Scenario: A greeting uses the identity for the active conversation
+    Given a model provider can have its own product name
+    When the owner greets the Personal Agent or asks for its name
+    Then the main prompt uses the Open DeskOS Personal Agent name only when asked
+    And a delegated agent retains its assigned profile
 
   Scenario: The Pi provider receives only the current conversation and permitted tools
     Given a native Pi model with a local streaming endpoint
@@ -423,6 +476,14 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And missing references stop the check without starting a provider call
     And the host never runs commands from the verification configuration
 
+  Scenario: Resident and proactive checks use an isolated Data Link
+    Given a temporary desk on Unix or Windows
+    When the live checks start the Shell Data Link
+    Then they use a private Unix socket or a unique Windows named pipe
+    And Windows refuses an incorrect token before the synthetic registry receives a request
+    And each check uses only its temporary channel file and application endpoint
+    And the Data Link refuses new requests after cleanup
+
   Scenario: Live verification records the result of the owner turn
     Given a temporary desk has synthetic readings, applications and a generated speech sample
     When the operator enables live verification
@@ -430,6 +491,29 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And each tool check requires a host receipt and a matching result
     And the report excludes private prompts, provider output and credentials
     And the temporary desk cannot access an owner channel or a real microphone
+
+  Scenario: A guessed value cannot replace a successful sensor read
+    Given the temporary desk exposes only the plant soil reading
+    When the model reads an unknown identifier but replies with the expected percentage
+    Then the voice and completion checks must reject that read
+    And quoting a null result cannot make the completion check pass
+    And the measured percentage must match a whole number in the reply
+
+  Scenario: Live speech verification isolates local recognition context
+    Given the operator supplies a recognition prompt for a loopback transcription server
+    When the resident verifies the synthetic sample
+    Then it sends that prompt unchanged only to the selected local server
+    And an empty prompt adds no vocabulary
+    And an oversized prompt fails without exposing its content
+    And the cloud verification case never receives the local prompt
+
+  Scenario: Live speech verification respects the local bridge port
+    Given the operator sets a bridge port for the resident
+    When the operator runs the synthetic voice check
+    Then the check uses the same loopback address as the resident
+    And an explicit local URL takes precedence over a valid port
+    And an invalid port stops the check before any cloud request
+    And both speech transports reject port zero before reading a recording
 
   Scenario: A deletion receipt distinguishes an absent note from a removed note
     Given an owner saves a named note
@@ -529,7 +613,7 @@ Feature: Personal Agent uses the current Pi Durable Harness
     Then an isolated Durable turn receives the question and the resident evidence projection
     And only the bounded history search tool is available
     And the answer key and unrelated owner data never enter generation
-    And the requested answer format follows the dated question
+    And the requested answer format follows the dated question when the reader uses no JSON Schema
     And an unavailable model fails before generation
 
   Scenario: A history turn reserves a final answer after the search budget ends
@@ -561,6 +645,22 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And the report keeps the retrieval counts without the partial reply or private evidence
     And the scorer does not compare that fragment with the reference
 
+  Scenario: The history evaluation requires one nonempty answer string
+    Given the model can return a number or a description
+    When the evaluator requests a final JSON object
+    Then the instructions require a single answer field with a nonempty string even for numbers
+    And the evaluator rejects duplicate answer fields even when the last value matches the reference
+    And an invalid final reply gets a fixed format category without its text or field names
+    And the evaluator does not retry or score the invalid reply
+
+  Scenario: A history answer cannot contain a second answer object
+    Given the system requests one flat answer
+    And a reader with an active JSON Schema omits the extra format example from the question
+    When the entire answer string contains another JSON object with only the answer field
+    Then the evaluator reports nested_answer without extracting, scoring or publishing the enclosed value
+    And it sends no further request
+    And ordinary answers can contain numbers, quotation marks, braces and examples of JSON
+
   Scenario: The evaluation separates stream completion from answer quality
     Given a model can search history before it answers
     When the reader receives an interrupted stream, a token limit or a tool boundary
@@ -578,6 +678,116 @@ Feature: Personal Agent uses the current Pi Durable Harness
     And each result retains its exact words, source, role and observation date
     And the reader excludes tool output, private turns, note commands and sensitive content
     And the reader can find text near the end of a long statement
+
+  Scenario: The benchmark and the resident apply the same source size limit
+    Given a dated session contains several owner and assistant exchanges
+    When one exchange exceeds 32 KiB in UTF-8
+    Then the reader excludes both statements from that exchange
+    And the remaining eligible exchanges stay searchable
+
+  Scenario: Repeated time phrases must not hide a matching event
+    Given many owner statements mention the same week
+    And one authorized statement describes the requested event
+    When the owner asks where the event took place last week
+    Then a matching event takes priority over statements that only match the time phrase
+    And a time-only search can still return those statements
+    And a withdrawn match cannot be disclosed through a follow-up search
+
+  Scenario: Time qualifiers distinguish otherwise similar events
+    Given many owner statements mention one destination
+    When the owner asks about a visit to that destination last week
+    Then the reader prefers a statement that matches both the destination and the time
+
+  Scenario: Repeated matches can obscure the rest of an exchange
+    Given one source occupies several places in a full preview
+    When a leading owner statement has a matching reply or a related measurement in the same source
+    Then the preview can replace a repeated match with the supporting statement
+    And the preview retains all represented sources, the best owner and assistant matches and the byte limit
+    And withdrawal of the supporting statement invalidates the preview
+
+  Scenario: A supporting reply starts in a separate passage
+    Given an owner statement and its reply cannot fit in the same passage
+    When the preview repeats identical text from that source and the reply addresses the question
+    Then the reader can identify the reply by its message position in the same source
+    And it only replaces an identical copy to include this reply
+
+  Scenario: Historical answers follow the requested role and current value
+    Given a similar event has another role or the owner later corrected a fact
+    When the reader checks the preview and the final evidence
+    Then it must not substitute an answer for a different role
+    And it uses the latest explicit correction of the same fact
+    And it omits unrequested estimates of dates
+
+  Scenario: A request for advice can show an interest
+    Given an owner mentioned a past activity and asked about a new one in the same message
+    When the reader uses this history to give advice
+    Then it distinguishes questions and intentions from completed actions
+    And it uses the message date for an activity only if the evidence links them
+
+  Scenario: A total must agree with its supporting values
+    Given the history contains repeated amounts and a value for a different period
+    When the reader reports a total or compares two periods
+    Then it matches the requested scope before it applies a later value
+    And it recalculates the result from the distinct components it lists
+    And it avoids claims of absence based only on excerpts
+
+  Scenario: A count depends on an uncertain change of state
+    Given the history mentions a previous state and an event at a later date
+    When the reader cannot tell if the later event ended that state
+    Then it checks the affected item while a search remains available
+    And it requires evidence of a change before it excludes the item
+    And a later observation date cannot make an approximate duration exact
+
+  Scenario: Distinguish a repeated description from a second event
+    Given dated statements describe an action and a later update to the same action
+    When the owner asks for a count
+    Then the reader compares the participants, objects, dates and state before counting
+    And it reports uncertainty if it cannot establish whether the events are distinct
+
+  Scenario: Repeated history queries can reveal unread statements
+    Given the preview or an earlier search showed matches for a query
+    When the reader repeats that query with different spacing or letter case
+    Then the next results exclude previously shown statements and their duplicate context
+    And the original relevance order applies to the remaining matches
+    And each search uses the same count, byte and withdrawal limits
+
+  Scenario: Follow a reference in conversation memory
+    Given the preview names another record without the requested detail
+    When the reader inspects the history search tool
+    Then the tool explains how to search the current conversation by the record name
+    And the reference alone does not establish the contents of that record
+
+  Scenario: Oversized matches cannot hide a shorter statement on the first search
+    Given the first five matches exceed the bytes left after the preview
+    When the reader searches with the default result limit
+    Then the reader gets the next authorized match that fits
+    And withdrawing that match invalidates the evidence
+
+  Scenario: An earlier match reduces the bytes available to the rest of the search
+    Given the first match leaves room for a short statement
+    And the next four matches would each fit only in an empty response
+    When the reader asks for five results
+    Then it receives the first match and the next short statement in one search
+    And both fit the original byte limit
+
+  Scenario: An unread statement exceeds the remaining byte limit
+    Given a search showed one statement and the next match exceeds the remaining byte limit
+    When the reader repeats that search with a one-result limit
+    Then the reader gets the next unread match that fits the remaining bytes
+
+  Scenario: A different query can find earlier quotes and an exhausted result set can be verified
+    Given two queries can match the same statement
+    When the reader submits the second query for the first time
+    Then the reader gets the original ranking even if a result is already visible
+    And a repeated query with no unread matches can return the original evidence for verification
+
+  Scenario: The reader can plan its remaining history searches
+    Given the owner requests a fact that the initial preview omits
+    When the reader checks the evidence before and after a search
+    Then the reader sees the remaining search count on each request
+    And it can request up to 16 results for a broad question and continue past earlier matches
+    And it can use a term from a related passage for a different search
+    And the final report cannot request another search
 
   Scenario: Limit the evidence from each history request
     Given the conversation has more than 16 relevant statements
@@ -616,3 +826,55 @@ Feature: Personal Agent uses the current Pi Durable Harness
     When the resident instructions reach the model
     Then the model receives the concise Alma response instructions and the format constraint
     And the host never rewrites the returned value to satisfy that constraint
+
+  Scenario: A history answer schema applies only to the selected Pi model
+    Given the operator sets ODK_PI_JSON_SCHEMA_MODEL to an exact provider and model ID
+    When that model answers a single question with openai-completions or openai-responses
+    Then the provider receives the history_answer schema with only a required string answer
+    And the report includes jsonSchema set to true
+    And the model can still search the permitted history without seeing the reference answer or labels
+    And an invalid answer stays unscored without another generation
+    And no schema or report flag applies to other models, other APIs or the default evaluation
+
+  Scenario: Compare initial retrieval with the evidence obtained by follow-up search
+    Given the initial history preview omits a reference session
+    When a completed search returns a labeled statement from that session
+    Then the evaluation keeps the initial counts and reports the cumulative counts separately
+    And the search result cannot change the reference answer or establish a correct answer
+
+  Scenario: Only the original labeled message can earn a statement hit
+    Given the same speaker repeats a short phrase in a longer labeled message
+    And the labeled exchange exceeds the source size limit
+    When the reader retrieves the shorter phrase and searches again
+    Then the session counts as retrieved and the labeled message does not
+    And the model cannot see message indices or answer labels
+
+  Scenario: Labeled coverage counts each reference session once
+    Given one reference session has two messages with answer labels
+    When the preview contains only one of those messages
+    Then the question counts once toward completeLabelRecall
+    And a later search for the second labeled message does not increase the session count
+
+  Scenario: Replay a public question bank without an answer model
+    Given a public dataset contains questions with and without matching statements
+    When the operator runs the local evaluation for all questions
+    Then the report counts every question, including those with no initial evidence
+    And a question without reference sessions cannot count as a retrieval success or a fully labeled question
+    And the report shows retrieval latency and coverage of reference sessions and labeled reference sessions
+    And the evaluation sends no provider request and reports no answer text
+    And a single question with no matches reports zero coverage
+    And the evaluation rejects duplicate question identifiers
+
+  Scenario: Limit public history to the time of each question
+    Given a public question has sessions before, at and after its timestamp
+    When the operator uses --as-of-question for one question or the full bank
+    Then the preview and follow-up searches use only sessions at or before the question
+    And the evaluator preserves original session numbers and all reference sessions and labels for scoring
+    And the report counts excluded sessions and reference sessions and summarizes affected questions
+    And a question with only later sessions keeps its original denominators and scores zero hits
+    And the default replay still uses all sessions and its existing report format
+
+  Scenario: A time limit requires valid dates throughout the selected sample
+    Given a selected question or session has an invalid or missing timestamp
+    When the operator uses --as-of-question
+    Then the evaluation stops before it reports results or sends a model request

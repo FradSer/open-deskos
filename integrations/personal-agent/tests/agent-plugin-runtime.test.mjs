@@ -112,6 +112,38 @@ test('Given invalid plugin judgments When validation fails Then only fixed host 
 
 })
 
+test('citation instructions separate the verified child receipt from the answer under review', () => {
+  const receipts = [{ id: 'tool-1', kind: 'child_result', status: 'succeeded', text: 'private original answer' }]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new AgentValidationError('citation'), receipts)]) {
+    assert.match(text, /top-level answer/)
+    assert.match(text, /verified child_result/)
+    assert.doesNotMatch(text, /private original answer/)
+  }
+})
+
+test('completion and format repair prefer direct evidence and reject a redundant false quote', () => {
+  const receipts = ['prepared', 'updated', 'confirmed'].map((text, i) => ({
+    id: 'tool-' + (i + 1), kind: 'tool', status: 'succeeded', text: 'private-' + text,
+  }))
+  const evidence = [{ id: 'tool-2', quote: 'updated' }, { id: 'tool-3', quote: 'unconfirmed' }]
+  const value = { status: 'passed', summary: 'Changed', checks: [
+    { requirement: 'Update', scope: 'completion', status: 'passed', evidence },
+  ] }
+  assert.throws(() => validateCompletion(value, receipts), { code: 'citation' })
+  for (const prompt of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts),
+    pluginFormatCorrection(new AgentValidationError('citation'), receipts)]) {
+    assert.match(prompt, /direct result or a matching readback/)
+    assert.match(prompt, /quote the exact item ID/i)
+    assert.match(prompt, /candidate alone/i)
+    assert.doesNotMatch(prompt, /private-/)
+  }
+})
+
+test('completion checks the requested format of the entire answer, including duplicates', () => {
+  assert.match(completionInstructions, /entire answer against the requested format/)
+  assert.match(completionInstructions, /duplicate results/)
+})
+
 test('Given literal JSON text When tool and computation evidence is captured Then quotes need no decoding', async t => {
   const directory = await fixture(t)
   const raw = '{"result":"quoted \\"value\\"","path":"C:\\\\fixture"}'
@@ -644,6 +676,24 @@ test('the completion example only cites scopes supported by observed receipt typ
   assert.doesNotMatch(completionPrompt({ receipts: [observed, calculation] }), /private source/)
 })
 
+test('malformed completion replies get the same safe JSON example on correction', () => {
+  const result = { id: 'tool-3', kind: 'computation', text: 'private output', status: 'succeeded' }
+  const receipts = [result, { ...result, id: 'tool-4', truncated: true }, { ...result, id: 'private-id' }]
+  for (const error of [new SyntaxError('private answer'), new AgentValidationError('schema'), new AgentValidationError('check_schema')]) {
+    const correction = pluginFormatCorrection(error, receipts)
+    const example = correction.match(/\{"status":.*\}/)?.[0]
+    assert.ok(example && completionPrompt({ receipts }).includes(example))
+    const [check] = JSON.parse(example).checks
+    assert.equal(check.scope, 'derivation')
+    assert.equal(check.evidence[0].id, 'tool-3')
+    assert.doesNotMatch(correction, /private|tool-4/)
+  }
+  const pending = { foreground: true, child: { taskId: 'private', turn: 1 } }
+  const blocked = pluginFormatCorrection(new SyntaxError(), [pending, result])
+  assert.match(blocked, /"status":"needs_review".*"evidence":\[\]/)
+  assert.doesNotMatch(blocked, /private|tool-3/)
+})
+
 test('only a verified foreground child can document a completed handoff', async t => {
   const directory = await fixture(t)
   for (const name of ['agent_start', 'agent_input', 'agent_status']) {
@@ -753,7 +803,7 @@ test('only a current verified child result enables a handoff instruction', async
   }
   runtime.beginTurn('New work.', selected)
   await observe('agent_start', runningChild, { run_in_background: true })
-  assert.doesNotMatch(runtime.taskContext, report)
+  assert.equal(runtime.taskContext, '')
   await observe('agent_status', finishedChild)
   assert.match(runtime.taskContext, report)
   await observe('agent_input', { ...unverifiedChild, turn: 2 })
@@ -762,8 +812,25 @@ test('only a current verified child result enables a handoff instruction', async
   assert.doesNotMatch(runtime.taskContext, report, 'an older result cannot finish a continuation')
   await assert.rejects(observe('agent_start', Error('No admission')))
   assert.doesNotMatch(runtime.taskContext, report)
+  runtime.beginTurn('Get a child observation.', selected)
+  await observe('agent_start', unverifiedChild)
+  const pending = runtime.taskContext
+  assert.match(pending, /same task/i)
+  assert.doesNotMatch(pending, /Child observation/)
+  await observe('agent_start', otherChild)
+  assert.equal(runtime.taskContext, pending)
+  await observe('agent_input', { ...finishedChild, turn: 2 })
+  assert.match(runtime.taskContext, report)
   runtime.beginTurn('List assignments.', new Set(['agent_list']))
   assert.equal(runtime.taskContext, '')
+})
+
+test('a verified second assignment cannot supply a missing foreground result', async () => {
+  const result = await checkDelegation([['agent_start', unverifiedChild], ['agent_start', otherChild]], [[2, otherChild.response]])
+  assert.equal(result.verification.status, 'needs_review')
+  const prompt = completionPrompt(result)
+  assert.match(prompt, /lacks a verified child_result/)
+  assert.doesNotMatch(prompt, /Compare the final answer with the independently verified child_result/)
 })
 
 test('an unverified child status can substantiate its state but never its response', async () => {
@@ -935,4 +1002,25 @@ test('a split calculation cannot lose its computation in a second check', async 
     assert.doesNotMatch(correction, /private|tool-2/)
     return error.code === 'computation_required'
   })
+})
+
+test('a schema keeps the prior Pi payload hook and leaves other APIs and models unchanged', async () => {
+  const { responseObject, withResponseSchema } = await import('../src/durable-model.mjs')
+  const source = { streamSimple: (model, _context, options) => options.onPayload({ text: { verbosity: 'low' } }, model) }
+  const definition = { name: 'fixture', schema: responseObject({ value: { type: 'string' } }) }
+  const projected = withResponseSchema(source, 'local/alias', definition)
+  const options = { onPayload: async (body, model) => ({ ...body, model: model.id, tools: ['native'] }) }
+  const model = { api: 'openai-responses', provider: 'local', id: 'alias' }
+  const first = await projected.streamSimple(model, {}, options)
+  first.text.format.schema.properties.value.type = 'number'
+  assert.equal(definition.schema.properties.value.type, 'string')
+  assert.equal((await projected.streamSimple(model, {}, options)).text.format.schema.properties.value.type, 'string')
+  for (const [api, id] of [['openai-responses', 'alias'], ['openai-completions', 'alias'], ['anthropic-messages', 'alias'], ['openai-completions', 'other']]) {
+    const model = { api, provider: 'local', id }
+    const initial = await source.streamSimple(model, {}, options)
+    const body = await projected.streamSimple(model, {}, options)
+    if (id === 'other' || api === 'anthropic-messages') assert.deepEqual(body, initial)
+    else if (api === 'openai-responses') assert.deepEqual(body, { ...initial, text: { ...initial.text, format: { ...definition, type: 'json_schema', strict: true } } })
+    else assert.deepEqual(body, { ...initial, response_format: { type: 'json_schema', json_schema: { ...definition, strict: true } } })
+  }
 })

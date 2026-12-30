@@ -71,12 +71,19 @@ func (s *session) HomeSettings(failed func()) {
 
 func (s *session) Send(method string, args []any, done func(any, error)) {
 	switch method {
-	case "odk-personal-agent-status":
+	case "odk-personal-agent-status", "odk-personal-agent-connect":
 		if len(args) != 0 {
 			break
 		}
+		operation := "status"
+		if method == "odk-personal-agent-connect" {
+			if s.latest.Frame["needsLocalNetwork"] != true || s.latest.Frame["state"] != "unavailable" {
+				break
+			}
+			operation = "requestNetwork"
+		}
 		var next snapshot
-		s.request("status", nil, &next, func(err error) {
+		s.request(operation, nil, &next, func(err error) {
 			if err == nil {
 				s.apply(next)
 			}

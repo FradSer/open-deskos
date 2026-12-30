@@ -1,7 +1,6 @@
 """Controlled WinAPI completions prove state transitions, not Windows acceptance."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -132,6 +131,27 @@ def test_windows_refuses_unauthenticated_or_oversized_input(payload):
     channel.close()
 
 
+def test_interrupted_windows_wait_returns_to_owner_without_releasing_pending_io():
+    class WaitingApi(Api):
+        failure = InterruptedError("interrupted")
+        def WaitForMultipleObjects(self, handles, wait_all, timeout):
+            assert timeout == 100
+            raise self.failure
+    api = WaitingApi()
+    channel = WindowsManagementChannel(r"\\.\pipe\fixture", lambda _: {}, token="correct", api=api)
+    channel.start()
+    operation = next(iter(api.operations.values()))
+    try:
+        channel.poll(0.1)
+        assert api.handles and not operation.aborted
+        api.failure = OSError("wait failed")
+        with pytest.raises(OSError, match="wait failed"):
+            channel.poll(0.1)
+    finally:
+        channel.close()
+    assert operation.aborted and not api.handles
+
+
 def test_pending_cancellation_retains_handles_for_close_retry():
     api = Api()
     channel = WindowsManagementChannel(r"\\.\pipe\fixture", lambda request: {"ok": True}, token="correct", api=api)
@@ -229,6 +249,23 @@ def test_windows_defaults_match_shell_identity_and_token_location():
     assert poller.management_settings({"ODK_FUTU_CONTROL": ""}, "win32")[0] is None
 
 
+@pytest.mark.parametrize("endpoint", [None, r"\\.\pipe\odk-futu-missing-token"])
+def test_missing_windows_token_keeps_control_unavailable(endpoint):
+    env = {} if endpoint is None else {"ODK_FUTU_CONTROL": endpoint}
+    class Publisher:
+        def send(self, record):
+            raise AssertionError("Startup must not publish readings")
+
+    runtime = poller.create_poller(env, platform="win32", publisher_factory=lambda _: Publisher())
+    try:
+        runtime.start()
+        assert runtime.host.get(poller.CONTROL_PORT) is None
+        assert isinstance(runtime.host.failure("odk.futu.control"), ValueError)
+        assert runtime.host.get(poller.PORTS["loop"]) is not None
+    finally:
+        runtime.close()
+
+
 def test_windows_composition_selects_pipe_and_authenticates_before_lifecycle(channel_file, monkeypatch):
     api = Api()
     token = channel_file("correct\n")
@@ -282,11 +319,10 @@ requestLocalControl({endpoint:process.argv[2],tokenFile:process.argv[3],platform
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows named pipes")
-def test_native_windows_management_preserves_composition_lifecycle(tmp_path, channel_file):
+def test_native_windows_management_preserves_composition_lifecycle(tmp_path, channel_file, control_env, control_cli, worker_env):
     """Real pipe commands manage controlled resources on the composition owner."""
-    prefix = r"\\.\pipe\odk-futu-lifecycle-" + uuid.uuid4().hex + "-"
-    endpoint = prefix + "futu-plugin-control"
-    token = channel_file("controlled-token\n")
+    endpoint = control_env["ODK_FUTU_CONTROL"]
+    token = control_env["ODK_CHANNEL_TOKEN_FILE"]
     wrong_token = channel_file("incorrect-token\n", "wrong-token")
     preferences = tmp_path / "preferences.json"
     preferences.write_text('{"version":1,"plugins":{}}')
@@ -299,10 +335,8 @@ def test_native_windows_management_preserves_composition_lifecycle(tmp_path, cha
         def close(self):
             events.append("publisher.close")
 
-    runtime = poller.create_poller({
-        "ODK_FUTU_CONTROL": endpoint, "ODK_CHANNEL_TOKEN_FILE": str(token),
-        "ODK_FUTU_PLUGIN_CONFIG": str(preferences),
-    }, platform="win32", publisher_factory=lambda context: Publisher())
+    runtime = poller.create_poller({**control_env, "ODK_FUTU_PLUGIN_CONFIG": str(preferences)},
+                                  platform="win32", publisher_factory=lambda context: Publisher())
     source = Path(poller.__file__).resolve().parents[2] / "runtime/shell/src/local-control-client.js"
     script = """
 const {requestLocalControl}=require(process.argv[1]);
@@ -311,19 +345,6 @@ requestLocalControl({endpoint:process.argv[2],tokenFile:process.argv[3],platform
   .then(result=>process.stdout.write(JSON.stringify(result)))
   .catch(error=>{process.stderr.write(error.message);process.exit(1)});
 """
-    cli = source.parents[1] / "scripts/odk-plugin-cli.js"
-    preload = tmp_path / "isolated-host.cjs"
-    # Keep native Windows host resolution; isolate every discovery endpoint.
-    preload.write_text("""
-const platform = require(%s);
-const resolve = platform.resolveShellHost;
-platform.resolveShellHost = options => {
-  const host = resolve(options);
-  if (host.platform !== 'win32') throw Error('native Windows host required');
-  return {...host, localChannelTokenFile:process.env.ODK_TEST_TOKEN,
-    endpoint:name => process.env.ODK_TEST_PIPE_PREFIX + name};
-};
-""" % json.dumps(str(source.parent / "platform")))
     runtime.start()
     channel = runtime.host.get(poller.CONTROL_PORT)
     assert isinstance(channel, WindowsManagementChannel), runtime.host.failure("odk.futu.control")
@@ -335,10 +356,10 @@ platform.resolveShellHost = options => {
         payload = {"command": command}
         if identity is not None:
             payload["pluginId"] = identity
-        args = (["node", "--require", str(preload), str(cli), command, identity, "--runtime"]
+        args = ([*control_cli, command, identity, "--runtime"]
                 if use_cli else ["node", "-e", script, str(source), endpoint,
                                  str(token_file), json.dumps(payload)])
-        env = {**os.environ, "ODK_TEST_TOKEN": str(token_file), "ODK_TEST_PIPE_PREFIX": prefix,
+        env = {**worker_env, "ODK_CHANNEL_TOKEN_FILE": str(token_file),
                "ODK_CONFIG_DIR": str(tmp_path / "cli-preferences")}
         process = subprocess.Popen(args, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

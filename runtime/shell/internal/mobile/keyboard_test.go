@@ -30,7 +30,7 @@ func TestShortKeyboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	const field = "Message Personal Agent"
-	for _, theme := range []string{"system", "pixel"} {
+	for _, theme := range []string{"system", "pixel", "instrument", "border-beam", "liquid-glass"} {
 		t.Run(theme, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "appearance.json"), []byte(`{"theme":"`+theme+`"}`), 0600); err != nil {
@@ -142,6 +142,11 @@ func TestShortKeyboard(t *testing.T) {
 			if _, ok := tt.AccessNamed("Cancel reply"); ok {
 				t.Error("reply still active")
 			}
+			push([]byte(`{"revision":3,"frame":{"state":"unavailable","needsLocalNetwork":true}}`))
+			check(360, 640, draft, true, "Connect")
+			check(720, 180, draft, true, "Connect")
+			push([]byte(`{"revision":4,"frame":{"state":"idle","textInput":true}}`))
+			check(360, 640, draft, false)
 		})
 	}
 }

@@ -14,6 +14,7 @@ globalThis.fetch = async (url, options) => {
   console.log('FIXTURE_FETCH')
   if (String(url) !== 'https://example.invalid/v1/chat/completions') throw Error('Unexpected endpoint')
   const request = JSON.parse(options.body)
+  if (request.response_format || request.text?.format) console.log('FORCED_FORMAT')
   const prompt = JSON.stringify(request.messages)
   if (request.model !== 'test-selector' || request.tools?.length || !prompt.includes('coding_tasks_list') || !prompt.includes('odk_data')) throw Error('Unexpected model or catalog')
   const chunk = { id: 'selection', object: 'chat.completion.chunk', created: 0, model: request.model,
@@ -65,6 +66,7 @@ test('native Pi selects installed names or abstains without running tools or exp
     assert.equal(row.id, 'query-cn')
     assert.equal(row.model, 'offline-config/test-selector')
     assert.deepEqual(row.tools, tools.length ? ['odk_data', 'coding_tasks_list'] : [])
+    assert.ok(!('jsonSchema' in row) && !('failure' in row))
     assert.equal(row.passed, true)
     assert.deepEqual(total, { cases: 1, passed: 1, failed: 0 })
     assert.equal(stdout.split('FIXTURE_FETCH').length - 1, 1)
@@ -74,10 +76,15 @@ test('native Pi selects installed names or abstains without running tools or exp
 
 test('failed analysis and unknown-only names cannot be reported as valid abstention', async t => {
   const env = await settings(t)
-  for (const reply of ['private-invalid', '{"tools":["private-unknown"]}']) {
-    await assert.rejects(exec(['--live', 'query-cn'], { ...env, FIXTURE_REPLY: reply }), error => {
+  for (const [reply, failure] of [
+    ['{"tools":[null,2]}', 'no_decision'], ['{}', 'no_decision'], ['private-invalid', 'no_decision'],
+    ['{"tools":["private-unknown"]}', 'unknown_tools'],
+  ]) {
+    await assert.rejects(exec(['--live', 'query-cn'], { ...env, FIXTURE_REPLY: reply, ODK_PI_JSON_SCHEMA_MODEL: 'offline-config/test-selector' }), error => {
       assert.equal(error.code, 1)
       assert.equal(error.stdout.split('FIXTURE_FETCH').length - 1, 1)
+      assert.doesNotMatch(error.stdout, /FORCED_FORMAT/)
+      assert.equal(rows(error.stdout)[0].failure, failure)
       assert.deepEqual(rows(error.stdout).at(-1), { cases: 1, passed: 0, failed: 1 })
       assert.doesNotMatch(error.stdout + error.stderr, /private-|offline-secret/)
       return true

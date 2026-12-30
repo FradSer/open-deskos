@@ -8,8 +8,16 @@ set -euo pipefail
 BRIDGE_DIR="/opt/stt-bridge"
 WHISPER_VERSION="v1.9.6"
 WHISPER_REVISION="96ec4d9823e9d0211944172da35f9f29134af990"
-MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
-MODEL_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+BASE_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+SMALL_SHA256="1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+if (( $# != 0 )) && ! [[ $# == 2 && $1 == --model && $2 =~ ^(base|small)$ ]]; then
+  echo "Usage: provision-stt-bridge.sh [--model base|small]" >&2
+  exit 1
+fi
+MODEL_FILE="ggml-${2:-base}.bin"
+MODEL_SHA256="${BASE_SHA256}"
+if [[ "${MODEL_FILE}" == ggml-small.bin ]]; then MODEL_SHA256="${SMALL_SHA256}"; fi
+MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/${MODEL_FILE}"
 SAMPLE_WAV="${STT_SAMPLE_WAV:-/opt/qwen3-asr-1.7b/tests/test_zh.wav}"
 # The unit reads runtime.env. Provisioning takes the same port from the operator's environment.
 STT_PORT="${ODK_STT_PORT-17840}"
@@ -23,6 +31,13 @@ STT_PORT=$((10#${STT_PORT}))
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run as root: provisioning writes ${BRIDGE_DIR} and installs services." >&2
   exit 1
+fi
+
+verify_model() {
+  printf '%s  %s\n' "${MODEL_SHA256}" "$1" | sha256sum -c -
+}
+if [ -f "${BRIDGE_DIR}/${MODEL_FILE}" ]; then
+  verify_model "${BRIDGE_DIR}/${MODEL_FILE}"
 fi
 
 TARGET_USER="${SUDO_USER:-}"
@@ -44,8 +59,26 @@ run_as_target_user() {
     LOGNAME="${TARGET_USER}" XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" "$@"
 }
 
+bridge_pid() {
+  run_as_target_user systemctl --user show odk-stt-bridge.service --property=MainPID --value
+}
+
+# A unit update can stop before restart. The port can also change without a unit edit.
+running_selection() {
+  local argument model='' port=''
+  [[ $1 =~ ^[1-9][0-9]*$ ]] || return 1
+  while IFS= read -r -d '' argument; do
+    case "${argument}" in
+      -m) IFS= read -r -d '' model || return 1 ;;
+      --port) IFS= read -r -d '' port || return 1 ;;
+    esac
+  done < "/proc/$1/cmdline" || return 1
+  [[ "${model}" == "${BRIDGE_DIR}/${MODEL_FILE}" && "${port}" =~ ^[0-9]{1,5}$ ]] && (( 10#${port} == STT_PORT ))
+}
+
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)"
 
+command -v jq >/dev/null || apt-get install -y jq
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "${WORK}"' EXIT
 SERVER_ACTION=start
@@ -66,11 +99,12 @@ else
   echo "== whisper-server already present, skipping build =="
 fi
 
-if [ ! -f "${BRIDGE_DIR}/ggml-base.bin" ]; then
+if [ ! -f "${BRIDGE_DIR}/${MODEL_FILE}" ]; then
   echo "== downloading transcription model =="
-  curl -fsSL --retry 2 -o "${WORK}/ggml-base.bin" "${MODEL_URL}"
-  printf '%s  %s\n' "${MODEL_SHA256}" "${WORK}/ggml-base.bin" | sha256sum -c -
-  install -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0644 "${WORK}/ggml-base.bin" "${BRIDGE_DIR}/ggml-base.bin"
+  curl -fsSL --retry 2 -o "${WORK}/${MODEL_FILE}" "${MODEL_URL}"
+  verify_model "${WORK}/${MODEL_FILE}"
+  install -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0644 "${WORK}/${MODEL_FILE}" "${BRIDGE_DIR}/${MODEL_FILE}"
+  SERVER_ACTION=restart
 else
   echo "== transcription model already present, skipping download =="
 fi
@@ -78,33 +112,53 @@ fi
 echo "== installing user service =="
 UNIT_DIR="${TARGET_HOME}/.config/systemd/user"
 run_as_target_user mkdir -p "${UNIT_DIR}"
+select_model() {
+  sed -E "s@/ggml-(base|small)\.bin @/${MODEL_FILE} @" "$1"
+}
+select_model "${SCRIPT_DIR}/systemd/odk-stt-bridge.service" > "${WORK}/unit"
+# Compare other unit settings separately. The active process determines which model is loaded.
+if ! select_model "${UNIT_DIR}/odk-stt-bridge.service" 2>/dev/null | cmp -s "${WORK}/unit" -; then SERVER_ACTION=restart; fi
 install -o "${TARGET_USER}" -g "${TARGET_USER}" -m 0644 \
-  "${SCRIPT_DIR}/systemd/odk-stt-bridge.service" \
+  "${WORK}/unit" \
   "${UNIT_DIR}/odk-stt-bridge.service"
 run_as_target_user systemctl --user daemon-reload
 run_as_target_user systemctl --user enable odk-stt-bridge.service
+if [[ "${SERVER_ACTION}" == start ]]; then
+  PID="$(bridge_pid)"
+  if [[ "${PID}" != 0 ]] && ! running_selection "${PID}"; then SERVER_ACTION=restart; fi
+fi
 run_as_target_user systemctl --user "${SERVER_ACTION}" odk-stt-bridge.service
 
 echo "== verifying loopback-only bind and transcription =="
+local_request() {
+  run_as_target_user curl -q --noproxy '*' --max-filesize 65536 -fs "$@"
+}
 READY=false
 for _ in $(seq 1 30); do
-  if health="$(run_as_target_user curl -fs -m 5 "http://127.0.0.1:${STT_PORT}/health")" && [[ "$health" == *'"ok"'* ]]; then
+  if local_request -m 5 "http://127.0.0.1:${STT_PORT}/health" | \
+      jq -es 'length == 1 and .[0].status == "ok"' >/dev/null 2>&1; then
     READY=true
     break
   fi
   sleep 2
 done
 [[ "$READY" == true ]] || { echo "Bridge health check failed." >&2; exit 1; }
-if ! ss -Hltn "sport = :${STT_PORT}" | awk -v endpoint="127.0.0.1:${STT_PORT}" '$4 != endpoint { invalid = 1 } END { exit (!NR || invalid) }'; then
-  echo "Expected a loopback-only bridge listener." >&2
+PID="$(bridge_pid)"
+if ! running_selection "${PID}" || ! ss -Hltnp "sport = :${STT_PORT}" | \
+    awk -v endpoint="127.0.0.1:${STT_PORT}" -v pid="${PID}" \
+      '$4 != endpoint || !index($0, ",pid=" pid ",") { invalid = 1 } END { exit (!NR || invalid) }'; then
+  echo "Expected the selected model and port on a loopback-only bridge listener." >&2
   exit 1
 fi
 if [ -f "${SAMPLE_WAV}" ]; then
-  TEXT="$(run_as_target_user curl -fsS -m 120 -X POST "http://127.0.0.1:${STT_PORT}/inference" \
-    -F "file=@${SAMPLE_WAV};type=audio/wav" -F language=zh -F response_format=json)"
-  grep -Eq '"text"[[:space:]]*:[[:space:]]*"[^"]+"' <<< "${TEXT}" || { echo "Transcription contract failed." >&2; exit 1; }
+  if ! local_request -m 45 "http://127.0.0.1:${STT_PORT}/inference" \
+      -F "file=@${SAMPLE_WAV};type=audio/wav" -F language=auto -F translate=false -F response_format=json | \
+      jq -es 'length == 1 and (.[0].text | type == "string" and test("\\S"))' >/dev/null 2>&1; then
+    echo "Transcription contract failed." >&2
+    exit 1
+  fi
 fi
-if [ "${SERVER_ACTION}" = restart ]; then
+if [ -f "${WORK}/revision" ]; then
   install -m 0644 "${WORK}/revision" "${REVISION_FILE}"
 fi
 echo "The bridge listens on 127.0.0.1:${STT_PORT}. Set ODK_STT_PORT=${STT_PORT} in runtime.env for local transcription."

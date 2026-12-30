@@ -20,7 +20,7 @@ const apk = {
       <intent-filter><action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity-alias></application></manifest>`,
-  badging: "package: name='com.odk.shell'",
+  badging: "package: name='com.odk.shell'\ntargetSdkVersion:'37'\nuses-permission: name='android.permission.ACCESS_LOCAL_NETWORK'",
   xml: `  E: activity-alias (line=41)
     A: android:name(0x01010003)="${alias}"
     A: android:exported(0x01010010)=(type 0x12)0xffffffff
@@ -45,7 +45,9 @@ test('APK gate checks both native libraries, package identity, backup policy and
   for (const field of ['HOME', 'DEFAULT', 'LAUNCHER', alias, 'allowBackup="false"', 'targetActivity="' + target + '"']) {
     assert.throws(() => checkPackage({ ...apk, manifest: apk.manifest.replace(field, '') }), field)
   }
-  assert.throws(() => checkPackage({ ...apk, badging: "package: name='other.package'" }))
+  for (const field of ['com.odk.shell', "targetSdkVersion:'37'", 'android.permission.ACCESS_LOCAL_NETWORK']) {
+    assert.throws(() => checkPackage({ ...apk, badging: apk.badging.replace(field, '') }), field)
+  }
   for (const field of ['HOME', 'DEFAULT', 'LAUNCHER', alias, target, '0xffffffff']) {
     assert.throws(() => checkPackage({ ...apk, xml: apk.xml.replace(field, '') }), field)
   }
@@ -56,7 +58,7 @@ test('APK gate checks both native libraries, package identity, backup policy and
 })
 
 const fixture = {
-  'shell dumpsys package com.odk.shell': 'versionName=0.1.0\n versionCode=2 minSdk=26 targetSdk=36',
+  'shell dumpsys package com.odk.shell': 'versionName=0.1.0\n versionCode=3 minSdk=26 targetSdk=37',
   'shell dumpsys activity activities': 'topResumedActivity=ActivityRecord{2dfc u0 com.odk.shell/dev.mygo.MyGoActivity t142}',
   'shell -tt uiautomator dump /dev/tty': '<hierarchy><node package="com.odk.shell" class="android.widget.Button" content-desc="Appearance"/>' +
     '<node package="com.odk.shell" class="android.widget.Button" text="Show desk"/>' +
@@ -72,7 +74,7 @@ function read(serial, responses = fixture) {
 }
 
 test('the read-only device check selects one foreground application and reports no owner content', () => {
-  assert.deepEqual(read('test-phone'), { serial: 'test-phone', package: 'com.odk.shell', version: '0.1.0', versionCode: 2 })
+  assert.deepEqual(read('test-phone'), { serial: 'test-phone', package: 'com.odk.shell', version: '0.1.0', versionCode: 3 })
   for (const serial of ['', undefined, '-a', 'phone\nother']) {
     assert.throws(() => checkNativeDevice(serial, () => assert.fail('must not start ADB')), /serial/i)
   }
@@ -82,7 +84,7 @@ test('a different activity, browser tree or missing toolbar cannot supply accept
   for (const [value, replacement] of [
     ['com.odk.shell/dev.mygo.MyGoActivity', 'another.app/.Activity'],
     ['class="android.widget.TextView"', 'class="android.webkit.WebView"'],
-    ['Appearance', ''], ['Show desk', ''], ['versionCode=2', 'versionCode=1'],
+    ['Appearance', ''], ['Show desk', ''], ['versionCode=3', 'versionCode=2'], ['targetSdk=37', 'targetSdk=36'],
   ]) {
     const responses = Object.fromEntries(Object.entries(fixture).map(([key, data]) => [key, data.replace(value, replacement)]))
     assert.throws(() => read('test-phone', responses), error => !String(error).includes('private conversation'))

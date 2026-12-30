@@ -22,7 +22,8 @@ test('Bridge control endpoint agrees with the logical host mapping', () => {
 })
 
 for (const multiple of [false, true]) test(`${multiple ? 'transport host' : 'single bridge'} serves unified runtime control without stopping independent resources`, async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-bridge-control-'))
+  // Leave room for /odk-remote/bridge.sock.control under the macOS socket path limit.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'odk-rb-'))
   const env = { ...process.env, XDG_RUNTIME_DIR: root, ODK_CONFIG_DIR: path.join(root, 'config') }
   const transport = new MockTransport({ id: 'odk.remote.transport.fixture', transport: 'usb-cdc', priority: 100 })
   const independent = new MockTransport({ id: 'odk.remote.transport.other', transport: 'wireless', priority: 50 })

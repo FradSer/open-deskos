@@ -25,7 +25,10 @@ export function sessionAdapter(session, hooks = { beginTurn: (_text) => {} }) {
     if (!activeController || activeController.signal.aborted) return stopping ?? Promise.resolve()
     stoppable = undefined
     activeController.abort()
-    return stopping = Promise.resolve().then(() => session.abort())
+    // Stop the stream before a queued provider completion can win the race.
+    try { stopping = Promise.resolve(session.abort()) }
+    catch (error) { stopping = Promise.reject(error) }
+    return stopping
   }
   return {
     /** @param {string} text @param {(snapshot: string) => void} [onResponseSnapshot] @param {import('../session-replies.mjs').BoundSessionReply} [reply] @param {import('../session-replies.mjs').OwnerTurn} [owner] */

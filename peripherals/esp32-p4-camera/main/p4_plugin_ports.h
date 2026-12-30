@@ -12,6 +12,7 @@
 #define P4_PORT_USB "odk:p4/usb/v1"
 #define P4_PORT_AUDIO "odk:p4/audio/v1"
 #define P4_PORT_STREAM "odk:p4/stream/v1"
+#define P4_USB_VIDEO_STREAM_INTERFACE 1
 
 typedef struct { i2c_master_bus_handle_t bus; } p4_i2c_port_t;
 typedef struct { const char *capture_name; const char *encoder_name; } p4_camera_port_t;

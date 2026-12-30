@@ -109,7 +109,7 @@ export function createToolSelector({ models, model, getThinkingLevel = undefined
 // Only the host creates a child. Its catalog is already restricted at registration.
 export function createToolTurn({ select, catalog, child = false, baseTools = [], hasExperience = async (_signal) => true,
   getAnalysisContext = async (_signal) => [], getWatch = undefined, getRemoteContext = () => '',
-  getWorkReferences = () => [], canActivate = (_name) => true, analysisTimeoutMs = TOOL_ANALYSIS_TIMEOUT_MS,
+  getWorkReferences = () => [], canActivate = (_name, _text) => true, analysisTimeoutMs = TOOL_ANALYSIS_TIMEOUT_MS,
   timeoutMs = PRE_TURN_ANALYSIS_TIMEOUT_MS + Math.max(0, analysisTimeoutMs - TOOL_ANALYSIS_TIMEOUT_MS) }) {
   let turn = 0, requested, selected, analysis, lifetime
   const clear = () => {
@@ -168,11 +168,11 @@ export function createToolTurn({ select, catalog, child = false, baseTools = [],
       // Historical quotes are isolated from live actions, notes and external calls.
       // A disabled tool cannot widen a private request into an ordinary turn.
       requested = new Set(activeTools.includes('history_search') ? ['history_search'] : activeTools)
-      selected = new Set([...requested].filter(canActivate))
+      selected = new Set([...requested].filter(name => canActivate(name, text)))
       // The chat renderer is Alma's always-on display tool. Private lookups
       // and headless workers have no display surface.
       if (!child && ![...requested].some(name => name === 'history_search' || name.startsWith('memory_'))) {
-        for (const name of ALWAYS_ACTIVE_TOOL_KEYS) if (installed.get(name)?.annotations?.readOnlyHint && canActivate(name)) selected.add(name)
+        for (const name of ALWAYS_ACTIVE_TOOL_KEYS) if (installed.get(name)?.annotations?.readOnlyHint && canActivate(name, text)) selected.add(name)
       }
       // Alma agentExecutor.ts injects the script executor into the worker's tool set.
       // Give Pi and the model the same names without granting nested script access.

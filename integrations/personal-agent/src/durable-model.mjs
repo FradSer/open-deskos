@@ -18,6 +18,36 @@ export function projectModelMethods(source, project) {
   })
 }
 
+export const responseObject = properties => ({
+  type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
+})
+
+// Schema support is a host choice for a specific model. An API name alone
+// does not establish that a compatible gateway accepts structured replies.
+export function useResponseSchema(model, schemaModel) {
+  return schemaModel === model.provider + '/' + model.id
+    && (model.api === 'openai-completions' || model.api === 'openai-responses')
+}
+
+export function withResponseSchema(models, schemaModel, definition) {
+  if (!schemaModel || !definition) return models
+  return projectModelMethods(models, (key, stream) => {
+    if (key !== 'streamSimple') return
+    return (model, context, options) => {
+      if (!useResponseSchema(model, schemaModel)) return stream(model, context, options)
+      return stream(model, context, { ...options, onPayload: async (payload, selected) => {
+        const body = await options?.onPayload?.(payload, selected) ?? payload
+        // Provider hooks can mutate the body. Keep local validation independent.
+        const format = { ...structuredClone(definition), strict: true }
+        if (model.api === 'openai-responses') {
+          return { ...body, text: { ...body.text, format: { type: 'json_schema', ...format } } }
+        }
+        return { ...body, response_format: { type: 'json_schema', json_schema: format } }
+      } })
+    }
+  })
+}
+
 /** Resolve the host selection once, without creating an agent or opening a session file.
  * @typedef {import('@earendil-works/pi-ai').Model<import('@earendil-works/pi-ai').Api>} PiModel
  * @param {{modelRuntime: import('@earendil-works/pi-ai').Models,

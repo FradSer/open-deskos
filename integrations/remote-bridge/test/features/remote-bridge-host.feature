@@ -1,5 +1,11 @@
 # Feature: Remote Bridge Transport Plugins and Host Arbitration
 
+  Scenario: Local runtime checks use the macOS temporary directory
+    Given the Bridge fixture runs in the standard per-user temporary directory
+    When the Plugin CLI disables or enables a test transport
+    Then the complete control socket path fits the host limit
+    And the control request reaches the selected Bridge
+
   Scenario: The user service loads optional transport settings
     Given the user saves ESP-NOW settings in the documented Remote Bridge environment file
     When the user service starts

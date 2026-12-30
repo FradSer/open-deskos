@@ -3,6 +3,14 @@
 #include "gateway_line.h"
 int main(void) {
   gateway_line_t line = {0};
+  assert(!gateway_line_push(&line, 'x'));
+  gateway_line_reset(&line);
+  assert(!gateway_line_push(&line, '\n'));
+  for (int i = 0; i < 600; i++) assert(!gateway_line_push(&line, 'x'));
+  gateway_line_reset(&line);
+  assert(!gateway_line_push(&line, 'y'));
+  assert(gateway_line_push(&line, '\n'));
+  assert(strcmp(line.bytes, "y") == 0);
   for (int i = 0; i < 600; i++) assert(!gateway_line_push(&line, 'x'));
   assert(!gateway_line_push(&line, '\n'));
   assert(!gateway_line_push(&line, '{'));

@@ -32,6 +32,16 @@ Feature: Isolated desktop task runtime
     Then the worker can continue with the next public frame
     And cancellation of a separate waiting task sends no additional frame or input
 
+  Scenario: Keep the generation budget when the operator extends tool analysis
+    Given the operator sets the tool analysis timeout to 180 seconds
+    When the coordinator starts a delegation phase
+    Then the phase deadline includes 120 seconds for execution and the receipt after the analysis budget
+
+  Scenario: Invalid tool analysis settings stop the fixture before setup
+    Given the tool analysis timeout exceeds the allowed maximum
+    When the operator starts the anonymous desktop check
+    Then the check exits before it reads private configuration or resets a display
+
   Scenario: Select a visual model from the operator's Pi files
     Given the operator has declared several image-capable chat models
     When the worker reads the Pi settings beside the model file
@@ -273,3 +283,56 @@ Feature: Isolated desktop task runtime
     Then the result reports that no completion was established
     And no input or automatic retry occurs
     And only fixed failure tags and retry metadata enter the journal
+
+  Scenario: Connect to the worker that opened the private operator port
+    Given the fixture worker requests an ephemeral operator port
+    When that worker reports its bound port at startup
+    Then operator actions and private VNC use the reported port
+    And an invalid port or a different fixed port stops the check
+
+  Scenario: Verify private input exclusion across all fixture files
+    Given a private fixture session writes a large public evidence file
+    When a private test value crosses two read buffers in that file
+    Then the privacy check fails without disclosing the value
+
+  Scenario: Separate standalone fixture evidence from physical device acceptance
+    Given an anonymous Chromium fixture on an unverified host
+    When the check writes its report
+    Then it identifies the host platform and controller without claiming a specific board
+
+  Scenario: Verify a pending decision before interrupting the worker
+    Given a current task with a model request for its latest screenshot
+    When the fixture checks cancellation or worker recovery
+    Then a start event or a completed request cannot prove a pending dispatch
+    And the dispatched frame must match the task, execution epoch and decision
+
+  Scenario: Reject false interruption and privacy receipts
+    Given a worker with an anonymous fixture and an operator
+    When the device check observes cancellation, recovery or private takeover
+    Then cancellation with an unknown input outcome fails the check
+    And the fixture and evidence stay unchanged after cancellation
+    And the private stream must still be open before resume
+    And the final privacy scan includes the coordinator receipts in the output directory
+    And the case passes only after the expected worker exit and all privacy checks
+
+  Scenario: Supply a single click with two pixel coordinates
+    Given the worker receives a public screenshot
+    When the visual provider prepares a click
+    Then the tool requests a single horizontal and vertical point on a 0 to 1000 scale
+    And the host maps each integer to the matching screenshot axis with both end pixels included
+    And only a valid point produces an x and y pair for the input driver
+    And malformed points cannot dispatch input or trigger another generation
+    And the host refuses inputs when tool validation changes the proposed values
+
+  Scenario: Bind a click to the screenshot that the model received
+    Given the worker submits a public screenshot for a decision
+    When the caller reuses the frame object before the model returns a click
+    Then the decision keeps the original frame ID
+    And the worker maps the point with the original screenshot dimensions
+
+  Scenario: Verify the configured model as both coordinator and worker in the desktop fixture
+    Given the private worker configuration selects one visual chat model
+    When the operator requests a live coordinator
+    Then the same model runs the text coordinator and the separate visual worker
+    And the report distinguishes live requests from simulated requests
+    And the harness refuses a live coordinator with a synthetic worker

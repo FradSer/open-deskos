@@ -7,26 +7,29 @@ It requires no Wi-Fi access point.
 
 ## Build and check
 
-Use ESP-IDF v6.1.1.
-Activate its environment before these commands.
+Run the host checks with Python 3, Node.js and a C11 compiler.
 
 ```sh
-idf.py -C peripherals/esp32-c6-gateway -B /tmp/odk-c6-build build
-cc -std=c11 -Wall -Wextra -Werror -I peripherals/esp32-c6-gateway/main \
-  peripherals/esp32-c6-gateway/main/gateway_line.c \
-  peripherals/esp32-c6-gateway/tests/line_test.c -o /tmp/odk-c6-line-test
-/tmp/odk-c6-line-test
-node --test peripherals/esp32-c6-gateway/tests/bundle.test.mjs
-uv sync --project peripherals/esp32-c6-gateway/tools
-node peripherals/esp32-c6-gateway/tools/bundle.mjs /tmp/odk-c6-build /tmp/odk-c6-bundle
+node tools/repo.mjs run esp32-c6-gateway test
 ```
 
 The parser checks reject decoded NUL in JSON keys and values.
 They retain valid escaped backslashes and nonzero Unicode characters.
-They also check recovery after a rejected record.
-These checks do not exercise USB, NVS, or radio hardware.
+The radio fixture checks recovery after a failed peer count, lookup or removal.
+These checks do not exercise USB, NVS or radio hardware.
+
+Activate ESP-IDF v6.1.1 for the firmware build.
+
+```sh
+idf.py -C peripherals/esp32-c6-gateway -B /tmp/odk-c6-build build
+uv sync --project peripherals/esp32-c6-gateway/tools
+node peripherals/esp32-c6-gateway/tools/bundle.mjs /tmp/odk-c6-build /tmp/odk-c6-bundle
+```
 
 The bundle directory must be new.
+The tool checks the project name, application file, project version, and ESP-IDF flash plan.
+It compares the application descriptor in the binary with the build metadata.
+It rejects missing or empty binaries before it creates the directory.
 The bundle records the toolchain, flash addresses, and artifact SHA-256 hashes.
 Its `sourceRevision` field contains `project_version` from `project_description.json`.
 This value does not prove an exact Git commit or source packet.
@@ -42,7 +45,7 @@ The tool environment requires the locked Python dependencies above.
 The following command replaces firmware on the selected device.
 
 ```powershell
-.\flash-windows.ps1 -Bundle C:\path\to\bundle `
+.\peripherals\esp32-c6-gateway\tools\flash-windows.ps1 -Bundle C:\path\to\bundle `
   -Python C:\path\to\venv\Scripts\python.exe `
   -SerialNumber 'selected-usb-serial-number' -ConfirmFlash
 ```
@@ -110,7 +113,7 @@ The firmware rejects invalid UTF-8, duplicate keys, malformed JSON, and unsuppor
 
 | Type | Additional fields | Result |
 | --- | --- | --- |
-| `hello`, `status` | None | Board, firmware, boot session, MAC, channel, encrypted peer count, radio state, dropped receive count |
+| `hello`, `status` | None | Board, firmware, `sourceRevision`, boot session, MAC, channel, encrypted peer count, radio state, dropped receive count |
 | `ping` | None | USB `ok` reply |
 | `configure` | `channel`, `pmk` | Clear prior peers and set the radio channel and PMK |
 | `peer` | `mac`, `lmk` | Add one encrypted unicast peer |
@@ -167,7 +170,11 @@ Host tests and a USB reply do not establish two-device ESP-NOW acceptance.
 The explicit hardware script checks ten USB pings and five malformed-input cases.
 It also checks invalid configuration and sends without configured peers.
 It requires an unprovisioned gateway and does not configure a radio peer.
+Use `--bundle` to compare the board, firmware version, and project version with the selected manifest.
+The comparison precedes the test commands.
+The gateway discards incomplete lines after a USB disconnection.
 
 ```powershell
-python check-device.py --serial-number 'selected-usb-serial-number'
+python .\peripherals\esp32-c6-gateway\tools\check-device.py `
+  --serial-number 'selected-usb-serial-number' --bundle C:\path\to\bundle
 ```

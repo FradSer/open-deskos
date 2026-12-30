@@ -33,6 +33,7 @@ Run these commands from this directory:
 pio test -e native
 pio run -e main-node -j 2
 pio run -e sub-node -j 2
+pio run -e grove-test -j 2
 ```
 
 For the desktop HMAC test, set `HYDRA_MBEDTLS_ROOT` to an Mbed TLS 4 installation with `lib/libtfpsacrypto.a`.
@@ -87,3 +88,7 @@ The target builds used PlatformIO Core `6.2.0` with isolated package copies and 
 [platformio.ini](platformio.ini) pins the current platform by commit.
 Its manifest selects the matching Arduino core and ESP-IDF libraries.
 Native tests include radio callback stand-ins. They do not establish physical radio delivery or pump operation.
+The `grove-test` image can drive the pump output while the operator holds button A.
+Get separate authorization for firmware installation and physical actuation.
+For each board, record its revision and the SHA-256 digest of the selected binary.
+Keep pairing data and captured records out of the public report.

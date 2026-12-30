@@ -7,9 +7,12 @@ WORKDIR /app
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY poller.py plugin_host.py plugin_config.py plugin_control.py management_channel.py development_plugins.py healthcheck.py ./
-RUN groupadd --gid 1000 odk && useradd --uid 1000 --gid 1000 --create-home odk
+RUN chmod 0444 ./*.py pyproject.toml uv.lock .python-version \
+    && groupadd --gid 1000 odk \
+    && useradd --uid 1000 --gid 1000 --create-home odk
 ENV PATH="/app/.venv/bin:$PATH" ODK_FUTU_CONTROL=/run/odk-futu/control.sock
 USER 1000:1000
+RUN python -c "import healthcheck" && python poller.py --plugins validate >/dev/null
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s CMD ["python", "/app/healthcheck.py"]
 ENTRYPOINT ["python", "/app/poller.py"]

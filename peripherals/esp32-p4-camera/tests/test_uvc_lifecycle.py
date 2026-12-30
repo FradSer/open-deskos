@@ -25,8 +25,9 @@ def test_actual_lifecycle_retains_resources_and_reuses_exit_group(tmp_path):
                 depth -= 1
                 if depth == 0: return source[start:end+1]
         raise AssertionError(name)
-    names = ('deliver_frame', 'queue_stream_buffers', 'set_streams', 'release_buffers', 'owns_resources', 'release_resources',
-             'stream_task', 'p4_uvc_stream_init_with_ports', 'p4_uvc_stream_init', 'p4_uvc_stream_start',
+    names = ('encode_frame', 'deliver_frame', 'queue_stream_buffers', 'set_streams',
+             'release_buffers', 'owns_resources', 'release_resources',
+             'reset_pipeline', 'stream_task', 'p4_uvc_stream_init_with_ports', 'p4_uvc_stream_init', 'p4_uvc_stream_start',
              'p4_uvc_stream_stop', 'p4_uvc_stream_deinit', 'p4_uvc_stream_running')
     start = source.index('typedef struct {')
     end = source.index('} p4_uvc_ctx_t;', start) + len('} p4_uvc_ctx_t;')

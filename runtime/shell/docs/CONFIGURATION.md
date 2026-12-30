@@ -93,6 +93,7 @@ A `sensitive` value is a credential or credential path. Keep it in a mode-`0600`
 | `ODK_AGENT_CATALOG_DIR` | CLI | Operator | integrations/personal-agent/src/agent-catalog/cli.mjs | Unset | CLI catalog path. The resident uses its private state directory. |
 | `ODK_AGENT_PACKAGE_CANDIDATES` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | Unset | Private staged package candidates. Required only for candidate inspection and installation. |
 | `ODK_AGENT_PLUGIN_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | 90000 | Completion and learning deadline. Accepts 1000 through 180000 milliseconds. |
+| `ODK_PI_JSON_SCHEMA_MODEL` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | Unset | Set the exact `provider/model` for completion checks and history evaluation on a compatible OpenAI API. Tool selection keeps the native request. |
 | `ODK_TOOL_ANALYSIS_TIMEOUT_MS` | L3 device | perosnal-agent.env | integrations/personal-agent/src/agent.mjs | 25000 | Tool selection deadline. Accepts 1000 through 180000 milliseconds. |
 | `ODK_PERSONAL_AGENT_AUDIO_DEVICE` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | default | ALSA capture device. Windows requires the exact DirectShow device name. |
 | `ODK_PERSONAL_AGENT_CAPABILITIES` | L3 device | perosnal-agent.env | integrations/personal-agent/src/main.mjs | Empty | Paths to trusted capability modules. |

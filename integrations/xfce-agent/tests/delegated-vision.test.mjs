@@ -40,7 +40,7 @@ function responseFor(body, observed) {
   const advertised = body.tools?.map(tool => tool.function.name) ?? [];
   const content = body.messages.find(message => message.role === 'user').content;
   if (advertised.includes('computer_action')) {
-    const { previousActions, width } = JSON.parse(content.find(part => part.type === 'text').text);
+    const { previousActions, width, height } = JSON.parse(content.find(part => part.type === 'text').text);
     const images = content.filter(part => part.type === 'image_url');
     assert.equal(images.length, 1);
     observed.push('image');
@@ -50,7 +50,7 @@ function responseFor(body, observed) {
     const offset = (width * 3 + 1) * 196 + 1 + 160 * 3;
     const x = pixels[offset + 2] > pixels[offset] ? 160 : 515;
     return { tool: 'computer_action', args: { intent: 'Inspect state',
-      action: previousActions.length ? { type: 'done' } : { type: 'click', x, y: 196 } } };
+      action: previousActions.length ? { type: 'done' } : { type: 'click', point: [Math.round(x * 1000 / (width - 1)), Math.round(196 * 1000 / (height - 1))] } } };
   }
   assert.doesNotMatch(JSON.stringify(body), /image_url|data:image|operator-key|interventionId/);
   const input = typeof content === 'string' ? content : content[0].text;
@@ -97,7 +97,15 @@ test('a separate service accepts only model-delegated actions and returns a reda
     baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', apiKey: 'private-canary', api: 'openai-completions',
     models: [{ id: 'test', input: ['text', 'image'], maxTokens: 1024 }],
   } } }), { mode: 0o600 });
+  const previous = process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS;
+    else process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS = previous;
+  });
+  process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS = '180000';
+  const timeout = t.mock.method(AbortSignal, 'timeout');
   const report = await runDelegatedVision({ modelsFile, directory, lifecycle: true });
+  assert.equal(timeout.mock.calls.filter(call => call.arguments[0] === 300000).length, 5);
   assert.equal(peak, 1);
   assert.deepEqual(observed, ['select_start', 'start', 'select_status', 'status', 'select_resume', 'resume',
     'image', 'image', 'select_result', 'result', 'select_cancel', 'cancel']);
@@ -110,6 +118,8 @@ test('a separate service accepts only model-delegated actions and returns a reda
     [['computer_action', 'click', 1, 7], ['computer_action', 'done', 1, 7]]);
   assert.deepEqual(report.delegations.map(item => item.status), ['running', 'interrupted', 'running', 'completed', 'cancelled']);
   for (const item of report.delegations) {
+    assert.equal(item.analysisTimeoutMs, 180000);
+    assert.equal(item.phaseTimeoutMs, 300000);
     assert.deepEqual(item.tools, ['codemode', 'desktop_task_' + item.phase]);
     assert.equal(item.executions, 1);
     assert.equal(item.requests.length, 3);

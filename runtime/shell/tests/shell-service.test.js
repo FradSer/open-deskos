@@ -10,7 +10,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-function start(t, prepare) {
+function start(t, prepare, root = path.resolve(__dirname, '..')) {
   const dir = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'odk-stdio-'))
   const env = {
     PATH: process.env.PATH,
@@ -23,8 +23,8 @@ function start(t, prepare) {
     ODK_REMOTE_BRIDGE_SOCKET: 'invalid', ODK_CAMERA_DEVICE: 'invalid',
     ODK_HYDRA_SOURCE: 'mqtt', ODK_HYDRA_MQTT_URL: 'invalid', ODK_WEATHER_LAT: '90', ODK_WEATHER_LON: '100',
   })
-  const child = spawn(process.execPath, [path.resolve(__dirname, '../src/service.js'), ...(prepare ? [] : ['--smoke'])], {
-    cwd: path.resolve(__dirname, '..'), stdio: ['pipe', 'pipe', 'pipe'], env,
+  const child = spawn(process.execPath, [path.join(root, 'src/service.js'), ...(prepare ? [] : ['--smoke'])], {
+    cwd: root, stdio: ['pipe', 'pipe', 'pipe'], env,
   })
   const closed = once(child, 'close')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
@@ -54,6 +54,21 @@ function start(t, prepare) {
   }
   return { dir, env, child, next, call, closed, diagnostics: () => diagnostics }
 }
+
+test('smoke refuses a failed package catalog before announcing readiness', { timeout: 10000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odk-missing-layout-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+  fs.cpSync(path.resolve(__dirname, '../src'), path.join(root, 'src'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'assets'))
+  fs.copyFileSync(path.resolve(__dirname, '../assets/appearance.json'), path.join(root, 'assets/appearance.json'))
+  const service = start(t, undefined, root)
+  let output = ''
+  service.child.stdout.on('data', chunk => { output += chunk; service.child.stdin.end() })
+  const [code] = await service.closed
+  assert.match(service.diagnostics(), /odk\.system\.package-catalog failed.*layout\.json/)
+  assert.doesNotMatch(output, /"ready"/)
+  assert.equal(code, 1)
+})
 
 test('native Shell child starts offline, serves correlated requests and closes cleanly on EOF', { timeout: 10000 }, async t => {
   const service = start(t)

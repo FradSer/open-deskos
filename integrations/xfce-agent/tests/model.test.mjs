@@ -83,13 +83,42 @@ test('the visual tool receives the public goal without a fixture procedure or a 
   assert.match(prompt, /checkout/i);
 });
 
+test('one image point binds to the correct axes and cannot wrap or clip an invalid coordinate', async t => {
+  const points = [[461, 125], [0, 0], [1000, 1000], [1001, 0], [0, 1001], [-1, 1], [0, 0.5], [4], [0, 1, 2], [[1], [2]], ['3', 1]];
+  const { decide, requests } = await offlineWorker(t, n => [{
+    intent: 'Inspect', action: { type: 'click', point: points[n - 1] },
+  }]);
+  const proposeAt = n => decide({
+    task: { taskId: 'task', goal: 'Read the visible heading.' },
+    frame: { id: String(n), epoch: 1, width: 1280, height: 800, png: Buffer.from('public') },
+    history: [],
+  });
+  assert.deepEqual((await proposeAt(0)).action, { type: 'click', x: 590, y: 100 });
+  assert.deepEqual((await proposeAt(1)).action, { type: 'click', x: 0, y: 0 });
+  assert.deepEqual((await proposeAt(2)).action, { type: 'click', x: 1279, y: 799 });
+  for (let n = 3; n < points.length; n++) await assert.rejects(proposeAt(n), /one desktop action/, JSON.stringify(points[n]));
+  assert.equal(requests.length, points.length);
+});
+
+test('a click keeps the submitted frame ID and dimensions if the caller reuses the frame', async t => {
+  const frame = { id: 'first', epoch: 1, width: 1280, height: 800, png: Buffer.from('public') };
+  const { decide } = await offlineWorker(t, () => {
+    Object.assign(frame, { id: 'second', width: 640, height: 480 });
+    return [{ intent: 'Inspect', action: { type: 'click', point: [1000, 1000] } }];
+  });
+  const decision = await decide({ task: { taskId: 'task', goal: 'Read the heading.' }, frame, history: [] });
+  assert.equal(decision.frameId, 'first');
+  assert.deepEqual(decision.action, { type: 'click', x: 1279, y: 799 });
+});
+
 test('repeated clicks leave the next decision to the model with only public action summaries', async t => {
   const actions = [
     { type: 'type', text: 'sample' }, { type: 'click', x: 2, y: 2 }, { type: 'click', x: 3, y: 2 },
     { type: 'click', x: 2, y: 2 }, { type: 'key', key: 'Tab' }, { type: 'scroll', dy: -240 }, { type: 'done' },
   ];
   const { decide, requests } = await offlineWorker(t, n => [{
-    intent: 'Inspect the current view', action: actions[n - 1],
+    intent: 'Inspect the current view', action: actions[n - 1].type === 'click'
+      ? { type: 'click', point: [actions[n - 1].x === 3 ? 1000 : 667, 667] } : actions[n - 1],
   }]);
   const directory = await mkdtemp(join(tmpdir(), 'odk-vision-input-'));
   const dispatched = [], terminal = Promise.withResolvers();
@@ -113,7 +142,7 @@ test('repeated clicks leave the next decision to the model with only public acti
   const receipts = frameInput(requests.at(-1)).previousActions;
   assert.equal(receipts.length, requests.length - 1);
   for (const request of requests) assert.doesNotMatch(JSON.stringify(request), /frameId/);
-  assert.deepEqual(receipts.slice(0, 4).map(item => item.summary), ['typed 6 chars', 'click ok (2,2)', 'click ok (3,2)', 'click ok (2,2)']);
+  assert.deepEqual(receipts.slice(0, 4).map(item => item.summary), ['typed 6 chars', 'clicked screenshot pixel (2,2)', 'clicked screenshot pixel (3,2)', 'clicked screenshot pixel (2,2)']);
   assert.match(receipts[4].summary, /pressed Tab/);
   assert.equal(receipts[5].summary, 'scrolled up ×2');
   assert.doesNotMatch(JSON.stringify(requests.slice(1)), /sample|Inspect the next observation/);
@@ -121,9 +150,10 @@ test('repeated clicks leave the next decision to the model with only public acti
 
 test('incomplete and mixed actions cannot become a decision or start a second generation', async t => {
   const invalid = [
+    { type: 'click', x: { x: 0, y: 0 } }, { type: 'click', point: [0, 0], text: 'extra' },
     { type: 'click', x: 0 }, { type: 'click', x: 1, y: 0 }, { type: 'click', x: 0, y: 0, text: 'extra' },
     { type: 'key', key: 'Control+Alt+t' },
-    { type: 'type' }, { type: 'scroll', dy: 0 }, { type: 'wait', ms: 3001 }, { type: 'done', x: 0 },
+    { type: 'type' }, { type: 'scroll', dy: '120' }, { type: 'scroll', dy: 0 }, { type: 'wait', ms: 3001 }, { type: 'done', x: 0 },
   ];
   const { send, requests } = await offlineWorker(t, n => [{ ...propose(), action: invalid[n - 1] }]);
   for (let n = 1; n <= invalid.length; n++) {
@@ -246,7 +276,7 @@ test('the host guards private input and checks completion after actual Durable p
   const { decide, requests } = await offlineWorker(t, n => {
     if (n > 1) return [propose()];
     privateRequired = true;
-    return [{ ...propose(), action: { type: 'click', x: 0, y: 0 } }];
+    return [{ ...propose(), action: { type: 'click', point: [0, 0] } }];
   });
   const paused = Promise.withResolvers(), reviewed = Promise.withResolvers();
   const directory = await mkdtemp(join(tmpdir(), 'odk-vision-run-'));
@@ -285,7 +315,7 @@ test('the host guards private input and checks completion after actual Durable p
 
 test('private mode at dispatch revokes a Durable proposal without a QMP click or an uncertain action', { timeout: 5000 }, async t => {
   const { decide, requests } = await offlineWorker(t, n => {
-    return n === 1 ? [{ ...propose(), action: { type: 'click', x: 1, y: 1 } }] : [propose()];
+    return n === 1 ? [{ ...propose(), action: { type: 'click', point: [1000, 1000] } }] : [propose()];
   });
   const peer = await qmpPeer(t, (cmd, reply) => {
     if (cmd.execute === 'screendump') writeFileSync(cmd.arguments.filename, Buffer.concat([Buffer.from('P6\n2 2\n255\n'), Buffer.alloc(12)]));

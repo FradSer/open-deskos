@@ -2,6 +2,8 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const { spawnSync } = require('node:child_process')
+const { tmpdir } = require('node:os')
 
 const REPOSITORY_ROOT = require('./helpers/repo-root').findRepositoryRoot(__dirname)
 const CAMERA_ROOT = path.join(REPOSITORY_ROOT, 'peripherals', 'esp32-p4-camera')
@@ -246,5 +248,103 @@ test('CM5 P4 camera acceptance validates a live UVC MJPEG frame without storing 
   assert.match(script, /1280x720/)
   assert.match(script, /--stream-mmap/)
   assert.match(script, /--stream-to/)
-  assert.match(script, /trap 'rm -f "\$FRAME_FILE"'/)
+  assert.match(script, /--stream-to=-/)
+  assert.doesNotMatch(script, /mktemp|FRAME_FILE/)
+})
+
+// Use an isolated PATH so a test can never invoke the host's camera or recorder.
+function bench(t) {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'p4-bench-'))
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }))
+  const paths = spawnSync('/bin/bash', ['-c', 'command -v awk cat grep sed'], { encoding: 'utf8' })
+  assert.equal(paths.status, 0, paths.stderr)
+  for (const tool of paths.stdout.trim().split('\n')) fs.symlinkSync(tool, path.join(dir, path.basename(tool)))
+  // A version manager's launcher may itself need tools outside the isolated PATH.
+  const python = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' })
+  assert.equal(python.status, 0, python.stderr)
+  fs.symlinkSync(python.stdout.trim(), path.join(dir, 'python3'))
+  fs.writeFileSync(path.join(dir, 'device'), `#!/bin/bash
+set -eu
+case "\${0##*/}" in
+  timeout)
+    [[ $1 == --kill-after=* && $2 =~ ^[1-9][0-9]*s$ ]]
+    export BOUNDED=yes
+    shift 2
+    exec "$@" ;;
+  flock) shift 3; exec "$@" ;;
+  lsusb) [[ $1 == -d && $2 == 303a:7002 ]] ;;
+  udevadm) printf 'ID_VENDOR_ID=303a\nID_MODEL_ID=7002\n' ;;
+  arecord)
+    if [[ $1 == -l ]]; then
+      echo 'card 14: Microphone [P4 Camera and Microphone], device 2: USB Audio [USB Audio]'
+      exit
+    fi
+    [[ $2 == hw:14,2 ]]
+    echo "\${BOUNDED:-none}" > captured
+    cat signal ;;
+  v4l2-ctl)
+    if [[ $3 == --list-formats-ext ]]; then
+      echo "[0]: 'MJPG' (Motion-JPEG, compressed)"
+      [[ $CASE != mismatch ]] || echo "[1]: 'YUYV' (YUYV 4:2:2)"
+      echo "Size: Discrete 1280x720"
+      exit
+    fi
+    echo "\${BOUNDED:-none}" > captured
+    [[ $CASE != unplug ]] || exit 124
+    [[ \${!#} == --stream-to=- ]]
+    cat signal ;;
+esac
+`, { mode: 0o700 })
+  for (const name of ['timeout', 'flock', 'lsusb', 'udevadm', 'arecord', 'v4l2-ctl']) fs.symlinkSync('device', path.join(dir, name))
+  fs.writeFileSync(path.join(dir, 'video0'), '')
+  fs.mkdirSync(path.join(dir, 'card14'))
+  return (script, signal, mode = 'normal', duration = '1') => {
+    const capture = path.join(dir, 'captured')
+    fs.rmSync(capture, { force: true })
+    fs.writeFileSync(path.join(dir, 'signal'), signal)
+    fs.writeFileSync(path.join(dir, 'card14/usbid'), mode === 'wrong-card' ? '1234:abcd\n' : '303a:7002\n')
+    const input = fs.readFileSync(script, 'utf8')
+      .replaceAll('/dev/odk-p4-camera', './camera').replaceAll('/dev/video', './video')
+      .replaceAll('/proc/asound', '.')
+    const result = spawnSync('/bin/bash', ['-s'], { cwd: dir, encoding: 'utf8', input, timeout: 4000,
+      env: { PATH: dir, P4_MIC_CAPTURE_SECONDS: duration, CASE: mode } })
+    assert.ifError(result.error)
+    return { ...result, captured: fs.existsSync(capture) ? fs.readFileSync(capture, 'utf8').trim() : null }
+  }
+}
+
+test('the microphone check verifies the ALSA card and bounds the recorder', { skip: process.platform === 'win32' }, t => {
+  const run = bench(t)
+  const samples = Buffer.alloc(32000).fill(Buffer.from([0, 4, 0, 252]))
+  for (const duration of ['', '0', '-1', '3s', '31']) {
+    const invalid = run(MIC_ACCEPTANCE_PATH, samples, 'normal', duration)
+    assert.notEqual(invalid.status, 0)
+    assert.equal(invalid.captured, null)
+  }
+  assert.equal(run(MIC_ACCEPTANCE_PATH, samples, 'wrong-card').captured, null)
+  for (const invalid of [Buffer.alloc(32000), samples.subarray(2), Buffer.alloc(32000, Buffer.from([255, 127, 0, 128]))]) {
+    assert.notEqual(run(MIC_ACCEPTANCE_PATH, invalid).status, 0)
+  }
+  const result = run(MIC_ACCEPTANCE_PATH, samples)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.captured, 'yes')
+  assert.equal(JSON.parse(result.stdout).capture.samples, 16000)
+})
+
+test('the camera check requires the MJPEG resolution and a complete bounded frame', { skip: process.platform === 'win32' }, t => {
+  const run = bench(t)
+  // Synthetic baseline JPEG header with a single scan. No captured image.
+  const header = Buffer.from('ffd8ffc0000b0802d0050001011100ffda0008010100003f00', 'hex')
+  const frame = Buffer.concat([header, Buffer.alloc(5000), Buffer.from([255, 217])])
+  const wrongWidth = Buffer.from(frame)
+  wrongWidth.writeUInt16BE(640, 9)
+  assert.equal(run(CAMERA_ACCEPTANCE_PATH, frame, 'mismatch').captured, null)
+  for (const invalid of [wrongWidth, Buffer.alloc(5000), frame.subarray(0, frame.length - 1), Buffer.alloc(300000)]) {
+    assert.notEqual(run(CAMERA_ACCEPTANCE_PATH, invalid).status, 0)
+  }
+  assert.notEqual(run(CAMERA_ACCEPTANCE_PATH, frame, 'unplug').status, 0)
+  const result = run(CAMERA_ACCEPTANCE_PATH, frame)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.captured, 'yes')
+  assert.equal(JSON.parse(result.stdout).frame_bytes, frame.length)
 })

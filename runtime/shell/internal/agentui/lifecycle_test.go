@@ -181,6 +181,47 @@ func TestNativeReadOnlyVoiceLink(t *testing.T) {
 	}
 }
 
+func TestCompactNetworkAction(t *testing.T) {
+	for _, mode := range []string{"icon", "text"} {
+		t.Run(mode, func(t *testing.T) {
+			d := makeDesk(t, 720, 180, ready(nil))
+			d.agent.UseDisplayLink()
+			connect, check := "Connect", "Check"
+			if mode == "icon" {
+				d.agent.Icon = func(name string) { ui.Text("icon-" + name) }
+				connect, check = "icon-wifi", "icon-refresh"
+			}
+			offline := rec{"state": "unavailable"}
+			d.status(offline)
+			d.focus("Check status")
+			verify := func(label, visible, hidden string) {
+				t.Helper()
+				if !d.Focused(label) || !d.HasExactText(visible) || d.HasExactText(hidden) {
+					t.Fatalf("expected focused %s showing %s, got %q", label, visible, d.Texts())
+				}
+			}
+			verify("Check status", check, connect)
+			d.status(rec{"state": "unavailable", "needsLocalNetwork": true})
+			verify("Connect", connect, check)
+			if !d.HasExactText("Allow local network access. Check Settings if blocked.") {
+				t.Fatal("compact header must reserve its line for the access instructions", d.Texts())
+			}
+			if len(d.sent("connect")) != 0 {
+				t.Fatal("a status update requested access")
+			}
+			d.Key(0, ui.KeyEnter)
+			d.request("connect", 0)
+			d.status(offline)
+			verify("Check status", check, connect)
+			d.Key(0, ui.KeyEnter)
+			d.request("status", 0)
+			if len(d.sent("connect")) != 1 || len(d.sent("status")) != 1 {
+				t.Fatal("expected exactly one permission request and one status check")
+			}
+		})
+	}
+}
+
 func TestNativeOfflineStatusFitsPane(t *testing.T) {
 	if err := assets.Load(); err != nil {
 		t.Fatal(err)

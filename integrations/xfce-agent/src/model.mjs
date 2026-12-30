@@ -1,10 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { clampThinkingLevel, createModels, createProvider, getModelType, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, MemoryStorage } from '@earendil-works/pi-durable';
-import { computerAction, frameContent, visualInstructions } from './alma-computer-use.mjs';
+import { bindFrame, computerAction, frameContent, visualInstructions } from './alma-computer-use.mjs';
 
 // Read only the operator's local declarations. The worker cannot load ambient Pi providers,
 // execute credential commands or use settings to change a provider's endpoint.
@@ -122,9 +123,11 @@ async function proposeAction({ models, model, tool, thinkingLevel, task, frame, 
       ...tool, callers: ['model'], replay: 'unsafe',
       async execute(args) {
         signal.throwIfAborted();
-        // Only this single-frame conversation can bind the host's identifier.
+        // Pi can coerce tool arguments. An action must match the original proposal.
         const calls = result.content.filter(part => part.type === 'toolCall');
-        if (calls.length === 1 && !Object.hasOwn(calls[0].arguments, 'frameId')) decision = { ...args, frameId };
+        if (calls.length === 1 && !Object.hasOwn(args, 'frameId') && isDeepStrictEqual(calls[0].arguments, args)) {
+          decision = bindFrame(args, frame);
+        }
         return { control: { terminate: true } };
       },
     })],
@@ -158,9 +161,9 @@ export async function createVisualDecision({ onRequest, ...selection } = {}) {
   // server-go/internal/genreg/{genreg.go ClaimIdle, end.go EndGoTurn}.
   // A task owns one frame until Durable closes. The runtime owns its epoch.
   const generations = new Map();
-  return async input => {
-    const { task, frame, signal } = input;
+  return async ({ task, frame: submittedFrame, history, signal }) => {
     signal?.throwIfAborted();
+    const frame = { ...submittedFrame };
     const taskId = task.taskId, frameId = frame.id;
     if (typeof taskId !== 'string' || !taskId.trim() || typeof frameId !== 'string' || !frameId.trim()) throw Error('Missing visual frame owner');
     const previous = generations.get(taskId);
@@ -178,7 +181,7 @@ export async function createVisualDecision({ onRequest, ...selection } = {}) {
     generation.frames.add(frameId);
     generation.active = frameId;
     generations.set(taskId, generation);
-    try { return await requestFrame(input, generation.signal); }
+    try { return await requestFrame({ task, frame, history }, generation.signal); }
     finally {
       if (generations.get(taskId) === generation && generation.active === frameId) generation.active = undefined;
     }
@@ -189,7 +192,7 @@ export async function createVisualDecision({ onRequest, ...selection } = {}) {
     let payloadImages = 0, result, decision, upstreamModel;
     const deadline = AbortSignal.any([AbortSignal.timeout(58000), epochSignal].filter(Boolean));
     try {
-      const tool = computerAction(frame);
+      const tool = computerAction();
       const models = desktopModels({
         model, apiKey, expected: endpoint, signal: deadline,
         onProviderStreamEvent(event) {

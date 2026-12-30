@@ -167,7 +167,9 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
       if (!turn || turn.finished || turn.overflow) return ''
       const last = turn.receipts.findLast(item => childTools.has(item.tool))
       if (last) {
-        if (last.kind !== 'child_result' || foregroundResults(turn.receipts).some(ids => !ids.length)) return ''
+        if (foregroundResults(turn.receipts).some(ids => !ids.length))
+          return 'A foreground task still lacks a verified result. Only a result from that same task can resolve it. Do not repeat the work yourself or start a replacement task. If the result remains unverified, report that limitation.'
+        if (last.kind !== 'child_result') return ''
         return 'Relay the finished child result from this turn once in the requested format. Omit the template, preamble and repeated summary. Keep any verification limitation.'
       }
       const { selected } = turn

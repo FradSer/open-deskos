@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm, readFile, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,12 +11,14 @@ import { transcribe } from '../src/transcribe.mjs'
 import { createToolTurn, guardTurnTools } from '../src/turn-tools.mjs'
 import { assistant, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { protectProactivePath } from '../src/proactive-private.mjs'
 import { ProactiveWatch } from '../src/recommendations/index.mjs'
 import { proposalStateStore } from '../src/recommendations/index.mjs'
 import { openDurableRuntime, durableCapability, createPiExecutionTarget } from '../src/durable-runtime.mjs'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { createHistoryEvidence, readResidentHistory, OWNER_HISTORY_ENTRY } from '../src/history-evidence.mjs'
 import { fixtureSAG2 } from './fixtures/sag2.mjs'
+import { createSAG2 } from '../src/sag2.mjs'
 import { createExperienceStore, experienceRevision } from '../src/agent-plugins/experience.mjs'
 import { EMPTY_DOCUMENT, openuiBatch, openuiDocument } from './openui-fixtures.test.mjs'
 import { ownerGenerationInput } from './helpers/owner-generation.mjs'
@@ -58,10 +60,14 @@ function runtime(reply) {
   }
 }
 
+// Test hooks run in registration order. Remove the tree after every resident
+// has released its SQLite handles and stopped its journal lock timer.
+const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), 'odk-resident-')))
+after(() => rm(fixtureRoot, { recursive: true, force: true }))
+
 async function fixture(t, profile = 'personal') {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-durable-resident-')))
+  const dir = await mkdtemp(join(fixtureRoot, 'run-'))
   await isolateAgentDirectory(t, dir)
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const workspace = join(dir, 'project')
   await mkdir(join(workspace, '.git'), { recursive: true })
   await mkdir(join(workspace, '.agents', 'skills', 'odk-widget'), { recursive: true })
@@ -512,7 +518,9 @@ test('private memory reasoning never enters the Durable journal', async t => {
   const { config } = await fixture(t)
   const directory = join(config.stateDir, 'personal-agent')
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  await writeFile(join(directory, 'MEMORY.md'), 'Synthetic private reference ORCHID_PRIVATE.', { mode: 0o600 })
+  const file = join(directory, 'MEMORY.md')
+  await writeFile(file, 'Synthetic private reference ORCHID_PRIVATE.', { mode: 0o600 })
+  protectProactivePath(file)
   const models = runtime(context => {
     assert.match(JSON.stringify(context.messages.findLast(message => message.role === 'user')), /ORCHID_PRIVATE/)
     if (!context.messages.some(message => message.role === 'toolResult')) {
@@ -724,6 +732,26 @@ test('Durable generation isolates owner conditions and briefing from scoped read
   assert.doesNotMatch(ownerMessages, /READING_GOAL|proactive_read/)
 })
 
+test('a note command enables only its own mutation on the current turn', async t => {
+  const { config } = await fixture(t)
+  const models = runtime(() => assistant('OK'))
+  const bot = await createPersonalAgent(config, {
+    createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools: ['memory_read', 'memory_update', 'memory_forget'] }),
+  })
+  t.after(() => bot.close())
+  for (const [text, expected] of [
+    ['Explain this command: remember route: orange', []],
+    ['记住 路线：橙色', ['memory_update']],
+    ['更正之前的笔记。记住 路线：紫色', []],
+    ['forget route', ['memory_forget']],
+  ]) {
+    await bot.prompt(text)
+    const notes = visibleTools(models.requests.at(-1)).map(tool => tool.name).filter(name => name.startsWith('memory_'))
+    assert.deepEqual(notes.sort(), ['memory_read', ...expected].sort())
+  }
+})
+
 for (const operation of ['update', 'forget']) {
   const forget = operation === 'forget'
   const command = forget ? 'forget route' : 'remember route: orange'
@@ -777,9 +805,61 @@ for (const operation of ['update', 'forget']) {
     const bot = await createPersonalAgent(config, { createRuntime: async () => models, createToolSelector: select })
     t.after(() => bot.close())
     const snapshots = []
-    assert.equal(await bot.prompt(command, text => snapshots.push(text)), 'conflict')
-    assert.deepEqual(snapshots, ['conflict'])
+    const notice = 'Memory changed. This command did not change the note.'
+    assert.equal(await bot.prompt(command, text => snapshots.push(text)), notice)
+    assert.deepEqual(snapshots, [notice])
     assert.deepEqual(notes.list().map(row => row.text), ['newer'])
+  })
+}
+
+for (const [operation, stopReason] of [['create'], ['update'], ['forget'], ['update', 'length']]) {
+  test(`a database conflict protects the pending note ${operation} on ${stopReason ?? 'stop'}`, async t => {
+    const { config } = await fixture(t)
+    const { stateDir } = config
+    const writer = createSAG2({ stateDir })
+    const resident = createSAG2({ stateDir })
+    t.after(writer.close)
+    t.after(resident.close)
+    const other = writer.scope(stateDir, 'notes')
+    if (operation !== 'create') other.put('route', 'violet')
+    const forget = operation === 'forget'
+    const method = forget ? 'remove' : 'put'
+    config.sag2 = { ...resident, scope(owner, kind) {
+      const scope = resident.scope(owner, kind)
+      if (kind !== 'notes') return scope
+      // Commit on the second connection between the inventory check and the guarded write.
+      return { ...scope, [method](...args) {
+        other.put('route', 'newer')
+        return scope[method](...args)
+      } }
+    } }
+    const name = forget ? 'memory_forget' : 'memory_update'
+    const models = runtime((ctx, n, options) => {
+      if (n === 1) return assistant([{ type: 'toolCall', id: 'change', name,
+        arguments: forget ? { category: 'route' } : { category: 'route', value: 'orange' } }], 'toolUse')
+      if (n === 3) {
+        // A new request can read the current note. It cannot inherit a false result.
+        assert.doesNotMatch(JSON.stringify(ctx.messages), /false confirmation|已记住|已删除|violet|orange/)
+        return assistant('ready')
+      }
+      assert.match(JSON.stringify(ctx.messages.at(-1)), /Memory changed\. This command did not change the note\./)
+      assert.doesNotMatch(JSON.stringify(ctx.messages), /violet|newer|orange/)
+      assert.deepEqual(visibleTools(ctx), [])
+      assert.equal(options.toolChoice, 'none')
+      return assistant(forget ? '已删除。false confirmation' : '已记住。false confirmation', stopReason)
+    })
+    const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+      createToolSelector: () => async ({ text }) => ({ tools: text === 'Are you ready?' ? [] : [name] }) })
+    t.after(() => bot.close())
+    const snapshots = []
+    const notice = '笔记已变动。本次操作没有修改或删除笔记。'
+    const reply = bot.prompt(forget ? '忘记 route' : '记住 route：orange', text => snapshots.push(text))
+    if (stopReason === 'length') await assert.rejects(reply)
+    else assert.equal(await reply, notice)
+    assert.deepEqual(snapshots, stopReason === 'length' ? [] : [notice])
+    assert.deepEqual(other.list().map(row => row.text), ['newer'])
+    assert.equal(await bot.prompt('Are you ready?'), 'ready')
+    assert.doesNotMatch(await readFile(join(stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8'), /false confirmation/)
   })
 }
 
@@ -844,17 +924,18 @@ for (const mode of ['direct', 'codemode']) test('a withdrawn note cannot reach a
   assert.equal(models.requests.length, 1)
 })
 
-test('withdrawal during the final generation suppresses the answer and its replay', async t => {
+for (const reason of ['stop', 'length', 'error', 'aborted', 'deferred']) test(`withdrawal suppresses the answer and its replay on ${reason}`, async t => {
   const { config } = await fixture(t)
   const notes = config.sag2.scope(config.stateDir, 'notes')
   await notes.put('route', 'VIOLET_PRIVATE')
   const models = runtime((_ctx, n) => {
     if (n > 1) return assistant('Next answer')
     notes.remove('route')
-    return assistant('VIOLET_PRIVATE')
+    return assistant('VIOLET_PRIVATE', reason)
   })
-  const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+  const open = () => createPersonalAgent(config, { createRuntime: async () => models,
     createToolSelector: () => async ({ text }) => ({ tools: text === 'Read my notes.' ? ['memory_read'] : [] }) })
+  const bot = await open()
   t.after(() => bot.close())
   const snapshots = []
   await assert.rejects(bot.prompt('Read my notes.', text => snapshots.push(text)))
@@ -862,6 +943,12 @@ test('withdrawal during the final generation suppresses the answer and its repla
   assert.deepEqual(snapshots, [])
   assert.equal(await bot.prompt('Next request.'), 'Next answer')
   assert.doesNotMatch(JSON.stringify(models.requests[1].messages), /VIOLET_PRIVATE/)
+  await bot.close()
+  const reopened = await open()
+  t.after(() => reopened.close())
+  assert.equal(await reopened.prompt('After restart.'), 'Next answer')
+  assert.doesNotMatch(JSON.stringify(models.requests[2].messages), /VIOLET_PRIVATE/)
+  assert.doesNotMatch(await readFile(join(config.stateDir, 'durable', 'personal', 'main.jsonl'), 'utf8'), /VIOLET_PRIVATE/)
 })
 
 test('a completion retry cannot repeat a withdrawn procedure', async t => {
@@ -1103,10 +1190,12 @@ test('identical progress and final text across a Durable tool boundary appear on
 test('the owner can stop on a Durable draft before the default partial interval', { timeout: 10000 }, async t => {
   const { config } = await fixture(t)
   const ready = Promise.withResolvers(), terminal = Promise.withResolvers()
+  let providerSignal, abortedOnReturn
   const models = runtime(() => assistant('Next answer'))
   const next = models.streamSimple
   models.streamSimple = (_model, _context, options) => {
     models.streamSimple = next
+    providerSignal = options.signal
     options.signal.addEventListener('abort', () => terminal.resolve(assistant('', 'aborted')), { once: true })
     return {
       async *[Symbol.asyncIterator]() {
@@ -1126,7 +1215,11 @@ test('the owner can stop on a Durable draft before the default partial interval'
   t.after(async () => { await service.close(); await bot.close() })
   let stopped
   service.subscribe(status => {
-    if (status.stopInput && status.message === 'Draft') stopped = service.stopTurn(status.ownerTurnId)
+    if (status.stopInput && status.message === 'Draft') {
+      stopped = service.stopTurn(status.ownerTurnId)
+      abortedOnReturn = providerSignal.aborted
+      terminal.resolve(assistant('Too late'))
+    }
   })
   assert.equal(service.sendText('First'), true)
   await ready.promise
@@ -1134,10 +1227,10 @@ test('the owner can stop on a Durable draft before the default partial interval'
   await new Promise(resolve => setImmediate(resolve))
   t.mock.timers.tick(0)
   t.mock.timers.reset()
-  // Give an accepted cancellation time to drain the actual Durable provider.
-  if (!stopped) terminal.resolve(assistant('Too late'))
+  if (!stopped) terminal.resolve(assistant('Not stopped'))
   await service.pending
   assert.equal(stopped, true)
+  assert.equal(abortedOnReturn, true)
   assert.equal((await terminal.promise).stopReason, 'aborted')
   assert.match(service.status.message, /已停止生成/)
   assert.equal(service.sendText('Next'), true)
@@ -1258,6 +1351,45 @@ test('a selection payload beside a tool call never reaches snapshots, continuati
   assert.equal(reply, 'Checked.')
   assert.equal(drafts.at(-1), reply)
   assert.doesNotMatch(await readFile(join(directory, 'main.jsonl'), 'utf8'), /PRIVATE_ANALYSIS/)
+})
+
+test('closing a resident while the child task manager drains cannot retain a late owner reply', async t => {
+  const { config } = await fixture(t)
+  config.personal.agentPlugins = { enabled: ['subagents'] }
+  const ready = Promise.withResolvers(), terminal = Promise.withResolvers()
+  const models = runtime(() => assistant('Next.'))
+  const normal = models.streamSimple
+  models.streamSimple = (_model, _context, options) => {
+    models.streamSimple = normal
+    options.signal.addEventListener('abort', () => terminal.resolve(assistant('', 'aborted')), { once: true })
+    return {
+      async *[Symbol.asyncIterator]() {
+        ready.resolve(options.signal)
+        const result = await terminal.promise
+        if (result.stopReason === 'aborted') yield { type: 'error', reason: 'aborted', error: result }
+        else yield { type: 'done', reason: 'stop', message: result }
+      },
+      result: () => terminal.promise,
+    }
+  }
+  const deps = { createRuntime: async () => models, createToolSelector: () => async () => ({ tools: [] }) }
+  const bot = await createPersonalAgent(config, deps)
+  t.after(() => bot.close())
+  const original = bot.prompt('First').then(value => ({ value }), error => ({ error }))
+  const signal = await ready.promise
+  const closed = bot.close()
+  const synchronous = signal.aborted
+  const refused = bot.prompt('During shutdown').catch(error => error)
+  terminal.resolve(assistant('LATE-RESPONSE'))
+  const result = await original
+  await closed
+  const next = await createPersonalAgent(config, deps)
+  t.after(() => next.close())
+  await next.prompt('Next')
+  assert.doesNotMatch(JSON.stringify(models.requests.at(-1)), /LATE-RESPONSE/)
+  assert.ok(result.error)
+  assert.equal(synchronous, true)
+  assert.match((await refused).message, /Personal Agent is closed/)
 })
 
 for (const phase of ['next', 'result']) test(`an ignored abort during provider ${phase} releases the owner turn`, async t => {
@@ -1381,7 +1513,7 @@ test('the provider stream withholds a later partial selection and keeps public t
   assert.deepEqual((await stream.result()).content, [text])
 })
 
-test('summary and prior turns omit historical note commands without changing quotations or the journal', async t => {
+test('summary and prior turns omit historical note commands and incomplete answers without editing the journal', async t => {
   const { config } = await fixture(t)
   const directory = join(config.stateDir, 'durable', 'personal')
   const summaries = []
@@ -1389,7 +1521,8 @@ test('summary and prior turns omit historical note commands without changing quo
     summaries.push(JSON.stringify(context.messages))
     return assistant('Summary of the retained conversation.')
   }
-  const models = runtime(context => JSON.stringify(context.messages).includes('<conversation>') ? summarize(context) : assistant('Noted.'))
+  const models = runtime((context, n) => n === 1 ? assistant('HIDDEN_INCOMPLETE', 'length')
+    : JSON.stringify(context.messages).includes('<conversation>') ? summarize(context) : assistant('Noted.'))
   models.completeSimple = async (_model, context) => summarize(context)
   const { session } = await createDurableAgentSession({ cwd: config.stateDir, durableDirectory: directory,
     modelRuntime: models, model: fixtureModel, settingsManager: SettingsManager.inMemory({}) })
@@ -1397,6 +1530,8 @@ test('summary and prior turns omit historical note commands without changing quo
   const marker = 'Personal Agent request:\n'
   const catalog = '[Context: \n\n<agent_packages>\nRetained package\n</agent_packages>]\n\n'
   const quoted = 'Example text:\n' + marker + 'remember sample: KEEP_EXAMPLE'
+  // Record the same interrupted assistant entry left by older residents without the projection filter.
+  await session.prompt('Previous lookup.')
   const commands = [
     'remember: HIDDEN_RAW',
     'Model-selected workflow: conversation.\n' + marker + 'REMEMBER name: HIDDEN_LEGACY',
@@ -1421,6 +1556,7 @@ test('summary and prior turns omit historical note commands without changing quo
     assert.match(view, /Noted\./)
   }
   const journal = await readFile(join(directory, 'main.jsonl'), 'utf8')
+  assert.match(journal, /HIDDEN_INCOMPLETE/)
   for (const command of commands) assert.ok(journal.includes(command.match(/HIDDEN_\w+/)[0]))
 })
 
@@ -1604,6 +1740,105 @@ test('old entries need an explicit scope before tool analysis can use them', asy
   for (const scope of [true, 'private', 'old', false, null, undefined]) assert.deepEqual(await read(scope), [])
 })
 
+for (const api of ['openai-completions', 'openai-responses']) {
+  test(`public history requests the answer schema only for the selected ${api} model`, async t => {
+    const { evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+    const { dir } = await fixture(t)
+    const model = { ...fixtureModel, api, id: 'group/lite' }
+    const selected = model.provider + '/' + model.id
+    for (const schemaModel of [undefined, 'other/group/lite', model.provider + '/other', selected]) {
+      const bodies = []
+      const modelRuntime = runtime(async (_context, step, options) => {
+        bodies.push(await options.onPayload({ model: model.id }, model))
+        if (step === 1) return assistant([{ type: 'toolCall', id: 'find', name: 'history_search', arguments: { query: 'Cobalt' } }], 'toolUse')
+        return assistant('{"answer":"Five."}')
+      })
+      modelRuntime.getModel = () => model
+      modelRuntime.getAvailable = async () => [model]
+      const evidence = await evidenceFor('first', statement('1', 'First observation.'), statement('2', 'Cobalt reading was five.'))
+      t.after(evidence.close)
+      const result = await evaluateHistoryQuestion({ cwd: dir, modelRuntime, selected, schemaModel, evidence,
+        question: 'What was the second reading?', questionDate: '2026-03-10' }, 'PRIVATE_ANSWER')
+      assert.equal(result.answerStatus, 'complete')
+      assert.equal(bodies.length, 2)
+      assert.equal(evidence.searches, 1)
+      assert.match(JSON.stringify(modelRuntime.requests[1]), /Cobalt reading was five/)
+      assert.doesNotMatch(JSON.stringify([bodies, modelRuntime.requests]), /PRIVATE_ANSWER|has_answer|answer_session_ids/)
+      const enabled = schemaModel === selected
+      const question = modelRuntime.requests[0].messages.find(message => message.role === 'user').content
+      assert.match(question, /second reading/)
+      assert.equal(question.includes('{"answer":"..."}'), !enabled)
+      assert.equal(Object.hasOwn(result, 'jsonSchema'), enabled)
+      if (enabled) assert.equal(result.jsonSchema, true)
+      for (const body of bodies) {
+        const format = { name: 'history_answer', strict: true, schema: { type: 'object', properties: { answer: { type: 'string' } },
+          required: ['answer'], additionalProperties: false } }
+        const expected = api === 'openai-responses' ? { text: { format: { type: 'json_schema', ...format } } }
+          : { response_format: { type: 'json_schema', json_schema: format } }
+        assert.deepEqual(body, { model: model.id, ...(enabled && expected) })
+      }
+    }
+  })
+}
+
+test('a history answer schema cannot turn malformed provider output into a score or trigger a retry', async t => {
+  const { evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { dir } = await fixture(t)
+  const selected = fixtureModel.provider + '/' + fixtureModel.id
+  for (const api of ['openai-responses', 'anthropic-messages']) {
+    const model = { ...fixtureModel, api }
+    const bodies = []
+    const modelRuntime = runtime(async (_context, _step, options) => {
+      bodies.push(await options.onPayload({ model: model.id }, model))
+      return assistant('{"answer":"PRIVATE_PARTIAL"')
+    })
+    modelRuntime.getModel = () => model
+    modelRuntime.getAvailable = async () => [model]
+    const evidence = await evidenceFor('sample')
+    t.after(evidence.close)
+    const result = await evaluateHistoryQuestion({ cwd: dir, modelRuntime, selected, schemaModel: selected, evidence,
+      question: 'What was the sample?', questionDate: '2026-03-10' }, 'PRIVATE_ANSWER')
+    assert.equal(result.answerFormatError, 'invalid_json')
+    assert.equal(result.correctness, 'not_scored')
+    assert.equal(result.answerStatus, 'incomplete_answer')
+    assert.equal(modelRuntime.requests.length, 1)
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/)
+    assert.equal(Object.hasOwn(result, 'jsonSchema'), api === 'openai-responses')
+    if (api === 'anthropic-messages') {
+      assert.deepEqual(bodies, [{ model: model.id }])
+      assert.match(modelRuntime.requests[0].messages.find(message => message.role === 'user').content, /Final reply format/)
+    }
+  }
+})
+
+for (const [name, input] of [
+  ['memory_update', 'Explain this example: remember shade: yellow'],
+  ['memory_forget', 'Explain this example: forget shade'],
+]) test('denied ' + name + ' cannot project unrelated saved notes', async t => {
+  const { config } = await fixture(t)
+  await config.sag2.scope(config.stateDir, 'notes').put('recipe', 'SCOPED_AMBER')
+  const file = join(config.stateDir, 'personal-agent', 'MEMORY.md')
+  await mkdir(join(config.stateDir, 'personal-agent'), { recursive: true, mode: 0o700 })
+  await writeFile(file, 'PRIVATE_QUARTZ', { mode: 0o600 })
+  protectProactivePath(file)
+  const models = runtime(() => assistant('Done.'))
+  const bot = await createPersonalAgent(config, {
+    createRuntime: async () => models,
+    createToolSelector: () => async ({ text }) => ({
+      tools: text === 'First.' ? [] : text === input ? [name] : ['memory_read'],
+    }),
+  })
+  t.after(() => bot.close())
+  await bot.prompt('First.')
+  await bot.prompt(input)
+  await bot.prompt('Read my notes.')
+  assert.match(JSON.stringify(models.requests[2].messages), /SCOPED_AMBER/)
+  assert.match(JSON.stringify(models.requests[2].messages), /PRIVATE_QUARTZ/)
+  const denied = models.requests[1]
+  assert.deepEqual(visibleTools(denied).map(tool => tool.name), ['codemode'])
+  assert.doesNotMatch(JSON.stringify(denied.messages), /SCOPED_AMBER|PRIVATE_QUARTZ|First\./)
+})
+
 test('public history evaluation preserves the selected Pi thinking level', async t => {
   const { answerHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
   const { dir } = await fixture(t)
@@ -1686,7 +1921,7 @@ test('public history evaluation rejects a normal stop midway through the answer 
   assert.equal(modelRuntime.requests.length, 1)
 })
 
-test('public history evaluation scores labeled source statements separately from session hits', async () => {
+test('public history evaluation scores labeled source statements separately from session hits', async t => {
   const { previewCoverage } = await import('../scripts/history-eval-durable.mjs')
   const row = {
     answer_session_ids: ['a', 'b', 'c'], haystack_session_ids: ['b', 'c', 'a'],
@@ -1700,8 +1935,33 @@ test('public history evaluation scores labeled source statements separately from
     { source: '2', attributed_to: 'user', text: 'No label.' }, { source: '3', attributed_to: 'user', text: 'Elsewhere' }]
   const counts = { referenceSources: 3, recalledReferenceSources: 3, labeledReferenceSources: 2, recalledLabeledReferenceSources: 0 }
   assert.deepEqual(previewCoverage(row, hits), counts)
-  const quote = { source: '3', attributed_to: 'user', text: 'the pier' }
+  const evidence = await createHistoryEvidence(async () => ({ generation: 'fixture', sources: [
+    { id: '3', date: '2026-11-19', messages: [{ role: 'user', content: 'At the pier.' }] },
+  ] }), 'pier')
+  t.after(evidence.close)
+  const [quote] = evidence.preview
+  assert.deepEqual(previewCoverage(row, [...hits, { ...quote }]), counts)
   assert.deepEqual(previewCoverage(row, [...hits, quote, quote]), { ...counts, recalledLabeledReferenceSources: 1 })
+})
+
+test('a history answer that encodes another answer is never unwrapped, scored or retried', async t => {
+  const { evaluateHistoryQuestion } = await import('../scripts/history-eval-durable.mjs')
+  const { dir } = await fixture(t)
+  const selected = fixtureModel.provider + '/' + fixtureModel.id
+  const evidence = await evidenceFor('reading')
+  t.after(evidence.close)
+  for (const schemaModel of [selected, undefined]) {
+    const answer = schemaModel ? '{"answer":"PRIVATE_VALUE"}' : ' \n{ "\\u0061nswer" : "PRIVATE_VALUE" }\n'
+    const modelRuntime = runtime(() => assistant(JSON.stringify({ answer })))
+    const result = await evaluateHistoryQuestion({ cwd: dir, modelRuntime, selected, schemaModel, evidence,
+      question: 'What was the reading?', questionDate: '2026-04-18' }, 'PRIVATE_VALUE')
+    assert.equal(result.answerStatus, 'incomplete_answer')
+    assert.equal(result.answerFormatError, 'nested_answer')
+    assert.equal(result.correctness, 'not_scored')
+    assert.ok(!Object.hasOwn(result, 'answer'))
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_VALUE/)
+    assert.equal(modelRuntime.requests.length, 1)
+  }
 })
 
 test('public history evaluation preserves a bounded answer deadline and scores only exact integers', async t => {
@@ -1714,6 +1974,11 @@ test('public history evaluation preserves a bounded answer deadline and scores o
     assert.equal(result.answerStatus, 'complete')
     assert.equal(result.correctness, answer === '7' ? 'exact_match' : 'needs_review')
     assert.equal(result.timeoutMs, 120000)
+    const instructions = JSON.stringify(modelRuntime.requests[0].messages.filter(message => message.role === 'system'))
+    assert.match(instructions, /one flat JSON object/i)
+    assert.match(instructions, /exactly one field/i)
+    assert.match(instructions, /nonempty string/i)
+    assert.match(instructions, /numbers inside the string/i)
   }
   await assert.rejects(evaluateHistoryQuestion({ timeoutMs: 180001 }, 7), /timeout/i)
 })
@@ -1727,8 +1992,17 @@ test('public history evaluation distinguishes transport, limits, tools and answe
   const complete = '{"answer":"Seven hours."}'
   const cases = [
     [assistant(complete), 'complete'],
-    [assistant('{"answer":"PRIVATE_FRAGMENT'), 'incomplete_answer'],
-    [assistant('{"answer":""}'), 'incomplete_answer'],
+    [assistant('{"answer":"PRIVATE_FRAGMENT'), 'incomplete_answer', 'invalid_json'],
+    [assistant('PRIVATE_TEXT'), 'incomplete_answer', 'unexpected_text'],
+    [assistant('```JSON\n{"answer":"PRIVATE_TEXT"}\n```'), 'incomplete_answer', 'residual_fence'],
+    [assistant('[{"answer":"PRIVATE_TEXT"}]'), 'incomplete_answer', 'not_object'],
+    [assistant('{"PRIVATE_KEY":"PRIVATE_TEXT"}'), 'incomplete_answer', 'missing_answer'],
+    [assistant('{"answer":"PRIVATE_TEXT","PRIVATE_EXTRA":0}'), 'incomplete_answer', 'extra_fields'],
+    [assistant('{"answer":"PRIVATE_TEXT","answer":"Seven hours."}'), 'incomplete_answer', 'extra_fields'],
+    [assistant('{"answer":null,"\\u0061nswer":"Seven hours."}'), 'incomplete_answer', 'extra_fields'],
+    [assistant('{"answer":7}'), 'incomplete_answer', 'numeric_answer'],
+    [assistant('{"answer":["PRIVATE_TEXT"]}'), 'incomplete_answer', 'non_string_answer'],
+    [assistant('{"answer":"  "}'), 'incomplete_answer', 'empty_answer'],
     [assistant(complete, 'length'), 'output_limit'],
     [assistant(complete, 'toolUse'), 'tool_boundary'],
     [assistant([{ type: 'text', text: complete },
@@ -1738,14 +2012,22 @@ test('public history evaluation distinguishes transport, limits, tools and answe
     [{ ...assistant('', 'error'), errorMessage: 'Stream ended without finish_reason' }, 'truncated_stream'],
     [{ ...assistant('', 'error'), errorMessage: 'Stream ended before a terminal response event' }, 'truncated_stream'],
   ]
-  for (const [message, expected] of cases) {
+  for (const [message, expected, formatError] of cases) {
     const modelRuntime = runtime(() => message)
     const result = await evaluateHistoryQuestion({ ...input, modelRuntime }, 'Seven hours.')
     assert.equal(result.answerStatus, expected)
+    assert.equal(result.answerFormatError, formatError)
     assert.equal(result.correctness, expected === 'complete' ? 'exact_match' : 'not_scored')
     assert.equal(result.answer, expected === 'complete' ? 'Seven hours.' : undefined)
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/)
     assert.equal(modelRuntime.requests.length, 1)
+  }
+  for (const text of ['He said "answer": "7". Path C:\\sample.', '{7}', '7', 'Example: {"answer":"7"}',
+    '{"reading":7}', '{"answer":"7","unit":"hours"}']) {
+    const valid = runtime(() => assistant(JSON.stringify({ answer: text })))
+    const result = await evaluateHistoryQuestion({ ...input, modelRuntime: valid, schemaModel: input.selected }, text)
+    assert.equal(result.answer, text)
+    assert.equal(result.correctness, 'exact_match')
   }
   const interim = runtime((_context, n) => n === 1
     ? assistant([{ type: 'text', text: complete },
@@ -1753,6 +2035,7 @@ test('public history evaluation distinguishes transport, limits, tools and answe
     : assistant(''))
   const emptyFinal = await evaluateHistoryQuestion({ ...input, modelRuntime: interim }, 'Seven hours.')
   assert.equal(emptyFinal.answerStatus, 'incomplete_answer')
+  assert.equal(emptyFinal.answerFormatError, 'missing_text')
   assert.equal(emptyFinal.correctness, 'not_scored')
   assert.equal(interim.requests.length, 2)
   for (const failure of ['eof', 'disconnect', 'error']) {
@@ -1795,11 +2078,24 @@ for (const reader of ['resident', 'evaluation']) {
     const [first, final] = models.requests.map(request => JSON.stringify(
       request.messages.filter(message => message.role === 'user' || message.role === 'system')))
     assert.match(first, /Use history_search for a missing part/)
+    assert.match(first, /search for the item before excluding it/)
+    assert.match(first, /repeat.*limit.*16.*unread/i)
+    assert.match(first, /terms from a related/i)
     assert.doesNotMatch(final, /history_search|PRIVATE_KEY_VALUE/)
     for (const prompt of [first, final]) {
       assert.match(prompt, /verify each required value separately/)
       assert.match(prompt, /Keep completed actions separate from plans and estimates/)
       assert.match(prompt, /A related event cannot fill a gap/)
+      assert.match(prompt, /subject and role/)
+      assert.match(prompt, /latest explicit correction/)
+      assert.match(prompt, /inferred dates/)
+      assert.match(prompt, /evidence of a change/)
+      assert.match(prompt, /precision of the source/)
+      assert.match(prompt, /message date.*event date/i)
+      assert.match(prompt, /questions.*interest.*action/i)
+      assert.match(prompt, /same scope/)
+      assert.match(prompt, /recalculate.*distinct components/i)
+      assert.match(prompt, /excerpts.*absence/i)
     }
   })
 }

@@ -46,6 +46,11 @@ test('Given canonical coordinator modules When the fixture entry has no private 
   assert.match(child.stderr, /Private --config and --directory are required/);
   assert.doesNotMatch(child.stderr, /ERR_MODULE_NOT_FOUND/);
   assert.equal(child.stdout, '');
+  const invalid = spawnSync(process.execPath, [entry, '--config', 'absent.json', '--directory', 'out'], {
+    cwd: directory, encoding: 'utf8', timeout: 10000, env: { ...process.env, ODK_TOOL_ANALYSIS_TIMEOUT_MS: '180001' },
+  });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Invalid tool analysis timeout/);
   assert.deepEqual(await readdir(directory), ['preserve.txt']);
 });
 

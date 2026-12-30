@@ -341,3 +341,20 @@ test('the catalog names ROUTINE without authorizing tools by a keyword', async t
   }
   assert.deepEqual(callable[0], [])
 })
+
+test('a follow-up read keeps its selection without constraining the provider response', async () => {
+  let requests = 0, payload
+  const models = offlineRuntime(() => assistant('{"tools":["intent_list"]}'))
+  const stream = models.streamSimple
+  models.streamSimple = (model, context, options) => {
+    requests++
+    payload = options.onPayload?.({ model: model.id }, model)
+    return stream(model, context)
+  }
+  const select = createToolSelector({ models, model: () => fixtureModel })
+  const decision = await select({ text: 'When will you remind me?', tools: [{ name: 'intent_list', description: 'Read reminders' }],
+    references: {}, history: [{ role: 'user', text: 'Remind me to water the plant.' }] })
+  assert.equal(requests, 1)
+  assert.equal((await payload)?.text?.format, undefined)
+  assert.deepEqual(decision.tools, ['intent_list'])
+})

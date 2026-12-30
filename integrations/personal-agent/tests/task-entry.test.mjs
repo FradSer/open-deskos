@@ -76,6 +76,11 @@ async function waitForPublished(descriptor) {
   throw new Error(`the running host published no endpoint descriptor at ${descriptor}`)
 }
 
+async function startForHelper(paths) {
+  start(paths.entry, paths)
+  await waitForPublished(join(paths.dir, 'odk/hosted-pi/endpoint.json'))
+}
+
 test('the task daemon serves its socket when started through a release symlink', { skip: process.platform === 'win32' ? 'Unix Hosted Pi server fixture; Windows agent clients run separately' : false }, async t => {
   const paths = await host(t)
   const child = start(paths.entry, paths)
@@ -188,13 +193,10 @@ test('resident unit passes the canonical local task configuration to the actual 
   await writeFile(canonical, await readFile(paths.config), {mode:0o600})
   const unit = await readFile(join(integration, 'systemd/odk-personal-agent.service'), 'utf8')
   const configured = /^Environment=ODK_TASK_CONFIG=(.+)$/m.exec(unit)?.[1]?.replace('%h', paths.dir)
-  const daemon = start(paths.entry, {...paths,config:canonical})
-  let connection
-  for(let n=0;n<200 && !connection && daemon.exitCode===null;n++) {connection=await connector(paths.socket, paths.clients);if(!connection)await new Promise(resolve=>setTimeout(resolve,25))}
-  assert(connection);connection.destroy()
+  await startForHelper({ ...paths, config: canonical })
   const child = spawn(process.execPath,[join(integration,'src/task-cli.mjs')], {env:{PATH:process.env.PATH,HOME:paths.dir,...(configured?{ODK_TASK_CONFIG:configured}:{})},stdio:['pipe','pipe','pipe']})
   let output='';child.stdout.on('data',chunk=>{output+=chunk});child.stdin.end(JSON.stringify({version:1,requestId:'resident-local-list',command:'list'})+'\n')
-  const exit=await new Promise(resolve=>child.once('exit',resolve))
+  const exit=await new Promise(resolve=>child.once('close',resolve))
   assert.equal(exit,0,'the resident helper must inherit the same canonical config as the daemon')
   assert.equal(JSON.parse(output).ok,true)
 })
@@ -204,12 +206,9 @@ test('the installed local helper has its own canonical configuration and stable 
  const template=await readFile(join(integration,'systemd/pi-task-control.sh'),'utf8')
  const helper=join(paths.dir,'control')
  await writeFile(helper,template.replaceAll('__ODK_TASK_CONFIG__',paths.config).replaceAll('__ODK_NODE_BIN__',process.execPath.slice(0,process.execPath.lastIndexOf('/'))).replaceAll('__ODK_PERSONAL_AGENT_DIR__',join(paths.dir,'current')),{mode:0o700})
- const daemon=start(paths.entry,paths)
- let connection
- for(let n=0;n<200 && !connection && daemon.exitCode===null;n++) {connection=await connector(paths.socket, paths.clients);if(!connection)await new Promise(resolve=>setTimeout(resolve,25))}
- assert(connection);connection.destroy()
+ await startForHelper(paths)
  const child=spawn(helper,[],{env:{PATH:process.env.PATH,HOME:paths.dir},stdio:['pipe','pipe','pipe']})
  let output='';child.stdout.on('data',chunk=>output+=chunk);child.stdin.end(JSON.stringify({version:1,requestId:'self-configured-helper',command:'list'})+'\n')
- assert.equal(await new Promise(resolve=>child.once('exit',resolve)),0)
+ assert.equal(await new Promise(resolve=>child.once('close',resolve)),0)
  assert.equal(JSON.parse(output).ok,true)
 })

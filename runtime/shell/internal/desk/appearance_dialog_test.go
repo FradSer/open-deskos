@@ -51,6 +51,24 @@ func TestMobileAppearanceSheet(t *testing.T) {
 	if r := touchArea(t, tt, "Appearance settings"); r.W >= 412 || r.Y+r.H >= 914 {
 		t.Fatalf("Pixel did not open the original dialog: %v", r)
 	}
+	edge := ui.Point{X: 1, Y: 440}
+	tt.FingerDown(edge)
+	tt.FingerCancel()
+	if !d.picker.Peek() {
+		t.Fatal("a cancelled edge touch dismissed the dialog before Android sent Back")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if d.picker.Peek() || !d.agentOnly.Peek() {
+		t.Fatal("Back navigated past the appearance dialog")
+	}
+	activate(t, tt, "Appearance")
+	tt.FingerDown(edge)
+	tt.FingerUp(edge)
+	if d.picker.Peek() || !d.agentOnly.Peek() {
+		t.Fatal("a tap outside must dismiss only the dialog")
+	}
+	activate(t, tt, "Appearance")
 	activate(t, tt, "System")
 	activate(t, tt, "Done")
 	activate(t, tt, "Appearance")

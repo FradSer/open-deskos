@@ -157,5 +157,34 @@ test('the formal runner normalizes a cost-omitting model before actual SDK strea
     await assert.rejects(readFile(capture), { code: 'ENOENT' }, 'invalid timeout cannot dispatch a container')
   }
 
-
+  // An image pull can outlive cleanup. The simulated daemon has no container
+  // to remove yet. A surviving client would start work after the deadline.
+  await writeFile(join(bin, 'docker'), `#!${process.execPath}
+  import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+  import { setTimeout as wait } from 'node:timers/promises'
+  const file = process.env.ODK_LIVE_TEST_CAPTURE
+  if (process.argv[2] === 'rm') {
+    writeFileSync(file, JSON.stringify(process.argv.slice(2)))
+    process.exitCode = 1
+  } else {
+    readFileSync(0)
+    for (let i = 0; i < 200 && !existsSync(file); i++) await wait(20)
+    writeFileSync(file + '.late', 'started')
+  }
+  `)
+  const fastTimer = 'const wait = setTimeout; globalThis.setTimeout = (fn, ms, ...args) => wait(fn, ms === 30001 ? 300 : ms, ...args)'
+  let container
+  await assert.rejects(promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(fastTimer),
+    'scripts/test-agent-runtime-live.mjs', '--live', '--deadline-ms=1', `--output=${join(directory, 'late')}`],
+    { cwd: new URL('../', import.meta.url), timeout: 15000, env }), error => {
+    const [start, finish] = error.stdout.trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(finish.forcedCleanup, true)
+    assert.equal(finish.passed, false)
+    assert.match(start.container, /^odk-agent-live-/)
+    container = start.container
+    return error.code === 1
+  })
+  const cleanup = JSON.parse(await readFile(capture, 'utf8'))
+  assert.deepEqual(cleanup, ['rm', '--force', container])
+  await assert.rejects(readFile(capture + '.late'), { code: 'ENOENT' })
 })

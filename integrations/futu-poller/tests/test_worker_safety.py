@@ -7,6 +7,7 @@ import sys
 
 import pytest
 import poller
+from test_composition import fake_sdk
 
 
 @pytest.mark.parametrize('host', [None, '', ' \t\n'])
@@ -52,16 +53,26 @@ def test_default_linkset_refuses_stdout_fallback(capsys):
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and signals")
-@pytest.mark.parametrize("kind", ["public", "symlink", "hardlink", "large", "fifo", "control", "empty"])
-def test_unsafe_token_files_are_refused(tmp_path, kind):
-    token = tmp_path / "token"
-    token.write_text("private-token\n")
-    token.chmod(0o600)
-    if kind == "public": token.chmod(0o644)
-    elif kind == "symlink":
+@pytest.mark.parametrize("kind", [
+    "public", "symlink", "hardlink", "large", "control", "empty",
+    pytest.param("fifo", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO files require POSIX")),
+])
+def test_unsafe_token_files_are_refused(tmp_path, channel_file, kind):
+    if kind == "public":
+        token = tmp_path / "token"
+        token.write_text("private-token\n")  # Default Windows ACL inherits access.
+        if os.name == "posix":
+            token.chmod(0o644)
+    else:
+        token = channel_file("private-token\n")
+    if kind == "symlink":
         token.rename(tmp_path / "actual")
-        token.symlink_to(tmp_path / "actual")
+        try:
+            token.symlink_to(tmp_path / "actual")
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            pytest.skip("Windows did not grant symbolic link creation")
     elif kind == "hardlink": os.link(token, tmp_path / "copy")
     elif kind == "large": token.write_text("x" * 1025)
     elif kind == "fifo":
@@ -160,34 +171,31 @@ def test_packaged_worker_admission_waits_for_owner_and_remains_bounded(tmp_path,
         assert runtime.inspect("odk.futu.poller")["state"] == "disabled"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="The worker health probe requires a Unix socket")
 @pytest.mark.parametrize("malformed", [False, True])
-def test_health_checks_running_control_inventory_without_provider(tmp_path, malformed):
+def test_health_checks_running_control_inventory_without_provider(socket_dir, malformed):
     import json
     import socket
     import threading
     from healthcheck import check_health
-    path = str(tmp_path / "health.sock")
-    # Short socket paths are required on macOS.
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="odk-h-", dir="/tmp") as directory:
-        path = directory + "/control.sock"
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-            server.bind(path)
-            server.listen()
-            def respond():
-                with server.accept()[0] as peer:
-                    packet = peer.recv(4096)
-                    request = json.loads(packet)
-                    reply = [] if malformed else {"v": 1, "id": request["id"], "ok": True, "scope": "python-agent",
-                                                  "plugins": [{"pluginId": "odk.futu.control", "host": "python-agent"}]}
-                    peer.sendall(json.dumps(reply).encode() + b"\n")
-            thread = threading.Thread(target=respond)
-            thread.start()
-            try:
-                assert check_health({"ODK_FUTU_CONTROL": path}) is (not malformed)
-            finally:
-                thread.join(timeout=3)
-            assert not thread.is_alive()
+    path = str(socket_dir / "control.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(path)
+        server.listen()
+        def respond():
+            with server.accept()[0] as peer:
+                packet = peer.recv(4096)
+                request = json.loads(packet)
+                reply = [] if malformed else {"v": 1, "id": request["id"], "ok": True, "scope": "python-agent",
+                                              "plugins": [{"pluginId": "odk.futu.control", "host": "python-agent"}]}
+                peer.sendall(json.dumps(reply).encode() + b"\n")
+        thread = threading.Thread(target=respond)
+        thread.start()
+        try:
+            assert check_health({"ODK_FUTU_CONTROL": path}) is (not malformed)
+        finally:
+            thread.join(timeout=3)
+        assert not thread.is_alive()
     assert check_health({"ODK_FUTU_CONTROL": ""}) is False
 
 
@@ -216,51 +224,31 @@ def test_stop_during_sdk_call_skips_late_publication_and_wait(failed):
     assert all(entry["state"] == "stopped" for entry in runtime.catalog())
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX supervisor signals")
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-def test_supervisor_signal_closes_resources_on_owner_thread(tmp_path, signum):
+@pytest.mark.parametrize("interrupt", ["SIGTERM", "SIGINT", "critical-section"])
+def test_supervisor_signal_closes_resources_on_owner_thread(worker_env, interrupt):
     code = '''
-import os, signal
+import signal, sys
 import poller
 events = []
 class Publisher:
     def send(self, record): events.append('send')
     def close(self): events.append('closed')
 def wait(seconds):
-    os.kill(os.getpid(), int(os.environ['FIXTURE_SIGNAL']))
-runtime = poller.create_poller({'ODK_FUTU_CONTROL': ''}, publisher_factory=lambda context: Publisher(), wait=wait)
-poller.run_supervised(runtime)
-assert events == ['send', 'closed'], events
-assert all(entry['state'] == 'stopped' for entry in runtime.catalog())
-'''
-    result = subprocess.run([sys.executable, "-c", code], cwd=Path(poller.__file__).parent,
-                            env={**os.environ, "FIXTURE_SIGNAL": str(signum)}, text=True, capture_output=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == ""
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX supervisor signals")
-def test_supervisor_signal_during_event_critical_section_does_not_deadlock():
-    code = '''
-import os, signal
-import poller
-events = []
-class Publisher:
-    def send(self, record): events.append('send')
-    def close(self): events.append('closed')
-def wait(seconds):
+    if sys.argv[1] != 'critical-section':
+        signal.raise_signal(getattr(signal, sys.argv[1]))
+        return
     event = getattr(runtime.stop_event, '_event', runtime.stop_event)
     # A signal can interrupt Event.wait/set while its nonreentrant lock is held.
     with event._cond:
-        os.kill(os.getpid(), signal.SIGTERM)
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGINT)
 runtime = poller.create_poller({'ODK_FUTU_CONTROL': ''}, publisher_factory=lambda context: Publisher(), wait=wait)
 poller.run_supervised(runtime)
 assert events == ['send', 'closed'], events
 assert all(entry['state'] == 'stopped' for entry in runtime.catalog())
 '''
-    result = subprocess.run([sys.executable, "-c", code], cwd=Path(poller.__file__).parent,
-                            text=True, capture_output=True, timeout=3)
+    result = subprocess.run([sys.executable, "-c", code, interrupt], cwd=Path(poller.__file__).parent,
+                            env=worker_env, text=True, capture_output=True, timeout=3)
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
 
@@ -271,8 +259,7 @@ def test_sdk_import_cannot_replace_supervisor_interrupt_handler(monkeypatch, imp
     from types import SimpleNamespace
 
     original_import = builtins.__import__
-    sdk = SimpleNamespace(OpenSecTradeContext=lambda **_: object(), RET_OK=0, SecurityFirm=SimpleNamespace(FUTUSECURITIES=1),
-                          SysConfig=object(), TrdMarket=SimpleNamespace(HK=1, US=2))
+    fake_sdk(monkeypatch)
     supervisor_handler = lambda *_: None
     sdk_handler = lambda *_: None
 
@@ -281,7 +268,6 @@ def test_sdk_import_cannot_replace_supervisor_interrupt_handler(monkeypatch, imp
             signal.signal(signal.SIGINT, sdk_handler)
             if import_fails:
                 raise ImportError("fixture SDK import failed")
-            return sdk
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", sdk_import)
@@ -302,9 +288,7 @@ def test_sdk_import_cannot_replace_supervisor_interrupt_handler(monkeypatch, imp
 def test_gateway_import_on_worker_thread_does_not_set_process_signals(monkeypatch):
     import threading
     from types import SimpleNamespace
-    sdk = SimpleNamespace(OpenSecTradeContext=lambda **_: object(), RET_OK=0, SecurityFirm=SimpleNamespace(FUTUSECURITIES=1),
-                          SysConfig=object(), TrdMarket=SimpleNamespace(HK=1, US=2))
-    monkeypatch.setitem(sys.modules, "futu", sdk)
+    fake_sdk(monkeypatch)
     context = SimpleNamespace(capability=lambda _: {"password": "fixture", "rsa_file": "", "host": "127.0.0.1", "port": 11111},
                               on_cleanup=lambda _: None)
     results = []
@@ -320,7 +304,7 @@ def test_gateway_import_on_worker_thread_does_not_set_process_signals(monkeypatc
     assert len(results) == 1 and isinstance(results[0], poller.FutuGateway)
 
 
-def test_health_control_drip_has_one_total_budget(monkeypatch):
+def test_health_control_drip_has_one_total_budget(monkeypatch, tmp_path):
     import healthcheck
     from types import SimpleNamespace
     clock = [0.0]
@@ -336,10 +320,11 @@ def test_health_control_drip_has_one_total_budget(monkeypatch):
             return bytes([next(payload)])
     monkeypatch.setattr(healthcheck, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
     monkeypatch.setattr(healthcheck.uuid, "uuid4", lambda: SimpleNamespace(hex="fixture"))
-    monkeypatch.setattr(healthcheck.socket, "socket", lambda *_: Peer())
-    monkeypatch.setattr(healthcheck, "management_settings", lambda *_: ("/fixture/control.sock", None))
+    monkeypatch.setattr(healthcheck, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(healthcheck, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=lambda *_: Peer()))
+    monkeypatch.setattr(healthcheck, "management_settings", lambda *_: (str(tmp_path / "control.sock"), None))
     assert healthcheck.check_health({}) is False
-    assert clock[0] <= 3.0
+    assert clock[0] == 3.0
 
 
 def test_source_package_refuses_source_and_destination_parent_aliases(tmp_path):

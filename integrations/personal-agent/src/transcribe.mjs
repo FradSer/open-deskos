@@ -27,6 +27,13 @@ export function transcriptionPrompt(prompt = '') {
   return prompt
 }
 
+/** @param {string} [port] */
+export function transcriptionBridge(port) {
+  if (port === undefined) return undefined
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw Error('Invalid transcription port')
+  return `http://127.0.0.1:${port}/inference`
+}
+
 /** @param {URL} url */
 export function isLoopbackUrl(url) {
   const host = url.hostname.toLowerCase()
@@ -88,9 +95,9 @@ function cloudCredential(environment) {
  * declared loopback proxy.
  * @param {URL} url
  */
-function checkEndpoint(url) {
-  if (url.username || url.password) throw Error('Invalid transcription URL')
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackUrl(url))) throw Error('Invalid transcription URL')
+export function isTranscriptionEndpoint(url) {
+  return !url.username && !url.password && url.port !== '0'
+    && (url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackUrl(url)))
 }
 
 /** @param {string} path @param {number} [maxAudioBytes] */
@@ -142,7 +149,7 @@ export async function transcribe(path, config, signal, fetcher = fetch, environm
   const language = transcriptionLanguage(config.language)
   const prompt = transcriptionPrompt(config.prompt)
   const url = new URL(config.url)
-  checkEndpoint(url)
+  if (!isTranscriptionEndpoint(url)) throw Error('Invalid transcription URL')
   await assertRecordingSize(path, config.maxAudioBytes)
   const deviceLocal = !cloud && isDeviceLocalStt(url)
   // Authorize the selected transport before reading audio. A loopback

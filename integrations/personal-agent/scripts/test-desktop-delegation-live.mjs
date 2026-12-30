@@ -8,6 +8,7 @@ import { openDurableRuntime, durableCapability } from '../src/durable-runtime.mj
 import { createReviewedCapabilities } from '../src/reviewed-capabilities.mjs'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { createToolSelector, createToolTurn, guardTurnTools } from '../src/turn-tools.mjs'
+import { toolAnalysisDeadlineMs } from '../src/alma/tool-analysis.mjs'
 
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai'
 import { Check } from 'typebox/value'
@@ -33,6 +34,7 @@ function fixtureCoordinator(tool, request) {
 // The owner authorizes one phase and an exact request, not an arbitrary mutation.
 export async function runDesktopDelegation({ socket, directory, request, phase = 'start', coordinator, synthetic = false, signal }) {
   signal?.throwIfAborted()
+  const analysisTimeoutMs = toolAnalysisDeadlineMs(process.env.ODK_TOOL_ANALYSIS_TIMEOUT_MS)
   if (typeof synthetic !== 'boolean' || synthetic === Boolean(coordinator)) throw Error('Choose one desktop coordinator')
   if (typeof phase !== 'string' || !/^[a-z]{1,32}$/.test(phase) || !request || typeof request !== 'object' || Array.isArray(request)) throw Error('Invalid desktop harness phase or request')
   if (Buffer.byteLength(JSON.stringify(request)) > 65536) throw Error('Desktop harness request exceeds limit')
@@ -79,6 +81,7 @@ export async function runDesktopDelegation({ socket, directory, request, phase =
     const text = 'I authorize this operation on the isolated desktop. Use Code Mode with the exact arguments once. Report the service receipt.\n' +
       JSON.stringify({ operation: phase, arguments: request })
     turn = createToolTurn({
+      analysisTimeoutMs,
       catalog: () => capabilities.tools,
       select: createToolSelector({ models, model: () => model, getThinkingLevel: () => thinkingLevel }),
       canActivate: name => name === toolName,
@@ -107,7 +110,7 @@ export async function runDesktopDelegation({ socket, directory, request, phase =
     const answer = await runtime.prompt(text, { requestId: randomUUID() })
     signal?.throwIfAborted()
     if (nestedExecutions !== 1 || !receipt || requests.at(-1)?.stopReason !== 'stop') throw Error('Desktop harness execution was incomplete')
-    return { phase, runDirectory, coordinator: { synthetic, callable, model: model.provider + '/' + model.id,
+    return { phase, runDirectory, coordinator: { synthetic, callable, analysisTimeoutMs, model: model.provider + '/' + model.id,
       requests, ...(synthetic ? { paidModelCalls: 0 } : {}) },
       workerInference: 'Owned by the independent socket service; verify the worker journal separately.',
       modelCalls: requests.length, nestedExecutions, modelFacingTools, receipt, answer }

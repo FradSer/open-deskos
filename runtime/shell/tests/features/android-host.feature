@@ -27,11 +27,70 @@ Feature: Android uses the shared native MyGo desk
     When the owner switches back to System and opens Appearance again
     Then a downward swipe dismisses the sheet without leaving the current page
 
+  Scenario: Android Back closes one appearance dialog
+    Given Personal Agent shows the appearance dialog for an optional theme
+    When Android cancels the edge touch to take the Back gesture
+    Then the dialog stays open until Android sends Back
+    And Back closes only the dialog
+    When the owner opens the dialog again and taps outside it
+    Then only the dialog closes
+
   Scenario: Change the appearance on a short phone screen
     Given the owner opens the System appearance sheet with large text
     When the owner rotates the phone and scrolls to the last theme
     Then the owner can select it and see any save error
     And Done remains above the system navigation bar
+
+  Scenario: A new or upgraded Android 17 host requests access only for a configured desk
+    Given the owner installed the app or updated it from target API 36
+    When the app starts without a valid desk configuration
+    Then it opens no socket and shows no permission dialog
+    When the owner provisions a desk without granting local network access
+    Then the composer offers Connect without starting a connection
+    And Home, touch, keyboard and editing a draft remain available
+    And Connect stays reachable on all five themes with enlarged text and a short keyboard viewport
+    When the owner selects Connect
+    Then Android requests local network access
+    And a status refresh cannot repeat the request
+
+  Scenario: The compact composer distinguishes Connect from Check status
+    Given the owner focuses Check status in a compact composer
+    When the host requires local network access
+    Then the focused button shows the Wi-Fi icon or the text Connect
+    And the compact header gives the permission instructions without a title that can hide them
+    And the button requests access only when the owner activates it
+    When the host no longer requires access but the desk remains unavailable
+    Then the same button shows the refresh icon or the text Check
+    And activation checks status without requesting access
+
+  Scenario: Denial and revocation keep the local desk available
+    Given the phone has a valid desk configuration on Android 17
+    When the owner denies network access or revokes it in Android Settings
+    Then the host stops the link and disables transmission
+    And the owner can still use the local desk and edit a draft
+    And a stale permission result or remote frame cannot start the link
+    When the owner grants access and returns to the foreground
+    Then the phone opens one link to the configured desk
+    And the host does not submit the draft automatically
+
+  Scenario: Earlier Android releases and existing grants can reconnect
+    Given Android uses API 26 through 36 or already permits local network access
+    When a configured Shell returns to the foreground
+    Then the phone connects without a permission request
+    And a stopped connection cannot replace the current frame
+
+  Scenario: A queued draft stays editable after the link stops
+    Given an owner turn waits in the Android worker queue
+    When the activity stops or the owner revokes local network access
+    Then the host reports that it did not send the draft
+    And the old worker cannot submit it after the link returns
+    And the owner can edit the draft and select Send again
+
+  Scenario: An interrupted submission keeps its delivery warning
+    Given the Android worker started a submission
+    When the activity stops before the desk confirms delivery
+    Then the host reports unconfirmed delivery
+    And the next connection does not submit the draft again
 
   Scenario: The phone reads the desk over an outbound link
     Given the phone holds a provisioned report token
@@ -207,7 +266,7 @@ Feature: Android uses the shared native MyGo desk
   Scenario: The native plugin accepts only Shell operations
     Given Android starts the MyGo desk
     When the host connects the desk to the local plugin
-    Then only status, owner text and system Home Settings can reach the plugin
+    Then the plugin accepts status, owner text, system Home Settings and an explicit local network request
     And a malformed request or a second pending turn cannot reach the desk
     And neither status nor a failed request exposes a credential
 
@@ -222,6 +281,22 @@ Feature: Android uses the shared native MyGo desk
     Then the phone reports that refusal as its dropped-link reason
     And control characters and oversized reason text cannot enter the reason
     And signed owner command text is never truncated
+
+  Scenario: A reconnect needs a valid desk frame
+    Given the Android host has a configured Personal Agent link
+    When the desk refuses the handshake or closes after only the ready record
+    Then each retry waits longer up to 30 seconds
+    And an invalid frame cannot reset the wait or mark the link live
+    When a valid first frame arrives after a retry
+    Then the phone shows it once and applies later frames on the same connection
+    And the next dropped connection starts with the one-second wait
+
+  Scenario: A silent handshake cannot keep the phone waiting
+    Given the desk accepts the Android link but sends only part of the initial frame
+    Then the phone cannot submit an owner turn
+    When the initial frame deadline expires
+    Then the phone closes the socket and waits before reconnecting
+    And stopping the link interrupts the wait without another connection
 
   Scenario: Android preserves recommendation recovery without response authority
     Given the phone shows the shared Personal Agent composer
@@ -304,7 +379,8 @@ Feature: Android uses the shared native MyGo desk
     When Gradle selects the NDK for the app
     Then the Go build uses the same NDK for arm64-v8a and x86_64
     And both libraries target API 26 with 16 KiB page alignment
-    And the app still compiles and targets API 36
+    And the app compiles and targets API 37
+    And the APK declares ACCESS_LOCAL_NETWORK
 
   Scenario: A different NDK cannot override the selected version
     Given ANDROID_NDK_HOME points to another NDK version

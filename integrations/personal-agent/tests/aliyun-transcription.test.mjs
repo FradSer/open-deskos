@@ -333,6 +333,7 @@ test('both speech transports refuse an invalid URL before reading a credential o
     'http://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
     'https://user:secret@dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
     'ftp://dashscope.aliyuncs.com/generation',
+    'http://127.0.0.1:0/inference',
   ]) {
     for (const provider of ['aliyun', 'openai']) {
       await assert.rejects(transcribe('/missing/audio', { ...config, provider, url }, undefined, async () => assert.fail('network must not be used'), environment), {

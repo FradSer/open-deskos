@@ -66,6 +66,12 @@ Feature: Open DeskOS cross-platform Display Shell
     And no face recognition, expression, identity, or emotion data is produced or consumed
     And the sub-device has its own hardware acceptance path and does not block the Shell
 
+  Scenario: Test the P4 acceptance scripts on a host with a Python launcher
+    Given the Python launcher needs Bash on the host search path
+    When the test isolates the camera and microphone commands
+    Then the interpreter can check both sample streams
+    And only the test devices receive capture commands
+
   Scenario: CM5 retains a usable release after an update failure
     Given a known-good Open DeskOS release is active
     When a candidate release fails preflight or post-activation smoke verification

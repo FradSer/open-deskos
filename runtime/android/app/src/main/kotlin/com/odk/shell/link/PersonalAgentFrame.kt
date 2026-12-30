@@ -21,8 +21,8 @@ object PersonalAgentFrame {
 
     fun unavailable(message: String): JSONObject = JSONObject().put("state", "unavailable").put("message", message)
 
-    fun project(status: JSONObject?): JSONObject {
-        if (status == null || !STATES.contains(status.optString("state"))) return unavailable("Personal Agent state unavailable")
+    fun project(status: JSONObject?, invalid: (String) -> JSONObject = ::unavailable): JSONObject {
+        if (status == null || !STATES.contains(status.optString("state"))) return invalid("Personal Agent state unavailable")
         val frame = JSONObject().put("state", status.optString("state")).put("voiceInput", false)
         val voiceFailure = status.opt("voiceFailure")
         if (status.optString("state") == "error" && voiceFailure is String && voiceFailure in VOICE_FAILURES) {
@@ -75,7 +75,7 @@ object PersonalAgentFrame {
             frame.put("proposalHiddenCount", if (omitted is Number && omitted.toDouble().isFinite() && omitted.toDouble() >= 0 && omitted.toDouble() <= 9007199254740991.0 && omitted.toDouble() % 1.0 == 0.0) omitted else 0)
         }
         if (frame.toString().toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
-            return unavailable("Personal Agent state exceeded its bound")
+            return invalid("Personal Agent state exceeded its bound")
         }
         return frame
     }

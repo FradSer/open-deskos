@@ -8,6 +8,10 @@ import { readProactiveFile } from './proactive-private.mjs'
 
 export const memoryDigest = text => createHash('sha256').update(text).digest('hex')
 
+export class MemoryRevisionConflict extends Error {
+  constructor() { super('Memory changed. Read its current revision.') }
+}
+
 export const NOTE_BYTES = 16 * 1024
 export const ACTIVE_LESSONS = 256
 export const TOTAL_LESSONS = 512
@@ -68,10 +72,16 @@ export async function indexPassages(passages, signal = undefined) {
     signal?.addEventListener('abort', close, { once: true })
     return {
       close,
-      rank(query, limit, allowed = undefined) {
+      rank(query, limit, allowed = undefined, topic = undefined) {
         signal?.throwIfAborted()
         if (!Number.isSafeInteger(limit) || limit < 1) return []
-        const match = [...new Set(terms(query))].slice(0, 40).map(word => '"' + word + '"').join(' OR ')
+        const focus = topic && topic !== query ? new Set(terms(topic)) : undefined
+        // FTS5 adds each phrase's BM25 score. Give event words an extra vote
+        // without removing time qualifiers or admitting new search terms.
+        const match = [...new Set(terms(query))].slice(0, 40).map(word => {
+          const phrase = '"' + word + '"'
+          return focus?.has(word) ? phrase + ' OR ' + phrase : phrase
+        }).join(' OR ')
         const hits = []
         if (!match) return hits
         for (const { rowid } of search.iterate(match)) {
@@ -146,7 +156,7 @@ export function createSAG2({ stateDir }) {
         const store = db()
         const insert = () => {
           const current = store.prepare('SELECT revision FROM records WHERE owner=? AND kind=? AND id=?').get(key, kind, id)
-          if (expectedRevision !== undefined && current?.revision !== expectedRevision) throw Error('Memory changed. Read its current revision.')
+          if (expectedRevision !== undefined && current?.revision !== expectedRevision) throw new MemoryRevisionConflict()
           if (current && !replace) return { id, created: false }
           const revision = randomUUID()
           if (current && kind !== 'feedback') {

@@ -161,6 +161,10 @@ Get separate approval for Shell deployment or activation.
 The [builder](scripts/cm5-build-graphics.sh) creates a new directory under `/opt/odk/graphics`.
 It keeps the host packages, kernel, drivers, services and current selection.
 The Display Shell uses Debian 13 libraries in a private mount namespace.
+The builder checks the host Mali driver against the pinned digest.
+For a matching driver, it adds a Vulkan manifest under the private `usr/share/vulkan/icd.d` directory.
+The manifest uses the read-only host library. The runtime supplies `libxcb-dri2-0`.
+Without a matching driver, the builder omits the Mali manifest.
 The local Node service uses the host libraries and tools.
 The Shell uses the host GIO tool to open approved HTTPS links in the desktop browser.
 
@@ -190,6 +194,11 @@ sudo ln -sfnT "$candidate" /opt/odk/graphics/current
 python3 -I scripts/check-mygo-libs.py
 bash scripts/verify-release.sh
 ```
+
+Use `MYGO_FRAME_STATS=all ./run.sh --smoke` to check the renderer.
+Check for `drawn on the GPU` in the frame statistics.
+The first frames can use the CPU while MyGo prepares Vulkan.
+The smoke marker alone does not confirm GPU rendering or physical display output.
 
 For an approved rollback, repeat the link command with the previous target.
 If no link existed, run `sudo unlink /opt/odk/graphics/current`.

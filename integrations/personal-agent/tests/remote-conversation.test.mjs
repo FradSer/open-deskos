@@ -18,7 +18,7 @@ test('Gateway decision discovery uses current live requests from configured proj
     currentTurnId: session.lastTurnId, capabilities: { respond: true },
     requests: [{ requestId: '1', kind: 'approval', label: 'Run a read-only check', input: { private: 'never forwarded' } },
       { requestId: '1', kind: 'approval', label: 'Duplicate' }, { requestId: '2', kind: 'status', label: 'Finished' }] }
-  const target = { id: 'mac', endpointKind: 'agent_gateway', roots: ['/synthetic'] }
+  const target = { id: 'mac', endpointKind: 'agent_gateway', host: 'synthetic-mac', roots: ['/synthetic'] }
   const reader = await createRemoteAgentReader({ env: {}, targets: [target], link: {}, backfill: async () => null,
     request: async (configured, request) => {
       assert.equal(configured, target)
@@ -102,6 +102,7 @@ test('a short confirmed native answer remains exact without summary, projection,
  assert.equal(restored.snapshot().messages.length,1);assert.equal(calls,0);assert.equal(projections,0)
  const heldFile=join(directory,'held.json')
  await writeFile(heldFile,JSON.stringify({version:1,seen:[],attempted:[{key:source.key,revision:source.revision,updatedAt:source.updatedAt}],messages:[],cursor:null,sweep:[],present:[]}),{mode:0o600})
+ protectProactivePath(heldFile)
  const held=new RemoteConversation({...options,file:heldFile});await held.drain()
  assert.equal(held.snapshot().messages.length,0,'previously held turns are not replayed after the policy update')
  assert.equal(calls,0)
@@ -228,7 +229,7 @@ test('native completion hints publish two answers from one session while an unre
 })
 
 test('a completion hint reads only the current turn of its configured Gateway session',async t=>{
- const source=nativeLiteral(),target={id:'mac',endpointKind:'agent_gateway',roots:['/synthetic']}
+ const source=nativeLiteral(),target={id:'mac',endpointKind:'agent_gateway',host:'synthetic-mac',roots:['/synthetic']}
  const hint={target:target.id,project:source.project,taskId:source.taskId,lastTurnId:source.lastTurnId,outcome:'finished'}
  const task={taskId:source.taskId,project:source.project,agent:source.agent,lastTurnId:source.lastTurnId,
   currentTurnId:null,state:'settled',turnOutcome:'finished'}
@@ -305,6 +306,7 @@ test('a held complete native result publishes its full OpenUI text before layout
   const completion = createHash('sha256').update(JSON.stringify([source.key, lastTurnId, hint.outcome])).digest('hex')
   const file = join(directory, 'state.json')
   await writeFile(file, JSON.stringify({version:1,seen:[],attempted:[{key:source.key,revision:source.revision,updatedAt:1,completion}],messages:[],cursor:null}), {mode:0o600})
+  protectProactivePath(file)
   const options = { file, read: async () => ({ok:true,records:[source],total:1}), readCompletion: async () => source,
     synthesize: async () => assert.fail('a complete Gateway answer does not need a summary'), publish: () => {},
     projectPresentation: async original => { assert.equal(original, source.conclusion); throw Error('Layout unavailable') } }
@@ -330,6 +332,7 @@ test('an exact completion at capacity is published once without evicting current
   presentation:'assistant_update',verification:'reported_unverified',synthesisVerification:'passed'}))
  const seen=prior.map(({key,revision,updatedAt})=>({key,revision,updatedAt}))
  await writeFile(file,JSON.stringify({version:1,seen,attempted:[],messages,cursor:null,sweep:[],present:prior.map(source=>source.key),inventoryComplete:true}),{mode:0o600})
+ protectProactivePath(file)
  const source=nativeLiteral()
  const next={...source,revision:'d'.repeat(64),eventId:'second-result',lastTurnId:'abcdefab-1234-4123-8123-123456789abd',updatedAt:2,conclusion:'Second native result'}
  const options={file,readCompletion:async ({lastTurnId})=>lastTurnId===source.lastTurnId?source:next,publish:()=>{}}
@@ -363,7 +366,7 @@ test('a queued Pi message can finish its original turn without claiming a separa
   const answer = { kind: 'assistant', eventId: 'combined', text: 'Combined result', stopReason: 'stop' }
   let events = [owner, input, answer]
   const reader = await createRemoteAgentReader({ env: {}, link: {}, backfill: async () => null,
-    targets: [{ id: target, endpointKind: 'agent_gateway', roots: ['/synthetic'] }],
+    targets: [{ id: target, endpointKind: 'agent_gateway', host: 'synthetic-mac', roots: ['/synthetic'] }],
     request: async (_, request) => ({ endpointKind: 'agent_gateway', ...(request.command === 'status'
       ? { task } : { history: { events: [{ events }] } }) }) })
   t.after(() => reader.close())
@@ -380,7 +383,7 @@ test('a known gateway reply reads only its exact completed native turn', async t
  const {createRemoteAgentReader}=await import('../src/remote-pi-reader.mjs')
  const id='12345678-1234-4123-8123-123456789abc',mutationId='abcdefab-1234-4123-8123-123456789abc'
  const source={...row('source'),sessionId:id},receipt={accepted:true,delivery:'ran',mutationId}
- const target={id:'mac',endpointKind:'agent_gateway',roots:['/synthetic'],reportMachines:['synthetic-mac']}
+ const target={id:'mac',endpointKind:'agent_gateway',host:'synthetic-mac',roots:['/synthetic'],reportMachines:['synthetic-mac']}
  let status={endpointKind:'agent_gateway',task:{taskId:id,project:source.project,state:'settled',lastTurnId:mutationId,currentTurnId:null,turnOutcome:'finished'}}
  let events=[{kind:'assistant',text:'An old answer',stopReason:'stop'}, {kind:'user',eventId:mutationId,delivery:'accepted'}, {kind:'assistant',text:'原会话的结果',stopReason:'stop'}]
  const calls=[]
@@ -490,7 +493,7 @@ test('a gateway report reads native history through the same configured shared c
  const {createRemoteAgentReader}=await import('../src/remote-pi-reader.mjs')
  const source={...row('source'),sessionId:'12345678-1234-4123-8123-123456789abc',agent:'codex',gateway:true}
  const calls=[]
- const reader=await createRemoteAgentReader({env:{},targets:[{id:'mac',endpointKind:'agent_gateway',roots:['/synthetic'],reportMachines:['synthetic-mac']}],
+ const reader=await createRemoteAgentReader({env:{},targets:[{id:'mac',endpointKind:'agent_gateway',host:'synthetic-mac',roots:['/synthetic'],reportMachines:['synthetic-mac']}],
   link:{conclusions:async()=>({ok:true,records:[source],total:1})},backfill:async()=>{throw Error('Legacy Pi collector must not run')},
   request:async(_target,request)=>{calls.push(request);return{endpointKind:'agent_gateway',history:{events:[{position:1,events:[{kind:'assistant',text:'Shared native conclusion',eventId:'native-conclusion',stopReason:'stop'}]}],truncated:false}}}})
  try{const result=await reader.read();assert.equal(result.records[0].conclusion,'Shared native conclusion');assert.equal(result.records[0].backend,'configured_gateway_tail');assert.deepEqual(calls,['status','history'].map(command=>({command,project:source.project,taskId:source.sessionId})))}finally{await reader.close()}
@@ -501,7 +504,7 @@ test('gateway reports and inventory share one exact native completion without st
  const directory=await realpath(await mkdtemp(join(tmpdir(),'odk-gateway-single-completion-')));protectProactivePath(directory);t.after(()=>rm(directory,{recursive:true,force:true}))
  const id='12345678-1234-4123-8123-123456789abc',turn='abcdefab-1234-4123-8123-123456789abc'
  const source={...row('reported-source'),sessionId:id,gateway:true,agent:'opencode',eventId:'native-result'}
- const target={id:'mac',endpointKind:'agent_gateway',roots:['/synthetic'],reportMachines:['synthetic-mac']}
+ const target={id:'mac',endpointKind:'agent_gateway',host:'synthetic-mac',roots:['/synthetic'],reportMachines:['synthetic-mac']}
  const targets=[target]
  const task={taskId:id,project:source.project,state:'settled',currentTurnId:null,lastTurnId:turn,turnOutcome:'finished',revision:'a'.repeat(64),response:source.conclusion,updatedAt:new Date().toISOString()}
  let events=[{kind:'user',eventId:turn,delivery:'accepted'},{kind:'assistant',eventId:source.eventId,text:source.conclusion,stopReason:'stop'}],mode='valid',calls=0
@@ -565,6 +568,7 @@ test('persisted Pi identities remove a retained duplicate without dropping anoth
   }))
   await writeFile(file, JSON.stringify({ version: 1, seen: [original, legacy].map(source => ({ key: source.key, revision: source.revision, updatedAt: source.updatedAt })),
     attempted: [], messages: retained, cursor: null }), { mode: 0o600 })
+  protectProactivePath(file)
   let record = { ...original, piHistory: { sourceKey: original.key, reportKeys: [legacyKey], events: [[original.eventId, legacy.eventId]] } }
   const options = { file, read: async () => ({ ok: true, records: [], total: 0, nextCursor: null }),
     readPiHistory: async source => { assert.equal(source.key,original.key);return record },
@@ -593,7 +597,7 @@ test('a bound legacy Pi report adopts the Gateway turn only with the original pe
   const record = { ...nativeLiteral(), agent: 'pi', eventId: 'gateway-assistant' }
   const key = createHash('sha256').update(JSON.stringify(['synthetic-mac', nativeSessionId])).digest('hex')
   const source = { ...row(key), project: record.project, sessionId: nativeSessionId, eventId: 'persisted-pi-answer' }
-  const target = { id: 'mac', endpointKind: 'agent_gateway', roots: ['/synthetic'], reportMachines: [source.machine] }
+  const target = { id: 'mac', endpointKind: 'agent_gateway', host: 'synthetic-mac', roots: ['/synthetic'], reportMachines: [source.machine] }
   const task = { ...record, state: 'settled', nativeSessionId, revision: record.taskRevision }
   let report = source
   const reader = await createRemoteAgentReader({ env: {}, targets: [target],
@@ -956,7 +960,7 @@ test('malformed or wrong-identity task status cannot erase sibling reports or re
   if(index===2)throw Error('synthetic unreachable source')
   return {task:{...tasks[index],response:'Reported total: 6',state:'settled'}}
  }
- const reader=await createRemotePiReader({targets:[{id:'cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request})
+ const reader=await createRemotePiReader({targets:[{id:'cm5',host:'synthetic-cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request})
  const page=await reader.read('hosted:0')
  assert.equal(page.records.length,4);assert.deepEqual(page.records.map(r=>r.availability),['unavailable','unavailable','unavailable','live'])
  assert.equal(page.records[1].sessionId,tasks[1].taskId);assert.equal(page.records[1].conclusion,'');assert.equal(page.records[3].conclusion,'Reported total: 6')
@@ -968,7 +972,7 @@ test('a remote follow-up uses the exact persisted control identity and refuses r
  const task={taskId:'00000000-0000-0000-0000-000000000001',project:'/synthetic/project',response:'Reported result',state:'settled',revision:'c'.repeat(64)}
  const sent=[]
  const request=async(target,params)=>{sent.push({target:target.id,...params});return params.command==='list'?{tasks:[task],endpointKind:'hosted'}:params.command==='status'?{task}:{accepted:true,task}}
- const reader=await createRemotePiReader({targets:[{id:'cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request})
+ const reader=await createRemotePiReader({targets:[{id:'cm5',host:'synthetic-cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request})
  const source=(await reader.read('hosted:0')).records[0]
  await reader.followup(source,{sourceRevision:source.revision,prompt:'Owner follow-up'})
  assert.deepEqual(sent.at(-1),{target:'cm5',command:'prompt',project:task.project,taskId:task.taskId,prompt:'Owner follow-up',expectedRevision:task.revision})
@@ -1342,7 +1346,7 @@ test('legacy configured completions migrate silently before reader schema change
   const task={taskId:'00000000-0000-0000-0000-000000000001',project:'/synthetic/project',updatedAt:'2026-10-17T00:00:00.000Z',state:'settled',currentTurnId:null,lastTurnId:'00000000-0000-0000-0000-000000000002',turnOutcome:'finished',revision:'a'.repeat(64),response:'Result total: 6'}
   if(mode==='held-failed'||mode==='held-cancelled'){task.turnOutcome=mode.slice(5);task.state=task.turnOutcome}
   let unavailable=false
-  const reader=await createRemotePiReader({targets:[{id:'cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request:async(_target,p)=>{if(p.command==='status'&&unavailable)throw Error('synthetic unavailable');return p.command==='list'?{tasks:[task],endpointKind:'hosted'}:{task}}});t.after(()=>reader.close())
+  const reader=await createRemotePiReader({targets:[{id:'cm5',host:'synthetic-cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request:async(_target,p)=>{if(p.command==='status'&&unavailable)throw Error('synthetic unavailable');return p.command==='list'?{tasks:[task],endpointKind:'hosted'}:{task}}});t.after(()=>reader.close())
   let current=(await reader.read('hosted:0')).records[0]
   const {revision,lastTurnId,turnOutcome,...oldBase}=current
   if(task.turnOutcome!=='finished')oldBase.conclusionOutcome='unknown'
@@ -1458,7 +1462,7 @@ test('a report reply resolves its exact project without unrelated inventory and 
  let tasks=[task],incomplete=false,statusChanged=false,hostDenied=false;const sent=[]
  const request=async(target,params)=>{sent.push({target:target.id,...params});if(hostDenied)throw Error('Host refused project');if(params.command==='list'&&params.project!==task.project)return {tasks:[],incomplete:true};return params.command==='list'?{tasks,incomplete,endpointKind:statusChanged?'hosted':'current_session'}:params.command==='status'?{task:statusChanged?{...task,revision:'invalid'}:task}:{accepted:true,delivery:'ran',mutationId:'00000000-0000-0000-0000-000000000002',task}}
  const report={...row('source'),sessionId:task.taskId,project:task.project}
- const targets=[{id:'mac',roots:['/synthetic','/synthetic/overlap'],reportMachines:['synthetic-mac']}]
+ const targets=[{id:'mac',host:'synthetic-mac',roots:['/synthetic','/synthetic/overlap'],reportMachines:['synthetic-mac']}]
  const reader=await createRemotePiReader({targets,link:{stop:async()=>{},conclusions:async()=>({ok:true,records:[report],nextCursor:null})},backfill:async()=>null,request})
  const source=(await reader.read()).records[0]
  const params={sourceRevision:source.revision,prompt:'Use adb to input 安卓'}
@@ -1494,7 +1498,7 @@ test('a historical native reply uses fresh session status rather than the list s
  const {createRemotePiReader}=await import('../src/remote-pi-reader.mjs')
  const task={taskId:'00000000-0000-0000-0000-000000000001',project:'/synthetic/project',state:'settled',lifecycle:'live'}
  let fresh={...task,response:'A new result arrived',updatedAt:'2026-10-19T00:00:00Z'},endpointKind='current_session',statusEndpoint=undefined,prompts=0
- const target={id:'mac',roots:['/synthetic'],reportMachines:['synthetic-mac']}
+ const target={id:'mac',host:'synthetic-mac',roots:['/synthetic'],reportMachines:['synthetic-mac']}
  const reader=await createRemotePiReader({targets:[target],link:{stop:async()=>{}},backfill:async()=>null,request:async(_target,params)=>{
    if(params.command==='list')return {tasks:[task],endpointKind}
    if(params.command==='status')return {task:fresh,endpointKind:statusEndpoint}
@@ -1571,7 +1575,7 @@ test('explicit reply accepts legal live terminal projections without admitting u
  const {createRemotePiReader}=await import('../src/remote-pi-reader.mjs')
  const task={taskId:'00000000-0000-0000-0000-000000000001',project:'/synthetic',state:'finished',lifecycle:'live',revision:'c'.repeat(64),updatedAt:'2026-10-18T00:00:00Z',response:'Result'}
  let prompts=0
- const reader=await createRemotePiReader({targets:[{id:'cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request:async(_target,p)=>p.command==='list'?{tasks:[task],endpointKind:'hosted'}:p.command==='status'?{task}:(prompts++,{accepted:true,task})})
+ const reader=await createRemotePiReader({targets:[{id:'cm5',host:'synthetic-cm5',roots:['/synthetic']}],link:{stop:async()=>{}},backfill:async()=>null,request:async(_target,p)=>p.command==='list'?{tasks:[task],endpointKind:'hosted'}:p.command==='status'?{task}:(prompts++,{accepted:true,task})})
  try {
   for(const state of ['finished','failed','cancelled']) {
    task.state=state;const source=(await reader.read('hosted:0')).records[0]
@@ -1681,7 +1685,7 @@ async function unknownReplyContinuation(t,{configured=false,realReport=false,clo
  if(configured) {
   const {createRemotePiReader}=await import('../src/remote-pi-reader.mjs')
   task={taskId:'00000000-0000-0000-0000-000000000001',project:'/synthetic/project',lifecycle:'live',state:'finished',revision:'a'.repeat(64),response:'Computed total: 6',updatedAt:new Date(Date.now()+clockOffset).toISOString(),currentTurnId:null,lastTurnId:'00000000-0000-0000-0000-000000000002',turnOutcome:'finished'}
-  reader=await createRemotePiReader({targets:[{id:'mac',roots:['/synthetic']}],link:{conclusions:async()=>({ok:true,records:[],total:0}),stop:async()=>{}},backfill:async()=>null,request:async(_target,params)=>{
+  reader=await createRemotePiReader({targets:[{id:'mac',host:'synthetic-mac',roots:['/synthetic']}],link:{conclusions:async()=>({ok:true,records:[],total:0}),stop:async()=>{}},backfill:async()=>null,request:async(_target,params)=>{
    if(params.command==='list')return {tasks:[task],endpointKind:'hosted'}
    if(params.command==='status')return {task}
    throw Error('Unexpected task mutation in reader fixture')
@@ -2128,7 +2132,7 @@ test('a fetched history supersedes a cached report even if its tail has no compl
 test('native retry evidence excludes earlier drafts for both completion and reply reconciliation', async t => {
   const source = { ...nativeLiteral(), agent: 'pi' }
   const { project, taskId, lastTurnId } = source
-  const target = { id: 'mac', endpointKind: 'agent_gateway', roots: ['/synthetic'] }
+  const target = { id: 'mac', endpointKind: 'agent_gateway', host: 'synthetic-mac', roots: ['/synthetic'] }
   const task = { project, taskId, lastTurnId, agent: 'pi', currentTurnId: null, state: 'settled', turnOutcome: 'finished' }
   const hint = { target: target.id, project, taskId, lastTurnId, outcome: 'finished' }
   const receipt = { mutationId: lastTurnId, accepted: true, delivery: 'ran' }

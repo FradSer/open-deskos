@@ -39,6 +39,26 @@ def test_negotiated_request_returns_actual_owned_composition():
     assert peer._failures == 0
 
 
+def test_partial_reply_does_not_corrupt_the_ack_after_reconnect():
+    import socket
+    peer = link()
+    ack = poller.frame({"v": 1, "type": "ack", "ok": True, "capabilities": ["runtime_diagnosis"]})
+    old, first = socket.socketpair()
+    with old, first:
+        peer.conn = old
+        first.sendall(ack[:9])
+        first.shutdown(socket.SHUT_WR)
+        assert not peer._read_replies()
+        assert peer.conn is None
+
+    new, second = socket.socketpair()
+    with new, second:
+        peer.connector = lambda _: new
+        second.sendall(ack)
+        assert peer.send({"v": 1, "type": "auth-required", "service": peer.service})
+        assert peer._runtime_negotiated
+
+
 def test_invalid_requests_and_closed_negotiation_do_not_publish():
     peer = link()
     peer._state_reply(b'{"v":1,"type":"ack","ok":true,"capabilities":["runtime_diagnosis"]}')
@@ -68,7 +88,7 @@ def test_default_poll_loop_wait_uses_the_owned_publisher(monkeypatch):
         waits.append(seconds)
         raise KeyboardInterrupt()
     monkeypatch.setattr(poller.LinkSet, "wait", wait)
-    runtime = poller.create_poller({"FUTU_INTERVAL": "23", "ODK_FUTU_SOCKET": "/tmp/odk-fixture-unbound.sock"})
+    runtime = poller.create_poller({"ODK_FUTU_CONTROL": "", "FUTU_INTERVAL": "23", "ODK_FUTU_SOCKET": "/tmp/odk-fixture-unbound.sock"})
     runtime.run()
     assert waits == [0.05]
     assert all(item["state"] == "stopped" for item in runtime.catalog())

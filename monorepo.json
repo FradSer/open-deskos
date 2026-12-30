@@ -424,6 +424,17 @@
       "kind": "peripheral",
       "owner": "hw",
       "commands": {
+        "test": {
+          "argv": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests"
+          ],
+          "mode": "check"
+        },
         "build": {
           "argv": [
             "idf.py",

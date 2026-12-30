@@ -231,10 +231,11 @@ Feature: Open DeskOS Data is read through the plugin system
     And unavailable or expired readings contain no previous private value
     And malformed publications do not replace accepted values
 
-  Scenario: Mixed-currency holdings withhold an unconverted aggregate percentage
-    Given the Futu reading includes unconverted USD and HKD positions
+  Scenario: Mixed-currency holdings withhold unconverted totals
+    Given an earlier Futu poller adds unconverted USD and HKD positions
     When the Agent reads it or Overview selects its facts
-    Then the aggregate percentage is unavailable
+    Then the portfolio percentage, market value, profit and daily profit are unavailable
+    And the Agent retains the cash balance and daily profit by currency
     And the display retains each position currency and daily percentage
 
   Scenario: Generated portfolio publications cannot disclose financial figures

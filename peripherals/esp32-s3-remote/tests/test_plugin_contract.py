@@ -5,6 +5,18 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+CJSON = ROOT.parents[1] / 'research/esp32-p4-c6-deskos/firmware/tests/host/vendor/cjson'
+
+
+def build_radio_fixture(tmp_path: Path, name: str, *sources: Path):
+    compiler = [shutil.which('cc'), '-std=c11', '-fsanitize=address,undefined', '-I', str(CJSON)]
+    vendor = tmp_path / 'cjson.o'
+    binary = tmp_path / name
+    # Keep third-party SDK deprecations outside project warning policy.
+    subprocess.run([*compiler, '-Wno-deprecated-declarations', '-c', str(CJSON / 'cJSON.c'), '-o', str(vendor)], check=True)
+    subprocess.run([*compiler, '-Wall', '-Wextra', '-Werror', '-I', str(tmp_path), '-I', str(ROOT / 'main'),
+                    *map(str, sources), str(vendor), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
 
 
 def test_actual_serial_and_surface_consume_selected_buffers(tmp_path: Path) -> None:
@@ -90,7 +102,6 @@ def test_actual_send_consumes_offline_gestures_and_escapes_action_ids(tmp_path: 
     source = (ROOT / 'main/remote_control.c').read_text()
     send = source[source.index('static bool send_touchpad_input('):source.index('static void receive_state_records(')]
     poll = source[source.index('static void receive_state_records('):source.index('static void display_port_render(')]
-    cjson = ROOT.parents[1] / 'research/esp32-p4-c6-deskos/firmware/tests/host/vendor/cjson'
     unit = tmp_path / 'offline.c'
     unit.write_text('''
 #include <assert.h>
@@ -136,29 +147,15 @@ int main(void) {
     return 0;
 }
 ''')
-    binary = tmp_path / 'offline'
-    subprocess.run([shutil.which('cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                    '-I', str(cjson), '-I', str(ROOT / 'main'), str(unit),
-                    str(ROOT / 'main/touchpad_gesture.c'), str(cjson / 'cJSON.c'), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    build_radio_fixture(tmp_path, 'offline', unit, ROOT / 'main/touchpad_gesture.c')
 
 
 def test_actual_radio_lifecycle_requires_pairing_and_state_then_expires(tmp_path: Path):
-    cjson = ROOT.parents[1] / 'research/esp32-p4-c6-deskos/firmware/tests/host/vendor/cjson'
     (tmp_path / 'freertos').mkdir()
     fixture = (ROOT / 'tests/host/remote_radio_sdk_fixture.h').resolve()
     (tmp_path / 'fixture.h').write_text(f'#include "{fixture.as_posix()}"\n')
     for name in ('esp_err.h', 'esp_event.h', 'esp_netif.h', 'esp_now.h', 'esp_random.h',
                  'esp_timer.h', 'esp_wifi.h', 'nvs.h', 'nvs_flash.h', 'freertos/FreeRTOS.h', 'freertos/queue.h'):
         (tmp_path / name).write_text('#include "fixture.h"\n')
-    binary = tmp_path / 'radio'
-    vendor = tmp_path / 'cjson.o'
-    # Keep third-party SDK deprecations outside project warning policy.
-    subprocess.run([shutil.which('cc'), '-std=c11', '-fsanitize=address,undefined',
-                    '-Wno-deprecated-declarations', '-I', str(cjson), '-c', str(cjson / 'cJSON.c'), '-o', str(vendor)], check=True)
-    subprocess.run([shutil.which('cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                    '-fsanitize=address,undefined', '-I', str(tmp_path), '-I', str(ROOT / 'main'), '-I', str(cjson),
-                    str(ROOT / 'tests/host/remote_radio_lifecycle_test.c'), str(ROOT / 'main/remote_radio.c'),
-                    str(ROOT / 'main/remote_radio_frame.c'), str(ROOT / 'main/remote_state_frame.c'),
-                    str(vendor), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    build_radio_fixture(tmp_path, 'radio', ROOT / 'tests/host/remote_radio_lifecycle_test.c',
+                        ROOT / 'main/remote_radio.c', ROOT / 'main/remote_radio_frame.c', ROOT / 'main/remote_state_frame.c')

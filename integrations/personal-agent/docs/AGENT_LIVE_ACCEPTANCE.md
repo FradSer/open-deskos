@@ -23,8 +23,10 @@ They do not activate the Shell or capture microphone or camera data.
 
 Append case names to select specific resident or delegation checks.
 The speech case uses macOS `say` and `afconvert` to make a test recording.
-For local transcription, set `ODK_PERSONAL_AGENT_STT_URL` to a device-local endpoint.
-The test uses Aliyun when you omit the URL.
+For local transcription, set `ODK_STT_PORT` to the bridge port.
+An explicit device-local `ODK_PERSONAL_AGENT_STT_URL` overrides a valid port.
+An invalid port stops the voice check before transcription.
+The test uses Aliyun only when you omit both settings.
 Set `ODK_PERSONAL_AGENT_STT_MODEL` if the endpoint needs a model name other than `whisper-1`.
 The browser case uses an isolated command fixture.
 It checks exact random values from the page and the button label.
@@ -84,13 +86,21 @@ The default `core` mode covers six scenarios:
 5. Restart the resident and check the saved identity, current result, completion, and a new full-entry experience read.
 6. Execute a separate temporary child and check its result and completion.
 
+Each installation and the saved identity need both a host check and a passing independent completion check.
+The completion check must cite a successful change or a readback of the current ID and revision.
+Quote the item ID or at least the first 12 characters of its revision.
+A shared or ambiguous phrase cannot identify an entry.
+A candidate inspection or an admission alone cannot confirm the change.
+The runner stops if the model cannot verify the result, even when the host finds the installed item.
 The report connector does not create automatic experience.
 The runner adds a known synthetic experience entry before the restart.
 The report identifies that entry as a host fixture.
-The read after restart proves retrieval of that fixture.
+The restarted child must read the full entry with the same ID and procedure.
 Child acceptance binds the task handle, turn, identity, and identity revision before grading.
 The child and parent must each return the expected result and pass separate completion checks.
 The parent must cite the verified child response.
+The receipt must match the admitted task, turn, identity, and full response.
+A temporary assignment must leave the saved identities unchanged.
 Saved-child activity must carry the expected avatar metadata.
 Rendered avatar acceptance remains separate.
 
@@ -110,11 +120,24 @@ Use `--max-requests=N` to select an explicit allowance from 1 to 256 shared requ
 The operator must also retain any authorized aggregate limit across attempts.
 The transport counts HTTP requests before dispatch.
 It refuses redirects and disables SDK request retries.
-By default, each generation request permits at most 2048 output tokens.
+By default, each generation request specifies a maximum of 2048 output tokens.
 Use `--max-output-tokens=N` to select an explicit limit from 1 to 16384 tokens.
 The configured model can reduce this limit.
-The limit includes reasoning tokens.
-The transport checks the final HTTP payload and refuses larger sampling overrides before dispatch.
+The transport requires one output limit in the final HTTP payload.
+It rejects a larger sampling override before dispatch.
+The provider can report more tokens than requested, including reasoning.
+Do not use the requested limit as a cost estimate.
+For a cold-start comparison, keep the model, API, thinking level and limits unchanged.
+Keep the same output format for each comparison.
+To request strict JSON Schema, set `ODK_PI_JSON_SCHEMA_MODEL` to the full `provider/model` name.
+Use this option only if the selected `openai-completions` or `openai-responses` endpoint supports it.
+Only completion checks use the schema in the delivery core.
+The tool selector always uses the Alma prompt and the native Pi request.
+The live report records `calls[].jsonSchema` for those requests.
+The host still validates the returned data and each citation.
+The default setting uses the provider's native format.
+Use a new output directory for each attempt.
+Record retries separately, including attempts that fail before the first response.
 Tool selection has a 25000-millisecond deadline by default.
 Set `ODK_TOOL_ANALYSIS_TIMEOUT_MS` to an integer from 1000 through 180000 for a different provider deadline.
 The turn budget increases by the same amount for deadlines above 25000 milliseconds.
@@ -152,9 +175,19 @@ Credentials and provider responses do not enter host logs or evidence.
 The report retains request counts, token counts, stage outcomes, scores, and source fingerprints.
 Pi reports uncached input, cache reads, and cache writes separately.
 The report includes `promptTokens` only when Pi supplies all three counts.
-It retains reported reasoning counts and counts generation calls that reach the output limit.
-Missing reasoning counts remain unknown.
+Each generation call records the limit field, its value, and the recognized reasoning effort from the request.
+`outputLimitExceededCalls` counts reported output totals above the requested limit.
+`truncatedGenerationCalls` counts calls with a length stop.
+These counts can differ.
+Pi can report zero when the provider omits the reasoning count.
+The report calculates `nonReasoningTokens` only if the reasoning count is positive and does not exceed the output count.
+This difference can include tool calls and formatting tokens.
+`headersMs` measures the time to response headers.
+Generation `elapsedMs` includes the stream when Pi returns a result.
+`phaseDurationsMs` measures elapsed time for each phase, including setup and cleanup.
 Plugin diagnostics retain bounded statuses, receipt-match facts, and counts without generated explanations or receipt text.
+Each completion check identifies its generation request by number, starting at one.
+The request records whether the host supplied a format correction and whether Pi returned visible text.
 Fixed host validation categories identify rejected structure, scope, citations, and lesson text.
 Report grading identifies missing, multiple, invalid, or valid result markers without retaining answer text.
 Tool diagnostics retain fixed capability identities and failure categories without source, arguments, or error text.

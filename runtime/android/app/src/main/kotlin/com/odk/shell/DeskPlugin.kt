@@ -10,17 +10,27 @@ import dev.mygo.PluginReply
 import org.json.JSONObject
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** One foreground link. All state except the blocking submit runs on the Android UI thread. */
+/** The Android UI thread owns the foreground link and its replies. */
 internal class DeskPlugin(
     private val open: ((JSONObject, Boolean) -> Unit) -> AgentLink?,
+    private val networkAllowed: () -> Boolean,
+    private val requestNetwork: (() -> Unit) -> Unit,
     private val publish: (JSONObject) -> Unit,
     private val settings: () -> Boolean,
     private val post: (() -> Unit) -> Unit,
     private val worker: Executor = Executors.newSingleThreadExecutor(),
 ) : MyGoPlugin {
-    @Volatile private var link: AgentLink? = null
-    private var pending: PluginReply? = null
+    private class Pending(val reply: PluginReply) {
+        // Either stop cancels the queued turn or the worker takes it for submission.
+        private val queued = AtomicBoolean(true)
+        fun take() = queued.getAndSet(false)
+    }
+
+    private var link: AgentLink? = null
+    private var requesting = false
+    private var pending: Pending? = null
     private var epoch = 0L
     private var revision = 1L
     private var home = false
@@ -28,27 +38,45 @@ internal class DeskPlugin(
     private var frame = unavailable()
 
     fun start() {
-        if (link != null) return
+        val allowed = networkAllowed()
+        if (link != null) {
+            if (allowed) return
+            stop()
+        }
+        requesting = false
         val owner = ++epoch
-        link = open { value, dev ->
+        val candidate = open { value, dev ->
             post {
-                if (owner == epoch) {
+                if (owner == epoch && link != null) {
                     frame = value
                     development = dev
                     changed()
                 }
             }
         }
-        link?.start()
+        // Reading the configuration is local. Only start() opens a socket.
+        val needsNetwork = candidate != null && !allowed
+        if (needsNetwork != frame.optBoolean("needsLocalNetwork")) {
+            frame = unavailable()
+            if (needsNetwork) frame.put("needsLocalNetwork", true)
+            changed()
+        }
+        if (allowed) {
+            link = candidate
+            link?.start()
+        }
     }
 
     fun stop() {
         ++epoch
+        requesting = false
+        val request = pending
+        pending = null
+        val cancelled = request?.take() == true
         val previous = link
         link = null
         previous?.stop()
-        pending?.success(outcome(false, uncertain = true))
-        pending = null
+        request?.reply?.success(outcome(false, uncertain = !cancelled))
         development = false
         frame = unavailable()
         changed()
@@ -82,6 +110,16 @@ internal class DeskPlugin(
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         when {
             method == "status" && args.length() == 0 -> reply.success(snapshot())
+            method == "requestNetwork" && args.length() == 0 && link == null && frame.optBoolean("needsLocalNetwork") -> {
+                if (!requesting) {
+                    requesting = true
+                    val owner = epoch
+                    requestNetwork {
+                        if (owner == epoch) start()
+                    }
+                }
+                reply.success(snapshot())
+            }
             method == "homeSettings" && args.length() == 0 && home -> {
                 if (settings()) reply.success(JSONObject())
                 else reply.failure(PluginFailure("Unavailable"))
@@ -104,16 +142,17 @@ internal class DeskPlugin(
             reply.success(outcome(false))
             return
         }
-        pending = reply
+        val request = Pending(reply)
+        pending = request
         worker.execute {
-            if (link !== owner) return@execute
+            if (!request.take()) return@execute
             val result = try {
                 owner.submit(text, ref)
             } catch (_: Exception) {
                 SubmitOutcome(false, null, uncertain = true)
             }
             post {
-                if (pending === reply) {
+                if (pending === request) {
                     pending = null
                     reply.success(outcome(result.accepted, result.uncertain))
                 }

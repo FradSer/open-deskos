@@ -233,11 +233,14 @@ func (a *Screen) compactLink() bool {
 
 func (a *Screen) compactHeader() {
 	ui.Text(func() string {
+		if notice := a.notice.Get(); notice != "" {
+			return notice
+		}
 		title := a.name.Get()
 		if reply := a.reply.Get(); reply != nil {
 			title = "Reply to " + reply.title.Get()
 		}
-		if status := first(a.notice.Get(), a.caption()); status != "" {
+		if status := a.caption(); status != "" {
 			return title + " · " + status
 		}
 		return title

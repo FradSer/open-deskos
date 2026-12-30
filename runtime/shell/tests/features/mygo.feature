@@ -174,6 +174,12 @@ Feature: One native Display Shell on each host
     Then the service has a private temporary home without host credentials
     And shutdown removes its temporary files
 
+  Scenario: Smoke rejects an incomplete Shell package
+    Given the package catalog cannot read the desktop layout
+    When the native smoke check starts the local service
+    Then the service exits with an error before it sends ready
+    And the window cannot report ODK_SHELL_SMOKE_OK
+
   Scenario: A provider publishes an update during a read
     Given an active desk with live sources
     When a service sends a display update while the first read is pending
@@ -210,6 +216,21 @@ Feature: One native Display Shell on each host
     When more frames arrive before the capture finishes
     Then the Shell captures a single frame
     And a capture that misses the deadline cannot report success
+
+  Scenario: Capture the first complete offline smoke frame
+    Given the isolated service has returned the Shell configuration
+    When the first readings and the Personal Agent status arrive in any order
+    Then the smoke check waits for the first result from each requested source
+    And an unavailable reading or a failed request counts as a result
+    And a later refresh does not delay or repeat the capture
+    And a disconnect cancels a pending capture
+    And the normal desktop can show loading states while requests are pending
+
+  Scenario: The first Personal Agent status request fails
+    Given the Shell has requested the initial Personal Agent status
+    When the request fails or returns no state
+    Then the first smoke frame shows the Personal Agent as unavailable
+    But a newer status update takes priority over the failed request
 
   Scenario: Native palettes are data
     Given a signed selection for a custom appearance

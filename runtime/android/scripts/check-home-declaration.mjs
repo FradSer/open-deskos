@@ -20,6 +20,9 @@ export function checkPackage({ manifest, badging, xml, entries }) {
   assert.equal(manifest.match(/"android\.intent\.category\.HOME"/g)?.length, 1, 'expected one HOME declaration')
   assert.ok(resolves('HOME', 'DEFAULT') && resolves('LAUNCHER'), 'missing default HOME or LAUNCHER intent')
   assert.ok(badging.includes(`package: name='${id}'`), 'unexpected APK application ID')
+  assert.ok(badging.includes("targetSdkVersion:'37'"), 'unexpected Android target SDK')
+  assert.ok(badging.includes("uses-permission: name='android.permission.ACCESS_LOCAL_NETWORK'"),
+    'missing Android local network permission')
   // aapt badging omits activity aliases. Read the binary manifest to verify the exported entry.
   const packaged = xml.match(/^( +)E: activity-alias\b[\s\S]*?(?=^\1E: |(?![\s\S]))/m)?.[0] || ''
   assert.ok(packaged.includes(`="${component}"`) && packaged.includes('="dev.mygo.MyGoActivity"') &&

@@ -26,6 +26,18 @@ test('personal resource context excludes inherited coding instructions', async t
   assert.deepEqual(loader.getAgentsFiles().agentsFiles, [])
   assert.deepEqual(loader.getSkills().skills, [])
   assert.equal(loader.getSystemPrompt(), personalInstructions)
+  assert.match(loader.getSystemPrompt(), /When asked for your name, use "Open DeskOS Personal Agent"/)
+  assert.match(loader.getSystemPrompt(), /without introducing yourself/)
+  const child = await createResourceLoader(dir, dir, {
+    profile: 'personal', skillPaths: [], childRole: 'Reporter', childIdentity: { id: 'news', name: 'Atlas' },
+  })
+  assert.match(child.getSystemPrompt(), /"name":"Atlas"/)
+  const temporary = await createResourceLoader(dir, dir, { profile: 'personal', skillPaths: [], childRole: 'Analyze the source.' })
+  for (const worker of [child, temporary]) {
+    assert.match(worker.getSystemPrompt(), /only the requested output/)
+    assert.match(worker.getSystemPrompt(), /do not echo the template/i)
+  }
+  assert.doesNotMatch(child.getSystemPrompt(), /When asked for your name/)
   assert.doesNotMatch(loader.getSystemPrompt(), /OLD_CODING_CONTEXT_MARKER/)
   assert.doesNotMatch(loader.getAppendSystemPrompt().join('\n'), /coding coordinator/)
 })

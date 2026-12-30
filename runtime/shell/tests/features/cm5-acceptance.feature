@@ -140,6 +140,14 @@ Feature: CM5 acceptance reports the active release and the configured session
     When I start the Shell or check the libraries
     Then the process uses the host libraries
 
+  Scenario: MyGo uses the host Mali driver inside a separate graphics runtime
+    Given the board has the pinned Mali driver
+    When the operator builds a private graphics runtime
+    Then the runtime includes the DRI2 client library and a Vulkan driver manifest
+    And the manifest selects the driver in the read-only host mount
+    And a missing or changed driver receives no manifest
+    And the build does not change the host driver or the active runtime
+
   Scenario: The selected graphics runtime is incomplete
     Given a broken graphics runtime link or a missing launcher
     When I start the Shell or check the libraries

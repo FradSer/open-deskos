@@ -52,8 +52,11 @@ export function parseToolAnalysisPayload(textCandidates) {
             try {
                 const parsed = JSON.parse(candidate);
                 if (!Array.isArray(parsed.tools)) continue;
+                // Only an explicitly empty list can establish an abstention.
+                const tools = parsed.tools.filter((tool) => typeof tool === 'string');
+                if (parsed.tools.length && !tools.length) continue;
                 return {
-                    tools: parsed.tools.filter((tool) => typeof tool === 'string'),
+                    tools,
                     reasoning: typeof parsed.reasoning === 'string' ? parsed.reasoning : undefined,
                 };
             } catch {

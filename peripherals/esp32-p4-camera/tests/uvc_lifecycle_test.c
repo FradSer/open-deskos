@@ -40,6 +40,7 @@ typedef StaticEventGroup_t *EventGroupHandle_t;
 #define V4L2_BUF_TYPE_VIDEO_CAPTURE 1
 #define V4L2_BUF_TYPE_VIDEO_OUTPUT 2
 #define V4L2_MEMORY_MMAP 1
+#define V4L2_MEMORY_USERPTR 2
 #define VIDIOC_STREAMON 1
 #define VIDIOC_STREAMOFF 2
 #define VIDIOC_DQBUF 3
@@ -48,13 +49,14 @@ typedef StaticEventGroup_t *EventGroupHandle_t;
 #define VIDIOC_P4_RECEIVER_FLAG 8
 #define V4L2_CID_JPEG_CLASS 6
 #define V4L2_CID_JPEG_COMPRESSION_QUALITY 7
-struct v4l2_buffer { int type, memory; unsigned index; };
+struct v4l2_buffer { int type, memory; unsigned index, bytesused, length; union { unsigned long userptr; } m; };
 struct v4l2_ext_control { int id, value; };
 struct v4l2_ext_controls { int ctrl_class, count; struct v4l2_ext_control *controls; };
 typedef void *i2c_master_bus_handle_t;
 /* GENERATED_PORTS */
-static bool sink_ok(void *context) { return true; }
-static bool sink_busy(void *context) { return false; }
+static bool disconnected, frame_pending, encoder_failed, encoder_holds_input, stop_in_encoder;
+static bool sink_ok(void *context) { return !disconnected; }
+static bool sink_busy(void *context) { return frame_pending; }
 static void *expected_sink_context;
 static unsigned transfers;
 static bool sink_transfer(void *context, uint8_t *frame, size_t length) {
@@ -65,7 +67,7 @@ const p4_usb_port_t *p4_usb_default_port(void) { return &default_usb; }
 /* GENERATED_CONTEXT */
 static uint8_t s_stage[256*1024];
 static uint8_t jpeg_data[2][16]={{0x42},{0x42}};
-static void recycle_jpeg_buffer(int index) { assert(index>=0 && index<2); }
+static unsigned recycled;
 static p4_uvc_ctx_t s_ctx = {.capture_fd=-1, .encoder_fd=-1};
 static StaticEventGroup_t s_exit_storage;
 static EventGroupHandle_t s_exit;
@@ -103,20 +105,40 @@ static int ioctl(int fd, unsigned long command, void *arg) {
     }
     if (command==VIDIOC_STREAMOFF) {
         ++streams_off;
-        if (fd==s_ctx.encoder_fd) jpeg_queue=0;
+        if (fd==s_ctx.encoder_fd) { jpeg_queue=0; encoder_holds_input=false; }
         if (*(int *)arg==V4L2_BUF_TYPE_VIDEO_CAPTURE) {
             if (fd==s_ctx.capture_fd) capture_queue=0;
             else jpeg_queue=0;
         }
     }
     if (command==VIDIOC_QBUF) {
+        struct v4l2_buffer *buffer=arg;
+        if (buffer->type==V4L2_BUF_TYPE_VIDEO_OUTPUT) {
+            assert(!encoder_holds_input && buffer->m.userptr==(unsigned long)s_ctx.capture_buffers[0]);
+            encoder_holds_input=true;
+            return 0;
+        }
+        if (fd==s_ctx.capture_fd) assert(!encoder_holds_input);
+        else ++recycled;
         ++queues;
         unsigned *queue=fd==s_ctx.capture_fd ? &capture_queue : &jpeg_queue;
         unsigned bit=1U << ((struct v4l2_buffer *)arg)->index;
         assert(!(*queue & bit)); *queue |= bit;
     }
     if (command==VIDIOC_DQBUF) {
-        ((struct v4l2_buffer *)arg)->index=0; capture_queue &= ~1U;
+        struct v4l2_buffer *buffer=arg;
+        if (buffer->type==V4L2_BUF_TYPE_VIDEO_OUTPUT) {
+            assert(encoder_holds_input);
+            encoder_holds_input=false;
+            return 0;
+        }
+        buffer->index=0; buffer->bytesused=8;
+        if (fd==s_ctx.capture_fd) capture_queue &= ~1U;
+        else {
+            if (stop_in_encoder) atomic_store(&s_ctx.running, false);
+            if (encoder_failed) return -1;
+            jpeg_queue &= ~1U;
+        }
     }
     return 0;
 }
@@ -133,16 +155,25 @@ static int open(const char *name, int flags) {
 }
 static esp_err_t negotiate_capture_format(void) { return ESP_OK; }
 static esp_err_t start_capture_buffers(void) { s_ctx.capture_buffers[0]=(uint8_t *)2; s_ctx.capture_buffers[1]=(uint8_t *)4; capture_queue=s_ctx.capture_queued=3; return ESP_OK; }
-static esp_err_t start_encoder_buffers(void) { s_ctx.jpeg_buffers[0]=jpeg_data[0]; s_ctx.jpeg_buffers[1]=jpeg_data[1]; jpeg_queue=s_ctx.jpeg_queued=3; return fail_buffer_setup ? ESP_FAIL : ESP_OK; }
-static esp_err_t encode_frame(const struct v4l2_buffer *captured, int *index, size_t *bytes) { *index=0; *bytes=8; return ESP_OK; }
-static void reset_pipeline(void) { assert(false); }
+static esp_err_t start_encoder_buffers(void) {
+    s_ctx.jpeg_buffers[0]=jpeg_data[0]; s_ctx.jpeg_buffers[1]=jpeg_data[1];
+    s_ctx.jpeg_lengths[0]=s_ctx.jpeg_lengths[1]=sizeof(jpeg_data[0]);
+    jpeg_queue=s_ctx.jpeg_queued=3;
+    return fail_buffer_setup ? ESP_FAIL : ESP_OK;
+}
 /* GENERATED_FUNCTIONS */
+static void simulate_jpeg(int index, size_t bytes) {
+    jpeg_queue &= ~(1U << index);
+    deliver_frame(index, bytes);
+}
 static void reset(void) {
     assert(!owns_resources());
     memset(&s_ctx, 0, sizeof(s_ctx)); atomic_init(&s_ctx.running, false);
+    atomic_init(&s_ctx.initialized, false);
     s_ctx.capture_fd=s_ctx.encoder_fd=-1;
     fail_ioctl_call=fail_unmap_call=fail_close_call=0; ioctl_calls=0;
     fail_task_create=fail_encoder_open=fail_buffer_setup=false;
+    disconnected=frame_pending=encoder_failed=encoder_holds_input=stop_in_encoder=false;
     expected_sink_context=NULL; expected_capture_name="capture"; expected_encoder_name="encoder";
 }
 int main(void) {
@@ -167,6 +198,58 @@ int main(void) {
         assert(setter_tail_pending);
     }
     assert(events_created==1 && deletes==3);
+    reset(); assert(p4_uvc_stream_init(0,0)==ESP_OK);
+    simulate_jpeg(0,8);
+    unsigned accepted=transfers, before_recycle=recycled;
+    jpeg_data[1][0]=0x23;
+    frame_pending=true;
+    simulate_jpeg(1,8);
+    assert(s_stage[0]==0x42 && transfers==accepted && recycled==before_recycle+1);
+    frame_pending=false; disconnected=true;
+    simulate_jpeg(1,8);
+    assert(s_stage[0]==0x42 && transfers==accepted && recycled==before_recycle+2);
+    disconnected=false;
+    simulate_jpeg(1,sizeof(jpeg_data[1])+1);
+    assert(s_stage[0]==0x42 && transfers==accepted && recycled==before_recycle+3);
+    jpeg_data[1][0]=0x42;
+    simulate_jpeg(1,8);
+    assert(transfers==accepted+1);
+    assert(p4_uvc_stream_deinit()==ESP_OK);
+    for (int failed=0; failed<2; ++failed) {
+        reset(); assert(p4_uvc_stream_init(0,0)==ESP_OK);
+        assert(p4_uvc_stream_start()==ESP_OK);
+        encoder_failed=true; fail_buffer_setup=failed;
+        s_ctx.fail_streak=P4_UVC_RESET_FAILS-1;
+        unsigned before_reset=queues;
+        created_worker(NULL);
+        assert(queues==before_reset);
+        if (failed) {
+            assert(!p4_uvc_stream_running() && !s_ctx.initialized);
+            assert(p4_uvc_stream_stop()==ESP_OK);
+            assert(p4_uvc_stream_start()==ESP_ERR_INVALID_STATE);
+        } else {
+            assert(s_ctx.stream_mask==7 && capture_queue==3);
+        }
+        assert(p4_uvc_stream_deinit()==ESP_OK && !owns_resources());
+    }
+    /* Fail encoder input dequeue, JPEG requeue and capture requeue in turn. */
+    for (int offset=4; offset<=6; ++offset) {
+        reset(); assert(p4_uvc_stream_init(0,0)==ESP_OK);
+        assert(p4_uvc_stream_start()==ESP_OK);
+        unsigned before=streams_off;
+        fail_ioctl_call=ioctl_calls+offset;
+        created_worker(NULL);
+        assert(streams_off==before+3 && capture_queue==3 && jpeg_queue==3 && !encoder_holds_input);
+        assert(p4_uvc_stream_deinit()==ESP_OK && !owns_resources());
+    }
+    reset(); assert(p4_uvc_stream_init(0,0)==ESP_OK);
+    assert(p4_uvc_stream_start()==ESP_OK);
+    encoder_failed=stop_in_encoder=true;
+    s_ctx.fail_streak=P4_UVC_RESET_FAILS-1;
+    unsigned before_stop=streams_off;
+    created_worker(NULL);
+    assert(streams_off==before_stop);
+    assert(p4_uvc_stream_deinit()==ESP_OK && !owns_resources());
     reset(); assert(p4_uvc_stream_init(800,600)==ESP_OK);
     assert(p4_uvc_stream_start()==ESP_OK);
     created_worker(NULL); /* Preserve the capture, encode, requeue loop before exit. */

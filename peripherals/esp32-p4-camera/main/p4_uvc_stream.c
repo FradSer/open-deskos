@@ -8,7 +8,7 @@
  * TinyUSB video class so UVC and UAC share one composite device.
  *
  * Ownership is strict: each encoded JPEG is copied into a single USB staging
- * buffer only while the bulk endpoint is idle, and the encoder buffer is
+ * buffer only after the preceding frame completes, and the encoder buffer is
  * requeued immediately. The encoder can therefore never overwrite a frame
  * that USB is still transmitting, and USB never reads a recycled buffer.
  */
@@ -55,7 +55,7 @@ typedef struct {
     size_t jpeg_lengths[P4_UVC_JPEG_BUFFERS];
     TaskHandle_t task_handle;
     atomic_bool running;
-    bool initialized;
+    atomic_bool initialized;
     unsigned int stream_mask;
     unsigned int capture_queued;
     unsigned int jpeg_queued;
@@ -297,18 +297,6 @@ static esp_err_t release_resources(void)
     return ESP_OK;
 }
 
-static void recycle_jpeg_buffer(int jpeg_index)
-{
-    struct v4l2_buffer jpeg = {
-        .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
-        .memory = V4L2_MEMORY_MMAP,
-        .index = (uint32_t)jpeg_index,
-    };
-    if (ioctl(s_ctx.encoder_fd, VIDIOC_QBUF, &jpeg) != 0) {
-        ESP_LOGW(TAG, "Failed to recycle JPEG buffer");
-    }
-}
-
 static esp_err_t encode_frame(const struct v4l2_buffer *captured, int *jpeg_index, size_t *jpeg_bytes)
 {
     struct v4l2_buffer enc_in = {
@@ -325,65 +313,44 @@ static esp_err_t encode_frame(const struct v4l2_buffer *captured, int *jpeg_inde
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
         .memory = V4L2_MEMORY_MMAP,
     };
-    if (ioctl(s_ctx.encoder_fd, VIDIOC_DQBUF, &jpeg) != 0) {
-        ESP_LOGE(TAG, "Collect JPEG frame failed, draining encoder input");
-        memset(&enc_in, 0, sizeof(enc_in));
-        enc_in.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
-        enc_in.memory = V4L2_MEMORY_USERPTR;
-        ioctl(s_ctx.encoder_fd, VIDIOC_DQBUF, &enc_in);
-        return ESP_FAIL;
-    }
-    *jpeg_index = (int)jpeg.index;
-    *jpeg_bytes = jpeg.bytesused;
+    const bool received = ioctl(s_ctx.encoder_fd, VIDIOC_DQBUF, &jpeg) == 0;
 
+    /* The camera cannot reuse its buffer until the encoder returns the USERPTR. */
     memset(&enc_in, 0, sizeof(enc_in));
     enc_in.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
     enc_in.memory = V4L2_MEMORY_USERPTR;
-    if (ioctl(s_ctx.encoder_fd, VIDIOC_DQBUF, &enc_in) != 0) {
-        ESP_LOGE(TAG, "Recycle encoder input failed, returning JPEG buffer %d", *jpeg_index);
-        recycle_jpeg_buffer(*jpeg_index);
-        return ESP_FAIL;
-    }
+    ESP_RETURN_ON_FALSE(ioctl(s_ctx.encoder_fd, VIDIOC_DQBUF, &enc_in) == 0,
+                        ESP_ERR_INVALID_STATE, TAG, "recover encoder input");
+    if (!received) return ESP_FAIL;
+    *jpeg_index = (int)jpeg.index;
+    *jpeg_bytes = jpeg.bytesused;
     return ESP_OK;
 }
 
-static void deliver_frame(int jpeg_index, size_t jpeg_bytes)
+static bool deliver_frame(int jpeg_index, size_t jpeg_bytes)
 {
-    if (jpeg_bytes == 0 || jpeg_bytes > sizeof(s_stage)) {
-        if (jpeg_bytes > sizeof(s_stage)) {
-            ESP_LOGW(TAG, "Dropping oversized JPEG frame (%u bytes)", (unsigned)jpeg_bytes);
-        }
-        recycle_jpeg_buffer(jpeg_index);
-        return;
-    }
-    memcpy(s_stage, s_ctx.jpeg_buffers[jpeg_index], jpeg_bytes);
-    recycle_jpeg_buffer(jpeg_index);
-
-    const bool mounted = s_ctx.sink.mounted(s_ctx.sink.context);
-    const bool streaming = s_ctx.sink.streaming(s_ctx.sink.context);
-    if (!mounted || !streaming) {
-        return;
-    }
-    if (s_ctx.sink.busy(s_ctx.sink.context)) {
-        return;
-    }
-    s_ctx.sink.transfer(s_ctx.sink.context, s_stage, jpeg_bytes);
+    if (jpeg_index < 0 || jpeg_index >= P4_UVC_JPEG_BUFFERS) return false;
+    const bool send = jpeg_bytes > 0 && jpeg_bytes <= sizeof(s_stage) && jpeg_bytes <= s_ctx.jpeg_lengths[jpeg_index]
+        && s_ctx.sink.mounted(s_ctx.sink.context) && s_ctx.sink.streaming(s_ctx.sink.context)
+        && !s_ctx.sink.busy(s_ctx.sink.context);
+    if (send) memcpy(s_stage, s_ctx.jpeg_buffers[jpeg_index], jpeg_bytes);
+    struct v4l2_buffer jpeg = {
+        .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+        .memory = V4L2_MEMORY_MMAP,
+        .index = (uint32_t)jpeg_index,
+    };
+    if (ioctl(s_ctx.encoder_fd, VIDIOC_QBUF, &jpeg) != 0) return false;
+    if (send) s_ctx.sink.transfer(s_ctx.sink.context, s_stage, jpeg_bytes);
+    return true;
 }
 
-static void reset_pipeline(void)
+static esp_err_t reset_pipeline(void)
 {
-    if (s_ctx.capture_fd < 0 || s_ctx.encoder_fd < 0) {
-        return;
-    }
-    if (set_streams(false) != ESP_OK || release_buffers() != ESP_OK) {
-        ESP_LOGE(TAG, "Pipeline reset cleanup failed");
-        return;
-    }
-    if (start_capture_buffers() != ESP_OK || start_encoder_buffers() != ESP_OK) {
-        ESP_LOGE(TAG, "Pipeline reset failed");
-        return;
-    }
-    set_streams(true);
+    ESP_RETURN_ON_ERROR(set_streams(false), TAG, "stop stalled pipeline");
+    ESP_RETURN_ON_ERROR(release_buffers(), TAG, "release stalled pipeline buffers");
+    ESP_RETURN_ON_ERROR(start_capture_buffers(), TAG, "restore capture buffers");
+    ESP_RETURN_ON_ERROR(start_encoder_buffers(), TAG, "restore encoder buffers");
+    return set_streams(true);
 }
 
 static void stream_task(void *arg)
@@ -399,24 +366,27 @@ static void stream_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
-        if (captured.index >= P4_UVC_CAPTURE_BUFFERS) {
-            ESP_LOGW(TAG, "Dropping frame with unexpected buffer index");
-            continue;
+        bool reset = captured.index >= P4_UVC_CAPTURE_BUFFERS;
+        if (!reset) {
+            int jpeg_index = -1;
+            size_t jpeg_bytes = 0;
+            const esp_err_t encoded = encode_frame(&captured, &jpeg_index, &jpeg_bytes);
+            if (encoded == ESP_OK) {
+                s_ctx.fail_streak = 0;
+                reset = !deliver_frame(jpeg_index, jpeg_bytes);
+            } else {
+                reset = encoded == ESP_ERR_INVALID_STATE || ++s_ctx.fail_streak >= P4_UVC_RESET_FAILS;
+            }
+            if (!reset) reset = ioctl(s_ctx.capture_fd, VIDIOC_QBUF, &captured) != 0;
         }
-
-        int jpeg_index = -1;
-        size_t jpeg_bytes = 0;
-        if (encode_frame(&captured, &jpeg_index, &jpeg_bytes) == ESP_OK && jpeg_index >= 0) {
-            deliver_frame(jpeg_index, jpeg_bytes);
+        if (reset && atomic_load(&s_ctx.running)) {
+            ESP_LOGE(TAG, "Video buffer handoff failed, resetting pipeline");
             s_ctx.fail_streak = 0;
-        } else if (++s_ctx.fail_streak >= P4_UVC_RESET_FAILS) {
-            ESP_LOGE(TAG, "Encoder stalled, resetting pipeline");
-            s_ctx.fail_streak = 0;
-            reset_pipeline();
-        }
-
-        if (ioctl(s_ctx.capture_fd, VIDIOC_QBUF, &captured) != 0) {
-            ESP_LOGW(TAG, "Failed to re-queue capture buffer");
+            if (reset_pipeline() != ESP_OK) {
+                s_ctx.initialized = false;
+                atomic_store(&s_ctx.running, false);
+                break;
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
@@ -435,6 +405,7 @@ esp_err_t p4_uvc_stream_init_with_ports(uint16_t width, uint16_t height,
                         TAG, "stream instance still owns resources");
     memset(&s_ctx, 0, sizeof(s_ctx));
     atomic_init(&s_ctx.running, false);
+    atomic_init(&s_ctx.initialized, false);
     s_ctx.sink = *sink;
     s_ctx.capture_fd = -1;
     s_ctx.encoder_fd = -1;
