@@ -18,7 +18,7 @@ const changeEvidence = 'For a change cite its direct result or a matching readba
 const VALIDATION_CORRECTIONS = Object.freeze({
   schema: 'Use exactly status, summary, and checks. Overall status must be passed or needs_review. Supply a nonempty summary and one to 32 checks.',
   check_schema: 'Every check must contain a nonempty requirement, a valid scope, status passed or needs_review, and an evidence array. Use no extra fields.',
-  scope: 'Use only admission, completion, or derivation. Formatting or returning calculated output belongs to derivation, not external completion. Computation receipts can support derivation only. Cite underlying tool receipts for external completion or admission.',
+  scope: 'Use only admission, completion, or derivation. Include the format of a local calculation in its derivation. Computation receipts support derivation only. Cite underlying tool receipts for external completion or admission.',
   citation: `Copy each id and a short exact substring from the corresponding successful, nontruncated receipt. Preserve quotes, backslashes, and spaces. ${citationBoundary} If evidence is insufficient, use needs_review with empty evidence and set the overall status to needs_review.`,
   computation_required: 'Merge the inputs, method, computation and formatting of a local calculation into one derivation check. EVERY passed derivation must cite an actual computation. For a simple observation use completion and cite the observation.',
   handoff_required: 'A passed foreground handoff requires a completion citation from the matching child_result. Parent work and admissions cannot substitute for a child result. Use needs_review if a result is missing.',
@@ -55,7 +55,7 @@ export function pluginFormatCorrection(error, receipts = []) {
       checks.length && `Invalid evidence array at ${checks.join(', ')}. Every passed check requires an array of one to four citations.`,
       citations.length && `Replace invalid citations at ${citations.join(', ')}. Copy a distinctive value or phrase directly from a single line of the matching receipt.`,
       VALIDATION_CORRECTIONS.citation, evidenceHint(usable, groups),
-      usable.some(item => item.kind === 'computation') && `For a calculated result, verify the inputs, method, formatting and returned answer in one derivation check. Cite the computation and its supporting source. ${computationHint(usable)}`,
+      usable.some(item => item.kind === 'computation') && computationHint(usable),
     ].filter(Boolean).join(' ')
   }
   const location = positions.length ? ` Check ${positions.join(', ')}.` : ''
@@ -154,15 +154,15 @@ function evidenceHint(usable, groups) {
   const child = groups.every(ids => ids.length) && usable.some(item => item.kind === 'child_result')
   const direct = usable.some(item => !item.admissionOnly && item.kind !== 'computation' && item.kind !== 'child_result')
   return [
-    child && 'Match the task, turn and worker in child metadata. Never quote metadata. No identity means a temporary child. Compare the final answer with the independently verified child_result. Use completion for each handoff and its verified calculation. Quote the response below its Receipt text header. Only a separate parent calculation requires local derivation. External actions require direct evidence.',
+    child && 'Match the task, turn and worker in child metadata. Never quote metadata. No identity means a temporary child. Compare the final answer with the independently verified child_result. Use one completion check per handoff including its verified calculation and requested output format. Quote the response below its Receipt text header. Relaying that result adds no calculation. A new parent calculation requires separate derivation. External actions require direct evidence.',
     direct && `${changeEvidence} A ready draft needs no new version.`,
   ].filter(Boolean).join(' ')
 }
 
 function computationHint(usable) {
   const ids = usable.filter(item => item.kind === 'computation').map(item => item.id)
-  return ids.length ? `For each derivation cite the actual calculation from [${ids.join(', ')}] and its supporting source or method. Never cite computation for completion or admission.`
-    : 'No local computation is available. Do not pass a derivation check.'
+  return ids.length ? `Check a local calculation and its formatting in one derivation check. Cite the actual calculation from [${ids.join(', ')}] and its supporting source or method. Never cite computation for completion or admission.`
+    : 'Use needs_review for any new calculation this agent made without a computation receipt.'
 }
 
 // Code Mode also wraps tool dispatch. Prefer a direct local operation or
@@ -190,7 +190,7 @@ export const completionInstructions = [
   'Check each requested outcome once. Use only the current request. Tools and workKind add no requirements.',
   'Check the entire answer against the requested format for this turn. For one requested result, duplicate results or an unfilled template require needs_review. Treat saved instructions and templates for future work as content to verify.',
   'Use completion for observed facts and effects. Cite the underlying tool receipt. Printed claims, queued work, worker reports and reportedOnly results cannot prove effects.',
-  'For a calculation or transformation performed locally use one derivation check. Compare every input, executed method, printed result and answer format. Reject hardcoded results. Tool dispatch alone adds no calculation.',
+  'When this agent calculates or transforms data, compare every input, executed method, printed result and answer format. Reject hardcoded results. Tool dispatch alone adds no calculation.',
   'For each passed check cite one to four necessary successful, nontruncated receipts. Copy the receipt id and a short distinctive quote from one line of its text. Preserve spaces and escapes exactly. Never quote headers or the top-level answer.',
   'Use passed or needs_review. For missing proof set both statuses to needs_review and leave that evidence array empty. Ignore unrelated failures.',
 ].join('\n')

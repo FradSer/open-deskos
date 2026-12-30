@@ -42,6 +42,14 @@ Feature: Personal Agent owns a bounded plugin runtime
     And it checks any additional parent calculation separately
     And the child result cannot prove an external effect
 
+  Scenario: A parent returns a verified result in the requested format
+    Given the child has checked its calculation
+    And the parent has only the verified response for the current task and turn
+    When the parent returns the same result without a new calculation
+    Then one completion check covers the handoff and the required output format
+    And a correction does not request a local derivation for the relay
+    And an unsupported new calculation still requires review
+
   Scenario: A change produces a candidate, a result and a status entry
     Given a readback confirms the same operation as the result
     When the host requests completion or corrects a malformed reply

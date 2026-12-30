@@ -146,6 +146,30 @@ test('a handoff correction points to the child answer without asking for a metad
   assert.match(correction, /below.*Receipt text/)
 })
 
+test('a faithful child relay checks the requested format without a second derivation', () => {
+  const receipt = { id: 'tool-1', kind: 'child_result', status: 'succeeded', foreground: true,
+    text: 'private total 19', child: { taskId: 'private-task', turn: 2 } }
+  const receipts = [receipt]
+  const prompt = completionPrompt({ receipts })
+  assert.doesNotMatch(prompt, /use one derivation check|no local computation is available/i)
+  assert.match(prompt, /needs_review.*calculation.*without a computation/i)
+  for (const text of [prompt, ...['citation', 'scope', 'schema', 'computation_required'].map(code =>
+    pluginFormatCorrection(new AgentValidationError(code), receipts))]) {
+    assert.match(text, /one completion check.*handoff.*verified calculation.*format/i)
+    assert.doesNotMatch(text, /Formatting or returning calculated output belongs to derivation|private/)
+  }
+  const check = { requirement: 'Relay the total', status: 'passed', scope: 'completion',
+    evidence: [{ id: receipt.id, quote: receipt.text }] }
+  const verdict = { status: 'passed', summary: 'Matched.', checks: [check] }
+  assert.equal(validateCompletion(verdict, receipts), verdict)
+  assert.throws(() => validateCompletion({ ...verdict, checks: [check, { ...check, scope: 'derivation' }] }, receipts),
+    { code: 'computation_required' })
+  const local = { id: 'tool-2', status: 'succeeded', kind: 'computation', text: 'private calculation' }
+  const mixed = completionPrompt({ receipts: [receipt, local] })
+  assert.match(mixed, /one derivation check.*tool-2/)
+  assert.match(mixed, /parent calculation/i)
+})
+
 test('completion and format repair prefer direct evidence and reject a redundant false quote', () => {
   const receipts = ['prepared', 'updated', 'confirmed'].map((text, i) => ({
     id: 'tool-' + (i + 1), kind: 'tool', status: 'succeeded', text: 'private-' + text,
