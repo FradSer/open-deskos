@@ -72,6 +72,7 @@ case "${0##*/}" in
       *curl*/health) echo "$*" >> "${FIXTURE}/requests"; echo "${HEALTH}" ;;
       *curl*/inference*) echo "$*" >> "${FIXTURE}/requests"; echo "${TRANSCRIPT}" ;;
       *mkdir*) mkdir -p "${!#}" ;;
+      *" test -x ${FIXTURE}/bridge") [[ ${DENY_TRAVERSAL:-0} == 0 ]] ;;
       *systemctl*MainPID*) cat "${FIXTURE}/pid" ;;
       *systemctl*daemon-reload*) [[ ${INTERRUPT_RELOAD:-0} == 0 ]] ;;
       *systemctl*"start odk-stt-bridge.service")
@@ -81,13 +82,16 @@ case "${0##*/}" in
         if [[ ( "$*" == *" restart "* || ! -f "${cmdline}" ) && ${IGNORE_RESTART:-0} == 0 ]]; then
           line="$(sed -n 's/^ExecStart=//p' "${FIXTURE}/.config/systemd/user/odk-stt-bridge.service")"
           read -r -a args <<< "${line% *}"
+          executable="$(realpath "${args[0]}")"
           case "${WRONG_LAUNCHER:-}" in
             node) args[0]=/wrong/node ;;
             script) args[1]=/wrong/bridge.mjs ;;
+            image) executable="$(command -v bash)" ;;
           esac
           pid=$(( $(cat "${FIXTURE}/pid") + 1 ))
           echo "${pid}" > "${FIXTURE}/pid"
           mkdir "${FIXTURE}/proc/${pid}"
+          ln -s "${executable}" "${FIXTURE}/proc/${pid}/exe"
           printf '%s\0' "${args[@]}" "${ODK_STT_PORT}" > "${FIXTURE}/proc/${pid}/cmdline"
           ln -sf "proc/${pid}/cmdline" "${cmdline}"
         fi ;;
@@ -265,6 +269,14 @@ WRONG_LAUNCHER=node reject_stale_restart
 WRONG_LAUNCHER=script reject_stale_restart
 provision_fixture 17840 --model sensevoice
 grep -aq 'other-node' "${cmdline}" || { echo 'Retry kept the previous Node executable.' >&2; exit 1; }
+# Keep argv[0] unchanged while the running process still uses the original executable.
+ln -sfn "${fixture_directory}/stub" "${ODK_STT_NODE}"
+IGNORE_RESTART=1 reject_stale_restart
+WRONG_LAUNCHER=image reject_stale_restart
+: > "${fixture_directory}/services"
+provision_fixture 17840 --model sensevoice
+provision_fixture 17840 --model sensevoice
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 1 ]]
 unset ODK_STT_NODE
 : > "${fixture_directory}/services"
 provision_fixture 17840 --model base
@@ -273,11 +285,44 @@ grep -aq 'ggml-base.bin' "${cmdline}"
 [[ "$(grep -c download "${fixture_directory}/downloads")" == 4 ]]
 
 : > "${fixture_directory}/services"
+if INTERRUPT_RELOAD=1 provision_fixture 17840 --model sensevoice; then exit 1; fi
+provision_fixture 17840 --model base
+grep -Fq 'ggml-base.bin --host 127.0.0.1' "${unit}"
+! grep -q 'restart odk-stt-bridge' "${fixture_directory}/services" || {
+  echo 'Canceling a switch to SenseVoiceSmall restarted the active Whisper model.' >&2
+  exit 1
+}
+if INTERRUPT_RELOAD=1 provision_fixture 17840 --model sensevoice; then exit 1; fi
+sed 's/--host 127.0.0.1/--host 127.0.0.2/' "${unit}" > "${fixture_directory}/edited-unit"
+mv "${fixture_directory}/edited-unit" "${unit}"
+provision_fixture 17840 --model base
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 1 ]]
+
+: > "${fixture_directory}/services"
 printf 'unexpected' > "${bridge}/ggml-base.bin"
 if provision_fixture 2>/dev/null; then
   echo "Unexpected model passed verification." >&2
   exit 1
 fi
 [[ ! -s "${fixture_directory}/services" && "$(cat "${bridge}/ggml-base.bin")" == unexpected ]]
+
+mv "${bridge}" "${fixture_directory}/previous-bridge"
+(umask 077; provision_fixture 17840 --model sensevoice)
+[[ -n "$(find "${bridge}" -prune -perm 0755)" ]] || {
+  echo 'The new bridge directory is inaccessible to the kiosk user.' >&2
+  exit 1
+}
+chmod 0700 "${bridge}"
+: > "${fixture_directory}/services"
+if DENY_TRAVERSAL=1 provision_fixture 17840 --model sensevoice 2>/dev/null; then
+  echo 'Provisioning accepted a bridge directory that the kiosk user cannot traverse.' >&2
+  exit 1
+fi
+[[ ! -s "${fixture_directory}/services" ]]
+provision_fixture 17840 --model sensevoice
+[[ -n "$(find "${bridge}" -prune -perm 0700)" ]] || {
+  echo 'Provisioning changed the permissions of an existing directory.' >&2
+  exit 1
+}
 
 node --test "${ROOT_DIR}/tests/sensevoice.test.mjs"

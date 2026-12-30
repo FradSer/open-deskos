@@ -33,19 +33,21 @@ The sample request bypasses HTTP proxies.
 
 Use the installed Node executable.
 The bridge requires [`import.meta.main`](https://nodejs.org/api/esm.html#importmetamain) from Node 22.18 or Node 24.2 and later.
-Run this command from the kiosk account to pass the absolute Node path to the installer.
+Run this command from the kiosk account.
+It uses the path of the running Node executable.
 
 ```sh
-sudo env ODK_STT_NODE="$(command -v node)" bash integrations/local-stt-bridge/scripts/provision-stt-bridge.sh --model sensevoice
+sudo env ODK_STT_NODE="$(node -p process.execPath)" bash integrations/local-stt-bridge/scripts/provision-stt-bridge.sh --model sensevoice
 ```
 
+The installer checks the running executable even when its path stays the same.
 Only this selection downloads the [INT8 conversion](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) and [sherpa-onnx-node 2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4).
 The [installer](scripts/prepare-sensevoice.sh) verifies both packages before extraction.
 It checks the installed runtime, model and token table on each run.
 The files use approximately 270 MiB on disk.
 Windows and macOS display clients use the CM5 service without these dependencies.
 
-- Leave `ODK_PERSONAL_AGENT_STT_PROMPT` unset. For a custom vocabulary, use a Whisper model.
+- [Clear the transcription prompt](#personal-agent-configuration). For a custom vocabulary, use a Whisper model.
 - Use `auto`, `zh`, `en`, `ja`, `ko` or `yue`. The bridge rejects other language codes and translation requests.
 - Use mono 16 kHz PCM WAV files with 16-bit samples.
   The limits are 60 seconds and 2 MiB per multipart request.
@@ -136,8 +138,20 @@ For a different port, also pass `ODK_STT_PORT` to the installation script.
 The script reads its own environment.
 Both services read `runtime.env` when they start.
 
-Keep the default `openai` provider.
-Leave `ODK_PERSONAL_AGENT_STT_URL` unset.
+The [Personal Agent service](../personal-agent/systemd/odk-personal-agent.service) reads `voice-agent.env` during upgrades.
+If a current setting is absent, [migration](../personal-agent/src/personal-agent-migration.mjs) can restore a previous cloud URL or vocabulary.
+For local transcription without a vocabulary, set these values in `~/.config/odk/perosnal-agent.env` (mode `0600`).
+
+```sh
+ODK_PERSONAL_AGENT_STT_PROVIDER=openai
+ODK_PERSONAL_AGENT_STT_URL=
+ODK_PERSONAL_AGENT_STT_LANGUAGE=auto
+ODK_PERSONAL_AGENT_STT_PROMPT=
+```
+
+Keep the two empty assignments to override previous values.
+Check `runtime.env` for conflicting settings because the service reads it last.
+The `openai` setting selects the multipart request format.
 The Personal Agent uses `http://127.0.0.1:<ODK_STT_PORT>/inference` without a credential.
 Without the port or an explicit URL, it selects the OpenAI cloud endpoint.
 An empty or invalid port disables voice input and keeps text input available.
@@ -150,7 +164,8 @@ Without this field, whisper.cpp uses English and SenseVoiceSmall detects the lan
 Local transcription sends `translate=false` to preserve the spoken language.
 Use `zh`, not the unsupported locale tag `zh-CN`.
 
-After a port change, get authorization to restart both services.
+After a settings change, get authorization to restart the Personal Agent.
+If the port changed, include the bridge in the restart.
 
 ## Notes
 

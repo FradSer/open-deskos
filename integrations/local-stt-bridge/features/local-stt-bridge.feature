@@ -116,3 +116,23 @@ Feature: Device-local speech-to-text bridge
     And a retry after an interrupted Node executable change uses the selected executable
     And an unchanged process or an unexpected launcher cannot receive the sample or confirm an update
     And the operator can select the original model without another download
+
+  Scenario: Install SenseVoiceSmall with a restrictive umask
+    Given the installer runs with umask 077
+    When the operator installs SenseVoiceSmall for the first time
+    Then the kiosk user can traverse the new bridge directory
+    And a later installation preserves the permissions of an existing directory
+    And provisioning stops before service changes if the kiosk user cannot traverse that directory
+
+  Scenario: Replace Node at the same path
+    Given SenseVoiceSmall runs with a previous Node executable
+    When the operator replaces Node at the same path and runs provisioning twice
+    Then provisioning restarts the service once
+    And only the new executable can receive the sample or confirm the update
+
+  Scenario: Cancel an interrupted switch to SenseVoiceSmall
+    Given provisioning wrote the SenseVoiceSmall unit while whisper.cpp was running
+    And provisioning stopped before the service restart
+    When the operator selects the active whisper.cpp model again
+    Then provisioning restores the unit without a restart
+    And other service settings still require a restart when they change

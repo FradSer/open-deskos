@@ -6,6 +6,8 @@
 set -euo pipefail
 
 BRIDGE_DIR="/opt/stt-bridge"
+SENSE_DIR="sensevoice-2365baea-2.0.4"
+NODE_PATH_PATTERN='/[a-zA-Z0-9._/-]+'
 WHISPER_VERSION="v1.9.6"
 WHISPER_REVISION="96ec4d9823e9d0211944172da35f9f29134af990"
 BASE_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
@@ -36,8 +38,7 @@ if [[ "${MODEL}" == sensevoice ]]; then
     exit 1
   fi
   NODE="${ODK_STT_NODE:-$(command -v node || true)}"
-  [[ "${NODE}" =~ ^/[a-zA-Z0-9._/-]+$ && -x "${NODE}" ]] || { echo 'Set ODK_STT_NODE to a Node executable.' >&2; exit 1; }
-  SENSE_DIR="sensevoice-2365baea-2.0.4"
+  [[ "${NODE}" =~ ^${NODE_PATH_PATTERN}$ && -x "${NODE}" ]] || { echo 'Set ODK_STT_NODE to a Node executable.' >&2; exit 1; }
   MODEL_FILE="${SENSE_DIR}/model.int8.onnx"
   SERVER="${NODE} ${BRIDGE_DIR}/${SENSE_DIR}/sensevoice.mjs"
 else
@@ -83,6 +84,8 @@ running_selection() {
   local expected argument model='' port=''
   local -a launcher
   [[ $1 =~ ^[1-9][0-9]*$ ]] || return 1
+  # A Node upgrade can replace the executable without changing argv[0].
+  [[ "${MODEL}" != sensevoice || "/proc/$1/exe" -ef "${NODE}" ]] || return 1
   read -r -a launcher <<< "${SERVER}"
   {
     for expected in "${launcher[@]}"; do
@@ -109,8 +112,12 @@ if [[ "${MODEL}" == sensevoice ]]; then
     echo 'Use Node 22.18 or 24.2 or later for SenseVoiceSmall.' >&2
     exit 1
   }
+  (umask 022; mkdir -p "${BRIDGE_DIR}")
+  run_as_target_user test -x "${BRIDGE_DIR}" || {
+    echo "The kiosk user cannot access ${BRIDGE_DIR}." >&2
+    exit 1
+  }
   command -v curl >/dev/null || apt-get install -y curl
-  mkdir -p "${BRIDGE_DIR}"
   bash "${SCRIPT_DIR}/scripts/prepare-sensevoice.sh" "${BRIDGE_DIR}/${SENSE_DIR}"
   REVISION_FILE="${BRIDGE_DIR}/.odk-sensevoice-revision"
   source_file="${SCRIPT_DIR}/scripts/sensevoice.mjs"
@@ -154,7 +161,10 @@ echo "== installing user service =="
 UNIT_DIR="${TARGET_HOME}/.config/systemd/user"
 run_as_target_user mkdir -p "${UNIT_DIR}"
 select_model() {
-  sed -E "s@^ExecStart=${BRIDGE_DIR}/whisper-server -m ${BRIDGE_DIR}/ggml-(base|small)\.bin @ExecStart=${SERVER} -m ${BRIDGE_DIR}/${MODEL_FILE} @" "$1"
+  local whisper="${BRIDGE_DIR}/whisper-server -m ${BRIDGE_DIR}/ggml-(base|small)[.]bin"
+  local sense="${BRIDGE_DIR}/${SENSE_DIR//./[.]}"
+  local voice="${NODE_PATH_PATTERN} ${sense}/sensevoice[.]mjs -m ${sense}/model[.]int8[.]onnx"
+  sed -E "s@^ExecStart=(${whisper}|${voice}) @ExecStart=${SERVER} -m ${BRIDGE_DIR}/${MODEL_FILE} @" "$1"
 }
 select_model "${SCRIPT_DIR}/systemd/odk-stt-bridge.service" > "${WORK}/unit"
 # Compare other unit settings separately. The active process determines which model is loaded.
