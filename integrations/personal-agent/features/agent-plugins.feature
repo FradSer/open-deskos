@@ -326,14 +326,21 @@ Feature: Personal Agent owns a bounded plugin runtime
 
   Scenario: A later successful change replaces an earlier version of the same item
     Given the host changes an identity or a package twice in one turn
-    When the verifier cites the earlier change or its readback
+    When the verifier cites the earlier change or its readback as the current state
     Then it must also identify the final change or a matching later readback in the same scope
     And a removal supersedes an installation
     And restoration of the same version after removal needs its own evidence
     And a failed change, a different item or a different catalog cannot supersede that version
     And an earlier read of the same item cannot prove a later change
     And this rule includes a citation of one field in the earlier version
-    And an observation can still supply a historical input to a calculation
+
+  Scenario: A calculation uses the original version before a change
+    Given the agent calculates a value from a local save or readback
+    When a later operation changes or removes that version
+    Then the original receipt can supply historical input to the calculation
+    And each cited write still needs its item ID, revision prefix or matching readback
+    And the calculation still needs a computation receipt
+    And the current state needs separate evidence from the latest operation or its readback
 
   Scenario: The receipt limit hides a later change
     Given two successful local changes have different revisions

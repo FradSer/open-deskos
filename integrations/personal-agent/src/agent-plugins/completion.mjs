@@ -149,8 +149,7 @@ function validateCitedChanges(receipts, citations, scope) {
         const specific = quotes.filter(quote => !read.entries.some(other => other !== entry && JSON.stringify(other).includes(quote)))
         const identified = specific.some(quote => identifiesItem(receipt.text, entry, quote))
         if (identified) readbacks.set(key, entry.revision)
-        // Historical input to a calculation makes no claim about current state.
-        if (scope !== 'derivation' && current && !current.proved && (current.replaced || entry.revision !== current.revision)
+        if (current && !current.proved && (current.replaced || entry.revision !== current.revision)
           && (identified || specific.some(quote => JSON.stringify(entry).includes(quote)))) throw new AgentValidationError('superseded')
       }
       continue
@@ -163,7 +162,8 @@ function validateCitedChanges(receipts, citations, scope) {
     if (!readback) readbacks.delete(key)
     const proved = readback || quotes.some(quote => identifiesItem(receipt.text, item, quote))
     if (quotes.length && !proved) throw new AgentValidationError('item_required')
-    if (!catalog) continue
+    // Historical inputs must identify the item, but do not assert current state.
+    if (!catalog || scope === 'derivation') continue
     const current = latest.get(key)
     if (!current) latest.set(key, { revision: item.revision, proved, replaced: false })
     else if (!current.proved) {

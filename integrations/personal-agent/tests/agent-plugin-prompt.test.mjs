@@ -100,6 +100,14 @@ test('a superseded local change needs evidence of the final state in the same sc
   const derivation = { requirement: 'Count old entries', scope: 'derivation', status: 'passed',
     evidence: [{ id: read.id, quote: before.id }, { id: compute.id, quote: 'Computed count 1' }] }
   assert.equal(validateCompletion({ status: 'passed', summary: 'One', checks: [derivation] }, [read, compute, update]).status, 'passed')
+  const calculateAndUpdate = (quote, proof = update) => validateCompletion({ status: 'passed', summary: 'Counted and updated.', checks: [
+    { ...derivation, evidence: [{ id: save.id, quote }, { id: compute.id, quote: compute.text }] },
+    { requirement: 'Update', scope: 'completion', status: 'passed', evidence: [{ id: proof.id, quote: before.id }] },
+  ] }, [save, compute, update, current])
+  assert.equal(calculateAndUpdate(before.id).status, 'passed')
+  assert.equal(calculateAndUpdate(before.revision.slice(0, 12), current).status, 'passed')
+  assert.throws(() => calculateAndUpdate('book'), { code: 'item_required' })
+  assert.throws(() => calculateAndUpdate(before.id, save), { code: 'superseded' })
   for (const evidence of [[[save]], [[save, 'book'], [read]], [[read]], [[save], [current, before.id, 'admission']]]) {
     assert.throws(() => check(all, ...evidence), error => {
       const hint = pluginFormatCorrection(error, all)
@@ -141,12 +149,14 @@ test('restoring a package after removal requires evidence after the interruption
   for (const proof of [restore, current]) assert.equal(check(calls, install, proof).status, 'passed')
   assert.equal(check([install, restore], install).status, 'passed')
   const compute = { id: 'tool-6', kind: 'computation', status: 'succeeded', text: 'Computed 4' }
-  const verdict = validateCompletion({ status: 'passed', summary: 'Computed then removed.', checks: [
-    { status: 'passed', requirement: 'Calculate', scope: 'derivation',
-      evidence: [{ id: read.id, quote: item.id }, { id: compute.id, quote: compute.text }] },
-    { status: 'passed', requirement: 'Remove', scope: 'completion', evidence: [{ id: remove.id, quote: item.id }] },
-  ] }, [install, read, compute, remove])
-  assert.equal(verdict.status, 'passed')
+  for (const input of [read, install]) {
+    const verdict = validateCompletion({ status: 'passed', summary: 'Computed then removed.', checks: [
+      { status: 'passed', requirement: 'Calculate', scope: 'derivation',
+        evidence: [{ id: input.id, quote: item.id }, { id: compute.id, quote: compute.text }] },
+      { status: 'passed', requirement: 'Remove', scope: 'completion', evidence: [{ id: remove.id, quote: item.id }] },
+    ] }, [install, read, compute, remove])
+    assert.equal(verdict.status, 'passed')
+  }
 })
 
 test('a successful local change outside the receipt budget still supersedes its own previous version', async () => {
