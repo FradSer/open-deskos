@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHostedSession, readHostedHistory } from '../src/task-agent.mjs'
 import { assistant, fixtureModel, offlineRuntime, visibleTools } from './helpers/pi-fixture.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
 test('a Hosted session uses native Pi model lookup without provider overrides', async t => {
@@ -35,8 +36,7 @@ test('a Hosted session uses native Pi model lookup without provider overrides', 
 })
 
 test('a nested coding check stays in persisted history even when the script omits its output', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hosted-codemode-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('hosted-codemode-')
   await isolateAgentDirectory(t, dir)
   const requests = []
   const hosted = await createHostedSession({ task: { project: dir }, sessionDir: join(dir, 'logs') }, {
@@ -65,8 +65,7 @@ test('a nested coding check stays in persisted history even when the script omit
 })
 
 test('Hosted Pi resolves an operator-installed skill by name and reads current bytes each time', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hosted-skill-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('hosted-skill-')
   const agent = await isolateAgentDirectory(t, dir, { skills: ['./operator-library'] })
   const library = join(agent, 'operator-library')
   const project = join(dir, 'checkout')

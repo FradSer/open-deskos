@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPersonalAgent } from '../src/agent.mjs'
@@ -10,11 +9,11 @@ import { openAgentCatalog } from '../src/agent-catalog/catalog.mjs'
 import { loadPersonalConfig } from '../src/personal-config.mjs'
 import { assistant, offlineRuntime as runtime, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 
 async function fixture(t, enabled = ['catalog']) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-catalog-resident-')))
+  const root = await residentDirectory('odk-catalog-resident-')
   await isolateAgentDirectory(t, root)
-  t.after(() => rm(root, { recursive: true, force: true }))
   const candidates = join(root, 'candidates')
   await mkdir(join(candidates, 'report-helper'), { recursive: true })
   await writeFile(join(candidates, 'report-helper', 'SKILL.md'), '---\nname: report-helper\ndescription: Prepare measured reports.\n---\nRead checks.md.')

@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { createToolSelector, createToolTurn, guardTurnTools, proposalConfirmations } from '../src/turn-tools.mjs'
 import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { callableNames, fixtureModel, offlineRuntime, assistant, visibleTools } from './helpers/pi-fixture.mjs'
 
@@ -27,9 +26,8 @@ test('child procedure guidance follows only its current readable tools', async (
 })
 
 async function resident(t, plans, agentPlugins) {
-  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'odk-alma-selection-')))
+  const stateDir = await residentDirectory('odk-alma-selection-')
   await isolateAgentDirectory(t, stateDir)
-  t.after(() => rm(stateDir, { recursive: true, force: true }))
   const analyses = [], generations = []
   let session
   const callable = []
@@ -270,9 +268,8 @@ test('Alma pairs an operation only with installed read-only discovery or result 
 })
 
 test('Alma selector reads the previous public exchange from Durable after reopening and stops at a private turn', async t => {
-  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'odk-previous-')))
+  const stateDir = await residentDirectory('odk-previous-')
   await isolateAgentDirectory(t, stateDir)
-  t.after(() => rm(stateDir, { recursive: true, force: true }))
   const config = { stateDir, sag2: fixtureSAG2(), personal: { profile: 'personal', skillPaths: [] }, env: {} }
   const inputs = []
   let answer = 'previous', picks = []

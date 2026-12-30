@@ -1,18 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { assistant, fixtureModel, offlineSession, callableNames, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 for (const profile of ['personal', 'coding']) {
   test(`${profile} routes exact direct and Code Mode calls through one per-turn capability boundary`, async t => {
-    const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-routed-tools-')))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    const dir = await residentDirectory('odk-routed-tools-')
     await isolateAgentDirectory(t, dir)
     const targets = process.env.ODK_TASK_TARGETS_FILE
     delete process.env.ODK_TASK_TARGETS_FILE
@@ -62,8 +60,7 @@ for (const profile of ['personal', 'coding']) {
 test('reviewed extensions keep schema checks, original failures and exactly-once effects across both call entries', async t => {
   const { writeFile } = await import('node:fs/promises')
   const { pathToFileURL } = await import('node:url')
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-routed-extension-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-routed-extension-')
   await isolateAgentDirectory(t, dir)
   const modulePath = join(dir, 'reviewed.mjs')
   await writeFile(modulePath, `export const calls = [];

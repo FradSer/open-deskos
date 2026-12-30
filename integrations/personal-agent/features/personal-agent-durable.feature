@@ -4,6 +4,7 @@ Feature: Personal Agent uses the current Pi Durable Harness
     When the test starts and closes the resident on Windows or Unix
     Then the document has the required host permissions
     And the resident releases its database and journal locks before the test removes its directory
+    And the journal directory still exists when the test verifies release of the writer lock
 
   Scenario: Repeated owner questions cannot hide a prior reply
     Given many owner statements match a search and one prior assistant reply also matches

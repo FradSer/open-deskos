@@ -1,4 +1,5 @@
 import { fixtureExperience, fixtureSAG2 } from './fixtures/sag2.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { assistant, offlineRuntime } from './helpers/pi-fixture.mjs'
 import { createPersonalAgent } from '../src/agent.mjs'
@@ -432,7 +433,7 @@ test('stored experience survives restart, injects only an index and retrieves fu
 })
 
 for (const withdrawn of ['Quartz', 'Violet']) test('a reply that reads only Quartz while the operator withdraws ' + withdrawn, async t => {
-  const stateDir = await fixture(t)
+  const stateDir = await residentDirectory('odk-agent-plugins-')
   await isolateAgentDirectory(t, stateDir)
   const sag2 = fixtureSAG2()
   const store = createExperienceStore({ scope: sag2.scope(stateDir, 'experience'), stateDir })

@@ -1,14 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, realpath, rm, readFile, mkdir, rename, stat, truncate } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, mkdir, rename, stat, truncate } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openDurableRuntime } from '../src/durable-runtime.mjs'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { createHostedSession, readHostedHistory } from '../src/task-agent.mjs'
 import { assistant, fixtureModel, offlineRuntime, until } from './helpers/pi-fixture.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
 function texts(context) {
@@ -16,8 +16,7 @@ function texts(context) {
 }
 
 async function worker(t, reply) {
-  const project = await realpath(await mkdtemp(join(tmpdir(), 'hosted-durable-')))
-  t.after(() => rm(project, { recursive: true, force: true }))
+  const project = await residentDirectory('hosted-durable-')
   await isolateAgentDirectory(t, project)
   const sessionDir = join(project, 'sessions', randomUUID())
   await mkdir(sessionDir, { recursive: true, mode: 0o700 })

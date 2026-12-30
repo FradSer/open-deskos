@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm, writeFile, stat, mkdir, symlink, link, readFile, utimes, appendFile } from 'node:fs/promises'
+import { writeFile, stat, mkdir, symlink, link, readFile, utimes, appendFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { Connection, localDaemon } from '@earendil-works/pi-env'
 import { assistant, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { openDurableRuntime, durableCapability, createPiExecutionTarget } from '../src/durable-runtime.mjs'
 import { guardTurnTools } from '../src/turn-tools.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
@@ -28,17 +28,13 @@ function models(reply) {
   }
 }
 
-async function state(t) {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-durable-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return dir
-}
+const state = () => residentDirectory('odk-durable-')
 
 const model = { provider: fixtureModel.provider, modelId: fixtureModel.id }
 
 for (const kind of ['symlink', 'hardlink']) {
   test(`Durable storage refuses a pre-existing ${kind} without writing outside private storage`, async t => {
-    const dir = await state(t)
+    const dir = await state()
     const directory = join(dir, 'private')
     await mkdir(directory, { mode: 0o700 })
     const external = join(dir, 'public.txt')
@@ -61,7 +57,7 @@ for (const kind of ['symlink', 'hardlink']) {
 }
 
 test('a second writer is refused and normal close releases storage ownership', async t => {
-  const config = { directory: join(await state(t), 'exclusive'), models: models(() => assistant('fixture')), model, codeMode: false }
+  const config = { directory: join(await state(), 'exclusive'), models: models(() => assistant('fixture')), model, codeMode: false }
   const first = await openDurableRuntime(config)
   t.after(() => first.close())
   let second
@@ -74,7 +70,7 @@ test('a second writer is refused and normal close releases storage ownership', a
 })
 
 test('storage recovery and registry setup failures release exclusive ownership', async t => {
-  const directory = join(await state(t), 'failure')
+  const directory = join(await state(), 'failure')
   await mkdir(directory, { mode: 0o700 })
   const main = join(directory, 'main.jsonl')
   await writeFile(main, 'invalid fixture JSON\n', { mode: 0o600 })
@@ -92,7 +88,7 @@ test('storage recovery and registry setup failures release exclusive ownership',
 })
 
 test('another process cannot write live storage and abrupt process death never replays a mutation', async t => {
-  const dir = await state(t)
+  const dir = await state()
   const directory = join(dir, 'crash')
   const marker = join(dir, 'effect.txt')
   await writeFile(marker, '', { mode: 0o600 })
@@ -143,7 +139,7 @@ test('another process cannot write live storage and abrupt process death never r
 test('Durable resumes an actual 1.4 journal without repeating the earlier request', async t => {
   // This synthetic journal came from Pi Durable 1.4.0 with the offline fixture model.
   const files = JSON.parse(await readFile(new URL('./fixtures/durable-1.4.json', import.meta.url), 'utf8'))
-  const directory = await state(t)
+  const directory = await state()
   for (const [name, records] of Object.entries(files)) {
     await writeFile(join(directory, name), records.map(row => JSON.stringify(row)).join('\n') + '\n', { mode: 0o600 })
   }
@@ -164,7 +160,7 @@ test('Durable resumes an actual 1.4 journal without repeating the earlier reques
 })
 
 test('Durable retains conversation and deduplicates admission after reopening actual JSONL storage', async t => {
-  const directory = join(await state(t), 'conversation')
+  const directory = join(await state(), 'conversation')
   const runtimeModels = models(() => assistant('已记录。'))
   const config = { directory, models: runtimeModels, model, codeMode: false }
   const first = await openDurableRuntime(config)
@@ -207,7 +203,7 @@ test('actual Durable Code Mode validates and returns structured capability resul
     assert.match(JSON.stringify(result.content), /value.*7/)
     return assistant('读数为 7。')
   })
-  const runtime = await openDurableRuntime({ directory: join(await state(t), 'code'), models: runtimeModels, model, tools: [tool] })
+  const runtime = await openDurableRuntime({ directory: join(await state(), 'code'), models: runtimeModels, model, tools: [tool] })
   t.after(() => runtime.close())
   assert.equal(await runtime.prompt('读取测试值'), '读数为 7。')
   assert.deepEqual(calls, [7])
@@ -230,7 +226,7 @@ test('the Durable capability bridge retains the actual host capability guard aft
     assert.match(JSON.stringify(result.content), /unavailable for this turn/)
     return assistant('本次请求未执行。')
   })
-  const runtime = await openDurableRuntime({ directory: join(await state(t), 'guard'), models: runtimeModels, model, tools: [durableCapability(guarded)] })
+  const runtime = await openDurableRuntime({ directory: join(await state(), 'guard'), models: runtimeModels, model, tools: [durableCapability(guarded)] })
   t.after(() => runtime.close())
   assert.equal(await runtime.prompt('fixture'), '本次请求未执行。')
   assert.equal(effects, 0)
@@ -251,7 +247,7 @@ test('closing during a mutation and reopening does not repeat its external effec
   const runtimeModels = models(context => context.messages.some(message => message.role === 'toolResult')
     ? assistant('结果中断，需核对原回执。')
     : assistant([{ type: 'toolCall', id: 'mutation-1', name: tool.name, arguments: {} }], 'toolUse'))
-  const config = { directory: join(await state(t), 'mutation'), models: runtimeModels, model, tools: [tool], codeMode: false }
+  const config = { directory: join(await state(), 'mutation'), models: runtimeModels, model, tools: [tool], codeMode: false }
   const first = await openDurableRuntime(config)
   const submission = await first.submit('执行一次测试变更', { requestId: 'mutation-owner-turn' })
   const wait = submission.wait(BACKGROUND_CONTEXT).catch(() => undefined)
@@ -271,7 +267,7 @@ test('closing during a mutation and reopening does not repeat its external effec
 })
 
 test('Pi env rejects a cancelled write but finishes one that has already opened the file', async t => {
-  const cwd = await state(t)
+  const cwd = await state()
   const target = createPiExecutionTarget({ cwd })
   t.after(() => target.close())
   const path = join(cwd, 'project.txt')
@@ -293,7 +289,7 @@ test('Pi env rejects a cancelled write but finishes one that has already opened 
 })
 
 test('Pi env reads a real local project and rejects implicit remote connection setup', async t => {
-  const cwd = await state(t)
+  const cwd = await state()
   await writeFile(join(cwd, 'measurement.txt'), 'local measurement')
   const target = createPiExecutionTarget({ cwd })
   t.after(() => target.close())
@@ -313,7 +309,7 @@ test('Pi env reads a real local project and rejects implicit remote connection s
 })
 
 test('RemoteExecutionEnv performs actual file and argv operations through the Pi daemon protocol', async t => {
-  const cwd = await state(t)
+  const cwd = await state()
   const connection = new Connection({ command: [localDaemon()] })
   t.after(() => connection.close())
   const target = createPiExecutionTarget({ cwd, connection, remote: true, id: 'pi-env:protocol-fixture' })

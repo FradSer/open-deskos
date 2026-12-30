@@ -1,19 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { agentOptions, createResourceLoader, codingInstructions, personalInstructions } from '../src/agent.mjs'
 import { assistant, offlineSession, transcript, registeredNames } from './helpers/pi-fixture.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
 // Unknown-property guards changed in Pi 1.0. Use the actual VM/pipeline instead
 // of a JavaScript object mock, and distinguish failure from callable reach.
 test('v1 discovery and typo recovery do not replay earlier completed calls', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'codemode-v1-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('codemode-v1-')
   await isolateAgentDirectory(t, dir)
   const calls = []
   const capability = defineTool({ name: 'odk_fixture', label: 'Fixture', description: 'A reviewed fixture capability',

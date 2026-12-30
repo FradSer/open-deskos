@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Type } from 'typebox'
-import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SettingsManager } from '@earendil-works/pi-coding-agent'
@@ -10,6 +9,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { sessionAdapter } from '../src/alma/turn-runner.mjs'
 import { assistant, fixtureModel, offlineRuntime } from './helpers/pi-fixture.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 
 const toolCall = () => assistant([
   { type: 'text', text: 'Draft for the tool turn.' },
@@ -17,8 +17,7 @@ const toolCall = () => assistant([
 ], 'toolUse')
 
 async function fixture(t, reply, { afterTurn, toolFailure, retry, onExecute } = {}) {
-  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'odk-connector-resident-')))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const cwd = await residentDirectory('odk-connector-resident-')
   const controller = new AbortController()
   const state = {
     admission: { owner: {}, ownerAccess: true, mcpAdmitted: true, signal: controller.signal,
