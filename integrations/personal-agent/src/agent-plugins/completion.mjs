@@ -83,12 +83,26 @@ function toolOutput(receipt) {
   try { return JSON.parse(receipt.text.slice(prefix.length)) } catch { return }
 }
 
+const changeCatalogs = new Map([
+  ['agent_identity_save', 'identity'], ['agent_package_install', 'package'],
+  ['agent_package_rollback', 'package'], ['agent_package_remove', 'package'],
+])
+
+// A later write can outlive the text budget. Keep its identity on the host
+// only. A truncated receipt can invalidate older evidence but cannot be cited.
+const clippedChanges = new WeakMap()
+export function recordClippedChange(receipt, value) {
+  if (!changeCatalogs.has(receipt.tool) || !value) return
+  const { id, revision, removed } = value
+  clippedChanges.set(receipt, { id, revision, removed })
+}
+
 function localChangeItem(receipt) {
-  if (receipt.readOnly !== false || receipt.openWorldHint !== false || receipt.status !== 'succeeded' || receipt.truncated) return
-  const result = toolOutput(receipt)
+  if (receipt.readOnly !== false || receipt.openWorldHint !== false || receipt.status !== 'succeeded') return
+  const result = receipt.truncated ? clippedChanges.get(receipt) : toolOutput(receipt)
   const item = result?.value ?? result
   if (typeof item?.id !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(item.id)) return
-  if (receipt.tool === 'agent_package_remove' && typeof item.removed === 'boolean') return item
+  if (receipt.tool === 'agent_package_remove' && item.removed === true) return item
   if (typeof item.revision === 'string' && /^[a-f0-9]{64}$/.test(item.revision)) return item
 }
 
@@ -107,41 +121,56 @@ function identifiesItem(text, item, quote) {
   return false
 }
 
-function readbackEntries(write, read) {
-  if (!read.readOnly) return []
-  const output = toolOutput(read)
-  if (write.tool === 'agent_identity_save') {
-    if (read.tool === 'agent_identity_read') return [output]
-    if (read.tool === 'agent_identity_list' && Array.isArray(output)) return output
-  } else if (write.tool === 'agent_package_install' || write.tool === 'agent_package_rollback') {
-    if (read.tool === 'agent_skill_read' || read.tool === 'agent_mcp_tools') return [output?.value]
-    if (read.tool === 'agent_packages_list' && Array.isArray(output?.value?.entries)) return output.value.entries
+function catalogRead(receipt) {
+  const output = toolOutput(receipt)
+  switch (receipt.tool) {
+    case 'agent_identity_read': return { catalog: 'identity', entries: [output] }
+    case 'agent_identity_list': return { catalog: 'identity', entries: output }
+    case 'agent_skill_read':
+    case 'agent_mcp_tools': return { catalog: 'package', entries: [output?.value] }
+    case 'agent_packages_list': return { catalog: 'package', entries: output?.value?.entries }
   }
-  return []
 }
 
-function validateCitedChanges(receipts, citations) {
-  // Walk the full turn in reverse. An uncited replacement still supersedes
-  // the old version. Only subsequent reads can identify a cited change.
-  const cited = new Set(citations.map(c => c.id))
-  const latest = new Map(), reads = []
-  for (const write of receipts.toReversed()) {
-    if (write.readOnly && cited.has(write.id)) reads.push(write)
-    const item = localChangeItem(write)
-    if (!item) continue
-    const identified = (receipt, entries) => {
-      const entry = entries.find(e => e?.id === item.id && e.revision === item.revision)
-      return entry && citations.some(c => c.id === receipt.id && identifiesItem(receipt.text, entry, c.quote)
-        && !entries.some(other => other !== entry && JSON.stringify(other).includes(c.quote)))
+function validateCitedChanges(receipts, citations, scope) {
+  // Walk all changes in reverse, including uncited replacements. Only a
+  // later read in the same scope can identify a write.
+  const latest = new Map(), readbacks = new Map()
+  for (const receipt of receipts.toReversed()) {
+    const quotes = citations.filter(c => c.id === receipt.id).map(c => c.quote)
+    if (receipt.readOnly) {
+      if (!quotes.length) continue
+      const read = catalogRead(receipt)
+      if (!Array.isArray(read?.entries)) continue
+      for (const entry of read.entries) {
+        if (!entry?.id || !entry.revision) continue
+        const key = read.catalog + ':' + entry.id
+        const current = latest.get(key)
+        const specific = quotes.filter(quote => !read.entries.some(other => other !== entry && JSON.stringify(other).includes(quote)))
+        const identified = specific.some(quote => identifiesItem(receipt.text, entry, quote))
+        if (identified) readbacks.set(key, entry.revision)
+        // Historical input to a calculation makes no claim about current state.
+        if (scope !== 'derivation' && current && !current.proved && (current.replaced || entry.revision !== current.revision)
+          && (identified || specific.some(quote => JSON.stringify(entry).includes(quote)))) throw new AgentValidationError('superseded')
+      }
+      continue
     }
-    const proved = identified(write, [item]) || reads.some(read => identified(read, readbackEntries(write, read)))
-    if (cited.has(write.id) && !proved) throw new AgentValidationError('item_required')
-    const key = write.tool === 'agent_identity_save' ? 'identity:' + item.id
-      : ['agent_package_install', 'agent_package_rollback', 'agent_package_remove'].includes(write.tool) ? 'package:' + item.id : undefined
-    if (!key) continue
-    const final = latest.get(key)
-    if (!final) latest.set(key, { revision: item.revision, proved })
-    else if (proved && item.revision !== final.revision && !final.proved) throw new AgentValidationError('superseded')
+    const item = localChangeItem(receipt)
+    if (!item) continue
+    const catalog = changeCatalogs.get(receipt.tool)
+    const key = catalog + ':' + item.id
+    const readback = readbacks.has(key) && readbacks.get(key) === item.revision
+    if (!readback) readbacks.delete(key)
+    const proved = readback || quotes.some(quote => identifiesItem(receipt.text, item, quote))
+    if (quotes.length && !proved) throw new AgentValidationError('item_required')
+    if (!catalog) continue
+    const current = latest.get(key)
+    if (!current) latest.set(key, { revision: item.revision, proved, replaced: false })
+    else if (!current.proved) {
+      // Restoring a removed version reuses its digest, not its old proof.
+      current.replaced ||= item.revision !== current.revision
+      if (quotes.length && current.replaced) throw new AgentValidationError('superseded')
+    }
   }
 }
 
@@ -274,7 +303,7 @@ export function validateCompletion(value, receipts) {
     const citations = scope => value.checks.filter(check => check.scope === scope).flatMap(check => check.evidence)
     const cited = new Set(citations('completion').map(item => item.id))
     if (foregroundResults(receipts).some(ids => !ids.some(id => cited.has(id)))) throw new AgentValidationError('handoff_required')
-    for (const scope of new Set(value.checks.map(check => check.scope))) validateCitedChanges(receipts, citations(scope))
+    for (const scope of new Set(value.checks.map(check => check.scope))) validateCitedChanges(receipts, citations(scope), scope)
   }
   return value
 }
@@ -286,6 +315,7 @@ export function validateCompletion(value, receipts) {
 export function completionNotice(verification, workKind = 'execution') {
   if (verification.status !== 'needs_review') return ''
   if (verification.reason === 'unverified_handoff') return '子任务的结果仍需核实。'
+  if (verification.reason === 'unverified_answer') return '最终答复仍需核实。'
   if (verification.reason === 'unavailable') return '完成检查暂不可用，操作结果仍需核实。'
   if (verification.reason === 'invalid_evidence') return '完成检查未通过证据校验，尚不能确认完成。'
   if (verification.reason === 'missing_receipts') return '本轮没有可验证的操作回执，尚不能确认完成。'

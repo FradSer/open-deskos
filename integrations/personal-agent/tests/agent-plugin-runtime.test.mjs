@@ -1009,21 +1009,20 @@ test('an unverified child status can substantiate its state but never its respon
   assert.doesNotMatch(JSON.stringify(receipts), /Child observation/)
 })
 
-test('an unresolved foreground handoff keeps the review notice separate from the answer', async () => {
-  const review = { status: 'needs_review', summary: 'Check the calculation.', checks: [
-    { requirement: 'Confirm total=77', status: 'needs_review', scope: 'completion', evidence: [] },
+for (const [child, notice] of [[unverifiedChild, '子任务的结果仍需核实。'], [finishedChild, '最终答复仍需核实。']]) test(`a parent review notice keeps the answer separate when child verification is ${child.verification.status}`, async () => {
+  const review = { status: 'needs_review', summary: 'Internal review details.', checks: [
+    { requirement: 'Confirm total=77 in total=<number> format using internal notes.', status: 'needs_review', scope: 'completion', evidence: [] },
   ] }
-  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] }, infer: async () => review })
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] }, infer: async () => structuredClone(review) })
   runtime.beginTurn('Get a calculation from a temporary child.')
   const [tool] = runtime.observeTools([{ name: 'agent_start', execute: async () => ({
-    content: [{ type: 'text', text: JSON.stringify(unverifiedChild) }], structuredContent: { value: unverifiedChild },
+    content: [{ type: 'text', text: JSON.stringify(child) }], structuredContent: { value: child },
   }) }])
   await tool.execute('id', {})
   const { verification } = await runtime.finishTurn('total=77')
   assert.equal(verification.status, 'needs_review')
   assert.deepEqual(verification.checks, review.checks)
-  assert.doesNotMatch(completionNotice(verification), /total=77/)
-  assert.match(completionNotice(verification), /子任务/)
+  assert.equal(completionNotice(verification), notice)
 })
 
 test('foreground work cannot pass on a parent read or an admission after an unverified child result', async () => {

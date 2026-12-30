@@ -329,7 +329,18 @@ Feature: Personal Agent owns a bounded plugin runtime
     When the verifier cites the earlier change or its readback
     Then it must also identify the final change or a matching later readback in the same scope
     And a removal supersedes an installation
+    And restoration of the same version after removal needs its own evidence
     And a failed change, a different item or a different catalog cannot supersede that version
+    And an earlier read of the same item cannot prove a later change
+    And this rule includes a citation of one field in the earlier version
+    And an observation can still supply a historical input to a calculation
+
+  Scenario: The receipt limit hides a later change
+    Given two successful local changes have different revisions
+    When the second change exceeds the receipt limit
+    Then the host cannot approve the earlier version as current
+    And the verifier receives no extra bytes or private change metadata
+    And a change to another item does not invalidate the first receipt
 
   Scenario: Delivery core keeps the requested saved identity through restart
     Given the owner requests the reporter identity with the name Reporter and the book avatar
@@ -656,7 +667,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     When completion inference fails or cites invalid evidence
     Then the task remains unverified
     And the notice identifies a failed check instead of claiming missing operation evidence
-    And a valid review verdict names the unmet requested outcome
+    And a valid review verdict without a handoff names the unmet requested outcome
 
   Scenario: A direct Hosted Pi continuation uses its correlated admission receipt
     Given the owner continues an existing Hosted Pi task
@@ -751,6 +762,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the verifier quotes the requested result in an unresolved check
     When the parent reports that the result requires review
     Then the notice excludes the quoted answer and the task stays unverified
+
+  Scenario: A verified child result still requires a verified parent answer
+    Given the foreground child returned a verified result
+    And the parent check includes a format template and internal details in an unmet requirement
+    When the parent answer needs review
+    Then the owner sees "最终答复仍需核实。" without the template or internal details
+    And the internal record keeps the original checks and the review status
 
   Scenario: Each foreground task requires its own result
     Given the host admitted a foreground task and the wait expired
@@ -859,11 +877,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the checker verifies the complete answer against the requested format
     And the independent report grade rejects multiple result markers even if their values agree
 
-  Scenario: A review notice can repeat a report marker
+  Scenario: A parent review notice preserves the original report marker count
     Given the parent returns one report marker or repeats it in the answer
-    When the completion check requires review and its notice includes the format template
+    When the completion check requires review and quotes the format template
     Then each report check records the marker status before the notice without the answer or its value
-    And the final grade still rejects multiple markers in the delivered answer
+    And the delivered answer keeps the same marker count
+    And the grade rejects repeated markers even when both values are correct
+    And a correct single result cannot pass acceptance without parent verification
 
   Scenario: A verifier separates a calculation into dependent checks
     Given the host observes a source read and a completed computation
