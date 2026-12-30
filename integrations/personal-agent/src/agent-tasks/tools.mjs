@@ -33,7 +33,7 @@ export function createAgentTaskTools(runtime) {
       () => runtime.identities().map(({ role: _role, ...identity }) => identity)),
     tool('agent_identity_read', 'Read one exact saved identity, including its role and revision, before an explicitly requested update.', Type.Object({ id: identityId }, { additionalProperties: false }), true,
       ({ id }) => { const identity = runtime.identities().find(item => item.id === id); if (!identity) throw Error('Saved agent identity is unavailable'); return identity }),
-    tool('agent_identity_save', 'Create or update an explicitly requested saved child identity with a role and built-in avatar. Updates require the current revision.',
+    tool('agent_identity_save', 'Create or update an explicitly requested child identity. Preserve its role and templates for future work. Omit expectedRevision on creation. Updates require the current revision. Returns the saved definition and revision.',
       Type.Object({ id: identityId, name: Type.String({ minLength: 1, maxLength: 120 }), role: Type.String({ minLength: 1, maxLength: 4096 }),
         avatar: Type.Union(AGENT_AVATARS.map(value => Type.Literal(value))), expectedRevision: Type.Optional(digest) }, { additionalProperties: false }), false, value => runtime.saveIdentity(value)),
     tool('agent_start', 'Delegate to an isolated temporary child or the selected saved identity. Each new task starts fresh. Supply the full request, named sources and exact criteria. Wait for its result by default. For background work, wait with agent_status and block true. Children cannot spawn children.',

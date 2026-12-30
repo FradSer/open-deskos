@@ -42,6 +42,12 @@ Feature: Personal Agent installs declarative Skills and MCP packages
     When the catalog reads or changes that package
     Then it refuses the operation without changing the active revision
 
+  Scenario: Installation alone does not establish a live connection
+    Given the owner asks to install a staged connector
+    When the host returns its installed revision
+    Then the assistant reports the installed identifier
+    And it must have separate evidence to report a connection or a test
+
   Scenario: An installed MCP server executes through the maintained client
     Given an installed stdio or Streamable HTTP MCP manifest
     When a task discovers tools and calls a declared tool

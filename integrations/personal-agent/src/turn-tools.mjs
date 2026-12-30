@@ -50,7 +50,7 @@ export function mutationKey(name, params) {
   }
   if (name === 'agent_input' && effect.mode === 'input') delete effect.mode
   if (name === 'agent_package_install' || name === 'agent_mcp_call') delete effect.revision
-  if (name === 'agent_package_install') delete effect.expectedRevision
+  if (name === 'agent_package_install' || name === 'agent_identity_save') delete effect.expectedRevision
   if (name === 'intent_save' && effect.schedule !== undefined) delete effect.windowMinutes
   const canonical = JSON.stringify(effect, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value)
@@ -179,7 +179,7 @@ export function createToolTurn({ select, catalog, child = false, baseTools = [],
       const tools = [...baseTools, ...selected]
       const context = [`Available tools for this turn: ${JSON.stringify(tools)}.`]
       if (selected.has('agent_package_install') && selected.has('agent_package_candidate')) {
-        context.push('For an authorized installation, inspect the staged id with agent_package_candidate, then call agent_package_install with that id. The installed inventory excludes staged candidates.')
+        context.push('For an authorized installation, inspect the staged id with agent_package_candidate, then call agent_package_install with that id. The installed inventory excludes staged candidates. On success report the installed id. Connection and test claims require separate evidence.')
       }
       // Alma electron/tools/agentExecutor.ts at 3bf6b2f674418c2fb5240bb81598e7f439d32ed7
       // supplies Skill guidance only to workers with that capability.

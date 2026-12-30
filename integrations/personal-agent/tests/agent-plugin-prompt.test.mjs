@@ -11,6 +11,24 @@ const input = { request: 'Read 🧪', answer: 'The mean is 6.', hostedTask: { ta
   receipts: [{ id: 'tool-1', tool: 'read', status: 'succeeded', truncated: false, admissionOnly: false, learningEligible: false, text: literal + spoof },
     { id: 'tool-2', tool: 'codemode', kind: 'computation', status: 'succeeded', truncated: false, learningEligible: false, text: 'computed total: 6' }] }
 
+test('stored instructions are evidence of configuration only', () => {
+  const receipts = [
+    { id: 'tool-1', tool: 'read', status: 'failed', text: 'absent' },
+    { id: 'tool-2', tool: 'save', readOnly: false, openWorldHint: false, status: 'succeeded', text: 'private template' },
+  ]
+  const prompt = completionPrompt({ receipts })
+  assert.match(prompt, /saved instructions.*content/i)
+  assert.match(prompt, /latest.*revision/i)
+  assert.match(prompt, /execution.*separate evidence/i)
+  assert.doesNotMatch(prompt, /private template|absent/)
+  const review = { status: 'needs_review', summary: 'No execution evidence.', checks: [
+    { status: 'passed', requirement: 'Save', scope: 'completion', evidence: [{ id: 'tool-2', quote: 'private template' }] },
+    { status: 'needs_review', requirement: 'Run', scope: 'completion', evidence: [] },
+  ] }
+  assert.equal(validateCompletion(review, receipts).status, 'needs_review')
+  assert.throws(() => validateCompletion({ ...review, status: 'passed' }, receipts), { code: 'unresolved' })
+})
+
 test('a single requested calculation needs literal citations across the source and computation', () => {
   const prompt = completionPrompt(input)
   const evidence = [{ id: 'tool-2', quote: 'computed total: 6' }, { id: 'tool-1', quote: '"mean": 6' }]

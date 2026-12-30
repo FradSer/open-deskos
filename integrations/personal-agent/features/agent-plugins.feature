@@ -670,6 +670,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the correction excludes the failed answer, receipt text and parser diagnostics
     And a missing foreground result still requires review
 
+  Scenario: Configuration and use are separate outcomes
+    Given the owner asks to save a template for later work
+    When the host checks the saved definition
+    Then the verifier compares the latest change with the requested content
+    And instructions in the saved template do not request work in this turn
+    And a claim that the configured action ran still requires separate evidence
+
   Scenario: An observation requires evidence from the source
     Given successful observation receipts without a computation
     When the verifier checks the reported value

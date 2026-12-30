@@ -248,10 +248,12 @@ test('a staged installation needs candidate inspection, while installed inventor
   const catalog = () => [install, inspect, list].map(name => ({ name, annotations: { readOnlyHint: name !== install } }))
   let tools = [inspect, install]
   const turn = createToolTurn({ catalog, select: async () => ({ tools }) })
-  await turn.prepare('Install the staged package.')
+  const { context } = await turn.prepare('Install the staged package.')
+  assert.match(context, /report the installed id/i)
+  assert.match(context, /connection.*separate evidence/i)
   assert.deepEqual([...turn.getSelected()], [inspect, install])
   tools = [list]
-  await turn.prepare('Which packages are installed?')
+  assert.doesNotMatch((await turn.prepare('Which packages are installed?')).context, /report the installed id/i)
   assert.deepEqual([...turn.getSelected()], [list])
 })
 

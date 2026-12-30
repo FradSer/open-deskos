@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAgentTasks } from '../src/agent-tasks/runtime.mjs'
 import { createAgentTaskTools } from '../src/agent-tasks/tools.mjs'
+import { guardTurnTools } from '../src/turn-tools.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 
 function editTask(directory, update) {
@@ -225,6 +226,23 @@ test('continuing an inactive exact task retains its home and verified completion
   assert.equal(homes[0], homes[1])
 })
 
+test('the returned revision cannot replay an identity save in the same turn', async t => {
+  const { runtime } = await fixture(t, async () => worker('Done.'))
+  let turn = 1
+  const name = 'agent_identity_save'
+  const save = guardTurnTools(createAgentTaskTools(runtime), () => new Set([name]), () => turn)
+    .find(tool => tool.name === name)
+  const { revision } = (await save.execute('create', identity)).structuredContent.value
+  await assert.rejects(save.execute('replay', { ...identity, expectedRevision: revision }), /already attempted/)
+  const edit = { ...identity, avatar: 'code' }
+  await assert.rejects(save.execute('stale', { ...edit, expectedRevision: '0'.repeat(64) }), /revision/)
+  assert.deepEqual(runtime.identities(), [{ ...identity, revision }])
+  const changed = await save.execute('update', { ...edit, expectedRevision: revision })
+  turn++
+  await save.execute('restore', { ...identity, expectedRevision: changed.structuredContent.value.revision })
+  assert.deepEqual(runtime.identities(), [{ ...identity, revision }])
+})
+
 test('identity tools read the saved role before a revision-bound avatar update', async t => {
   const { runtime } = await fixture(t, async () => worker('Done.'))
   runtime.saveIdentity(identity)
@@ -234,6 +252,8 @@ test('identity tools read the saved role before a revision-bound avatar update',
   const current = (await read.execute('read', { id: identity.id })).structuredContent.value
   assert.equal(current.role, identity.role)
   const save = tools.find(tool => tool.name === 'agent_identity_save')
+  assert.match(save.description, /returns the saved definition and revision/i)
+  assert.match(save.description, /future work/i)
   const { revision, ...definition } = current
   const result = await save.execute('save', { ...definition, avatar: 'code', expectedRevision: revision })
   assert.equal(result.structuredContent.value.role, identity.role)
