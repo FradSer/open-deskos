@@ -40,8 +40,8 @@ Configuration files are private (0600 on POSIX; protected user ACLs on Windows):
   Dialogue, tool selection, Overview, and suggestions use the configured Pi generation model.
 - Jev credentials are optional. Opt into the personal profile through `ODK_PERSONAL_AGENT_CONFIG`; otherwise coding coordination is the default.
 
-For the [device-local bridge](../local-stt-bridge/README.md), set `ODK_STT_PORT=17840` in `runtime.env`.
-Leave `ODK_PERSONAL_AGENT_STT_URL` unset.
+For the [device-local bridge](../local-stt-bridge/README.md#personal-agent-configuration), set `ODK_STT_PORT=17840` in `runtime.env`.
+Set `ODK_PERSONAL_AGENT_STT_URL=` to override a previous endpoint during migration.
 The default `openai` provider uses the shared port for local transcription.
 Without a port or URL, this provider selects the OpenAI cloud endpoint.
 An empty or invalid port disables voice input and keeps text input available.
@@ -218,7 +218,7 @@ For other endpoints, including standard OpenAI `/v1/audio/transcriptions`, `auto
 Other loopback paths use the standard OpenAI request format.
 
 The resident supplies no default vocabulary.
-For [SenseVoiceSmall](../local-stt-bridge/README.md#sensevoicesmall-on-linux-arm64), leave `ODK_PERSONAL_AGENT_STT_PROMPT` unset.
+For [SenseVoiceSmall](../local-stt-bridge/README.md#personal-agent-configuration), set `ODK_PERSONAL_AGENT_STT_PROMPT=` to clear any previous vocabulary.
 For providers that accept vocabulary, set `ODK_PERSONAL_AGENT_STT_PROMPT` to provide up to 1,024 UTF-16 code units of recognition context.
 An empty value omits the prompt.
 The provider receives the exact configured text.

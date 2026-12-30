@@ -6,6 +6,12 @@ Feature: Resident push-to-talk coding agent
     When the operator supplies an explicit transcription URL
     Then the resident uses that URL
 
+  Scenario: Select local transcription after a cloud or vocabulary migration
+    Given legacy voice settings specify a cloud provider, URL, language and prompt
+    When the operator selects the shared port, the openai provider and automatic language detection
+    And the current URL and prompt settings are explicitly empty
+    Then the resident selects the local bridge with no vocabulary or cloud credential
+
   Scenario: An invalid bridge port disables voice only
     Given ODK_STT_PORT is empty, malformed, below 1 or above 65535
     When the resident starts

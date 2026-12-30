@@ -190,6 +190,25 @@ for (const port of ['0', '00000', '65536', '99999', 'not-a-port', '']) {
   })
 }
 
+test('explicit local speech settings suppress legacy cloud routing and vocabulary', async t => {
+  const { personalAgentEnvironment } = await import('../src/personal-agent-migration.mjs')
+  for (const prefix of ['ODK_VOICE_', 'ODK_VOICE_AGENT_']) {
+    const env = personalAgentEnvironment({
+      [prefix + 'STT_PROVIDER']: 'aliyun', [prefix + 'STT_URL']: 'https://old.invalid/recognize',
+      [prefix + 'STT_LANGUAGE']: 'fr', [prefix + 'STT_PROMPT']: 'old vocabulary',
+      ODK_WORKSPACE: '/configured/desk-checkout', ODK_STT_PORT: '17840',
+      ODK_PERSONAL_AGENT_STT_PROVIDER: 'openai', ODK_PERSONAL_AGENT_STT_URL: '',
+      ODK_PERSONAL_AGENT_STT_LANGUAGE: 'auto', ODK_PERSONAL_AGENT_STT_PROMPT: '',
+    })
+    const { runtime: { stt } } = await initializeFor(t, env, 'linux')
+    assert.equal(stt.url, 'http://127.0.0.1:17840/inference')
+    assert.equal(stt.provider, 'openai')
+    assert.equal(stt.language, 'auto')
+    assert.equal(stt.prompt, '')
+    assert.equal(stt.keyFile, undefined)
+  }
+})
+
 test('an explicit transcription URL takes precedence over the bridge port', async t => {
   const endpoint = 'http://127.0.0.1:17841/inference'
   const { runtime } = await initializeFor(t, {
