@@ -69,6 +69,45 @@ test('versioned changes accept a specific later readback from the same catalog',
   ]) assert.throws(() => verify(tool, result, options), { code: 'item_required' }, tool)
 })
 
+test('a superseded local change needs evidence of the final state in the same scope', () => {
+  const before = { id: 'private-ledger', avatar: 'book', revision: 'a'.repeat(64) }
+  const after = { ...before, avatar: 'code', revision: 'b'.repeat(64) }
+  const receipt = (n, tool, value, readOnly = false) => ({
+    id: 'tool-' + n, tool, readOnly, openWorldHint: false, status: 'succeeded',
+    text: 'Tool output:\n' + JSON.stringify(value),
+  })
+  const save = receipt(1, 'agent_identity_save', before)
+  const read = receipt(2, 'agent_identity_read', before, true)
+  const update = receipt(3, 'agent_identity_save', after)
+  const current = receipt(4, 'agent_identity_list', [after], true)
+  const check = (receipts, ...references) => validateCompletion({ status: 'passed', summary: 'Checked.',
+    checks: references.map(([source, quote = before.id, scope = 'completion']) => ({
+      requirement: 'Save', scope, status: 'passed', evidence: [{ id: source.id, quote }],
+    })) }, receipts)
+  const all = [save, read, update, current]
+  for (const evidence of [[[save]], [[save, 'book'], [read]], [[read]], [[save], [current, before.id, 'admission']]]) {
+    assert.throws(() => check(all, ...evidence), error => {
+      const hint = pluginFormatCorrection(error, all)
+      assert.match(hint, /latest change/i)
+      assert.doesNotMatch(hint, /private-ledger|bbbbbbbbbbbb|book/)
+      return error.code === 'superseded'
+    })
+  }
+  for (const evidence of [[[update]], [[current]], [[save], [update]], [[read], [current]], [[save, 'book'], [read], [current]]]) {
+    assert.equal(check(all, ...evidence).status, 'passed')
+  }
+  const install = receipt(5, 'agent_package_install', { value: { id: before.id, revision: before.revision } })
+  for (const other of [{ ...update, status: 'failed' }, { ...update, openWorldHint: true },
+    receipt(3, update.tool, { ...after, id: 'other' }), install]) {
+    assert.equal(check([save, other], [save]).status, 'passed')
+  }
+  for (const last of [receipt(6, 'agent_package_rollback', { value: { id: before.id, revision: after.revision } }),
+    receipt(6, 'agent_package_remove', { value: { id: before.id, removed: true } })]) {
+    assert.throws(() => check([install, last], [install]), { code: 'superseded' })
+    assert.equal(check([install, last], [install], [last]).status, 'passed')
+  }
+})
+
 test('a readback can support other details of the change only within its own scope', () => {
   const item = { id: 'ledger', avatar: 'book', revision: 'd'.repeat(64) }
   const change = { id: 'tool-1', tool: 'agent_identity_save', status: 'succeeded', readOnly: false, openWorldHint: false,

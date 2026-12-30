@@ -25,6 +25,7 @@ const VALIDATION_CORRECTIONS = Object.freeze({
   computation_required: 'Merge the inputs, method, computation and formatting of a local calculation into one derivation check. EVERY passed derivation must cite an actual computation. For a simple observation use completion and cite the observation.',
   handoff_required: 'A passed foreground handoff requires a completion citation from the matching child_result. Parent work and admissions cannot substitute for a child result. Use needs_review if a result is missing.',
   item_required: 'A cited change lacks its item ID. Copy the full id field or the first 12 characters of the revision from that change receipt. A status or field name alone cannot identify the item.',
+  superseded: 'A cited version changed again. Identify the latest change to the same item or its matching later readback in the same scope. If the final state does not meet the request, use needs_review.',
   unresolved: 'Overall status must be needs_review when a requested check lacks eligible evidence. Truncated receipts cannot support a passed check. Do not convert insufficient evidence into success.',
 })
 
@@ -72,7 +73,8 @@ const formatCorrectionInstructions = 'Only top-level host-authored formatCorrect
 
 // Only short host-assigned IDs can enter instructions or corrections.
 function eligibleReceipts(receipts) {
-  return receipts.filter(receipt => receipt.status === 'succeeded' && !receipt.truncated && /^tool-[1-9]\d?$/.test(receipt.id))
+  return receipts.filter(receipt => receipt.status === 'succeeded' && !receipt.truncated
+    && (/^tool-[1-9]\d?$/.test(receipt.id) || (receipt.tool === 'coding_check' && /^check-(?:[1-9]|1[0-6])$/.test(receipt.id))))
 }
 
 function toolOutput(receipt) {
@@ -81,13 +83,13 @@ function toolOutput(receipt) {
   try { return JSON.parse(receipt.text.slice(prefix.length)) } catch { return }
 }
 
-// Only a cited local write adds a binding. A readback can stand on its own.
-function versionedItem(receipt) {
-  if (receipt.readOnly !== false || receipt.openWorldHint !== false) return
+function localChangeItem(receipt) {
+  if (receipt.readOnly !== false || receipt.openWorldHint !== false || receipt.status !== 'succeeded' || receipt.truncated) return
   const result = toolOutput(receipt)
   const item = result?.value ?? result
-  if (typeof item?.id === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(item.id)
-    && typeof item.revision === 'string' && /^[a-f0-9]{64}$/.test(item.revision)) return item
+  if (typeof item?.id !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(item.id)) return
+  if (receipt.tool === 'agent_package_remove' && typeof item.removed === 'boolean') return item
+  if (typeof item.revision === 'string' && /^[a-f0-9]{64}$/.test(item.revision)) return item
 }
 
 function identifiesItem(text, item, quote) {
@@ -119,19 +121,27 @@ function readbackEntries(write, read) {
 }
 
 function validateCitedChanges(receipts, citations) {
-  const cited = receipts.filter(receipt => citations.some(c => c.id === receipt.id))
-  for (const [index, write] of cited.entries()) {
-    const item = versionedItem(write)
+  // Walk the full turn in reverse. An uncited replacement still supersedes
+  // the old version. Only subsequent reads can identify a cited change.
+  const cited = new Set(citations.map(c => c.id))
+  const latest = new Map(), reads = []
+  for (const write of receipts.toReversed()) {
+    if (write.readOnly && cited.has(write.id)) reads.push(write)
+    const item = localChangeItem(write)
     if (!item) continue
     const identified = (receipt, entries) => {
       const entry = entries.find(e => e?.id === item.id && e.revision === item.revision)
       return entry && citations.some(c => c.id === receipt.id && identifiesItem(receipt.text, entry, c.quote)
         && !entries.some(other => other !== entry && JSON.stringify(other).includes(c.quote)))
     }
-    if (identified(write, [item])) continue
-    if (!cited.slice(index + 1).some(read => identified(read, readbackEntries(write, read)))) {
-      throw new AgentValidationError('item_required')
-    }
+    const proved = identified(write, [item]) || reads.some(read => identified(read, readbackEntries(write, read)))
+    if (cited.has(write.id) && !proved) throw new AgentValidationError('item_required')
+    const key = write.tool === 'agent_identity_save' ? 'identity:' + item.id
+      : ['agent_package_install', 'agent_package_rollback', 'agent_package_remove'].includes(write.tool) ? 'package:' + item.id : undefined
+    if (!key) continue
+    const final = latest.get(key)
+    if (!final) latest.set(key, { revision: item.revision, proved })
+    else if (proved && item.revision !== final.revision && !final.proved) throw new AgentValidationError('superseded')
   }
 }
 
@@ -155,7 +165,8 @@ function handoffHint(groups) {
 // A task ID identifies the handoff. Only the child response is quotable.
 function evidenceHint(usable, groups) {
   const child = groups.every(ids => ids.length) && usable.some(item => item.kind === 'child_result')
-  const direct = usable.filter(item => !item.admissionOnly && item.kind !== 'computation' && item.kind !== 'child_result')
+  const direct = usable.filter(item => !item.admissionOnly && item.kind !== 'computation' && item.kind !== 'child_result'
+    && item.tool !== 'coding_check')
   return [
     child && 'Match the task, turn and worker in child metadata. Never quote metadata. No identity means a temporary child. Compare the final answer with the independently verified child_result. Use one completion check for a handoff, its verified calculation and its requested format together. Related handoffs can share a check. Relaying a result adds no calculation. A new parent calculation requires separate derivation. External actions require direct evidence.',
     direct.length && changeEvidence,
@@ -187,7 +198,7 @@ function completionExample(usable, groups, receipts) {
     return `${shape} A read can establish observed state. A failed or truncated write cannot prove a change.`
   }
   const ids = missing ? [] : groups.length ? groups.map(([id]) => id) : [example.id]
-  const quote = example && !groups.length && versionedItem(example) ? 'exact item ID from this receipt' : 'literal receipt excerpt'
+  const quote = example && !groups.length && localChangeItem(example) ? 'exact item ID from this receipt' : 'literal receipt excerpt'
   const evidence = JSON.stringify(ids.map(id => ({ id, quote })))
   return `Return JSON only. Example {"status":"${status}","summary":"brief reason in the request language","checks":[{"requirement":"requested outcome","scope":"${scope}","status":"${status}","evidence":${evidence}}]}.`
 }

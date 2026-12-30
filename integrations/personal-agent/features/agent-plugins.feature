@@ -168,6 +168,8 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given a configured Hosted Pi has finished its task
     When the resident checks the original request and complete bounded history
     Then an isolated zero-tool conversation checks the final answer against host coding checks
+    And the initial example and the format correction can cite a successful host check
+    And a host check never requests the revision of a local write
     And running tasks, changed history, missing checks, and incomplete evidence require review
     And a later source mutation invalidates earlier checks
     And verification never runs a command or replays the task
@@ -321,6 +323,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And an earlier observation, a staged candidate or an ambiguous quote cannot supply the missing proof
     And changing or omitting the check scope does not waive the item requirement
     And only evidence in the same scope can identify the item for another check
+
+  Scenario: A later successful change replaces an earlier version of the same item
+    Given the host changes an identity or a package twice in one turn
+    When the verifier cites the earlier change or its readback
+    Then it must also identify the final change or a matching later readback in the same scope
+    And a removal supersedes an installation
+    And a failed change, a different item or a different catalog cannot supersede that version
 
   Scenario: Delivery core keeps the requested saved identity through restart
     Given the owner requests the reporter identity with the name Reporter and the book avatar
