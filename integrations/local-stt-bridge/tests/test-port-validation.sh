@@ -15,6 +15,12 @@ for value in 1 65535; do
   [[ "${output}" != *"between 1 and 65535"* ]] || exit 1
 done
 
+output="$(PATH="${fixture_directory}:${PATH}" bash "${SCRIPT}" --model sensevoice 2>&1 || true)"
+if [[ "${output}" != *"Run as root"* ]]; then
+  echo 'SenseVoiceSmall must be an explicit model selection.' >&2
+  exit 1
+fi
+
 for value in 0 00000 65536 99999 private-value ' ' ''; do
   output="$(ODK_STT_PORT="${value}" PATH="${fixture_directory}:${PATH}" bash "${SCRIPT}" 2>&1 || true)"
   if [[ "${output}" != *"between 1 and 65535"* ]]; then
@@ -27,7 +33,8 @@ done
 
 # Exercise an upgrade and a repeat run without touching the host.
 bridge="${fixture_directory}/bridge"
-mkdir -p "${bridge}" "${fixture_directory}"/{scripts,systemd,proc/500}
+mkdir -p "${bridge}" "${fixture_directory}"/{scripts,systemd,proc}
+echo 0 > "${fixture_directory}/pid"
 sed "s|/opt/stt-bridge|${bridge}|g" "${ROOT_DIR}/systemd/odk-stt-bridge.service" > "${fixture_directory}/systemd/odk-stt-bridge.service"
 digest="$(printf 'existing' | sha256sum | cut -d' ' -f1)"
 small_digest="$(printf 'small' | sha256sum | cut -d' ' -f1)"
@@ -43,9 +50,10 @@ cat > "${fixture_directory}/stub" <<'STUB'
 set -euo pipefail
 case "${0##*/}" in
   id) echo 0 ;;
+  uname) if [[ $1 == -s ]]; then echo Linux; else echo "${ARCH:-aarch64}"; fi ;;
   getent) echo "user:x:1000:1000::${FIXTURE}:/bin/bash" ;;
   apt-get|sleep) : ;;
-  ss) printf 'LISTEN 0 128 %s 0.0.0.0:* users:(("whisper-server",pid=%s,fd=3))\n' "${LISTENER:-127.0.0.1:17840}" "${OWNER:-500}" ;;
+  ss) printf 'LISTEN 0 128 %s 0.0.0.0:* users:(("whisper-server",pid=%s,fd=3))\n' "${LISTENER:-127.0.0.1:17840}" "${OWNER:-$(cat "${FIXTURE}/pid")}" ;;
   git)
     if [[ $1 == clone ]]; then
       echo "$*" >> "${FIXTURE}/builds"
@@ -57,34 +65,48 @@ case "${0##*/}" in
   install)
     case "${!#}" in
       */whisper-server) cp "${@: -2:1}" "${!#}"; chmod +x "${!#}" ;;
-      */.odk-whisper-revision|*/odk-stt-bridge.service|*/ggml-small.bin) cp "${@: -2:1}" "${!#}" ;;
+      */.odk-*-revision|*/odk-stt-bridge.service|*/ggml-small.bin|*/sensevoice.mjs) cp "${@: -2:1}" "${!#}" ;;
     esac ;;
   runuser)
     case "$*" in
       *curl*/health) echo "$*" >> "${FIXTURE}/requests"; echo "${HEALTH}" ;;
       *curl*/inference*) echo "$*" >> "${FIXTURE}/requests"; echo "${TRANSCRIPT}" ;;
       *mkdir*) mkdir -p "${!#}" ;;
-      *systemctl*MainPID*) if [[ -f "${FIXTURE}/proc/500/cmdline" ]]; then echo 500; else echo 0; fi ;;
+      *systemctl*MainPID*) cat "${FIXTURE}/pid" ;;
       *systemctl*daemon-reload*) [[ ${INTERRUPT_RELOAD:-0} == 0 ]] ;;
       *systemctl*"start odk-stt-bridge.service")
         echo "$*" >> "${FIXTURE}/services"
         # Starting an active unit keeps the old process and its arguments.
-        cmdline="${FIXTURE}/proc/500/cmdline"
+        cmdline="${FIXTURE}/cmdline"
         if [[ ( "$*" == *" restart "* || ! -f "${cmdline}" ) && ${IGNORE_RESTART:-0} == 0 ]]; then
-          model="$(awk '/^ExecStart=/ {print $3}' "${FIXTURE}/.config/systemd/user/odk-stt-bridge.service")"
-          printf '%s\0' "${FIXTURE}/bridge/whisper-server" -m "${model}" --host 127.0.0.1 --port "${ODK_STT_PORT}" > "${cmdline}"
+          line="$(sed -n 's/^ExecStart=//p' "${FIXTURE}/.config/systemd/user/odk-stt-bridge.service")"
+          read -r -a args <<< "${line% *}"
+          case "${WRONG_LAUNCHER:-}" in
+            node) args[0]=/wrong/node ;;
+            script) args[1]=/wrong/bridge.mjs ;;
+          esac
+          pid=$(( $(cat "${FIXTURE}/pid") + 1 ))
+          echo "${pid}" > "${FIXTURE}/pid"
+          mkdir "${FIXTURE}/proc/${pid}"
+          printf '%s\0' "${args[@]}" "${ODK_STT_PORT}" > "${FIXTURE}/proc/${pid}/cmdline"
+          ln -sf "proc/${pid}/cmdline" "${cmdline}"
         fi ;;
       *systemctl*) echo "$*" >> "${FIXTURE}/services" ;;
     esac ;;
   curl)
-    [[ "${!#}" == https://huggingface.co/ggerganov/whisper.cpp/resolve/*/ggml-small.bin ]] || exit 20
-    printf 'small' > "${@: -2:1}"
+    case "${!#}" in
+      https://huggingface.co/ggerganov/whisper.cpp/resolve/*/ggml-small.bin) printf 'small' > "${@: -2:1}" ;;
+      https://registry.npmjs.org/sherpa-onnx-*/-/*.tgz) cp "${FIXTURE}/package.tgz" "${@: -2:1}" ;;
+      https://huggingface.co/csukuangfj/*/resolve/*/model.int8.onnx) printf 'model' > "${@: -2:1}" ;;
+      https://huggingface.co/csukuangfj/*/resolve/*/tokens.txt) printf 'tokens' > "${@: -2:1}" ;;
+      *) exit 20 ;;
+    esac
     echo "download" >> "${FIXTURE}/downloads" ;;
   chown) exit 20 ;;
 esac
 STUB
 chmod +x "${fixture_directory}/stub"
-for tool in id getent apt-get ss git cmake install runuser curl chown sleep; do
+for tool in id uname getent apt-get ss git cmake install runuser curl chown sleep; do
   ln -sf stub "${fixture_directory}/${tool}"
 done
 revision="$(sed -n 's/^WHISPER_REVISION="\([0-9a-f]*\)"/\1/p' "${SCRIPT}")"
@@ -137,7 +159,7 @@ fi
 [[ ! -s "${fixture_directory}/services" ]]
 if INTERRUPT_RELOAD=1 provision_fixture 17840 --model small; then exit 1; fi
 provision_fixture 17840 --model small
-cmdline="${fixture_directory}/proc/500/cmdline"
+cmdline="${fixture_directory}/cmdline"
 grep -aq 'ggml-small.bin' "${cmdline}" || { echo 'Retry kept the old model.' >&2; exit 1; }
 provision_fixture 17840 --model small
 unit="${fixture_directory}/.config/systemd/user/odk-stt-bridge.service"
@@ -179,6 +201,77 @@ if IGNORE_RESTART=1 provision_fixture 17840 2>/dev/null; then
 fi
 ! grep -q '/inference' "${fixture_directory}/requests" || exit 1
 
+# Use local tarballs and deterministic model bytes. Exercise the real checks without a network.
+(
+  cd "${fixture_directory}"
+  mkdir -p package
+  echo 'local runtime' > package/index.js
+  tar -czf package.tgz package
+  archive_sha="$(sha256sum package.tgz | cut -d' ' -f1)"
+  file_sha="$(sha256sum package/index.js | cut -d' ' -f1)"
+  runtime_sha="$(printf '%s  node_modules/%s/index.js\n' "${file_sha}" sherpa-onnx-linux-arm64 \
+    "${file_sha}" sherpa-onnx-node | sha256sum | cut -d' ' -f1)"
+  sed -E -e "s/^model_sha=.*/model_sha=$(printf 'model' | sha256sum | cut -d' ' -f1)/" \
+    -e "s/^tokens_sha=.*/tokens_sha=$(printf 'tokens' | sha256sum | cut -d' ' -f1)/" \
+    -e "s/^runtime_sha=.*/runtime_sha=${runtime_sha}/" \
+    -e "s/^(package [^ ]+) [0-9a-f]+$/\1 ${archive_sha}/" \
+    "${ROOT_DIR}/scripts/prepare-sensevoice.sh" > scripts/prepare-sensevoice.sh
+  cp "${ROOT_DIR}/scripts/sensevoice.mjs" scripts/
+)
+: > "${fixture_directory}/services"
+: > "${fixture_directory}/downloads"
+if ARCH=x86_64 provision_fixture 17840 --model sensevoice 2>/dev/null; then exit 1; fi
+[[ ! -s "${fixture_directory}/downloads" && ! -s "${fixture_directory}/services" ]]
+if INTERRUPT_RELOAD=1 provision_fixture 17840 --model sensevoice; then exit 1; fi
+provision_fixture 17840 --model sensevoice
+provision_fixture 17840 --model sensevoice
+grep -aq 'model.int8.onnx' "${cmdline}"
+grep -Fq 'sensevoice.mjs -m ' "${unit}"
+grep -q '/inference .*language=auto .*translate=false' "${fixture_directory}/requests"
+[[ "$(grep -c download "${fixture_directory}/downloads")" == 4 ]]
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 1 ]]
+[[ "$(grep -c -- '--branch' "${fixture_directory}/builds")" == 1 ]]
+[[ "$(cat "${bridge}/ggml-base.bin")" == existing ]]
+sense_dir="$(dirname "$(awk '/^ExecStart=/ {print $4}' "${unit}")")"
+: > "${fixture_directory}/services"
+for file in model.int8.onnx tokens.txt node_modules/sherpa-onnx-node/index.js; do
+  cp "${sense_dir}/${file}" "${fixture_directory}/original"
+  printf 'unexpected' > "${sense_dir}/${file}"
+  if provision_fixture 17840 --model sensevoice 2>/dev/null; then exit 1; fi
+  [[ ! -s "${fixture_directory}/services" && "$(cat "${sense_dir}/${file}")" == unexpected ]]
+  cp "${fixture_directory}/original" "${sense_dir}/${file}"
+done
+reject_stale_restart() {
+  cp "${bridge}/.odk-sensevoice-revision" "${fixture_directory}/previous"
+  : > "${fixture_directory}/requests"
+  if provision_fixture 17840 --model sensevoice 2>/dev/null; then
+    echo 'Unexpected bridge process passed verification.' >&2
+    exit 1
+  fi
+  ! grep -q '/inference' "${fixture_directory}/requests" || exit 1
+  cmp "${fixture_directory}/previous" "${bridge}/.odk-sensevoice-revision"
+}
+echo '// updated bridge' >> "${fixture_directory}/scripts/sensevoice.mjs"
+IGNORE_RESTART=1 reject_stale_restart
+: > "${fixture_directory}/services"
+provision_fixture 17840 --model sensevoice
+provision_fixture 17840 --model sensevoice
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 1 ]]
+ln -s "$(command -v node)" "${fixture_directory}/other-node"
+export ODK_STT_NODE="${fixture_directory}/other-node"
+if INTERRUPT_RELOAD=1 provision_fixture 17840 --model sensevoice; then exit 1; fi
+IGNORE_RESTART=1 reject_stale_restart
+WRONG_LAUNCHER=node reject_stale_restart
+WRONG_LAUNCHER=script reject_stale_restart
+provision_fixture 17840 --model sensevoice
+grep -aq 'other-node' "${cmdline}" || { echo 'Retry kept the previous Node executable.' >&2; exit 1; }
+unset ODK_STT_NODE
+: > "${fixture_directory}/services"
+provision_fixture 17840 --model base
+grep -aq 'ggml-base.bin' "${cmdline}"
+[[ "$(grep -c 'restart odk-stt-bridge' "${fixture_directory}/services")" == 1 ]]
+[[ "$(grep -c download "${fixture_directory}/downloads")" == 4 ]]
+
 : > "${fixture_directory}/services"
 printf 'unexpected' > "${bridge}/ggml-base.bin"
 if provision_fixture 2>/dev/null; then
@@ -186,3 +279,5 @@ if provision_fixture 2>/dev/null; then
   exit 1
 fi
 [[ ! -s "${fixture_directory}/services" && "$(cat "${bridge}/ggml-base.bin")" == unexpected ]]
+
+node --test "${ROOT_DIR}/tests/sensevoice.test.mjs"

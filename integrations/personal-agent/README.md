@@ -211,14 +211,15 @@ The provider identifies the spoken language by default.
 Set `ODK_PERSONAL_AGENT_STT_LANGUAGE` to `auto` or a supported two-letter or three-letter lowercase language code.
 The host rejects region tags such as `zh-CN`.
 
-Loopback HTTP/HTTPS with pathname exactly `/inference` uses whisper.cpp multipart semantics.
+Loopback HTTP/HTTPS with pathname exactly `/inference` uses the [local bridge](../local-stt-bridge/README.md) multipart format.
 Automatic detection sends `language=auto`.
 Every request sends `translate=false`, preserving the spoken language, including English.
 For other endpoints, including standard OpenAI `/v1/audio/transcriptions`, `auto` omits `language` and no `translate` field is sent.
-A loopback URL with a different pathname is not inferred to be whisper.cpp.
+Other loopback paths use the standard OpenAI request format.
 
 The resident supplies no default vocabulary.
-Set `ODK_PERSONAL_AGENT_STT_PROMPT` to provide up to 1,024 UTF-16 code units of recognition context.
+For [SenseVoiceSmall](../local-stt-bridge/README.md#sensevoicesmall-on-linux-arm64), leave `ODK_PERSONAL_AGENT_STT_PROMPT` unset.
+For providers that accept vocabulary, set `ODK_PERSONAL_AGENT_STT_PROMPT` to provide up to 1,024 UTF-16 code units of recognition context.
 An empty value omits the prompt.
 The provider receives the exact configured text.
 Restart the service after configuration changes.
