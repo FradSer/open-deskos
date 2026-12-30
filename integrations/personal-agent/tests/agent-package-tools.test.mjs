@@ -28,6 +28,8 @@ test('resident package tools install an exact candidate snapshot, retrieve resou
   runtime.beginTurn('Install the report Skill', new Set(['agent_package_install','agent_package_remove','agent_package_rollback']))
   const candidate = await call('agent_package_candidate', { id: 'report-helper' })
   const installed = await call('agent_package_install', { id: candidate.id, revision: candidate.revision })
+  assert.equal(candidate.state, 'staged')
+  assert.equal(installed.state, 'installed')
   assert.equal(installed.kind, 'skill')
   const main = await call('agent_skill_read', { id: installed.id })
   assert.match(main.text, /Read checks.md/)

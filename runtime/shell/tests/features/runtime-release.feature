@@ -403,6 +403,12 @@ Feature: Immutable runtime release deployment
     And an active gate still blocks closeout until its holder exits
     And the observer still refuses a mismatched process view
 
+  Scenario: An unrelated Linux lock changes during an idle gate check
+    Given the holder of the test gate has exited
+    When another file changes the kernel lock table before revalidation
+    Then the observer rejects the changed snapshot
+    And only a fresh observation with a stable lock table confirms the idle gate
+
   Scenario: The installer fixture creates its release directory before sealing
     Given the device installer creates RELEASE_DIR before copying integrations
     When the packaging test runs the extracted installer branch

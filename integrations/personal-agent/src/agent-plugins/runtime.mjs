@@ -7,7 +7,7 @@ import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { experienceDigest } from './experience.mjs'
 import { verifiedHostedChecks } from './hosted-completion.mjs'
-import { AgentValidationError, foregroundResults, validateCompletion } from './completion.mjs'
+import { AgentValidationError, foregroundResults, recordClippedChange, validateCompletion } from './completion.mjs'
 import { validateAgentPlugins } from './selection.mjs'
 
 export { validateAgentPlugins } from './selection.mjs'
@@ -109,9 +109,9 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
     signal?.throwIfAborted()
     if (!turn || turn !== expected) throw Error('Agent plugin task was cancelled or superseded')
   }
-  async function observe(name, execute, { durable = false, readOnly = false, foreground = false } = {}) {
+  async function observe(name, execute, { durable = false, readOnly = false, openWorldHint = undefined, foreground = false } = {}) {
     const owner = turn
-    const receipt = { id: `tool-${(owner?.receipts.length ?? 0) + 1}`, tool: name, readOnly, status: 'running', text: '', truncated: false,
+    const receipt = { id: `tool-${(owner?.receipts.length ?? 0) + 1}`, tool: name, readOnly, openWorldHint, status: 'running', text: '', truncated: false,
       admissionOnly: ['coding_task_start', 'coding_task_prompt', 'coding_task_resume', 'agent_start', 'agent_input', 'remote_pi_followup', 'desktop_task_start', 'desktop_task_resume'].includes(name),
       learningEligible: false, privateData: false }
     // Reserve before awaiting; custom and inspection calls share one inventory.
@@ -127,6 +127,7 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
         receipt.text = receipt.privateData ? '' : Buffer.from(evidence.text).subarray(0, budget).toString('utf8')
         receipt.truncated = evidence.truncated || Buffer.byteLength(evidence.text) > budget
         receipt.status = result.isError ? 'failed' : 'succeeded'
+        if (receipt.truncated && !result.isError && !durable) recordClippedChange(receipt, result.structuredContent?.value)
         owner.bytes += Buffer.byteLength(receipt.text)
         if (evidence.child) {
           receipt.child = evidence.child
@@ -243,7 +244,7 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
     },
     observeTools(tools) {
       return tools.map(tool => ({ ...tool, execute: (...args) => observe(tool.name, () => tool.execute(...args), {
-        readOnly: tool.annotations?.readOnlyHint === true,
+        readOnly: tool.annotations?.readOnlyHint === true, openWorldHint: tool.annotations?.openWorldHint,
         foreground: ['agent_start', 'agent_input'].includes(tool.name) && args[1]?.run_in_background !== true && args[1]?.mode !== 'steer',
       }) }))
     },
@@ -290,7 +291,8 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
       if (!enabled('completion')) return { verification, learning }
       current(owner, signal)
       const notes = ['memory_read', 'memory_update', 'memory_forget'].some(name => owner.selected.has(name))
-      const unverifiedHandoff = foregroundResults(owner.receipts).some(ids => !ids.length)
+      const handoffs = foregroundResults(owner.receipts)
+      const unverifiedHandoff = handoffs.some(ids => !ids.length)
       if ((notes || owner.privacy.privateData) && unverifiedHandoff) return {
         verification: { status: 'needs_review', reason: 'unverified_handoff', summary: 'The delegated result still needs review.', checks: [] }, learning,
       }
@@ -312,8 +314,8 @@ export function createAgentPluginRuntime({ store, config, infer, taskPrivacy, pr
           if (incomplete) throw Error('Incomplete receipt inventory')
           const input = { request: owner.request, workKind, answer, receipts: structuredClone(owner.receipts) }
           verification = validateCompletion(await infer('completion', input, signal), owner.receipts)
-          if (verification.status === 'needs_review' && unverifiedHandoff) {
-            verification = { ...verification, reason: 'unverified_handoff' }
+          if (verification.status === 'needs_review' && handoffs.length) {
+            verification = { ...verification, reason: unverifiedHandoff ? 'unverified_handoff' : 'unverified_answer' }
           }
         } catch (error) {
           current(owner, signal)

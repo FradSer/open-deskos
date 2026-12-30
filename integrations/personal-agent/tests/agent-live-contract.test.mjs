@@ -656,8 +656,11 @@ test('targeted saved-report labels seeded setup and checks one actual child only
   assert(report.calls.every(call => !['install-skill', 'install-mcp', 'save-identity'].includes(call.phase)))
 })
 
-for (const status of ['valid', 'multiple']) test(`report marker status is ${status} before the review notice`, { timeout: 60000 }, async t => {
-  const markers = status === 'valid' ? 'RESULT=9827441' : 'RESULT=9827441 RESULT=9827441'
+for (const [markers, status, scorePassed] of [
+  ['RESULT=6', 'valid', true],
+  ['RESULT=7', 'valid', false],
+  ['RESULT=6 RESULT=6', 'multiple', false],
+]) test(`report marker status remains ${status} after a parent review notice for ${markers}`, { timeout: 60000 }, async t => {
   const preload = `
     import { registerHooks } from 'node:module'
     registerHooks({ load(url, context, next) {
@@ -665,8 +668,8 @@ for (const status of ['valid', 'multiple']) test(`report marker status is ${stat
       if (!url.endsWith('/helpers/agent-live-offline.mjs')) return result
       const source = result.source.toString()
         .replace('const completed = source &&', 'const completed = !handoff && source &&')
-        .replace('Requested fixture outcome', 'Report as RESULT=<number>')
-        .replace('return assistant(answer?.[0] ??', "return assistant(answer ? 'fixture-only-text ${markers}' :")
+        .replace('Requested fixture outcome', 'Report as RESULT=<number> with internal details')
+        .replace('return assistant(answer?.[0] ??', "return assistant(answer ? 'fixture-only-text 9827441 ${markers}' :")
       return { ...result, source }
     } })
   `
@@ -675,8 +678,11 @@ for (const status of ['valid', 'multiple']) test(`report marker status is ${stat
   assert.equal(report.cleanupPassed, true)
   assert.equal(report.externalRequests, 0)
   assert.equal(report.taskChecks[0].parentVerification, 'needs_review')
-  assert.equal(report.taskChecks[0].parentScore.markerStatus, 'multiple')
-  assert.equal(report.taskChecks[0].parentScore.passed, false)
+  assert.equal(report.taskChecks[0].verification, 'passed')
+  assert.equal(report.taskChecks[0].parentScore.markerStatus, status)
+  assert.equal(report.taskChecks[0].parentScore.passed, scorePassed)
+  assert.equal(report.functionalPassed, false)
+  assert.equal(report.targetedPassed, false)
   assert.doesNotMatch(JSON.stringify(report), /fixture-only-text|9827441|RESULT=/)
   assert.deepEqual(report.pluginChecks.map(check => check.answerMarkerStatus), ['valid', status])
 })

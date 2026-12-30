@@ -1,4 +1,5 @@
 import { fixtureExperience, fixtureSAG2 } from './fixtures/sag2.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 import { assistant, offlineRuntime } from './helpers/pi-fixture.mjs'
 import { createPersonalAgent } from '../src/agent.mjs'
@@ -119,6 +120,123 @@ test('citation instructions separate the verified child receipt from the answer 
     assert.match(text, /verified child_result/)
     assert.doesNotMatch(text, /private original answer/)
   }
+})
+
+test('receipt metadata identifies a source but does not supply a quote for a local change', () => {
+  const receipt = { id: 'tool-1', tool: 'agent_identity_save', status: 'succeeded', readOnly: false, openWorldHint: false,
+    text: 'Tool output:\n' + JSON.stringify({ id: 'private-name', revision: 'b'.repeat(64) }) }
+  const receipts = [receipt]
+  const check = { requirement: 'Save', scope: 'completion', status: 'passed',
+    evidence: [{ id: receipt.id, quote: '"status":"succeeded"' }] }
+  assert.throws(() => validateCompletion({ status: 'passed', summary: 'Saved', checks: [check] }, receipts), { code: 'citation' })
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new AgentValidationError('citation'), receipts),
+    pluginFormatCorrection(new SyntaxError(), receipts)]) {
+    assert.match(text, /below the matching Receipt text header/i)
+    assert.match(text, /never quote.*receipt metadata/i)
+    assert.doesNotMatch(text, /private-name|bbbbbbbb/)
+  }
+})
+
+test('a handoff correction points to the child answer without asking for a metadata quote', () => {
+  const receipt = { id: 'tool-1', kind: 'child_result', status: 'succeeded', foreground: true,
+    text: 'private total 42', child: { identity: { id: 'private-worker' }, taskId: 'private-task', turn: 1 } }
+  const check = { requirement: 'Delegate a calculation', scope: 'completion', status: 'passed',
+    evidence: [{ id: receipt.id, quote: receipt.child.identity.id }] }
+  const value = { status: 'passed', summary: 'Checked.', checks: [check] }
+  assert.throws(() => validateCompletion(value, [receipt]), { code: 'citation' })
+  check.evidence[0].quote = receipt.text
+  assert.equal(validateCompletion(value, [receipt]).status, 'passed')
+  check.scope = 'derivation'
+  assert.throws(() => validateCompletion(value, [receipt]), { code: 'computation_required' })
+  for (const text of [completionPrompt({ receipts: [receipt] }), ...['citation', 'schema', 'computation_required'].map(code =>
+    pluginFormatCorrection(new AgentValidationError(code), [receipt]))]) {
+    assert.match(text, /below.*Receipt text/)
+    assert.match(text, /metadata.*never quote/i)
+    assert.match(text, /completion.*verified calculation/i)
+    assert.doesNotMatch(text, /quote the exact item ID|private-/i)
+    assert.doesNotMatch(text, /private total/)
+  }
+  const change = { id: 'tool-2', status: 'succeeded', readOnly: false, openWorldHint: false }
+  const correction = pluginFormatCorrection(new AgentValidationError('citation'), [receipt, change])
+  assert.match(correction, /direct result or a matching readback/)
+  assert.match(correction, /below.*Receipt text/)
+})
+
+test('only local changes prompt for item IDs across source reads, external calls and handoffs', () => {
+  const source = { id: 'tool-1', status: 'succeeded', readOnly: true, openWorldHint: false, text: 'private source' }
+  const external = { ...source, id: 'tool-2', readOnly: false, openWorldHint: true }
+  const child = { ...source, id: 'tool-3', kind: 'child_result', foreground: true, child: { taskId: 'private', turn: 1 } }
+  const write = { ...source, id: 'tool-4', readOnly: false }
+  const prompts = receipts => [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts),
+    pluginFormatCorrection(new AgentValidationError('citation'), receipts)]
+  for (const receipts of [[source], [external], [source, child], [source, external, { ...write, truncated: true }]]) {
+    for (const text of prompts(receipts)) {
+      assert.match(text, /direct result or a matching readback/)
+      assert.match(text, /candidate alone/i)
+      assert.doesNotMatch(text, /item ID|revision|private/i)
+    }
+  }
+  for (const text of prompts([source, external, child, write])) {
+    assert.match(text, /quote the exact item ID.*revision/i)
+    assert.match(text, /verified child_result/)
+  }
+})
+
+test('faithful summaries of observed fields stay in completion during generation and repair', () => {
+  const source = { id: 'tool-1', status: 'succeeded', readOnly: true, text: 'private reading 64' }
+  const receipts = [source]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts),
+    pluginFormatCorrection(new AgentValidationError('computation_required'), receipts)]) {
+    assert.match(text, /completion.*faithful summaries.*formatting/i)
+    assert.match(text, /derivation only.*new result/i)
+    assert.doesNotMatch(text, /private reading/)
+  }
+  const check = { requirement: 'Report the reading', scope: 'completion', status: 'passed',
+    evidence: [{ id: 'tool-1', quote: 'reading 64' }] }
+  const verdict = { status: 'passed', summary: 'Reported', checks: [check] }
+  assert.equal(validateCompletion(verdict, receipts), verdict)
+  check.scope = 'derivation'
+  assert.throws(() => validateCompletion(verdict, receipts), { code: 'computation_required' })
+})
+
+test('read-only evidence after an incomplete write gets no affirmative change example', () => {
+  const read = { id: 'tool-1', status: 'succeeded', readOnly: true, text: 'private draft' }
+  const write = { id: 'tool-2', status: 'failed', readOnly: false, text: 'private diagnosis' }
+  for (const change of [write, { ...write, status: 'succeeded', truncated: true }]) {
+    const receipts = [read, change]
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      assert.doesNotMatch(text, /"status":"passed"|private draft|private diagnosis/)
+      assert.match(text, /observed state/i)
+      assert.match(text, /evidence.*quote/i)
+    }
+    assert.equal(validateCompletion({ status: 'passed', summary: 'Draft found', checks: [
+      { requirement: 'Read', status: 'passed', scope: 'completion', evidence: [{ id: read.id, quote: 'draft' }] },
+    ] }, receipts).status, 'passed')
+  }
+})
+
+test('a faithful child relay checks the requested format without a second derivation', () => {
+  const receipt = { id: 'tool-1', kind: 'child_result', status: 'succeeded', foreground: true,
+    text: 'private total 19', child: { taskId: 'private-task', turn: 2 } }
+  const receipts = [receipt]
+  const prompt = completionPrompt({ receipts })
+  assert.doesNotMatch(prompt, /use one derivation check|no local computation is available/i)
+  assert.match(prompt, /needs_review.*calculation.*without a computation/i)
+  for (const text of [prompt, ...['citation', 'scope', 'schema', 'computation_required'].map(code =>
+    pluginFormatCorrection(new AgentValidationError(code), receipts))]) {
+    assert.match(text, /one completion check.*handoff.*verified calculation.*format/i)
+    assert.doesNotMatch(text, /Formatting or returning calculated output belongs to derivation|private/)
+  }
+  const check = { requirement: 'Relay the total', status: 'passed', scope: 'completion',
+    evidence: [{ id: receipt.id, quote: receipt.text }] }
+  const verdict = { status: 'passed', summary: 'Matched.', checks: [check] }
+  assert.equal(validateCompletion(verdict, receipts), verdict)
+  assert.throws(() => validateCompletion({ ...verdict, checks: [check, { ...check, scope: 'derivation' }] }, receipts),
+    { code: 'computation_required' })
+  const local = { id: 'tool-2', status: 'succeeded', kind: 'computation', text: 'private calculation' }
+  const mixed = completionPrompt({ receipts: [receipt, local] })
+  assert.match(mixed, /one derivation check.*tool-2/)
+  assert.match(mixed, /parent calculation/i)
 })
 
 test('completion and format repair prefer direct evidence and reject a redundant false quote', () => {
@@ -315,7 +433,7 @@ test('stored experience survives restart, injects only an index and retrieves fu
 })
 
 for (const withdrawn of ['Quartz', 'Violet']) test('a reply that reads only Quartz while the operator withdraws ' + withdrawn, async t => {
-  const stateDir = await fixture(t)
+  const stateDir = await residentDirectory('odk-agent-plugins-')
   await isolateAgentDirectory(t, stateDir)
   const sag2 = fixtureSAG2()
   const store = createExperienceStore({ scope: sag2.scope(stateDir, 'experience'), stateDir })
@@ -676,8 +794,81 @@ test('the completion example only cites scopes supported by observed receipt typ
   assert.doesNotMatch(completionPrompt({ receipts: [observed, calculation] }), /private source/)
 })
 
+test('completion and correction distinguish script dispatch from a requested calculation', async () => {
+  for (const [name, openWorldHint, scope, id] of [
+    ['fixture_change', false, 'completion', 'tool-2'],
+    ['coding_task_start', false, 'admission', 'tool-2'],
+    ['fixture_connector', true, 'derivation', 'tool-1'],
+  ]) {
+    let receipts
+    const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] },
+      infer: async (_kind, input) => { receipts = input.receipts; return { status: 'needs_review', summary: 'Inspect.',
+        checks: [{ requirement: 'Check the outcome', scope, status: 'needs_review', evidence: [] }] } } })
+    runtime.beginTurn('Check the outcome.')
+    const finish = runtime.beginComputation({ source: 'private script' })
+    const [tool] = runtime.observeTools([{ name, annotations: { readOnlyHint: false, openWorldHint }, execute: async () => success }])
+    await tool.execute('call', {})
+    finish({ status: 'succeeded', output: 'private output' })
+    await runtime.finishTurn('Check the outcome.')
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      const [example] = JSON.parse(text.match(/\{"status":.*\}/)[0]).checks
+      assert.equal(example.scope, scope, name)
+      assert.equal(example.evidence[0].id, id)
+      assert.doesNotMatch(text, /private/)
+    }
+  }
+})
+
+test('multiple scripts cannot nominate the last script as the calculation', () => {
+  const script = { status: 'succeeded', kind: 'computation', tool: 'codemode' }
+  const read = { id: 'tool-2', status: 'succeeded', readOnly: true, text: 'private input' }
+  const compute = 'Executed source:\ntext(7 * 9)\nObserved output:\n63'
+  const dispatch = 'Executed source:\nawait tools.read()\nObserved output:\nprivate input'
+  for (const [first, last] of [[compute, dispatch], [dispatch, compute]]) {
+    const receipts = [{ ...script, id: 'tool-1', text: first }, read, { ...script, id: 'tool-3', text: last }]
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      assert.match(text, /actual calculation.*tool-1.*tool-3/)
+      assert.doesNotMatch(text, /"id":"tool-[13]"|private input|text\(7|tools\.read/)
+    }
+  }
+})
+
+test('a single script example is conditional and cannot replace direct evidence of an effect', () => {
+  const receipts = [{ id: 'tool-1', status: 'succeeded', kind: 'computation', tool: 'codemode', text: 'private script' }]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+    assert.match(text, /only if this script computes/i)
+    assert.match(text, /effects?.*underlying tool/i)
+    assert.doesNotMatch(text, /private script/)
+  }
+})
+
+test('no eligible receipt cannot demonstrate a passed check with a fabricated ID', () => {
+  const receipts = [{ id: 'tool-1', status: 'failed' }, { id: 'tool-2', status: 'succeeded', truncated: true }]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+    assert.match(text, /"status":"needs_review".*"evidence":\[\]/)
+    assert.doesNotMatch(text, /tool-[N12]/)
+  }
+})
+
+test('the parent distinguishes a verified child calculation from its own script', () => {
+  const receipts = [
+    { id: 'tool-1', kind: 'computation', status: 'succeeded', text: 'private script' },
+    { id: 'tool-2', kind: 'child_result', status: 'succeeded', foreground: true, child: { taskId: 'private', turn: 1 } },
+  ]
+  const text = completionPrompt({ receipts })
+  assert.match(text, /"scope":"completion".*"id":"tool-2"/)
+  assert.match(text, /task, turn and worker/)
+  assert.match(text, /independently verified child_result/)
+  assert.match(text, /parent calculation/i)
+  for (const prompt of [text, pluginFormatCorrection(new AgentValidationError('citation'), receipts)]) {
+    assert.match(prompt, /if this agent calculated.*one derivation check.*tool-1/i)
+  }
+  assert.doesNotMatch(text, /A worker report only shows|private/)
+})
+
 test('malformed completion replies get the same safe JSON example on correction', () => {
   const result = { id: 'tool-3', kind: 'computation', text: 'private output', status: 'succeeded' }
+  const source = { id: 'tool-1', readOnly: true, status: 'succeeded', text: 'private source' }
   const receipts = [result, { ...result, id: 'tool-4', truncated: true }, { ...result, id: 'private-id' }]
   for (const error of [new SyntaxError('private answer'), new AgentValidationError('schema'), new AgentValidationError('check_schema')]) {
     const correction = pluginFormatCorrection(error, receipts)
@@ -686,6 +877,8 @@ test('malformed completion replies get the same safe JSON example on correction'
     const [check] = JSON.parse(example).checks
     assert.equal(check.scope, 'derivation')
     assert.equal(check.evidence[0].id, 'tool-3')
+    assert.match(correction, /never cite computation for completion or admission/i)
+    assert.match(pluginFormatCorrection(error, [source, ...receipts]), /never cite computation for completion or admission/i)
     assert.doesNotMatch(correction, /private|tool-4/)
   }
   const pending = { foreground: true, child: { taskId: 'private', turn: 1 } }
@@ -839,21 +1032,20 @@ test('an unverified child status can substantiate its state but never its respon
   assert.doesNotMatch(JSON.stringify(receipts), /Child observation/)
 })
 
-test('an unresolved foreground handoff keeps the review notice separate from the answer', async () => {
-  const review = { status: 'needs_review', summary: 'Check the calculation.', checks: [
-    { requirement: 'Confirm total=77', status: 'needs_review', scope: 'completion', evidence: [] },
+for (const [child, notice] of [[unverifiedChild, '子任务的结果仍需核实。'], [finishedChild, '最终答复仍需核实。']]) test(`a parent review notice keeps the answer separate when child verification is ${child.verification.status}`, async () => {
+  const review = { status: 'needs_review', summary: 'Internal review details.', checks: [
+    { requirement: 'Confirm total=77 in total=<number> format using internal notes.', status: 'needs_review', scope: 'completion', evidence: [] },
   ] }
-  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] }, infer: async () => review })
+  const runtime = createAgentPluginRuntime({ store: {}, config: { enabled: ['completion'] }, infer: async () => structuredClone(review) })
   runtime.beginTurn('Get a calculation from a temporary child.')
   const [tool] = runtime.observeTools([{ name: 'agent_start', execute: async () => ({
-    content: [{ type: 'text', text: JSON.stringify(unverifiedChild) }], structuredContent: { value: unverifiedChild },
+    content: [{ type: 'text', text: JSON.stringify(child) }], structuredContent: { value: child },
   }) }])
   await tool.execute('id', {})
   const { verification } = await runtime.finishTurn('total=77')
   assert.equal(verification.status, 'needs_review')
   assert.deepEqual(verification.checks, review.checks)
-  assert.doesNotMatch(completionNotice(verification), /total=77/)
-  assert.match(completionNotice(verification), /子任务/)
+  assert.equal(completionNotice(verification), notice)
 })
 
 test('foreground work cannot pass on a parent read or an admission after an unverified child result', async () => {
@@ -897,6 +1089,28 @@ test('each task needs its latest admitted foreground result even after another t
   assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
   calls[0][1] = unverifiedChild
   assert.equal((await checkDelegation(calls, [2, 3].map(cite))).verification.status, 'passed')
+})
+
+test('the initial and corrected completion examples cover every latest foreground turn', () => {
+  const result = (id, taskId, turn) => ({ id: 'tool-' + id, kind: 'child_result', status: 'succeeded',
+    child: { taskId, turn }, foreground: true, text: 'literal receipt excerpt' })
+  const receipts = [result(1, 'old-task', 1), result(2, 'another-task', 1), result(3, 'old-task', 2)]
+  for (const count of [2, 3, 4, 5]) {
+    while (receipts.length <= count) receipts.push(result(receipts.length + 1, 'task-' + receipts.length, 1))
+    for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts)]) {
+      assert.doesNotMatch(text, /old-task|another-task|tool-1/)
+      assert.doesNotMatch(text, /one completion check per handoff/)
+      assert.match(text, /related handoffs can share a check/i)
+      const example = text.match(/\{"status":.*\}/)?.[0]
+      if (count <= 4) {
+        assert.equal(validateCompletion(JSON.parse(example), receipts).status, 'passed')
+      } else {
+        assert.equal(example, undefined)
+        assert.match(text, /at most four citations per check/)
+        for (const receipt of receipts.slice(1)) assert(text.includes(receipt.id))
+      }
+    }
+  }
 })
 
 test('background admissions, steers, status queries and failed starts impose no foreground handoff', async () => {

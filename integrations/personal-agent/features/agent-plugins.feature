@@ -28,6 +28,29 @@ Feature: Personal Agent owns a bounded plugin runtime
     And automatic procedural learning remains skipped
     And selection alone cannot certify that an operation occurred
 
+  Scenario: A Code Mode script dispatches a tool
+    Given Code Mode calls a local change tool or starts a background task
+    When the host requests completion or corrects a malformed reply
+    Then the example cites the direct result or admission instead of the script
+    And only a script that computes a result requires a derivation
+    And a script that calculates a result from connector data retains derivation checks
+    And no example claims success without an eligible receipt
+
+  Scenario: A parent relays a verified child calculation
+    Given the child checked its own calculation and returned a verified result
+    When the parent checks the handoff
+    Then it compares the answer with the exact result for the assigned task and turn
+    And it checks any additional parent calculation separately
+    And the child result cannot prove an external effect
+
+  Scenario: A parent returns a verified result in the requested format
+    Given the child has checked its calculation
+    And the parent has only the verified response for the current task and turn
+    When the parent returns the same result without a new calculation
+    Then one completion check covers the handoff and the required output format
+    And a correction does not request a local derivation for the relay
+    And an unsupported new calculation still requires review
+
   Scenario: A change produces a candidate, a result and a status entry
     Given a readback confirms the same operation as the result
     When the host requests completion or corrects a malformed reply
@@ -145,6 +168,8 @@ Feature: Personal Agent owns a bounded plugin runtime
     Given a configured Hosted Pi has finished its task
     When the resident checks the original request and complete bounded history
     Then an isolated zero-tool conversation checks the final answer against host coding checks
+    And the initial example and the format correction can cite a successful host check
+    And a host check never requests the revision of a local write
     And running tasks, changed history, missing checks, and incomplete evidence require review
     And a later source mutation invalidates earlier checks
     And verification never runs a command or replays the task
@@ -281,6 +306,48 @@ Feature: Personal Agent owns a bounded plugin runtime
     When the verifier quotes only the header, a field name or a value shared by several entries
     Then the live worker rejects the setup verdict
     And a quotation of the requested ID or its distinct revision can verify the matching entry
+
+  Scenario: A completion citation identifies a versioned local change
+    Given a local write returns the item ID and its revision
+    When a passed completion cites only a shared status from the write
+    Then the host requests a citation correction without repeating the write
+    And the correction does not disclose the ID or version
+    And a citation must cover the item ID or at least 12 initial characters of the revision
+    And a matching readback can still prove the change
+    And an unrelated operation does not add an outcome to the request
+
+  Scenario: A later observation can identify the item in a cited change
+    Given an agent cites the status from a local write and quotes a subsequent readback
+    When the readback uniquely identifies the same item and revision in the same catalog
+    Then the verifier accepts the two citations together
+    And an earlier observation, a staged candidate or an ambiguous quote cannot supply the missing proof
+    And changing or omitting the check scope does not waive the item requirement
+    And only evidence in the same scope can identify the item for another check
+
+  Scenario: A later successful change replaces an earlier version of the same item
+    Given the host changes an identity or a package twice in one turn
+    When the verifier cites the earlier change or its readback as the current state
+    Then it must also identify the final change or a matching later readback in the same scope
+    And a removal supersedes an installation
+    And restoration of the same version after removal needs its own evidence
+    And a failed change, a different item or a different catalog cannot supersede that version
+    And an earlier read of the same item cannot prove a later change
+    And this rule includes a citation of one field in the earlier version
+
+  Scenario: A calculation uses the original version before a change
+    Given the agent calculates a value from a local save or readback
+    When a later operation changes or removes that version
+    Then the original receipt can supply historical input to the calculation
+    And each cited write still needs its item ID, revision prefix or matching readback
+    And the calculation still needs a computation receipt
+    And the current state needs separate evidence from the latest operation or its readback
+
+  Scenario: The receipt limit hides a later change
+    Given two successful local changes have different revisions
+    When the second change exceeds the receipt limit
+    Then the host cannot approve the earlier version as current
+    And the verifier receives no extra bytes or private change metadata
+    And a change to another item does not invalidate the first receipt
 
   Scenario: Delivery core keeps the requested saved identity through restart
     Given the owner requests the reporter identity with the name Reporter and the book avatar
@@ -607,7 +674,7 @@ Feature: Personal Agent owns a bounded plugin runtime
     When completion inference fails or cites invalid evidence
     Then the task remains unverified
     And the notice identifies a failed check instead of claiming missing operation evidence
-    And a valid review verdict names the unmet requested outcome
+    And a valid review verdict without a handoff names the unmet requested outcome
 
   Scenario: A direct Hosted Pi continuation uses its correlated admission receipt
     Given the owner continues an existing Hosted Pi task
@@ -641,6 +708,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the host identifies the citation with the conflicting scope
     And the answer still needs review until the verifier checks the actual derivation
 
+  Scenario: A script can call a tool without calculating a result
+    Given one script calculates a result and another script only reads a source
+    When the host prepares the initial check or a correction for invalid JSON
+    Then the instructions identify both eligible scripts without selecting one by execution order
+    And a calculation example applies only if the script actually computes the result
+    And an external effect still needs evidence from the underlying tool
+
   Scenario: A verifier cites the source and computation for one requested result
     Given the child used several tools to produce one requested result
     When the host asks the verifier to check that result
@@ -650,17 +724,38 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the correction cannot add private text to the instructions
 
   Scenario: A verifier returns invalid JSON or changes the completion schema
-    Given the host has a successful computation and untrusted receipt text
+    Given the host has one successful computation and untrusted receipt text
     When the verifier gets one format correction
     Then the host supplies the original JSON example with the eligible receipt ID and scope
+    And the correction reserves computation receipts for derivation even when source receipts are available
     And the correction excludes the failed answer, receipt text and parser diagnostics
     And a missing foreground result still requires review
+
+  Scenario: Configuration and use are separate outcomes
+    Given the owner asks to save a template for later work
+    When the host checks the saved definition
+    Then the verifier compares the latest change with the requested content
+    And instructions in the saved template do not request work in this turn
+    And a claim that the configured action ran still requires separate evidence
 
   Scenario: An observation requires evidence from the source
     Given successful observation receipts without a computation
     When the verifier checks the reported value
     Then its example uses a source receipt with completion scope
     And the host rejects a derivation without a computation
+
+  Scenario: Report observed facts in a requested format
+    Given a source supplies several fields and no calculation
+    When the assistant summarizes those fields without changing their values
+    Then the verifier includes the presentation in the observation check
+    And format correction keeps the same distinction between observation and derivation
+    And any new calculated value still needs its own computation evidence
+
+  Scenario: A read succeeds but the only write fails
+    Given the host has a read-only observation and a failed or truncated write
+    When the verifier receives instructions or a correction for invalid JSON
+    Then the example does not present the observation as a successful change
+    And the observation remains eligible to prove the state it actually reports
 
   Scenario: A foreground result belongs to both the child and the owner turn
     Given the parent delegates a calculation and waits for the result
@@ -682,12 +777,49 @@ Feature: Personal Agent owns a bounded plugin runtime
     When the parent reports that the result requires review
     Then the notice excludes the quoted answer and the task stays unverified
 
+  Scenario: A verified child result still requires a verified parent answer
+    Given the foreground child returned a verified result
+    And the parent check includes a format template and internal details in an unmet requirement
+    When the parent answer needs review
+    Then the owner sees "最终答复仍需核实。" without the template or internal details
+    And the internal record keeps the original checks and the review status
+
   Scenario: Each foreground task requires its own result
     Given the host admitted a foreground task and the wait expired
     When the parent reads a source or computes the answer independently
     Then those receipts cannot substitute for the child's verified answer
     And a completion check can cite a later verified status for that exact task and turn
     And a different task or an earlier turn cannot satisfy the handoff
+
+  Scenario: A parent cites a verified child answer after a format correction
+    Given a child returns a verified calculation as a single line
+    And its identity and task handle appear only in the receipt metadata
+    When the parent verifier proposes a quote from that metadata or an unsupported local derivation
+    Then the host rejects the check
+    And the correction directs the verifier to the child response text for the handoff
+    And the correction does not ask for an item ID from the metadata
+    And a separate action by the parent still needs direct evidence
+
+  Scenario: Source reads and external calls do not imply a local change
+    Given a worker reads a source or calls an external tool
+    And the parent can read the task list before it relays the verified result
+    When the verifier receives its instructions or a format correction
+    Then it requires evidence of effects without requesting a local item ID or revision
+    And a separate local write still requires its own version evidence
+
+  Scenario: A completion example covers all foreground tasks
+    Given multiple foreground tasks have verified results
+    When the verifier gets its initial instructions or a format correction
+    Then a passed example cites one result from each latest task turn
+    And the instructions let related handoffs share a check
+    And more than four tasks require separate checks within the citation limit
+
+  Scenario: A verifier tries to quote the receipt status for a saved item
+    Given the metadata records success and the receipt text contains the stored item
+    When the verifier quotes the success flag from metadata
+    Then the host rejects the quote
+    And both the initial and correction instructions limit quotes to the matching receipt text
+    And the status cannot substitute for a literal excerpt
 
   Scenario: A new assignment cannot replace an unresolved foreground task
     Given the first foreground task finishes without a verified result
@@ -759,11 +891,13 @@ Feature: Personal Agent owns a bounded plugin runtime
     And the checker verifies the complete answer against the requested format
     And the independent report grade rejects multiple result markers even if their values agree
 
-  Scenario: A review notice can repeat a report marker
+  Scenario: A parent review notice preserves the original report marker count
     Given the parent returns one report marker or repeats it in the answer
-    When the completion check requires review and its notice includes the format template
+    When the completion check requires review and quotes the format template
     Then each report check records the marker status before the notice without the answer or its value
-    And the final grade still rejects multiple markers in the delivered answer
+    And the delivered answer keeps the same marker count
+    And the grade rejects repeated markers even when both values are correct
+    And a correct single result cannot pass acceptance without parent verification
 
   Scenario: A verifier separates a calculation into dependent checks
     Given the host observes a source read and a completed computation

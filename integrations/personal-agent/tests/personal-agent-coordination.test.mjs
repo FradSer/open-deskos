@@ -1,8 +1,8 @@
 import { assistant, offlineSession, registeredNames, callableNames, transcript } from './helpers/pi-fixture.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SessionManager, defineTool } from '@earendil-works/pi-coding-agent'
@@ -13,8 +13,7 @@ import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 
 test('workspace and user settings cannot re-add generic mutation tools', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'personal-agent-coordination-settings-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('personal-agent-coordination-settings-')
   await isolateAgentDirectory(t, dir)
   // A checkout is untrusted content an operator may have cloned, so a project or
   // global settings file naming bash/edit/write must not become a way back in.
@@ -34,8 +33,7 @@ test('workspace and user settings cannot re-add generic mutation tools', async t
 })
 
 test('resuming the coordinator does not restore generic mutation tools', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'personal-agent-coordination-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('personal-agent-coordination-')
   await isolateAgentDirectory(t, dir)
   const saved = SessionManager.create(repository, join(dir, 'sessions'))
   saved.appendMessage({ role: 'user', content: 'Earlier coding request', timestamp: 1 })

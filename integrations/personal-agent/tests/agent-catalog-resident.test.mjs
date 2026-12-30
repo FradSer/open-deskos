@@ -1,19 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPersonalAgent } from '../src/agent.mjs'
+import { parsePluginInput } from '../src/agent-plugins/prompt.mjs'
 import { openAgentCatalog } from '../src/agent-catalog/catalog.mjs'
 import { loadPersonalConfig } from '../src/personal-config.mjs'
 import { assistant, offlineRuntime as runtime, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 
 async function fixture(t, enabled = ['catalog']) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'odk-catalog-resident-')))
+  const root = await residentDirectory('odk-catalog-resident-')
   await isolateAgentDirectory(t, root)
-  t.after(() => rm(root, { recursive: true, force: true }))
   const candidates = join(root, 'candidates')
   await mkdir(join(candidates, 'report-helper'), { recursive: true })
   await writeFile(join(candidates, 'report-helper', 'SKILL.md'), '---\nname: report-helper\ndescription: Prepare measured reports.\n---\nRead checks.md.')
@@ -53,6 +53,49 @@ test('actual Durable resident installs a staged Skill and reads its installed re
   action = 'read'
   bot = await createPersonalAgent(config, dependencies)
   assert.match(await bot.prompt('读取区域报告技能的检查要求'), /已安装技能/)
+})
+
+for (const repair of [false, true]) test(`a Code Mode installation supplies the current revision without replay (correction: ${repair})`, async t => {
+  const { config, candidates } = await fixture(t, ['catalog', 'mcp', 'completion'])
+  const id = 'offline-connector'
+  await mkdir(join(candidates, id))
+  await writeFile(join(candidates, id, 'manifest.json'), JSON.stringify({
+    schemaVersion: 1, kind: 'mcp', id, name: 'Fixture', transport: { type: 'stdio', command: process.execPath, args: [] },
+  }))
+  let review, attempts = 0
+  const corrections = []
+  const models = runtime(context => {
+    if (!visibleTools(context).length) {
+      const { receipts, formatCorrection } = parsePluginInput(ownerText(context).slice('Personal Agent request:\n'.length))
+      corrections.push(formatCorrection)
+      review = { instructions: context.messages.find(message => message.role === 'system').sections.instructions, receipts }
+      const installed = receipts.find(receipt => receipt.tool === 'agent_package_install')
+      return assistant(JSON.stringify({ status: 'passed', summary: 'Installed.', checks: [{ requirement: 'Install',
+        scope: 'completion', status: 'passed', evidence: [{ id: installed.id, quote: repair && !formatCorrection ? 'installed' : id }] }] }))
+    }
+    if (context.messages.at(-1).role === 'toolResult') return assistant('Installed.')
+    attempts++
+    return execute('install', 'const p = await tools.agent_package_candidate({id:"offline-connector"}); text(await tools.agent_package_install({id:p.value.id}));')
+  })
+  const bot = await createPersonalAgent(config, { createRuntime: async () => models,
+    createToolSelector: () => async () => ({ tools: ['agent_package_install'] }) })
+  t.after(() => bot.close())
+  await bot.prompt('Install the staged offline-connector.')
+  assert.equal(bot.lastTaskResult.verification.status, 'passed')
+  assert.equal(attempts, 1)
+  assert.equal(corrections.length, repair ? 2 : 1)
+  if (repair) {
+    assert.match(corrections[1], /item ID/)
+    assert.doesNotMatch(corrections[1], /offline-connector/)
+  }
+  const [script, candidate, install] = review.receipts
+  assert.equal(script.kind, 'computation')
+  const [example] = JSON.parse(review.instructions.match(/\{"status":.*\}/)[0]).checks
+  assert.equal(example.scope, 'completion')
+  assert.equal(example.evidence[0].id, install.id)
+  assert.match(candidate.text, /"state":"staged"/)
+  assert.match(install.text, /"state":"installed"/)
+  assert.equal(JSON.parse(candidate.text.slice('Tool output:\n'.length)).value.revision, JSON.parse(install.text.slice('Tool output:\n'.length)).value.revision)
 })
 
 test('resident MCP calls use installed metadata, preserve session state, and refuse unselected or duplicate mutations', async t => {

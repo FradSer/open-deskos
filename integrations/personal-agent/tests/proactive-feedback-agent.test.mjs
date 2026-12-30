@@ -1,17 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, writeFile, readFile, rm } from 'node:fs/promises'
+import { writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { assistant, fixtureModel } from './helpers/pi-fixture.mjs'
 
 async function fixture(t, selection, answer, config = {}) {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-feedback-agent-')))
+  const directory = await residentDirectory('odk-feedback-agent-')
   await isolateAgentDirectory(t, directory)
-  t.after(() => rm(directory, { recursive: true, force: true }))
   const memoryFile = join(directory, 'notes.json')
   const original = JSON.stringify({ company: 'Saved public company', gym: 'Saved public gym' })
   await writeFile(memoryFile, original, { mode: 0o600 })

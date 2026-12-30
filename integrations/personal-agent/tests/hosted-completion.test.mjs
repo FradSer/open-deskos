@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createHostedCompletionTool, verifiedHostedChecks } from '../src/agent-plugins/hosted-completion.mjs'
+import { AgentValidationError, completionPrompt, pluginFormatCorrection } from '../src/agent-plugins/completion.mjs'
 import { guardTurnTools } from '../src/turn-tools.mjs'
 
 const digest = value => 'sha256:' + createHash('sha256').update(value).digest('hex')
@@ -47,6 +48,33 @@ test('a finished Hosted Pi result receives original-task verification without mu
   assert.equal(f.inputs[0].answer, f.task.response)
   assert.equal(f.inputs[0].receipts[0].tool, 'coding_check')
   assert.match(result.structuredContent.limitations, /sample|immutable/i)
+})
+
+test('Hosted Pi examples cite only eligible host checks in the initial prompt and repair', async () => {
+  const f = fixture()
+  await f.tool.execute('verify', identity)
+  const [input] = f.inputs
+  const [host] = input.receipts
+  const examples = receipt => [completionPrompt({ ...input, receipts: [receipt] }),
+    pluginFormatCorrection(new SyntaxError(), [receipt])]
+  for (const item of [host, { ...host, id: 'check-16' }]) {
+    for (const text of examples(item)) {
+      const [example] = JSON.parse(text.match(/\{"status":.*\}/)[0]).checks
+      assert.equal(example.scope, 'completion')
+      assert.equal(example.evidence[0]?.id, item.id)
+      assert.doesNotMatch(text, /local write|Tests passed|pnpm test/)
+    }
+  }
+  for (const change of [{ status: 'failed' }, { truncated: true }, { id: 'check-17' }, { tool: 'other' }]) {
+    for (const text of examples({ ...host, ...change })) assert.match(text, /"status":"needs_review".*"evidence":\[\]/)
+  }
+})
+
+test('a hosted check does not ask the resident for a local write revision', () => {
+  const receipts = [{ tool: 'coding_task_verify', readOnly: true, id: 'tool-1', status: 'succeeded' },
+    { tool: 'coding_check', kind: 'host_check', id: 'tool-2', status: 'succeeded' }]
+  for (const text of [completionPrompt({ receipts }), pluginFormatCorrection(new SyntaxError(), receipts),
+    pluginFormatCorrection(new AgentValidationError('citation'), receipts)]) assert.doesNotMatch(text, /local write/)
 })
 
 test('running, failed, missing, forged, changed and truncated evidence cannot certify completion', async () => {

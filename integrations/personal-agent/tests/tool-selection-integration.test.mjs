@@ -1,22 +1,21 @@
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm, readFile, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import net from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPersonalAgent } from '../src/agent.mjs'
 
 import { assistant, fixtureModel, offlineSession, offlineRuntime, until } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 
 for (const profile of ['coding', 'personal']) {
   test(profile + ' production entry enforces selected tools in the real SDK', async t => {
-    const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-tool-sdk-')))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    const dir = await residentDirectory('odk-tool-sdk-')
     await isolateAgentDirectory(t, dir)
     const requests = []
     const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\odk-plant-${process.pid}-${profile}` : join(dir, 'desk.sock')
@@ -116,8 +115,7 @@ for (const profile of ['coding', 'personal']) {
 
 test('a failed selection never grants a memory mutation or exposes the provider failure', async t => {
   let modelCalls = 0
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-tool-failure-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-tool-failure-')
   await isolateAgentDirectory(t, dir)
   const agent = await createPersonalAgent({ stateDir: dir, personal: { profile: 'personal', skillPaths: [], memoryFile: join(dir, 'memory.json') } }, {
     createToolSelector: () => async () => { throw Error('PRIVATE_PROVIDER_DETAIL') },
@@ -133,8 +131,7 @@ test('a failed selection never grants a memory mutation or exposes the provider 
 })
 
 test('closing the agent aborts pending analysis before a memory action', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-tool-touch-close-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-tool-touch-close-')
   await isolateAgentDirectory(t, dir)
   let release, signal
   const confirmation = '记住 note：closed action'
@@ -145,6 +142,7 @@ test('closing the agent aborts pending analysis before a memory action', async t
     createRuntime: async () => ({ getAvailable: async () => [fixtureModel] }),
     createSession: async options => ({ session: (await offlineSession(options, () => assert.fail('no conversation call'))).session }),
   })
+  t.after(() => agent.close())
   const action = assert.rejects(agent.prompt(confirmation), /abort|closed/i)
   await until(() => release, 'Analysis never started')
   await agent.close()
@@ -155,8 +153,7 @@ test('closing the agent aborts pending analysis before a memory action', async t
 })
 
 test('a hand-written capability can omit description and its pending action receives lifetime cancellation', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-tool-extension-close-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-tool-extension-close-')
   await isolateAgentDirectory(t, dir)
   const { pathToFileURL } = await import('node:url')
   const modulePath = join(dir, 'capability.mjs')

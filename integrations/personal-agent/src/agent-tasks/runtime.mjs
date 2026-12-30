@@ -10,6 +10,7 @@ import { createBotChats } from './bot-chats.mjs'
 import { SubagentControl } from '../alma/subagent-control.mjs'
 import { validSubagentMaxSteps } from '../alma/subagent-budget.mjs'
 import { taskSnapshot } from '../alma/task-output.mjs'
+import { ToolPreconditionError } from '../errors.mjs'
 
 export { AGENT_AVATARS } from './records.mjs'
 
@@ -191,7 +192,7 @@ export async function openAgentTasks({ directory, createWorker, onUpdate }) {
       available()
       const selected = validateIdentity(value)
       const previous = state.identities.find(item => item.id === selected.id)
-      if (previous ? value.expectedRevision !== previous.revision : value.expectedRevision !== undefined) throw Error('Saved agent revision does not match')
+      if (previous ? value.expectedRevision !== previous.revision : value.expectedRevision !== undefined) throw new ToolPreconditionError('Saved agent revision does not match')
       if (!previous && state.identities.length === 64) throw Error('Saved agent capacity reached')
       const identities = previous ? state.identities.map(item => item.id === previous.id ? selected : item) : [...state.identities, selected]
       commit({ ...state, identities }, () => store.saveIdentity(selected))

@@ -1,3 +1,4 @@
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { assistant as reply, offlineRuntime } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
@@ -7,7 +8,7 @@ import { nodeExecutable } from './helpers/node-executable.mjs'
 import { endpoint, tokenEnvironment, requests } from './helpers/private-channel.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,8 +24,7 @@ import { uiTypes } from './openui-fixtures.test.mjs'
 
 for (const source of ['notes', 'experience', 'markdown']) {
   test('an active request cannot reuse withdrawn ' + source + ' after a tool call', async t => {
-    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'odk-withdraw-')))
-    t.after(() => rm(stateDir, { recursive: true, force: true }))
+    const stateDir = await residentDirectory('odk-withdraw-')
     await isolateAgentDirectory(t, stateDir)
     const sag2 = fixtureSAG2(), scope = sag2.scope(stateDir, source)
     t.after(sag2.close)
@@ -239,9 +239,8 @@ test('a proposal start retains the transport-owned unknown receipt without retry
 test('implicit and explicit Pi launches share one reservation after an unknown gateway outcome', async t => {
   const { assistant, offlineRuntime } = await import('./helpers/pi-fixture.mjs')
   const { isolateAgentDirectory } = await import('./helpers/agent-directory.mjs')
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-start-reservation-')))
+  const dir = await residentDirectory('odk-start-reservation-')
   await isolateAgentDirectory(t, dir)
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const helper = join(dir, 'gateway')
   const wire = join(dir, 'wire.ndjson')
   await writeFile(helper, `#!/usr/bin/env node
@@ -286,9 +285,8 @@ test('implicit and explicit Pi launches share one reservation after an unknown g
 test('the resident asks once and publishes only a current capability receipt', async t => {
   const { assistant, offlineRuntime } = await import('./helpers/pi-fixture.mjs')
   const { isolateAgentDirectory } = await import('./helpers/agent-directory.mjs')
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-tool-receipt-')))
+  const dir = await residentDirectory('odk-tool-receipt-')
   await isolateAgentDirectory(t, dir)
-  t.after(() => rm(dir, { recursive: true, force: true }))
   let calls = 0, submissions = 0, completed = false, tools = [], results
   const models = offlineRuntime(context => {
     submissions++
@@ -311,8 +309,15 @@ test('the resident asks once and publishes only a current capability receipt', a
       receipt: invoked => completed && invoked.size === 1 && invoked.has('fixture_status') ? result : undefined,
     }),
   })
-  t.after(() => bot.close())
+  const journal = join(dir, 'durable', 'personal')
+  const lock = join(journal, '.writer.lock')
+  t.after(async () => {
+    await bot.close()
+    assert.ok((await lstat(journal)).isDirectory())
+    await assert.rejects(lstat(lock), { code: 'ENOENT' })
+  })
   assert.equal(await bot.prompt('Check an unspecified source.'), 'Which source?')
+  assert.ok((await lstat(lock)).isDirectory())
   assert.equal(submissions, 1)
   tools.push(['skill_read', { index: 0 }], ['fixture_status'])
   const text = await bot.prompt('Use the installed source.')
@@ -1642,9 +1647,8 @@ test('structured Markdown does not trigger a new submission or a fallback card',
 test('only a completed widgetRenderer call for the current final answer can publish a card', async t => {
   const { assistant, offlineRuntime } = await import('./helpers/pi-fixture.mjs')
   const { isolateAgentDirectory } = await import('./helpers/agent-directory.mjs')
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-widget-renderer-')))
+  const dir = await residentDirectory('odk-widget-renderer-')
   await isolateAgentDirectory(t, dir)
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const reply = 'Readings\nTemperature: 18°C\nHumidity: 69%'
   const card = { text: 'Readings', ui: { type: 'Suggestion', props: {}, children: [
     { type: 'Reading', props: { label: 'Temperature', value: '18°C' }, children: [] },

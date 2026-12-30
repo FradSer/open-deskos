@@ -1,7 +1,5 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPersonalAgent } from '../src/agent.mjs'
@@ -9,13 +7,13 @@ import { SettingsManager } from '@earendil-works/pi-coding-agent'
 import { createHostedSession } from '../src/task-agent.mjs'
 import { assistant, fixtureModel, offlineRuntime, offlineSession, callableNames, registeredNames, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory, operatorSettingsBytes } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 
 for (const profile of ['coding', 'personal']) {
   test(profile + ' production startup keeps codemode and its reviewed callable surface', async t => {
-    const dir = await realpath(await mkdtemp(join(tmpdir(), 'voice-settings-scope-')))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    const dir = await residentDirectory('voice-settings-scope-')
     const agentDir = await isolateAgentDirectory(t, dir)
     const previousTargets = process.env.ODK_TASK_TARGETS_FILE
     delete process.env.ODK_TASK_TARGETS_FILE
@@ -53,8 +51,7 @@ for (const profile of ['coding', 'personal']) {
 
 for (const profile of ['coding', 'personal', 'hosted']) {
   test(profile + ' startup honors global cache warming without a persistent override', async t => {
-    const dir = await realpath(await mkdtemp(join(tmpdir(), 'voice-warming-scope-')))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    const dir = await residentDirectory('voice-warming-scope-')
     const agentDir = await isolateAgentDirectory(t, dir, { cacheWarming: 'streaming' })
     const before = await operatorSettingsBytes(agentDir)
     let sdk

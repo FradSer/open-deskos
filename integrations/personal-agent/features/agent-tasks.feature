@@ -207,6 +207,19 @@ Feature: Personal Agent delegates general tasks to DeskOS child agents
     And status carries its saved avatar while it runs
     And an identity update reads its saved role and exact revision first
 
+  Scenario: A revision check does not create a new identity change
+    Given the owner requests a saved identity and the host returns its revision
+    When the agent submits the same identity in the same turn with that revision
+    Then the host rejects the duplicate without a second write
+    And a stale revision that prevented a write permits correction with the current revision
+    And a later owner turn has a separate reservation
+
+  Scenario: An identity definition can contain instructions for future work
+    Given the owner asks to save a role with a template
+    When the tool saves that role
+    Then the tool identifies the saved definition and revision as the result
+    And the assistant keeps the template for the future assignment
+
   Scenario: A saved child checks learned methods before reporting a missing procedure
     Given verified experience from an earlier task contains a relevant report procedure
     When a later report omits that procedure

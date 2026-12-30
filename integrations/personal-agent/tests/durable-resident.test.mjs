@@ -1,6 +1,7 @@
-import { after, test } from 'node:test'
+import { residentDirectory } from './helpers/resident-directory.mjs'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm, readFile, mkdir, writeFile } from 'node:fs/promises'
+import { rm, readFile, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -60,13 +61,8 @@ function runtime(reply) {
   }
 }
 
-// Test hooks run in registration order. Remove the tree after every resident
-// has released its SQLite handles and stopped its journal lock timer.
-const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), 'odk-resident-')))
-after(() => rm(fixtureRoot, { recursive: true, force: true }))
-
 async function fixture(t, profile = 'personal') {
-  const dir = await mkdtemp(join(fixtureRoot, 'run-'))
+  const dir = await residentDirectory('odk-resident-')
   await isolateAgentDirectory(t, dir)
   const workspace = join(dir, 'project')
   await mkdir(join(workspace, '.git'), { recursive: true })

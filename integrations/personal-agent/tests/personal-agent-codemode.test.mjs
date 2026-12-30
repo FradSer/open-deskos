@@ -11,13 +11,13 @@ import { fixtureNotes } from './fixtures/sag2.mjs'
 import { createPersonalTools } from '../src/personal-tools.mjs'
 import { createDidiTools } from '../src/didi/index.mjs'
 import { assistant, offlineSession, transcript, callableNames, registeredNames, visibleTools } from './helpers/pi-fixture.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 
 test('one codemode call batches reviewed tools through the real pipeline without mutation tools', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'personal-agent-codemode-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('personal-agent-codemode-')
   await isolateAgentDirectory(t, dir)
   const calls = []
   const safe = defineTool({ name: 'odk_fixture', label: 'Fixture', description: 'Read a fixture reading',
@@ -47,8 +47,7 @@ test('one codemode call batches reviewed tools through the real pipeline without
 })
 
 test('a failed script keeps completed side effects, unawaited work and partial store state honest', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'codemode-failure-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('codemode-failure-')
   await isolateAgentDirectory(t, dir)
   const log = []
   const safe = defineTool({ name: 'note_fixture', label: 'Fixture', description: 'Record a side effect',
@@ -75,8 +74,7 @@ test('a failed script keeps completed side effects, unawaited work and partial s
 })
 
 test('a rejected personal script never reaches a mutation the gate refuses, and DiDi keeps its own confirmation', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'codemode-isolation-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('codemode-isolation-')
   await isolateAgentDirectory(t, dir)
   const calls = []
   const memory = fixtureNotes(join(dir, 'MEMORY.json'))
@@ -120,8 +118,7 @@ test('DiDi tools declare structured sequential transaction results for codemode'
 })
 
 test('personal codemode keeps exact-turn memory gates and has no filesystem or shell escape', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'personal-codemode-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('personal-codemode-')
   await isolateAgentDirectory(t, dir)
   const memory = fixtureNotes(join(dir, 'MEMORY.json'))
   const tools = createPersonalTools({ memory, skillPaths: [] })

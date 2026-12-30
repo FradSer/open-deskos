@@ -2,13 +2,13 @@ import { createDurableAgentSession } from '../src/durable-agent-session.mjs'
 import { parsePluginInput } from '../src/agent-plugins/prompt.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, mkdir, rm, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { createPersonalAgent } from '../src/agent.mjs'
 import { loadPersonalConfig } from '../src/personal-config.mjs'
 import { assistant, fixtureModel, offlineRuntime as offline, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { protectProactivePath } from '../src/proactive-private.mjs'
 import { fixtureSAG2 } from './fixtures/sag2.mjs'
 import { validateReplyProjection } from '../src/reply-projection.mjs'
@@ -24,9 +24,8 @@ function withoutValidatedPresentations(value) {
 }
 
 async function fixture(t) {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), 'odk-agent-plugin-integration-')))
+  const directory = await residentDirectory('odk-agent-plugin-integration-')
   await isolateAgentDirectory(t, directory)
-  t.after(() => rm(directory, { recursive: true, force: true }))
   const stateDir = join(directory, 'state')
   await mkdir(stateDir, { mode: 0o700 })
   return { directory, config: { stateDir, sag2: fixtureSAG2(), personal: { profile: 'personal', skillPaths: [], memoryFile: join(directory, 'explicit-notes.json'),

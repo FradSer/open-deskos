@@ -10,6 +10,7 @@ import { ProactiveWatch, loadProactiveConfig, ownerConfigWriter } from '../src/r
 import { createProposalTools } from '../src/proactive-tools.mjs'
 import { assistant, offlineRuntime, offlineSession, fixtureModel, visibleTools } from './helpers/pi-fixture.mjs'
 import { isolateAgentDirectory } from './helpers/agent-directory.mjs'
+import { residentDirectory } from './helpers/resident-directory.mjs'
 import { createPersonalAgentComposition, personalAgentManifest, BOT_PORTS } from '../src/plugin-composition.mjs'
 import { loadPersonalAgentReplacements } from '../src/development-plugins.mjs'
 import { PersonalAgentService } from '../src/service.mjs'
@@ -336,8 +337,7 @@ for (const owner of [config(), goalConfig()]) test(`an older selected Agent cann
 })
 
 test('real SDK generator carries only scoped investigation tools and no skills, durable memory or owner memory', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-generator-sdk-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-generator-sdk-')
   await isolateAgentDirectory(t, dir)
   const optionsSeen = [], requests = []
   const sag2 = fixtureSAG2()
@@ -366,8 +366,7 @@ test('real SDK generator carries only scoped investigation tools and no skills, 
 })
 
 test('a suggestion query refreshes private proposals through the selected tool and the conversation model', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-suggestion-answer-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-suggestion-answer-')
   await isolateAgentDirectory(t, dir)
   const watch = new ProactiveWatch({ config: config(), now: () => Date.parse(stamp),
     read: async () => ({ id: 'plant', state: 'live', value: { soil: 2, measured_at: stamp } }),
@@ -399,8 +398,7 @@ test('a suggestion query refreshes private proposals through the selected tool a
 })
 
 test('real SDK owner generation sees only the condition receipt before touch confirmation uses the memory gate', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-proactive-sdk-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-proactive-sdk-')
   await isolateAgentDirectory(t, dir)
   const optionsSeen = [], requests = []
   let watch
@@ -568,8 +566,7 @@ test('private socket carries presentation, exact confirmation and real memory re
   const { PersonalAgentService } = await import('../src/service.mjs')
   const { listen } = await import('../src/socket.mjs')
   const { createPersonalAgentClient } = createRequire(import.meta.url)('../../../runtime/shell/src/personal-agent-client.js')
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-proactive-link-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-proactive-link-')
   await isolateAgentDirectory(t, dir)
   let watch
   const sag2 = fixtureSAG2()
@@ -611,8 +608,7 @@ test('checkpoint failure stays visible through service status transitions', asyn
 })
 
 for (const mixed of [false, true]) test('confirmed note proposal returns the verified receipt ' + (mixed ? 'with the write tool' : 'through the response tool alone'), async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'odk-confirm-note-')))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await residentDirectory('odk-confirm-note-')
   await isolateAgentDirectory(t, dir)
   const sag2 = fixtureSAG2()
   t.after(sag2.close)
