@@ -14,7 +14,7 @@ export const completionResponse = { name: 'completion', schema: responseObject({
 }) }
 
 const citationBoundary = 'Never quote headers or the top-level answer. You may quote the text of a verified child_result receipt.'
-const changeEvidence = 'For a change cite its direct result or a matching readback. Check the latest state and revision against the request. Quote the exact item ID if present. A candidate alone proves no change. Execution after configuration needs separate evidence.'
+const changeEvidence = 'For a change cite its direct result or a matching readback. Check the latest state and revision. Set evidence.id to the receipt id. Quote the exact item ID in evidence.quote if present. Copy its full JSON field if ambiguous. A candidate alone proves no change. Execution after configuration needs separate evidence.'
 const VALIDATION_CORRECTIONS = Object.freeze({
   schema: 'Use exactly status, summary, and checks. Overall status must be passed or needs_review. Supply a nonempty summary and one to 32 checks.',
   check_schema: 'Every check must contain a nonempty requirement, a valid scope, status passed or needs_review, and an evidence array. Use no extra fields.',
@@ -22,6 +22,7 @@ const VALIDATION_CORRECTIONS = Object.freeze({
   citation: `Copy each id and a short exact substring from the corresponding successful, nontruncated receipt. Preserve quotes, backslashes, and spaces. ${citationBoundary} If evidence is insufficient, use needs_review with empty evidence and set the overall status to needs_review.`,
   computation_required: 'Merge the inputs, method, computation and formatting of a local calculation into one derivation check. EVERY passed derivation must cite an actual computation. For a simple observation use completion and cite the observation.',
   handoff_required: 'A passed foreground handoff requires a completion citation from the matching child_result. Parent work and admissions cannot substitute for a child result. Use needs_review if a result is missing.',
+  item_required: 'A cited change lacks its item ID. Copy the full id field or the first 12 characters of the revision from that change receipt. A status or field name alone cannot identify the item.',
   unresolved: 'Overall status must be needs_review when a requested check lacks eligible evidence. Truncated receipts cannot support a passed check. Do not convert insufficient evidence into success.',
 })
 
@@ -71,6 +72,66 @@ function eligibleReceipts(receipts) {
   return receipts.filter(receipt => receipt.status === 'succeeded' && !receipt.truncated && /^tool-[1-9]\d?$/.test(receipt.id))
 }
 
+function toolOutput(receipt) {
+  const prefix = 'Tool output:\n'
+  if (receipt.admissionOnly || receipt.kind || !receipt.text?.startsWith(prefix)) return
+  try { return JSON.parse(receipt.text.slice(prefix.length)) } catch { return }
+}
+
+// Only a cited local write adds a binding. A readback can stand on its own.
+function versionedItem(receipt) {
+  if (receipt.readOnly !== false || receipt.openWorldHint !== false) return
+  const result = toolOutput(receipt)
+  const item = result?.value ?? result
+  if (typeof item?.id === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(item.id)
+    && typeof item.revision === 'string' && /^[a-f0-9]{64}$/.test(item.revision)) return item
+}
+
+function identifiesItem(text, item, quote) {
+  const start = text.indexOf(quote)
+  let offset = text.indexOf(JSON.stringify(item))
+  if (offset < 0) return false
+  // Count top-level fields only. A nested object can contain the same ID.
+  for (const [key, value] of Object.entries(item)) {
+    const prefix = JSON.stringify(key).length + 2
+    const first = offset + prefix + 1
+    const length = key === 'id' ? item.id.length : key === 'revision' ? 12 : 0
+    if (length && start <= first && start + quote.length >= first + length) return true
+    offset += prefix + JSON.stringify(value).length
+  }
+  return false
+}
+
+function readbackEntries(write, read) {
+  if (!read.readOnly) return []
+  const output = toolOutput(read)
+  if (write.tool === 'agent_identity_save') {
+    if (read.tool === 'agent_identity_read') return [output]
+    if (read.tool === 'agent_identity_list' && Array.isArray(output)) return output
+  } else if (write.tool === 'agent_package_install' || write.tool === 'agent_package_rollback') {
+    if (read.tool === 'agent_skill_read' || read.tool === 'agent_mcp_tools') return [output?.value]
+    if (read.tool === 'agent_packages_list' && Array.isArray(output?.value?.entries)) return output.value.entries
+  }
+  return []
+}
+
+function validateCitedChanges(receipts, citations) {
+  const cited = receipts.filter(receipt => citations.some(c => c.id === receipt.id))
+  for (const [index, write] of cited.entries()) {
+    const item = versionedItem(write)
+    if (!item) continue
+    const identified = (receipt, entries) => {
+      const entry = entries.find(e => e?.id === item.id && e.revision === item.revision)
+      return entry && citations.some(c => c.id === receipt.id && identifiesItem(receipt.text, entry, c.quote)
+        && !entries.some(other => other !== entry && JSON.stringify(other).includes(c.quote)))
+    }
+    if (identified(write, [item])) continue
+    if (!cited.slice(index + 1).some(read => identified(read, readbackEntries(write, read)))) {
+      throw new AgentValidationError('item_required')
+    }
+  }
+}
+
 // A resumed Task replaces its own previous turn. TaskOutput can supply the
 // result after a foreground timeout, but cannot change which turn was assigned.
 export function foregroundResults(receipts) {
@@ -118,7 +179,8 @@ function completionExample(usable, groups) {
   const status = missing ? 'needs_review' : 'passed'
   if (!missing && groups.length > 4) return 'Return JSON only with status, summary and checks. Each check needs requirement, scope, status and evidence (an array of id and quote objects). Cover all foreground tasks across completion checks with at most four citations per check.'
   const ids = missing ? [] : groups.length ? groups.map(([id]) => id) : [example.id]
-  const evidence = JSON.stringify(ids.map(id => ({ id, quote: 'literal receipt excerpt' })))
+  const quote = example && !groups.length && versionedItem(example) ? 'exact item ID from this receipt' : 'literal receipt excerpt'
+  const evidence = JSON.stringify(ids.map(id => ({ id, quote })))
   return `Return JSON only. Example {"status":"${status}","summary":"brief reason in the request language","checks":[{"requirement":"requested outcome","scope":"${scope}","status":"${status}","evidence":${evidence}}]}.`
 }
 
@@ -190,8 +252,10 @@ export function validateCompletion(value, receipts) {
   if (invalidCitations.length) throw new AgentValidationError('citation', invalidCitations)
   if (value.status === 'passed') {
     if (value.checks.some(check => check.status !== 'passed')) throw new AgentValidationError('unresolved')
-    const cited = new Set(value.checks.filter(check => check.scope === 'completion').flatMap(check => check.evidence.map(item => item.id)))
+    const citations = scope => value.checks.filter(check => check.scope === scope).flatMap(check => check.evidence)
+    const cited = new Set(citations('completion').map(item => item.id))
     if (foregroundResults(receipts).some(ids => !ids.some(id => cited.has(id)))) throw new AgentValidationError('handoff_required')
+    for (const scope of new Set(value.checks.map(check => check.scope))) validateCitedChanges(receipts, citations(scope))
   }
   return value
 }

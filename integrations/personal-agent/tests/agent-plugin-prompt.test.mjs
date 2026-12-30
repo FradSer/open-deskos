@@ -11,6 +11,85 @@ const input = { request: 'Read 🧪', answer: 'The mean is 6.', hostedTask: { ta
   receipts: [{ id: 'tool-1', tool: 'read', status: 'succeeded', truncated: false, admissionOnly: false, learningEligible: false, text: literal + spoof },
     { id: 'tool-2', tool: 'codemode', kind: 'computation', status: 'succeeded', truncated: false, learningEligible: false, text: 'computed total: 6' }] }
 
+test('completion binds a cited versioned local write to its item without copying private text into corrections', () => {
+  const item = { state: 'installed', id: 'private-module', revision: 'acbe'.repeat(16) }
+  const check = (receipt, quotes) => validateCompletion({ status: 'passed', summary: 'Checked.', checks: [
+    { requirement: 'Save', scope: 'completion', status: 'passed', evidence: quotes.map(quote => ({ id: receipt.id, quote })) },
+  ] }, [receipt])
+  for (const output of [item, { value: item }]) {
+    const receipt = { id: 'tool-7', status: 'succeeded', readOnly: false, openWorldHint: false,
+      text: 'Tool output:\n' + JSON.stringify(output) }
+    for (const quote of ['Tool output:', 'installed', '"id"', 'private-mod', item.revision.slice(0, 11)]) {
+      assert.throws(() => check(receipt, [quote]), error => {
+        const correction = pluginFormatCorrection(error, [receipt])
+        assert.match(correction, /item ID/)
+        assert.doesNotMatch(correction, /private-module|acbe/)
+        return error.code === 'item_required'
+      })
+    }
+    for (const quote of [item.id, '"id":"private-module"', item.revision.slice(0, 12), JSON.stringify(output)]) {
+      assert.equal(check(receipt, ['installed', quote]).status, 'passed')
+    }
+    assert.equal(check({ ...receipt, readOnly: true }, ['installed']).status, 'passed')
+    assert.equal(check({ ...receipt, openWorldHint: true }, ['installed']).status, 'passed')
+    assert.doesNotMatch(completionPrompt({ receipts: [receipt] }), /private-module|acbe/)
+  }
+})
+
+test('versioned changes accept a specific later readback from the same catalog', () => {
+  const item = { id: 'ledger', revision: 'b'.repeat(64) }
+  const write = { id: 'tool-1', tool: 'agent_package_install', status: 'succeeded', readOnly: false, openWorldHint: false,
+    text: 'Tool output:\n' + JSON.stringify({ value: { state: 'installed', ...item } }) }
+  const verify = (tool, result, { quote = item.id, first = false, change = write } = {}) => {
+    const read = { id: 'tool-2', tool, status: 'succeeded', readOnly: true, openWorldHint: tool === 'agent_mcp_tools',
+      text: 'Tool output:\n' + JSON.stringify(result) }
+    return validateCompletion({ status: 'passed', summary: 'Checked.', checks: [
+      { requirement: 'Saved', scope: 'completion', status: 'passed', evidence: [
+        { id: change.id, quote: 'installed' }, { id: read.id, quote },
+      ] },
+    ] }, first ? [read, change] : [change, read])
+  }
+  const list = 'agent_packages_list'
+  const inventory = (...entries) => ({ value: { entries } })
+  const other = { id: 'previous-ledger', revision: 'c'.repeat(64) }
+  const identity = { ...write, tool: 'agent_identity_save', text: 'Tool output:\n' + JSON.stringify({ ...item, role: 'installed' }) }
+  for (const [tool, result, options] of [
+    [list, inventory(other, item), { quote: '"id":"ledger"' }],
+    ['agent_skill_read', { value: item }], ['agent_mcp_tools', { value: item }],
+    ['agent_identity_read', item, { change: identity }],
+    ['agent_identity_list', [other, item], { change: identity, quote: item.revision.slice(0, 12) }],
+  ]) assert.equal(verify(tool, result, options).status, 'passed', tool)
+  for (const [tool, result, options] of [
+    [list, inventory(item), { first: true }], [list, inventory(item, other)],
+    [list, inventory({ ...item, revision: other.revision })], [list, inventory(other)],
+    ['agent_package_candidate', { value: item }], ['agent_identity_read', item],
+    ['agent_skill_read', { value: item }, { change: identity }],
+  ]) assert.throws(() => verify(tool, result, options), { code: 'item_required' }, tool)
+})
+
+test('a readback can support other details of the change only within its own scope', () => {
+  const item = { id: 'ledger', avatar: 'book', revision: 'd'.repeat(64) }
+  const change = { id: 'tool-1', tool: 'agent_identity_save', status: 'succeeded', readOnly: false, openWorldHint: false,
+    text: 'Tool output:\n' + JSON.stringify(item) }
+  const read = { ...change, id: 'tool-2', tool: 'agent_identity_read', readOnly: true }
+  const check = scope => validateCompletion({ status: 'passed', summary: 'Checked.', checks: [
+    { requirement: 'Avatar', scope: 'completion', status: 'passed', evidence: [{ id: change.id, quote: item.avatar }] },
+    { requirement: 'Name', scope, status: 'passed', evidence: [{ id: read.id, quote: item.id }] },
+  ] }, [change, read])
+  assert.equal(check('completion').status, 'passed')
+  for (const scope of [undefined, 'admission']) assert.throws(() => check(scope), { code: 'item_required' })
+})
+
+test('a missing or changed scope and a nested ID prefix cannot stand in for a cited versioned item', () => {
+  const receipt = { id: 'tool-1', tool: 'agent_identity_save', status: 'succeeded', readOnly: false, openWorldHint: false,
+    text: 'Tool output:\n' + JSON.stringify({ before: { id: 'ledger-old' }, id: 'ledger', revision: 'd'.repeat(64) }) }
+  for (const [scope, quote] of [[undefined, 'before'], ['admission', 'before'], ['completion', 'ledger-old']]) {
+    assert.throws(() => validateCompletion({ status: 'passed', summary: 'Checked.', checks: [
+      { requirement: 'Saved', scope, status: 'passed', evidence: [{ id: receipt.id, quote }] },
+    ] }, [receipt]), { code: 'item_required' })
+  }
+})
+
 test('stored instructions are evidence of configuration only', () => {
   const receipts = [
     { id: 'tool-1', tool: 'read', status: 'failed', text: 'absent' },

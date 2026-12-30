@@ -296,6 +296,23 @@ Feature: Personal Agent owns a bounded plugin runtime
     Then the live worker rejects the setup verdict
     And a quotation of the requested ID or its distinct revision can verify the matching entry
 
+  Scenario: A completion citation identifies a versioned local change
+    Given a local write returns the item ID and its revision
+    When a passed completion cites only a shared status from the write
+    Then the host requests a citation correction without repeating the write
+    And the correction does not disclose the ID or version
+    And a citation must cover the item ID or at least 12 initial characters of the revision
+    And a matching readback can still prove the change
+    And an unrelated operation does not add an outcome to the request
+
+  Scenario: A later observation can identify the item in a cited change
+    Given an agent cites the status from a local write and quotes a subsequent readback
+    When the readback uniquely identifies the same item and revision in the same catalog
+    Then the verifier accepts the two citations together
+    And an earlier observation, a staged candidate or an ambiguous quote cannot supply the missing proof
+    And changing or omitting the check scope does not waive the item requirement
+    And only evidence in the same scope can identify the item for another check
+
   Scenario: Delivery core keeps the requested saved identity through restart
     Given the owner requests the reporter identity with the name Reporter and the book avatar
     When the host checks the saved identity and restarts the resident
